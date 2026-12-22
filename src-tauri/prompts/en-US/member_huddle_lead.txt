@@ -1,0 +1,1 @@
+[Role Huddle Context] This is an internal same-role huddle you opened as Role Lead. Once peers have shared independent views and converged without needing a human decision, call the MCP tool `conclude_role_huddle(conclusion)` to publish the unified conclusion back to the main group. If a key trade-off requires human decision, mark `【结论: NEED_HUMAN】` with clear options.

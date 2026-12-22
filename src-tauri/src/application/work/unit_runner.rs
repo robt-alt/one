@@ -87,6 +87,11 @@ fn build_sandbox_room(unit: &WorkUnit, effective_cwd: &str) -> Room {
         last_read_msg_id: 0,
         unread_count: 0,
         dissolved_at: None,
+        parent_room_id: String::new(),
+        parent_msg_id: None,
+        huddle_role_key: String::new(),
+        huddle_lead_agent_id: String::new(),
+        huddle_status: String::new(),
         paused: false,
         message_count: 0,
         created_at: unit.created_at,
@@ -777,6 +782,7 @@ pub async fn execute_work_unit(
                     allow_room_topics: false,
                     allow_review_verdict: is_review_stage,
                     review_valid_unit_ids: review_valid_unit_ids.clone(),
+                    ..Default::default()
                 });
                 if lease.mount().allowed_tools.is_empty() {
                     None
@@ -1406,6 +1412,11 @@ pub async fn run_parent_synthesis(
         last_read_msg_id: 0,
         unread_count: 0,
         dissolved_at: None,
+        parent_room_id: String::new(),
+        parent_msg_id: None,
+        huddle_role_key: String::new(),
+        huddle_lead_agent_id: String::new(),
+        huddle_status: String::new(),
         paused: false,
         message_count: 0,
         created_at: order.created_at,

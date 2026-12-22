@@ -82,6 +82,10 @@ pub struct McpTurnScope {
     pub allow_room_topics: bool,
     pub allow_review_verdict: bool,
     pub review_valid_unit_ids: Vec<String>,
+    pub allow_open_huddle: bool,
+    pub huddle_peer_names: Vec<String>,
+    pub huddle_peer_summary: String,
+    pub allow_conclude_huddle: bool,
 }
 
 /// User-confirmable memory suggestion proposed via `propose_learning` (never auto-persisted).
@@ -111,6 +115,14 @@ pub struct McpWrittenRoomDoc {
     pub action: String, // "created" | "updated"
 }
 
+/// Structured request from a Role Lead to open an internal same-role discussion huddle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpHuddleOpenRequest {
+    pub title: String,
+    pub brief: String,
+    pub member_names: Vec<String>,
+}
+
 /// Structured side-effect ledger recorded during a single turn's MCP tool calls,
 /// merged back into message metadata and orchestrator control flow when the turn completes.
 #[derive(Debug, Clone, Default)]
@@ -118,6 +130,8 @@ pub struct McpTurnEffects {
     pub launched_work_order_id: Option<String>,
     pub write_permission_request: Option<WritePermissionRequest>,
     pub review_verdict: Option<McpReviewVerdict>,
+    pub opened_huddle: Option<McpHuddleOpenRequest>,
+    pub concluded_huddle: Option<String>,
     pub self_updates: Vec<String>,
     pub profile_changed: bool,
     pub room_nick_changed: bool,

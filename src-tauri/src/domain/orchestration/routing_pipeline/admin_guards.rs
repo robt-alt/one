@@ -66,6 +66,25 @@ impl AdminPreRule for CandidatePoolRule {
         if eligible.is_empty() && input.excluded_ids.is_empty() {
             eligible = input.room.members.clone();
         }
+        // Main-group Role Lead filter: when multiple members share the same normalized role
+        // in a top-level main group and a Role Lead is designated, only the Role Lead enters
+        // the Group Admin candidate pool (non-lead teammates stay silent at 0 token cost unless
+        // explicitly `@`-mentioned or pulled into a Role Huddle). Synthetic test rooms without
+        // `is_role_lead` set keep all members for full backward compatibility.
+        if !input.room.is_huddle() {
+            let mut roles_with_lead: HashSet<&'static str> = HashSet::new();
+            for m in &eligible {
+                if m.is_role_lead {
+                    roles_with_lead.insert(normalize_role_key(&m.agent.title));
+                }
+            }
+            if !roles_with_lead.is_empty() {
+                eligible.retain(|m| {
+                    let rk = normalize_role_key(&m.agent.title);
+                    !roles_with_lead.contains(rk) || m.is_role_lead
+                });
+            }
+        }
         let count = eligible.len();
         ctx.all_eligible = eligible.clone();
         ctx.candidates = eligible;

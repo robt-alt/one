@@ -146,6 +146,8 @@ pub fn run() {
             ipc::rooms::cmd_add_room_member,
             ipc::rooms::cmd_remove_room_member,
             ipc::rooms::cmd_set_member_nickname,
+            ipc::rooms::cmd_set_room_role_lead,
+            ipc::rooms::cmd_conclude_role_huddle,
             ipc::rooms::cmd_reset_member_session,
             ipc::rooms::cmd_stop_room,
             ipc::rooms::cmd_trigger_member,

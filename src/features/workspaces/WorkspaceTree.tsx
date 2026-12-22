@@ -5,6 +5,10 @@ import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
 import { sortRoomsInWorkspace } from "@/features/workspaces/roomOrder";
 import { useWorkspaceRoomDrag } from "@/features/workspaces/useWorkspaceRoomDrag";
+import {
+  WorkspaceHuddleChildren,
+  WorkspaceHuddleTogglePill,
+} from "@/features/workspaces/WorkspaceHuddleChildren";
 import { SelfMemoRoomRow, WorkspaceRoomRow } from "@/features/workspaces/WorkspaceRoomItem";
 import { useDismissibleLayer } from "@/shared/hooks/useDismissibleLayer";
 import type { Room, Workspace } from "@/shared/types/domain";
@@ -45,6 +49,7 @@ export const WorkspaceTree: React.FC = () => {
 
   const [addMenuWsId, setAddMenuWsId] = useState<string | null>(null);
   const [expandedDissolvedWs, setExpandedDissolvedWs] = useState<Record<string, boolean>>({});
+  const [huddleExpandedOverride, setHuddleExpandedOverride] = useState<Record<string, boolean>>({});
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
   const closeAddMenu = useCallback(() => setAddMenuWsId(null), []);
 
@@ -70,14 +75,29 @@ export const WorkspaceTree: React.FC = () => {
   const q = searchQuery.trim().toLowerCase();
   const defaultWsId = (effectiveWorkspaces.find((w) => w.is_default) || effectiveWorkspaces[0]).id;
 
-  // Auto-expand the dissolved subgroup once when navigating to a dissolved room, without
-  // overriding explicit user collapse clicks while that dissolved room remains active.
+  // Auto-expand the dissolved subgroup or parent huddle tree once when navigating to a room,
+  // without overriding explicit user collapse clicks while that room remains active.
   const lastAutoExpandedRoomRef = useRef<string | null>(null);
   useEffect(() => {
     if (!activeRoomId || lastAutoExpandedRoomRef.current === activeRoomId) return;
     const active = rooms.find((r) => r.id === activeRoomId);
     if (!active) return;
     lastAutoExpandedRoomRef.current = activeRoomId;
+    const parentId = (active.parent_room_id || "").trim();
+    if (parentId) {
+      setHuddleExpandedOverride((prev) =>
+        prev[parentId] === true ? prev : { ...prev, [parentId]: true }
+      );
+      const parent = rooms.find((r) => r.id === parentId);
+      if (parent?.dissolved_at) {
+        const wsIds = new Set(effectiveWorkspaces.map((w) => w.id));
+        const targetWsId = wsIds.has(parent.workspace_id) ? parent.workspace_id : defaultWsId;
+        setExpandedDissolvedWs((prev) =>
+          prev[targetWsId] ? prev : { ...prev, [targetWsId]: true }
+        );
+      }
+      return;
+    }
     if (!active.dissolved_at) return;
     const wsIds = new Set(effectiveWorkspaces.map((w) => w.id));
     const targetWsId = wsIds.has(active.workspace_id) ? active.workspace_id : defaultWsId;
@@ -107,6 +127,28 @@ export const WorkspaceTree: React.FC = () => {
       .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updated_at - a.updated_at);
   }, [rooms, q, t]);
 
+  const huddlesByParent = useMemo(() => {
+    const map = new Map<string, Room[]>();
+    const rank = (r: Room) => {
+      const st = r.huddle_status || (r.dissolved_at ? "concluded" : "active");
+      if (st === "awaiting_human") return 0;
+      if (st === "active") return 1;
+      return 2;
+    };
+    for (const r of rooms) {
+      const pid = (r.parent_room_id || "").trim();
+      if (!pid) continue;
+      const list = map.get(pid) || [];
+      list.push(r);
+      map.set(pid, list);
+    }
+    for (const [pid, list] of map.entries()) {
+      list.sort((a, b) => rank(a) - rank(b) || b.updated_at - a.updated_at);
+      map.set(pid, list);
+    }
+    return map;
+  }, [rooms]);
+
   const roomsByWsRef = useRef<Map<string, Room[]>>(new Map());
   const { roomOrderMap, activeDrag, ghostRef, justDraggedRef, startRoomDrag } =
     useWorkspaceRoomDrag({
@@ -120,11 +162,13 @@ export const WorkspaceTree: React.FC = () => {
     effectiveWorkspaces.forEach((w) => map.set(w.id, []));
 
     const filtered = rooms
-      .filter((r) => r.kind !== "self")
+      .filter((r) => r.kind !== "self" && !(r.parent_room_id || "").trim())
       .filter((r) => {
         if (!q) return true;
         const wsPath = (wsPathById.get(r.workspace_id) || "").toLowerCase();
-        return r.name.toLowerCase().includes(q) || wsPath.includes(q);
+        if (r.name.toLowerCase().includes(q) || wsPath.includes(q)) return true;
+        const childHuddles = huddlesByParent.get(r.id) || [];
+        return childHuddles.some((h) => h.name.toLowerCase().includes(q));
       });
 
     for (const r of filtered) {
@@ -136,7 +180,7 @@ export const WorkspaceTree: React.FC = () => {
       map.set(wsId, sortRoomsInWorkspace(wsId, list, roomOrderMap));
     }
     return map;
-  }, [effectiveWorkspaces, rooms, q, defaultWsId, wsPathById, roomOrderMap]);
+  }, [effectiveWorkspaces, rooms, q, defaultWsId, wsPathById, roomOrderMap, huddlesByParent]);
   roomsByWsRef.current = roomsByWs;
 
   const activeRoomIds = useMemo(() => {
@@ -164,11 +208,17 @@ export const WorkspaceTree: React.FC = () => {
       const ownRooms = roomsByWs.get(ws.id) || [];
       const activeOwnRooms = ownRooms.filter((r) => !r.dissolved_at);
       let totalRooms = activeOwnRooms.length;
-      let totalUnread = activeOwnRooms.reduce(
-        (sum, r) => sum + Math.max(0, Number(r.unread_count || 0)),
-        0
+      let totalUnread = activeOwnRooms.reduce((sum, r) => {
+        const childUnread = (huddlesByParent.get(r.id) || [])
+          .filter((h) => !h.dissolved_at)
+          .reduce((cs, h) => cs + Math.max(0, Number(h.unread_count || 0)), 0);
+        return sum + Math.max(0, Number(r.unread_count || 0)) + childUnread;
+      }, 0);
+      let busy = activeOwnRooms.some(
+        (r) =>
+          activeRoomIds.has(r.id) ||
+          (huddlesByParent.get(r.id) || []).some((h) => !h.dissolved_at && activeRoomIds.has(h.id))
       );
-      let busy = activeOwnRooms.some((r) => activeRoomIds.has(r.id));
       let anyChildVisible = false;
 
       for (const child of childrenByParent.get(ws.id) || []) {
@@ -194,7 +244,7 @@ export const WorkspaceTree: React.FC = () => {
       compute(ws);
     }
     return stats;
-  }, [effectiveWorkspaces, roomsByWs, childrenByParent, activeRoomIds, q]);
+  }, [effectiveWorkspaces, roomsByWs, childrenByParent, activeRoomIds, huddlesByParent, q]);
 
   const pendingChatByRoom = useMemo(() => {
     const map = new Map<string, number>();
@@ -232,6 +282,23 @@ export const WorkspaceTree: React.FC = () => {
         ? activeDrag.position
         : null;
 
+    const allChildHuddles = huddlesByParent.get(r.id) || [];
+    const childHuddles = q
+      ? allChildHuddles.filter(
+          (h) => h.name.toLowerCase().includes(q) || r.name.toLowerCase().includes(q)
+        )
+      : allChildHuddles;
+    const awaitingCount = allChildHuddles.filter(
+      (h) => !h.dissolved_at && h.huddle_status === "awaiting_human"
+    ).length;
+    const activeHuddleCount = allChildHuddles.filter(
+      (h) => !h.dissolved_at && h.huddle_status === "active"
+    ).length;
+    const hasLiveHuddle = awaitingCount > 0 || activeHuddleCount > 0;
+    const huddlesExpanded =
+      Boolean(q) ||
+      (r.id in huddleExpandedOverride ? huddleExpandedOverride[r.id] : hasLiveHuddle);
+
     return (
       <WorkspaceRoomRow
         key={r.id}
@@ -248,7 +315,32 @@ export const WorkspaceTree: React.FC = () => {
           if (r.id === activeRoomId) clearActiveRoom();
           else void selectRoom(r.id);
         }}
-      />
+        extraSubIcons={
+          allChildHuddles.length > 0 ? (
+            <WorkspaceHuddleTogglePill
+              totalCount={allChildHuddles.length}
+              awaitingCount={awaitingCount}
+              activeCount={activeHuddleCount}
+              expanded={huddlesExpanded}
+              onToggle={() =>
+                setHuddleExpandedOverride((prev) => ({
+                  ...prev,
+                  [r.id]: !huddlesExpanded,
+                }))
+              }
+            />
+          ) : undefined
+        }
+      >
+        {huddlesExpanded && childHuddles.length > 0 ? (
+          <WorkspaceHuddleChildren
+            huddles={childHuddles}
+            activeRoomId={activeRoomId}
+            activeRoomIds={activeRoomIds}
+            onSelectRoom={(id) => void selectRoom(id)}
+          />
+        ) : undefined}
+      </WorkspaceRoomRow>
     );
   };
 

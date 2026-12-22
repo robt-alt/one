@@ -56,6 +56,7 @@ export const CreateGroupModal: React.FC<CreateGroupModalProps> = ({
   const [selectedIds, setSelectedIds] = useState<string[]>(
     defaultAdminId && agents.some((a) => a.id === defaultAdminId) ? [defaultAdminId] : []
   );
+  const [roleLeads, setRoleLeads] = useState<Record<string, string>>({});
   const [avatarUrl, setAvatarUrl] = useState("");
   const [creating, setCreating] = useState(false);
   const avatarFileRef = useRef<HTMLInputElement>(null);
@@ -74,16 +75,40 @@ export const CreateGroupModal: React.FC<CreateGroupModalProps> = ({
 
   const agentById = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
 
-  const selectedRoleCounts = useMemo(() => {
+  // Track per-role selected counts and effective Role Lead (first selected non-admin per role,
+  // overridable with one click before creating the group).
+  const { selectedRoleCounts, effectiveRoleLeads } = useMemo(() => {
     const counts = new Map<string, number>();
+    const firstByRole = new Map<string, string>();
+    const selectedNonAdminSet = new Set<string>();
     for (const id of selectedIds) {
+      if (id === defaultAdminId) continue;
       const ag = agentById.get(id);
       if (!ag) continue;
+      selectedNonAdminSet.add(id);
       const rk = normalizeAgentRoleKey(ag.title);
       counts.set(rk, (counts.get(rk) || 0) + 1);
+      if (!firstByRole.has(rk)) {
+        firstByRole.set(rk, id);
+      }
     }
-    return counts;
-  }, [selectedIds, agentById]);
+    const leads: Record<string, string> = {};
+    for (const [rk, firstId] of firstByRole.entries()) {
+      const preferred = roleLeads[rk];
+      const prefAgent = preferred ? agentById.get(preferred) : undefined;
+      if (
+        preferred &&
+        selectedNonAdminSet.has(preferred) &&
+        prefAgent &&
+        normalizeAgentRoleKey(prefAgent.title) === rk
+      ) {
+        leads[rk] = preferred;
+      } else {
+        leads[rk] = firstId;
+      }
+    }
+    return { selectedRoleCounts: counts, effectiveRoleLeads: leads };
+  }, [selectedIds, defaultAdminId, agentById, roleLeads]);
 
   const handleSelectAllVisible = (visibleOptions: PickerOption[]) => {
     setSelectedIds(
@@ -92,7 +117,7 @@ export const CreateGroupModal: React.FC<CreateGroupModalProps> = ({
         visibleOptions.map((o) => o.id),
         agentById,
         selectedRoleCounts,
-        { enforceCap: true }
+        { enforceCap: true, exemptAgentId: defaultAdminId }
       )
     );
   };
@@ -106,8 +131,12 @@ export const CreateGroupModal: React.FC<CreateGroupModalProps> = ({
       const isDefAdmin = a.id === defaultAdminId;
       const rk = normalizeAgentRoleKey(a.title);
       const roleLabel = getAgentRoleLabel(a.title, t);
+      const roleCount = selectedRoleCounts.get(rk) || 0;
       const isChecked = selectedSet.has(a.id);
-      const isRoleFull = !isChecked && (selectedRoleCounts.get(rk) || 0) >= MAX_MEMBERS_PER_ROLE;
+      const isRoleFull = !isDefAdmin && !isChecked && roleCount >= MAX_MEMBERS_PER_ROLE;
+      const isMultiRoleSelected = !isDefAdmin && isChecked && roleCount >= 2;
+      const isLead = isMultiRoleSelected && effectiveRoleLeads[rk] === a.id;
+
       return {
         id: a.id,
         name: a.name,
@@ -122,11 +151,24 @@ export const CreateGroupModal: React.FC<CreateGroupModalProps> = ({
         disabledTip: isRoleFull
           ? t("chat:createGroup.roleFullTip", { max: MAX_MEMBERS_PER_ROLE, role: roleLabel })
           : undefined,
+        selectedAction: isMultiRoleSelected ? (
+          isLead ? (
+            <span className="role-lead-pill">★ {t("chat:createGroup.roleLeadPill")}</span>
+          ) : (
+            <button
+              type="button"
+              className="role-lead-switch-btn"
+              onClick={() => setRoleLeads((prev) => ({ ...prev, [rk]: a.id }))}
+            >
+              {t("chat:createGroup.setRoleLeadBtn")}
+            </button>
+          )
+        ) : undefined,
         avatar: <AgentAvatar emoji={a.avatar_emoji} color={a.avatar_color} size="sm" />,
         searchText: `${a.name} ${roleLabel} ${a.title} ${a.personality} ${a.provider}`,
       };
     });
-  }, [agents, defaultAdminId, selectedIds, selectedRoleCounts, t]);
+  }, [agents, defaultAdminId, selectedIds, selectedRoleCounts, effectiveRoleLeads, t]);
 
   const previewMembers = useMemo(
     () =>
@@ -165,6 +207,7 @@ export const CreateGroupModal: React.FC<CreateGroupModalProps> = ({
         kind: "group",
         workspace_id: workspaceId,
         member_ids: selectedIds,
+        role_leads: effectiveRoleLeads,
         auto_relay: autoRelay,
         max_hops: Math.max(0, Number(maxHops || 0)),
         avatar_url: avatarUrl,

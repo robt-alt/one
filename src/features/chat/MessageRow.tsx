@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
 import { GoalShiftPromptCard } from "@/features/chat/GoalShiftPromptCard";
 import { HandoffCardView } from "@/features/chat/HandoffCardView";
+import { HuddleProgressCard } from "@/features/chat/HuddleProgressCard";
 import { MessageActionChips, type MessageActionItem } from "@/features/chat/MessageActionChips";
 import { RelayTraceStrip } from "@/features/chat/RelayTraceStrip";
 import { RoomDocCards } from "@/features/chat/RoomDocCards";
@@ -96,6 +97,7 @@ export const MessageRow: React.FC<MessageRowProps> = memo(
   }) => {
     const { t } = useTranslation(["chat", "common", "work"]);
     const appendToComposer = useAppStore((s) => s.appendToComposer);
+    const selectRoom = useAppStore((s) => s.selectRoom);
     const openModal = useAppStore((s) => s.openModal);
     const openMemoryDrawer = useAppStore((s) => s.openMemoryDrawer);
     const openProjectSpaceDrawer = useAppStore((s) => s.openProjectSpaceDrawer);
@@ -131,6 +133,9 @@ export const MessageRow: React.FC<MessageRowProps> = memo(
           : null;
       if (workOrderId) {
         return null;
+      }
+      if (Boolean(m.meta?.is_huddle_card)) {
+        return <HuddleProgressCard message={m} />;
       }
       if (Boolean(m.meta?.is_room_milestone_marker)) {
         return (
@@ -321,6 +326,11 @@ export const MessageRow: React.FC<MessageRowProps> = memo(
             {Boolean(m.meta?.is_work_conclusion) && (
               <span className="badge ok">📋 {t("chat:message.workConclusionBadge")}</span>
             )}
+            {Boolean(m.meta?.is_huddle_conclusion) && (
+              <span className="badge primary">
+                🧩 {t("chat:message.huddleConclusionBadge")}
+              </span>
+            )}
             {isError && <span className="badge err">{t("chat:message.errorBadge")}</span>}
             {handoffStatus === "APPROVED" && (
               <span className="badge ok">{t("chat:message.handoffApproved")}</span>
@@ -504,6 +514,11 @@ export const MessageRow: React.FC<MessageRowProps> = memo(
 
           {!isUser && (() => {
             const isWorkConclusion = Boolean(m.meta?.is_work_conclusion);
+            const huddleConclusionRoomId =
+              Boolean(m.meta?.is_huddle_conclusion) &&
+              typeof m.meta?.huddle_room_id === "string"
+                ? m.meta.huddle_room_id
+                : "";
             const writePermReq = m.meta?.write_permission_request as
               | WritePermissionRequestMeta
               | undefined;
@@ -708,6 +723,15 @@ export const MessageRow: React.FC<MessageRowProps> = memo(
                       </button>
                     )}
                   </>
+                )}
+                {huddleConclusionRoomId && (
+                  <button
+                    type="button"
+                    className="chip-btn chip-btn-doc"
+                    onClick={() => void selectRoom(huddleConclusionRoomId)}
+                  >
+                    🧩 {t("chat:message.viewHuddleLog")}
+                  </button>
                 )}
                 {nextHint && (
                   <span className="chip-static">

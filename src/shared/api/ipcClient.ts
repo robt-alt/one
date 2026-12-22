@@ -63,7 +63,16 @@ export function formatAppError(err: unknown): string {
     if (e.code) {
       const key = `errors:${e.code}` as const;
       if (i18n.exists(key)) {
-        return String(i18n.t(key as never, { ...(e.params || {}), detail: e.detail || "" } as never));
+        const params: Record<string, unknown> = { ...(e.params || {}), detail: e.detail || "" };
+        if (typeof params.role_key === "string" && params.role_key.trim()) {
+          const roleKey = params.role_key.trim().toLowerCase();
+          params.role = String(
+            i18n.t(`common:roles.${roleKey}.label` as never, {
+              defaultValue: typeof params.role === "string" ? params.role : roleKey,
+            } as never)
+          );
+        }
+        return String(i18n.t(key as never, params as never));
       }
       return e.detail || e.code;
     }
@@ -266,6 +275,10 @@ export const ipc = {
     call<Room>("cmd_remove_room_member", { roomId, agentId }),
   setMemberNickname: (roomId: string, agentId: string, nickname: string) =>
     call<Room>("cmd_set_member_nickname", { roomId, agentId, nickname }),
+  setRoomRoleLead: (roomId: string, agentId: string) =>
+    call<Room>("cmd_set_room_role_lead", { roomId, agentId }),
+  concludeRoleHuddle: (roomId: string) =>
+    call<Room>("cmd_conclude_role_huddle", { roomId }),
   resetMemberSession: (roomId: string, agentId: string) =>
     call<Room>("cmd_reset_member_session", { roomId, agentId }),
   stopRoom: (roomId: string) => call<number>("cmd_stop_room", { roomId }),

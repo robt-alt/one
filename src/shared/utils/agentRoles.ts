@@ -1,8 +1,7 @@
 import type { TFunction } from "i18next";
 import type { SelectOption } from "@/shared/ui/Select";
 
-/** Maximum members sharing the same normalized role in a group chat (temporarily 1 on `main`). */
-export const MAX_MEMBERS_PER_ROLE = 1;
+export const MAX_MEMBERS_PER_ROLE = 4;
 
 export const AGENT_ROLE_KEYS = [
   "planning",

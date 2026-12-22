@@ -1,4 +1,5 @@
 mod admin_runner;
+pub(crate) mod huddle_runner;
 pub(crate) mod reply_processor;
 mod runtime_state;
 mod turn_runner;
@@ -226,6 +227,9 @@ impl OrchestratorService {
         if room.is_dissolved() {
             return Err(AppError::forbidden("room.dissolved"));
         }
+        if room.is_huddle() && room.huddle_status == "awaiting_human" {
+            self.resume_huddle_from_user(room_id);
+        }
 
         let trimmed = content.trim();
         let clean_refs: Vec<MessageReference> = references
@@ -284,6 +288,9 @@ impl OrchestratorService {
             .ok_or_else(|| AppError::not_found("room.not_found"))?;
         if room.is_dissolved() {
             return Err(AppError::forbidden("room.dissolved"));
+        }
+        if room.is_huddle() && room.huddle_status == "awaiting_human" {
+            self.resume_huddle_from_user(room_id);
         }
         if !room.members.iter().any(|m| m.agent.id == agent_id) {
             return Err(AppError::not_found("room.member_not_found"));

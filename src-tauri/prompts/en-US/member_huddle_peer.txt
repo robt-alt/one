@@ -1,0 +1,1 @@
+[Role Huddle Context] This is an internal same-role huddle. Provide your independent, rigorous technical judgment and highlight blind spots or trade-offs without blindly agreeing; the Role Lead will synthesize the final opinion back to the main group. Mark `【结论: NEED_HUMAN】` if human decision is required.

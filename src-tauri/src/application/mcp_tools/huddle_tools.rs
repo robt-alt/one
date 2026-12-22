@@ -1,0 +1,213 @@
+use serde_json::{json, Map, Value};
+
+use crate::domain::agent::normalize_role_key;
+use crate::infra::mcp::{
+    McpHuddleOpenRequest, McpToolAnnotations, McpToolSpec, McpTurnEffects, McpTurnScope,
+    PlatformToolGroup,
+};
+use crate::infra::sqlite::{room_repo::RoomRepo, Database};
+
+/// Upper-layer One platform tools for autonomous same-role Huddle coordination:
+/// - `open_role_huddle`: exposed ONLY to a main-group Role Lead who has >=1 same-role teammate
+///   and no active huddle for that role in this main group.
+/// - `conclude_role_huddle`: exposed ONLY to the Role Lead inside an active Role Huddle.
+pub struct HuddleToolGroup {
+    db: Database,
+}
+
+impl HuddleToolGroup {
+    pub fn new(db: Database) -> Self {
+        Self { db }
+    }
+
+    fn handle_open_role_huddle(
+        &self,
+        args: &Map<String, Value>,
+        scope: &McpTurnScope,
+        effects: &mut McpTurnEffects,
+    ) -> Result<String, String> {
+        if effects.opened_huddle.is_some() {
+            return Err("A role huddle request was already submitted in this turn.".to_string());
+        }
+        let title = args
+            .get("title")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("");
+        let brief = args
+            .get("brief")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("");
+        if title.is_empty() {
+            return Err("`title` is required and cannot be empty.".to_string());
+        }
+        if brief.is_empty() {
+            return Err("`brief` is required and cannot be empty.".to_string());
+        }
+
+        let room_repo = RoomRepo::new(self.db.clone());
+        let room = room_repo
+            .get(&scope.room_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "Current room not found.".to_string())?;
+        if room.is_dissolved() {
+            return Err("Current room is dissolved and read-only.".to_string());
+        }
+        if room.is_huddle() {
+            return Err("Nested huddles are not allowed inside an existing huddle.".to_string());
+        }
+        let me = room
+            .members
+            .iter()
+            .find(|m| m.agent.id == scope.agent_id)
+            .ok_or_else(|| "Caller is not a member of the current room.".to_string())?;
+        if !me.is_role_lead {
+            return Err("Only the designated Role Lead can open a role huddle.".to_string());
+        }
+        let peers = room.same_role_peers_for(&scope.agent_id);
+        if peers.is_empty() {
+            return Err("No other same-role teammates exist in this room.".to_string());
+        }
+        let role_key = normalize_role_key(&me.agent.title);
+        if let Ok(Some(existing)) = room_repo.find_active_huddle_for_role(&room.id, role_key) {
+            return Err(format!(
+                "An active huddle for this role already exists («{}»). Please conclude or wait for it first.",
+                existing.name
+            ));
+        }
+
+        let member_names: Vec<String> = args
+            .get("member_names")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::trim))
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        effects.opened_huddle = Some(McpHuddleOpenRequest {
+            title: title.to_string(),
+            brief: brief.to_string(),
+            member_names,
+        });
+        Ok(format!(
+            "Accepted role huddle request «{title}». Once your turn finishes, One will open the internal same-role huddle and fan out your brief to your teammates in parallel. Keep your main-room message brief (let the main room know you opened an internal discussion; do not pre-emptively conclude)."
+        ))
+    }
+
+    fn handle_conclude_role_huddle(
+        &self,
+        args: &Map<String, Value>,
+        scope: &McpTurnScope,
+        effects: &mut McpTurnEffects,
+    ) -> Result<String, String> {
+        if effects.concluded_huddle.is_some() {
+            return Err("Huddle conclusion was already submitted in this turn.".to_string());
+        }
+        let conclusion = args
+            .get("conclusion")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("");
+        if conclusion.is_empty() {
+            return Err("`conclusion` is required and cannot be empty.".to_string());
+        }
+
+        let room_repo = RoomRepo::new(self.db.clone());
+        let room = room_repo
+            .get(&scope.room_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "Current huddle room not found.".to_string())?;
+        if !room.is_active_huddle() {
+            return Err("Current room is not an active role huddle.".to_string());
+        }
+        if room.huddle_lead_agent_id != scope.agent_id {
+            return Err("Only the Role Lead of this huddle can conclude and report back to the main group.".to_string());
+        }
+
+        effects.concluded_huddle = Some(conclusion.to_string());
+        Ok("Recorded final huddle conclusion. One will publish your synthesized opinion back to the main group and archive this huddle once your turn ends.".to_string())
+    }
+}
+
+impl PlatformToolGroup for HuddleToolGroup {
+    fn list_tools(&self, scope: &McpTurnScope) -> Vec<McpToolSpec> {
+        let mut specs = Vec::new();
+        if scope.allow_open_huddle {
+            let members_desc = if scope.huddle_peer_summary.trim().is_empty() {
+                "Optional subset of same-role teammates to invite. Omit to invite all same-role peers."
+                    .to_string()
+            } else {
+                format!(
+                    "Optional subset of same-role teammates to invite (available: {}). Omit to invite all.",
+                    scope.huddle_peer_summary
+                )
+            };
+            let items_schema = if scope.huddle_peer_names.is_empty() {
+                json!({ "type": "string" })
+            } else {
+                json!({ "type": "string", "enum": scope.huddle_peer_names })
+            };
+            specs.push(McpToolSpec {
+                name: "open_role_huddle",
+                description: "Open a temporary internal role huddle with your same-role teammates (potentially on different CLI models) when a problem is complex, high-risk, or benefits from diverse independent perspectives. One will dispatch Round 1 in parallel and let you synthesize one unified conclusion back to the main group.",
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "title": {
+                            "type": "string",
+                            "description": "Concise huddle topic title (<= 40 chars)."
+                        },
+                        "brief": {
+                            "type": "string",
+                            "description": "Clear problem statement, constraints, and exact questions for your same-role peers to evaluate independently."
+                        },
+                        "member_names": {
+                            "type": "array",
+                            "items": items_schema,
+                            "description": members_desc
+                        }
+                    },
+                    "required": ["title", "brief"]
+                }),
+                annotations: McpToolAnnotations::PLATFORM_ACTION,
+            });
+        }
+        if scope.allow_conclude_huddle {
+            specs.push(McpToolSpec {
+                name: "conclude_role_huddle",
+                description: "Conclude this internal role huddle and publish the unified, synthesized conclusion back to the main group as the Role Lead (archiving this huddle read-only). Only call this when teammates have converged and no unresolved human decision is required.",
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "conclusion": {
+                            "type": "string",
+                            "description": "Concise, actionable final opinion synthesized from the huddle discussion to deliver back to the main group."
+                        }
+                    },
+                    "required": ["conclusion"]
+                }),
+                annotations: McpToolAnnotations::PLATFORM_ACTION,
+            });
+        }
+        specs
+    }
+
+    fn call_tool(
+        &self,
+        tool_name: &str,
+        args: &Map<String, Value>,
+        scope: &McpTurnScope,
+        effects: &mut McpTurnEffects,
+    ) -> Option<Result<String, String>> {
+        match tool_name {
+            "open_role_huddle" => Some(self.handle_open_role_huddle(args, scope, effects)),
+            "conclude_role_huddle" => Some(self.handle_conclude_role_huddle(args, scope, effects)),
+            _ => None,
+        }
+    }
+}

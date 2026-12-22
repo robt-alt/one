@@ -12,6 +12,7 @@ export interface PickerOption {
   disabled?: boolean;
   disabledBadge?: string;
   disabledTip?: string;
+  selectedAction?: React.ReactNode;
   avatar: React.ReactNode;
   searchText: string;
 }
@@ -196,6 +197,7 @@ export const DualPanePicker: React.FC<DualPanePickerProps> = ({
                 </div>
                 <div className="list-item-sub">{opt.subtitle}</div>
               </div>
+              {opt.selectedAction}
               {!opt.locked && (
                 <button
                   type="button"

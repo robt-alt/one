@@ -44,24 +44,39 @@ pub fn format_member_roster_desc(room: &Room, locale: PromptLocale) -> String {
     }
 
     if collaborators.len() <= TWO_STAGE_CANDIDATE_THRESHOLD {
+        let mut role_counts: std::collections::HashMap<&'static str, usize> =
+            std::collections::HashMap::new();
+        for m in &collaborators {
+            *role_counts
+                .entry(normalize_role_key(&m.agent.title))
+                .or_insert(0) += 1;
+        }
         return collaborators
             .iter()
             .map(|m| {
+                let rk = normalize_role_key(&m.agent.title);
                 let role = role_label(&m.agent.title, locale);
                 let aid = m.agent.id.trim();
+                let ident = if aid.is_empty() {
+                    format!("@{}", m.effective_name())
+                } else {
+                    format!("@{} {}", aid, m.effective_name())
+                };
+                let is_multi_lead =
+                    !room.is_huddle() && m.is_role_lead && role_counts.get(rk).copied().unwrap_or(0) > 1;
                 match locale {
                     PromptLocale::ZhCn => {
-                        if aid.is_empty() {
-                            format!("@{}（{}）", m.effective_name(), role)
+                        if is_multi_lead {
+                            format!("{ident}（{role}·主骨干）")
                         } else {
-                            format!("@{} {}（{}）", aid, m.effective_name(), role)
+                            format!("{ident}（{role}）")
                         }
                     }
                     PromptLocale::EnUs => {
-                        if aid.is_empty() {
-                            format!("@{} ({})", m.effective_name(), role)
+                        if is_multi_lead {
+                            format!("{ident} ({role}, Lead)")
                         } else {
-                            format!("@{} {} ({})", aid, m.effective_name(), role)
+                            format!("{ident} ({role})")
                         }
                     }
                 }
@@ -710,7 +725,7 @@ pub fn build_turn_prompt_with_memory(
             String::new()
         };
 
-        let goal_rule = if room.kind == "group" && room.active_goal.trim().is_empty() {
+        let goal_rule = if room.kind == "group" && !room.is_huddle() && room.active_goal.trim().is_empty() {
             match locale {
                 PromptLocale::ZhCn => "- **当前目标锚点**：本群尚未确立当前任务目标。若本轮对话确立了具体的实质性任务目标（排除纯粹打招呼/寒暄/测试），请在正常回复最末尾另起一行附 `[GOAL: 8~20字简短目标]`（平台会自动隐藏并钉在顶栏作为全群锚点）。\n".to_string(),
                 PromptLocale::EnUs => "- **Task Goal Anchor**: No active goal is set yet. If this turn establishes a concrete substantive task goal (skip greetings/small talk/tests), append `[GOAL: concise 4–10 word goal]` on a final line after your normal reply (auto-hidden and pinned to the header).\n".to_string(),
@@ -719,7 +734,7 @@ pub fn build_turn_prompt_with_memory(
             String::new()
         };
 
-        let room_doc_rule = if room.kind == "group" {
+        let room_doc_rule = if room.kind == "group" && !room.is_huddle() {
             match (locale, has_platform_mcp) {
                 (PromptLocale::ZhCn, true) => "- **群内文档（防刷屏）**：交付完整结构化方案/设计/契约/评审报告，或用户明确要求沉淀/修订文档时，用 `write_room_doc` 写入群内文档（修订已有文档时传 `doc_id` 原位升版本，勿重复新建），群内只回 3~5 行核心结论或变更要点，不重复粘贴全文；普通问答、追问前提或简短确认直接回复，不要建文档。\n".to_string(),
                 (PromptLocale::EnUs, true) => "- **Room Documents (Keep Chat Concise)**: when delivering a complete structured design, plan, contract, or review report—or when asked to write/update a doc—save the full Markdown via `write_room_doc` (pass `doc_id` to revise an existing doc in place instead of creating duplicates) and post only a 3–5 line summary of key conclusions/changes in chat; do NOT create docs for normal Q&A, clarifying questions, or brief acknowledgments.\n".to_string(),
@@ -730,7 +745,7 @@ pub fn build_turn_prompt_with_memory(
             String::new()
         };
 
-        let handoff_rule = if room.kind == "group" {
+        let handoff_rule = if room.kind == "group" && !room.is_huddle() {
             match (locale, has_platform_mcp) {
                 (PromptLocale::ZhCn, true) => format!(
                     "  - 正文普通 `@key` 不唤醒对方；点名或写 `[NEXT:]` 时一律用成员 key（如 `@ag_1`，严禁翻译成员名，界面自动显示真实名称）。仅在当前方案/产物已成型且不缺「{user_label}」关键前提时，调用 `handoff_to_member`（`to_members` 优先传成员 key 如 `\"ag_1\"`）生成轻量交接任务卡（只写要干什么 + 提供了什么，本轮写入的群文档会自动联动附带；勿再手写 `交接: @成员`）。"
@@ -747,12 +762,12 @@ pub fn build_turn_prompt_with_memory(
             }
         } else {
             match locale {
-                PromptLocale::ZhCn => "  - 当前为单聊对话，无需跨成员交接。".to_string(),
-                PromptLocale::EnUs => "  - This is a 1:1 chat; no teammate handoff is needed.".to_string(),
+                PromptLocale::ZhCn => "  - 当前场景无需跨角色交接任务卡。".to_string(),
+                PromptLocale::EnUs => "  - No cross-role handoff card is needed in this chat.".to_string(),
             }
         };
 
-        let workbench_rule = if room.kind == "group" {
+        let workbench_rule = if room.kind == "group" && !room.is_huddle() {
             let pid = if has_platform_mcp {
                 PromptId::MemberWorkbenchMcp
             } else {
@@ -788,6 +803,14 @@ pub fn build_turn_prompt_with_memory(
                 ("self_tools_rule", &self_tools_rule),
             ],
         ));
+        if room.is_huddle() {
+            let pid = if room.huddle_lead_agent_id == agent.id {
+                PromptId::MemberHuddleLead
+            } else {
+                PromptId::MemberHuddlePeer
+            };
+            sections.push(render_template(pid, locale, &[]));
+        }
     } else {
         let roster_update_line = if delta.include_roster {
             let persona_note = if agent.personality.trim().is_empty() {
@@ -831,7 +854,7 @@ pub fn build_turn_prompt_with_memory(
             String::new()
         };
         let active_goal_trimmed = room.active_goal.trim();
-        let goal_rule = if room.kind != "group" {
+        let goal_rule = if room.kind != "group" || room.is_huddle() {
             String::new()
         } else if active_goal_trimmed.is_empty() {
             match locale {
@@ -862,7 +885,7 @@ pub fn build_turn_prompt_with_memory(
         } else {
             String::new()
         };
-        let room_doc_rule = if room.kind == "group" {
+        let room_doc_rule = if room.kind == "group" && !room.is_huddle() {
             match (locale, has_platform_mcp) {
                 (PromptLocale::ZhCn, true) => " 交付完整方案/设计/契约/报告或被要求整理文档时，正文写入 `write_room_doc`（修订传 `doc_id` 升版本），群内仅回 3~5 行核心要点，勿贴全文。".to_string(),
                 (PromptLocale::EnUs, true) => " For complete designs/plans/contracts/reports (or doc requests), write the full Markdown via `write_room_doc` (pass `doc_id` to revise) and keep chat to 3–5 lines.".to_string(),
@@ -872,7 +895,7 @@ pub fn build_turn_prompt_with_memory(
         } else {
             String::new()
         };
-        let handoff_rule = if room.kind == "group" && room.auto_relay {
+        let handoff_rule = if room.kind == "group" && !room.is_huddle() && room.auto_relay {
             match (locale, has_platform_mcp) {
                 (PromptLocale::ZhCn, true) => " 提及队友一律用成员 key（如 `@ag_1`，勿翻译名字）；需正式交接下一棒且不缺用户前提时，调用 `handoff_to_member`（`to_members` 传 key，本轮群文档自动联动）。".to_string(),
                 (PromptLocale::EnUs, true) => " Always mention teammates by member key (e.g. `@ag_1`, never translate names); to hand off when no user blockers remain, call `handoff_to_member` with member key(s) (room docs auto-linked).".to_string(),
@@ -895,7 +918,11 @@ pub fn build_turn_prompt_with_memory(
         ));
     }
 
-    if room.kind == "group" && delta.include_active_goal && !room.active_goal.trim().is_empty() {
+    if room.kind == "group"
+        && !room.is_huddle()
+        && delta.include_active_goal
+        && !room.active_goal.trim().is_empty()
+    {
         let active_goal = room.active_goal.trim();
         let header = match (locale, delta.updated_active_goal) {
             (PromptLocale::ZhCn, true) => "【当前任务目标（已更新）】",
@@ -1584,6 +1611,24 @@ pub fn build_cloned_dm_prompt(
             ("room_name", &room.name),
             ("history_block", &history_block),
             ("user_text", &user_text),
+        ],
+    )
+}
+
+/// Build the Role Lead's read-only final synthesis prompt for a converging Role Huddle.
+pub fn build_huddle_synthesize_prompt(
+    huddle_title: &str,
+    lead_name: &str,
+    transcript: &str,
+    locale: PromptLocale,
+) -> String {
+    render_template(
+        PromptId::HuddleLeadSynthesize,
+        locale,
+        &[
+            ("lead_name", lead_name),
+            ("huddle_title", huddle_title),
+            ("transcript", transcript),
         ],
     )
 }

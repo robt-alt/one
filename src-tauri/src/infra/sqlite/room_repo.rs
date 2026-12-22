@@ -1,7 +1,7 @@
 use rusqlite::{params, Connection, OptionalExtension, Row};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use crate::domain::agent::Agent;
+use crate::domain::agent::{normalize_role_key, Agent};
 use crate::domain::orchestration::context_delta::ContextFingerprints;
 use crate::domain::room::{Room, RoomMember, RoomSession, UpdateRoomInput};
 use crate::infra::sqlite::db::Database;
@@ -37,6 +37,12 @@ pub struct NewRoomRecord {
     pub admin_effort: String,
     pub source_kind: String,
     pub source_session_id: String,
+    pub parent_room_id: String,
+    pub parent_msg_id: Option<i64>,
+    pub huddle_role_key: String,
+    pub huddle_lead_agent_id: String,
+    pub huddle_status: String,
+    pub role_leads: HashMap<String, String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -72,6 +78,7 @@ impl RoomRepo {
             SELECT
                 a.*,
                 COALESCE(rm.nickname, '') AS room_nickname,
+                COALESCE(rm.is_role_lead, 0) AS is_role_lead,
                 rm.last_seen_msg_id,
                 COALESCE(rs.provider_session_id, '') AS provider_session_id,
                 COALESCE(rs.fork_from_session_id, '') AS fork_from_session_id,
@@ -82,13 +89,14 @@ impl RoomRepo {
             JOIN agents a ON a.id = rm.agent_id
             LEFT JOIN room_sessions rs ON rs.room_id = rm.room_id AND rs.agent_id = rm.agent_id
             WHERE rm.room_id = ?1
-            ORDER BY rm.joined_at ASC
+            ORDER BY rm.joined_at ASC, rm.agent_id ASC
             "#,
         )?;
         let members = mem_stmt
             .query_map(params![room_id], |mr| {
                 let agent = Database::decode_agent(mr)?;
                 let room_nick: String = mr.get("room_nickname")?;
+                let is_role_lead_i: i64 = mr.get("is_role_lead").unwrap_or(0);
                 let trimmed_nick = room_nick.trim().to_string();
                 let display_name = if trimmed_nick.is_empty() {
                     agent.name.clone()
@@ -99,6 +107,7 @@ impl RoomRepo {
                     agent,
                     room_nickname: trimmed_nick,
                     display_name,
+                    is_role_lead: is_role_lead_i != 0,
                     last_seen_msg_id: mr.get("last_seen_msg_id")?,
                     session: RoomSession {
                         provider_session_id: mr.get("provider_session_id")?,
@@ -196,6 +205,11 @@ impl RoomRepo {
             last_read_msg_id,
             unread_count,
             dissolved_at,
+            parent_room_id: row.get("parent_room_id").unwrap_or_default(),
+            parent_msg_id: row.get("parent_msg_id").ok().flatten(),
+            huddle_role_key: row.get("huddle_role_key").unwrap_or_default(),
+            huddle_lead_agent_id: row.get("huddle_lead_agent_id").unwrap_or_default(),
+            huddle_status: row.get("huddle_status").unwrap_or_default(),
             created_at: row.get("created_at")?,
             updated_at: row.get("updated_at")?,
             members,
@@ -264,13 +278,15 @@ impl RoomRepo {
                     avatar_emoji, avatar_color, avatar_url,
                     admin_enabled, admin_agent_id, admin_provider, admin_model, admin_effort,
                     source_kind, source_session_id, workspace_id,
+                    parent_room_id, parent_msg_id, huddle_role_key, huddle_lead_agent_id, huddle_status,
                     pinned, paused, last_read_msg_id, created_at, updated_at
                 ) VALUES (
                     ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
                     ?9, ?10, ?11,
                     ?12, ?13, ?14, ?15, ?16,
                     ?17, ?18, ?19,
-                    ?20, 0, 0, ?21, ?22
+                    ?20, ?21, ?22, ?23, ?24,
+                    ?25, 0, 0, ?26, ?27
                 )
                 "#,
                 params![
@@ -297,6 +313,11 @@ impl RoomRepo {
                     input.source_kind.trim(),
                     input.source_session_id.trim(),
                     input.workspace_id.trim(),
+                    input.parent_room_id.trim(),
+                    input.parent_msg_id,
+                    input.huddle_role_key.trim(),
+                    input.huddle_lead_agent_id.trim(),
+                    input.huddle_status.trim(),
                     if input.pinned { 1 } else { 0 },
                     ts,
                     ts
@@ -304,13 +325,16 @@ impl RoomRepo {
             )?;
 
             let mut dedup = HashSet::new();
+            let mut order_offset = 0.0_f64;
             for aid in &input.member_ids {
                 if !dedup.insert(aid.as_str()) {
                     continue;
                 }
+                let joined_ts = ts + order_offset;
+                order_offset += 0.000_001;
                 conn.execute(
-                    "INSERT OR IGNORE INTO room_members (room_id, agent_id, nickname, last_seen_msg_id, joined_at) VALUES (?1, ?2, '', 0, ?3)",
-                    params![room_id, aid, ts],
+                    "INSERT OR IGNORE INTO room_members (room_id, agent_id, nickname, is_role_lead, last_seen_msg_id, joined_at) VALUES (?1, ?2, '', 0, 0, ?3)",
+                    params![room_id, aid, joined_ts],
                 )?;
                 conn.execute(
                     r#"
@@ -322,8 +346,225 @@ impl RoomRepo {
                     params![room_id, aid, ts],
                 )?;
             }
+
+            // Initialize Role Lead flags for main groups (honoring caller-provided `role_leads` first,
+            // defaulting to the first non-admin member per normalized role).
+            if input.kind == "group" && input.parent_room_id.trim().is_empty() {
+                Self::normalize_role_leads_conn(&conn, &room_id, &input.role_leads)?;
+            } else if !input.huddle_lead_agent_id.trim().is_empty() {
+                let _ = conn.execute(
+                    "UPDATE room_members SET is_role_lead = CASE WHEN agent_id = ?1 THEN 1 ELSE 0 END WHERE room_id = ?2",
+                    params![input.huddle_lead_agent_id.trim(), room_id],
+                );
+            }
         }
         Ok(self.get(&room_id)?.expect("room just inserted"))
+    }
+
+    pub(crate) fn normalize_role_leads_conn(
+        conn: &Connection,
+        room_id: &str,
+        preferred: &HashMap<String, String>,
+    ) -> AppResult<()> {
+        let meta_row: Option<(String, String, String)> = conn
+            .query_row(
+                "SELECT kind, admin_agent_id, COALESCE(parent_room_id, '') FROM rooms WHERE id = ?1",
+                params![room_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let Some((kind, admin_id, parent_room_id)) = meta_row else {
+            return Ok(());
+        };
+        if kind != "group" || !parent_room_id.trim().is_empty() {
+            return Ok(());
+        }
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT rm.agent_id, a.title, COALESCE(rm.is_role_lead, 0)
+            FROM room_members rm
+            JOIN agents a ON a.id = rm.agent_id
+            WHERE rm.room_id = ?1
+            ORDER BY rm.joined_at ASC, rm.agent_id ASC
+            "#,
+        )?;
+        let rows: Vec<(String, String, i64)> = stmt
+            .query_map(params![room_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut preferred_by_role: HashMap<&'static str, &str> = HashMap::new();
+        for (rk_raw, aid) in preferred {
+            if !aid.trim().is_empty() {
+                preferred_by_role.insert(normalize_role_key(rk_raw), aid.trim());
+            }
+        }
+
+        let mut by_role: HashMap<&'static str, Vec<(String, bool)>> = HashMap::new();
+        for (aid, title, lead_i) in rows {
+            if !admin_id.is_empty() && aid == admin_id {
+                if lead_i != 0 {
+                    conn.execute(
+                        "UPDATE room_members SET is_role_lead = 0 WHERE room_id = ?1 AND agent_id = ?2",
+                        params![room_id, aid],
+                    )?;
+                }
+                continue;
+            }
+            let rk = normalize_role_key(&title);
+            by_role.entry(rk).or_default().push((aid, lead_i != 0));
+        }
+
+        for (rk, members) in by_role {
+            let preferred_match = preferred_by_role
+                .get(rk)
+                .and_then(|wanted| members.iter().find(|(aid, _)| aid == *wanted))
+                .map(|(aid, _)| aid.clone());
+            let winner = preferred_match
+                .or_else(|| members.iter().find(|(_, is_l)| *is_l).map(|(aid, _)| aid.clone()))
+                .or_else(|| members.first().map(|(aid, _)| aid.clone()));
+            if let Some(winner_id) = winner {
+                for (aid, is_l) in &members {
+                    let want = *aid == winner_id;
+                    if *is_l != want {
+                        conn.execute(
+                            "UPDATE room_members SET is_role_lead = ?1 WHERE room_id = ?2 AND agent_id = ?3",
+                            params![if want { 1 } else { 0 }, room_id, aid],
+                        )?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Enforce the main-group Role Lead invariant: every normalized role with >=1 non-admin member
+    /// has exactly one `is_role_lead = true`, and the room admin never holds `is_role_lead`.
+    pub fn ensure_role_leads(&self, room_id: &str) -> AppResult<()> {
+        let conn = self.db.lock();
+        Self::normalize_role_leads_conn(&conn, room_id, &HashMap::new())
+    }
+
+    /// Return IDs of all top-level main groups containing `agent_id`.
+    pub fn list_main_group_ids_for_agent(&self, agent_id: &str) -> AppResult<Vec<String>> {
+        let conn = self.db.lock();
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT r.id
+            FROM rooms r
+            JOIN room_members rm ON rm.room_id = r.id
+            WHERE rm.agent_id = ?1
+              AND r.kind = 'group'
+              AND COALESCE(r.parent_room_id, '') = ''
+            "#,
+        )?;
+        let room_ids: Vec<String> = stmt
+            .query_map(params![agent_id], |r| r.get(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(room_ids)
+    }
+
+    /// Re-enforce the Role Lead invariant across every main group that contains `agent_id`
+    /// (e.g. after editing an agent's role category in Contacts).
+    pub fn ensure_role_leads_for_agent(&self, agent_id: &str) -> AppResult<()> {
+        let room_ids = self.list_main_group_ids_for_agent(agent_id)?;
+        let conn = self.db.lock();
+        let empty = HashMap::new();
+        for rid in room_ids {
+            Self::normalize_role_leads_conn(&conn, &rid, &empty)?;
+        }
+        Ok(())
+    }
+
+    /// Designate `agent_id` as the sole Role Lead for its normalized role inside `room_id`.
+    pub fn set_role_lead(&self, room_id: &str, agent_id: &str) -> AppResult<Option<Room>> {
+        let ts = now_epoch();
+        {
+            let conn = self.db.lock();
+            let member_title: Option<String> = conn
+                .query_row(
+                    r#"
+                    SELECT a.title
+                    FROM room_members rm
+                    JOIN agents a ON a.id = rm.agent_id
+                    WHERE rm.room_id = ?1 AND rm.agent_id = ?2
+                    "#,
+                    params![room_id, agent_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(title) = member_title else {
+                return Ok(None);
+            };
+            let target_role = normalize_role_key(&title);
+            let mut pref = HashMap::new();
+            pref.insert(target_role.to_string(), agent_id.to_string());
+            Self::normalize_role_leads_conn(&conn, room_id, &pref)?;
+            conn.execute(
+                "UPDATE rooms SET updated_at = ?1 WHERE id = ?2",
+                params![ts, room_id],
+            )?;
+        }
+        self.get(room_id)
+    }
+
+    pub fn update_huddle_state(
+        &self,
+        room_id: &str,
+        status: &str,
+        parent_msg_id: Option<i64>,
+    ) -> AppResult<Option<Room>> {
+        let ts = now_epoch();
+        {
+            let conn = self.db.lock();
+            if let Some(pmid) = parent_msg_id {
+                conn.execute(
+                    "UPDATE rooms SET huddle_status = ?1, parent_msg_id = ?2, updated_at = ?3 WHERE id = ?4",
+                    params![status.trim(), pmid, ts, room_id],
+                )?;
+            } else {
+                conn.execute(
+                    "UPDATE rooms SET huddle_status = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![status.trim(), ts, room_id],
+                )?;
+            }
+        }
+        self.get(room_id)
+    }
+
+    pub fn list_child_huddles(&self, parent_room_id: &str) -> AppResult<Vec<Room>> {
+        let conn = self.db.lock();
+        let mut stmt = conn.prepare(
+            "SELECT * FROM rooms WHERE parent_room_id = ?1 ORDER BY created_at DESC",
+        )?;
+        let rows = stmt
+            .query_map(params![parent_room_id], |row| Self::enrich_room(&conn, row))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn find_active_huddle_for_role(
+        &self,
+        parent_room_id: &str,
+        role_key: &str,
+    ) -> AppResult<Option<Room>> {
+        let rk = normalize_role_key(role_key);
+        let conn = self.db.lock();
+        let room = conn
+            .query_row(
+                r#"
+                SELECT * FROM rooms
+                WHERE parent_room_id = ?1
+                  AND huddle_role_key = ?2
+                  AND dissolved_at IS NULL
+                  AND huddle_status IN ('active', 'awaiting_human')
+                ORDER BY created_at DESC
+                LIMIT 1
+                "#,
+                params![parent_room_id, rk],
+                |row| Self::enrich_room(&conn, row),
+            )
+            .optional()?;
+        Ok(room)
     }
 
     pub fn update(&self, room_id: &str, patch: &UpdateRoomInput) -> AppResult<Option<Room>> {
@@ -469,6 +710,7 @@ impl RoomRepo {
 
     pub fn delete(&self, room_id: &str) -> AppResult<bool> {
         let conn = self.db.lock();
+        let _ = conn.execute("DELETE FROM rooms WHERE parent_room_id = ?1", params![room_id])?;
         let n = conn.execute("DELETE FROM rooms WHERE id = ?1", params![room_id])?;
         Ok(n > 0)
     }

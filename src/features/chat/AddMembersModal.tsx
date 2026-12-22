@@ -29,24 +29,26 @@ export const AddMembersModal: React.FC<AddMembersModalProps> = ({ roomId, onClos
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
 
-  const isGroup = Boolean(room && room.kind === "group");
+  const isMainGroup = Boolean(room && room.kind === "group" && !room.parent_room_id);
   const agentById = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
 
   const roleCounts = useMemo(() => {
     const counts = new Map<string, number>();
-    if (!room || !isGroup) return counts;
+    if (!room || !isMainGroup) return counts;
     for (const m of room.members) {
+      if (room.admin_agent_id && m.id === room.admin_agent_id) continue;
       const rk = normalizeAgentRoleKey(m.title);
       counts.set(rk, (counts.get(rk) || 0) + 1);
     }
     for (const id of selectedIds) {
+      if (room.admin_agent_id && id === room.admin_agent_id) continue;
       const ag = agentById.get(id);
       if (!ag) continue;
       const rk = normalizeAgentRoleKey(ag.title);
       counts.set(rk, (counts.get(rk) || 0) + 1);
     }
     return counts;
-  }, [room, isGroup, selectedIds, agentById]);
+  }, [room, isMainGroup, selectedIds, agentById]);
 
   const handleSelectAllVisible = (visibleOptions: PickerOption[]) => {
     setSelectedIds(
@@ -55,7 +57,7 @@ export const AddMembersModal: React.FC<AddMembersModalProps> = ({ roomId, onClos
         visibleOptions.map((o) => o.id),
         agentById,
         roleCounts,
-        { enforceCap: isGroup }
+        { enforceCap: isMainGroup, exemptAgentId: room?.admin_agent_id }
       )
     );
   };
@@ -75,7 +77,10 @@ export const AddMembersModal: React.FC<AddMembersModalProps> = ({ roomId, onClos
         const roleLabel = getAgentRoleLabel(a.title, t);
         const isChecked = selectedSet.has(a.id);
         const isRoleFull =
-          isGroup && !isChecked && (roleCounts.get(rk) || 0) >= MAX_MEMBERS_PER_ROLE;
+          isMainGroup &&
+          !isChecked &&
+          (!room.admin_agent_id || a.id !== room.admin_agent_id) &&
+          (roleCounts.get(rk) || 0) >= MAX_MEMBERS_PER_ROLE;
         return {
           id: a.id,
           name: a.name,
@@ -92,7 +97,7 @@ export const AddMembersModal: React.FC<AddMembersModalProps> = ({ roomId, onClos
           searchText: `${a.name} ${roleLabel} ${a.title} ${a.personality} ${a.provider}`,
         };
       });
-  }, [room, agents, defaultAdminId, isGroup, selectedIds, roleCounts, t]);
+  }, [room, agents, defaultAdminId, isMainGroup, selectedIds, roleCounts, t]);
 
   const submit = async () => {
     if (!selectedIds.length) return;
@@ -133,11 +138,6 @@ export const AddMembersModal: React.FC<AddMembersModalProps> = ({ roomId, onClos
         </>
       }
     >
-      {isGroup && (
-        <div className="role-cap-notice-bar">
-          {t("chat:createGroup.roleCapHint", { max: MAX_MEMBERS_PER_ROLE })}
-        </div>
-      )}
       <DualPanePicker
         options={options}
         selectedIds={selectedIds}

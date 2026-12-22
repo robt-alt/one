@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
@@ -10,6 +10,7 @@ import { RoomSettingsDrawer } from "@/features/chat/RoomSettingsDrawer";
 import { RoomAvatar } from "@/shared/ui/Avatar";
 import { BrandWatermarkIcon, FolderIcon, MemoryLayersIcon, TargetIcon } from "@/shared/ui/Icons";
 import { RuntimeInteractionBanner } from "@/shared/ui/RuntimeInteractionBanner";
+import { getAgentRoleLabel } from "@/shared/utils/agentRoles";
 import { folderBaseName, normalizePath } from "@/shared/utils/media";
 import { buildWorkspacePathMap } from "@/shared/utils/workspaceTree";
 
@@ -29,9 +30,11 @@ export const ChatView: React.FC<ChatViewProps> = ({ renderFloatingWorkBar }) => 
   const memoryDrawerOpen = useAppStore((s) => s.memoryDrawerOpen);
   const openMemoryDrawer = useAppStore((s) => s.openMemoryDrawer);
   const closeMemoryDrawer = useAppStore((s) => s.closeMemoryDrawer);
+  const selectRoom = useAppStore((s) => s.selectRoom);
   const openModal = useAppStore((s) => s.openModal);
   const setRoomDocs = useAppStore((s) => s.setRoomDocs);
   const toast = useAppStore((s) => s.toast);
+  const [concludingHuddleId, setConcludingHuddleId] = useState<string | null>(null);
 
   const room = rooms.find((r) => r.id === activeRoomId) || null;
 
@@ -62,6 +65,10 @@ export const ChatView: React.FC<ChatViewProps> = ({ renderFloatingWorkBar }) => 
   }
 
   const isSelfMemo = room.kind === "self";
+  const isHuddle = Boolean(room.parent_room_id);
+  const parentRoom = isHuddle ? rooms.find((r) => r.id === room.parent_room_id) || null : null;
+  const huddleStatus =
+    room.huddle_status || (room.dissolved_at ? "concluded" : isHuddle ? "active" : "");
   const isDissolved = Boolean(room.dissolved_at);
   const ws = !isSelfMemo ? workspaces.find((w) => w.id === room.workspace_id) : undefined;
   const wsPath = ws ? buildWorkspacePathMap(workspaces).get(ws.id) || ws.name : "";
@@ -204,6 +211,71 @@ export const ChatView: React.FC<ChatViewProps> = ({ renderFloatingWorkBar }) => 
       </header>
 
       <div className="chat-stage-body">
+        {isHuddle && (
+          <div className={`huddle-top-banner is-${huddleStatus || "active"}`}>
+            <div className="huddle-top-banner-left">
+              <button
+                type="button"
+                className="huddle-back-btn"
+                onClick={() => {
+                  if (room.parent_room_id) void selectRoom(room.parent_room_id);
+                }}
+              >
+                ←{" "}
+                {parentRoom
+                  ? t("chat:huddle.backToParent", { name: parentRoom.name })
+                  : t("chat:huddle.backToParentFallback")}
+              </button>
+              <span className="huddle-banner-sep" aria-hidden="true">
+                ·
+              </span>
+              <span className="badge primary">
+                {t("chat:huddle.badge")} · {getAgentRoleLabel(room.huddle_role_key, t)}
+              </span>
+              <span
+                className={`badge ${
+                  huddleStatus === "awaiting_human"
+                    ? "warn"
+                    : huddleStatus === "active"
+                      ? "ok"
+                      : ""
+                }`}
+              >
+                {huddleStatus === "awaiting_human"
+                  ? t("chat:huddle.statusAwaitingHuman")
+                  : huddleStatus === "concluded"
+                    ? t("chat:huddle.statusConcluded")
+                    : t("chat:huddle.statusActive")}
+              </span>
+            </div>
+            {!isDissolved && huddleStatus !== "concluded" && (
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                disabled={concludingHuddleId === room.id}
+                onClick={async () => {
+                  const targetId = room.id;
+                  setConcludingHuddleId(targetId);
+                  try {
+                    await ipc.concludeRoleHuddle(targetId);
+                    toast(t("chat:huddle.concludedToast"));
+                    if (room.parent_room_id) {
+                      void selectRoom(room.parent_room_id);
+                    }
+                  } catch (err) {
+                    toast((err as Error).message);
+                  } finally {
+                    setConcludingHuddleId((cur) => (cur === targetId ? null : cur));
+                  }
+                }}
+              >
+                {concludingHuddleId === room.id
+                  ? t("chat:huddle.concluding")
+                  : t("chat:huddle.concludeBtn")}
+              </button>
+            )}
+          </div>
+        )}
         {renderFloatingWorkBar?.(room.id)}
         <MessageList room={room} />
       </div>
@@ -214,7 +286,9 @@ export const ChatView: React.FC<ChatViewProps> = ({ renderFloatingWorkBar }) => 
         />
       )}
       {isDissolved ? (
-        <div className="chat-dissolved-bar">{t("chat:composer.dissolvedReadOnlyBar")}</div>
+        <div className="chat-dissolved-bar">
+          {isHuddle ? t("chat:huddle.archivedReadOnlyBar") : t("chat:composer.dissolvedReadOnlyBar")}
+        </div>
       ) : (
         <Composer room={room} />
       )}

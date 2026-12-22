@@ -1,11 +1,11 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
-use crate::domain::agent::Agent;
+use crate::domain::agent::{normalize_role_key, Agent};
 use crate::domain::message::Message;
 
-/// Maximum number of members sharing the same normalized role in a group chat.
-/// Temporarily capped at 1 on `main` until multi-member Role Huddle lands.
-pub const MAX_MEMBERS_PER_ROLE: usize = 1;
+/// Maximum number of non-admin members sharing the same normalized role in a main group.
+pub const MAX_MEMBERS_PER_ROLE: usize = 4;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RoomSession {
@@ -22,6 +22,8 @@ pub struct RoomMember {
     pub agent: Agent,
     pub room_nickname: String,
     pub display_name: String,
+    #[serde(default)]
+    pub is_role_lead: bool,
     pub last_seen_msg_id: i64,
     pub session: RoomSession,
 }
@@ -71,6 +73,21 @@ pub struct Room {
     pub unread_count: i64,
     #[serde(default)]
     pub dissolved_at: Option<f64>,
+    /// Parent main group ID when this room is a Role Huddle (`""` for top-level rooms).
+    #[serde(default)]
+    pub parent_room_id: String,
+    /// Message ID of the Huddle Progress Card in `parent_room_id`.
+    #[serde(default)]
+    pub parent_msg_id: Option<i64>,
+    /// Canonical role key represented by this Role Huddle (e.g. `"execution"`).
+    #[serde(default)]
+    pub huddle_role_key: String,
+    /// Agent ID of the Role Lead chairing this Role Huddle.
+    #[serde(default)]
+    pub huddle_lead_agent_id: String,
+    /// Huddle lifecycle state: `""` (not a huddle) | `"active"` | `"awaiting_human"` | `"concluded"`.
+    #[serde(default)]
+    pub huddle_status: String,
     pub created_at: f64,
     pub updated_at: f64,
     pub members: Vec<RoomMember>,
@@ -96,6 +113,51 @@ impl Room {
         self.dissolved_at.is_some()
     }
 
+    /// True when this room is a child Role Huddle spawned under a top-level main group.
+    pub fn is_huddle(&self) -> bool {
+        !self.parent_room_id.trim().is_empty()
+    }
+
+    /// True when this room is a live Role Huddle still accepting discussion or awaiting human input.
+    pub fn is_active_huddle(&self) -> bool {
+        self.is_huddle()
+            && !self.is_dissolved()
+            && matches!(self.huddle_status.as_str(), "active" | "awaiting_human")
+    }
+
+    /// True when this Role Huddle is currently paused awaiting a human decision.
+    pub fn is_huddle_awaiting_human(&self) -> bool {
+        self.is_huddle() && !self.is_dissolved() && self.huddle_status == "awaiting_human"
+    }
+
+    /// Return the designated Role Lead for a canonical role key in this room (excluding admin).
+    pub fn role_lead_for(&self, role_key: &str) -> Option<&RoomMember> {
+        let target = normalize_role_key(role_key);
+        let admin_id = self.admin_agent_id.trim();
+        self.members.iter().find(|m| {
+            (admin_id.is_empty() || m.agent.id != admin_id)
+                && normalize_role_key(&m.agent.title) == target
+                && m.is_role_lead
+        })
+    }
+
+    /// Return all non-admin members sharing the same normalized role key as `agent_id` (excluding self).
+    pub fn same_role_peers_for(&self, agent_id: &str) -> Vec<&RoomMember> {
+        let Some(me) = self.members.iter().find(|m| m.agent.id == agent_id) else {
+            return Vec::new();
+        };
+        let my_role = normalize_role_key(&me.agent.title);
+        let admin_id = self.admin_agent_id.trim();
+        self.members
+            .iter()
+            .filter(|m| {
+                m.agent.id != agent_id
+                    && (admin_id.is_empty() || m.agent.id != admin_id)
+                    && normalize_role_key(&m.agent.title) == my_role
+            })
+            .collect()
+    }
+
     /// Effective label for the human user in this room (room nickname or fallback).
     pub fn effective_user_label<'a>(&'a self, fallback: &'a str) -> &'a str {
         if self.user_nickname.trim().is_empty() {
@@ -117,6 +179,9 @@ pub struct CreateRoomInput {
     pub workspace_id: String,
     #[serde(default)]
     pub member_ids: Vec<String>,
+    /// Optional explicit Role Lead mapping `{ normalized_role_key -> agent_id }`.
+    #[serde(default)]
+    pub role_leads: HashMap<String, String>,
     pub auto_relay: Option<bool>,
     pub max_hops: Option<i32>,
     #[serde(default)]

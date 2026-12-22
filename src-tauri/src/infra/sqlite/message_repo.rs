@@ -319,6 +319,38 @@ impl MessageRepo {
         Ok(row)
     }
 
+    /// Merge JSON keys into an existing message's `meta_json` (e.g. updating live status on a
+    /// parent-room Huddle Progress Card without inserting duplicate system lines).
+    pub fn patch_meta(&self, msg_id: i64, patch: &Map<String, Value>) -> AppResult<Option<Message>> {
+        let conn = self.db.lock();
+        let existing = conn
+            .query_row(
+                "SELECT * FROM messages WHERE id = ?1",
+                params![msg_id],
+                Database::decode_message,
+            )
+            .optional()?;
+        let Some(mut msg) = existing else {
+            return Ok(None);
+        };
+        for (k, v) in patch {
+            msg.meta.insert(k.clone(), v.clone());
+        }
+        let meta_json = serde_json::to_string(&msg.meta)?;
+        conn.execute(
+            "UPDATE messages SET meta_json = ?1 WHERE id = ?2",
+            params![meta_json, msg_id],
+        )?;
+        let fresh = conn
+            .query_row(
+                "SELECT * FROM messages WHERE id = ?1",
+                params![msg_id],
+                Database::decode_message,
+            )
+            .optional()?;
+        Ok(fresh)
+    }
+
     pub fn list_imported_recent(&self, room_id: &str, limit: i64) -> AppResult<Vec<Message>> {
         let conn = self.db.lock();
         let mut stmt = conn.prepare(

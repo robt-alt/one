@@ -68,7 +68,16 @@ pub async fn cmd_dissolve_room(
 ) -> AppResult<DissolveRoomResult> {
     let svc = services.inner().clone();
     run_blocking(move || {
-        let cancelled_chat = svc.orchestrator.abort_room_tasks_silently(&room_id);
+        let mut cancelled_chat = svc.orchestrator.abort_room_tasks_silently(&room_id);
+        let child_huddles = svc
+            .rooms
+            .list_child_huddles(&room_id)
+            .unwrap_or_default();
+        for child in &child_huddles {
+            if !child.is_dissolved() {
+                cancelled_chat += svc.orchestrator.abort_room_tasks_silently(&child.id);
+            }
+        }
         let cancelled_work = svc.work.cancel_undelivered_orders_for_room(&room_id);
         svc.rooms.dissolve(
             &room_id,
@@ -124,6 +133,27 @@ pub async fn cmd_set_member_nickname(
 ) -> AppResult<Room> {
     let svc = services.rooms.clone();
     run_blocking(move || svc.set_member_nickname(&room_id, &agent_id, &nickname)).await
+}
+
+#[tauri::command]
+pub async fn cmd_set_room_role_lead(
+    services: State<'_, AppServices>,
+    room_id: String,
+    agent_id: String,
+) -> AppResult<Room> {
+    let svc = services.rooms.clone();
+    run_blocking(move || svc.set_role_lead(&room_id, &agent_id)).await
+}
+
+#[tauri::command]
+pub async fn cmd_conclude_role_huddle(
+    services: State<'_, AppServices>,
+    room_id: String,
+) -> AppResult<Room> {
+    services
+        .orchestrator
+        .conclude_role_huddle(&room_id, None, true)
+        .await
 }
 
 #[tauri::command]

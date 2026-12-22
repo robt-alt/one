@@ -91,6 +91,9 @@ impl AgentService {
             .agent_repo
             .update(agent_id, &normalized_patch)?
             .ok_or_else(|| AppError::not_found("agent.not_found"))?;
+        if normalized_patch.title.is_some() {
+            let _ = self.room_repo.ensure_role_leads_for_agent(agent_id);
+        }
         self.events.emit(DomainEvent::AgentsChanged {
             agents: self.agent_repo.list()?,
         });
@@ -106,8 +109,15 @@ impl AgentService {
         if !settings.default_admin_agent_id.is_empty() && settings.default_admin_agent_id == agent_id {
             return Err(AppError::forbidden("agent.default_admin_protected"));
         }
+        let affected_groups = self
+            .room_repo
+            .list_main_group_ids_for_agent(agent_id)
+            .unwrap_or_default();
         if !self.agent_repo.delete(agent_id)? {
             return Err(AppError::not_found("agent.not_found"));
+        }
+        for rid in affected_groups {
+            let _ = self.room_repo.ensure_role_leads(&rid);
         }
         self.events.emit(DomainEvent::AgentsChanged {
             agents: self.agent_repo.list()?,
@@ -184,6 +194,7 @@ impl AgentService {
             admin_effort: String::new(),
             source_kind: String::new(),
             source_session_id: String::new(),
+            ..Default::default()
         })?;
         self.events.emit(DomainEvent::RoomsChanged {
             rooms: self.room_repo.list()?,

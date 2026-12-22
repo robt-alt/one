@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
 use crate::application::orchestrator::reply_processor::process_agent_reply_with_goal_policy;
+use crate::application::orchestrator::runtime_state::spawn_background;
 use crate::application::orchestrator::OrchestratorService;
 use crate::application::references::registry::resolve_references;
 use crate::application::references::resolver::ResolveContext;
@@ -245,6 +246,7 @@ impl OrchestratorService {
             }
         }
         let allow_goal_shift = room.kind == "group"
+            && !room.is_huddle()
             && !room.active_goal.trim().is_empty()
             && !suppress_goal_shift
             && replace_msg_id.is_none()
@@ -295,6 +297,45 @@ impl OrchestratorService {
         if is_group_chat {
             turn_agent.sandbox_mode = "readonly".to_string();
         }
+        let my_is_role_lead = room
+            .members
+            .iter()
+            .find(|m| m.agent.id == agent_id)
+            .map(|m| m.is_role_lead)
+            .unwrap_or(false);
+        let same_role_peers = if is_group_chat && !room.is_huddle() && !room.is_dissolved() && my_is_role_lead {
+            room.same_role_peers_for(&agent_id)
+        } else {
+            Vec::new()
+        };
+        let has_active_role_huddle = if !same_role_peers.is_empty() {
+            let my_role = normalize_role_key(&agent.title);
+            room_repo
+                .find_active_huddle_for_role(&room_id, my_role)
+                .ok()
+                .flatten()
+                .is_some()
+        } else {
+            false
+        };
+        let allow_open_huddle = is_group_chat
+            && !room.is_dissolved()
+            && !room.is_huddle()
+            && my_is_role_lead
+            && !same_role_peers.is_empty()
+            && !has_active_role_huddle;
+        let huddle_peer_names: Vec<String> = same_role_peers
+            .iter()
+            .map(|p| p.effective_name().to_string())
+            .collect();
+        let huddle_peer_summary = same_role_peers
+            .iter()
+            .map(|p| format!("{} [{}]", p.effective_name(), p.agent.provider))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let allow_conclude_huddle =
+            room.is_active_huddle() && room.huddle_lead_agent_id == agent_id;
+
         let mcp_lease = self.state.register_platform_mcp_turn(McpTurnScope {
             turn_key: turn_key.clone(),
             room_id: room_id.clone(),
@@ -302,14 +343,21 @@ impl OrchestratorService {
             agent_name: display_name.clone(),
             root_workspace_id: root_ws_id.clone(),
             is_group_chat,
-            allow_workbench: is_group_chat && !room.is_dissolved(),
+            allow_workbench: is_group_chat && !room.is_dissolved() && !room.is_huddle(),
             allow_profile: !room.is_dissolved(),
             allow_room_nickname: is_group_chat && !room.is_dissolved(),
             allow_learnings: !room.is_dissolved(),
             allow_project_docs: !root_ws_id.is_empty(),
-            allow_room_docs: is_group_chat && !room.is_dissolved(),
-            allow_handoff: is_group_chat && !room.is_dissolved() && room.auto_relay,
+            allow_room_docs: is_group_chat && !room.is_dissolved() && !room.is_huddle(),
+            allow_handoff: is_group_chat
+                && !room.is_dissolved()
+                && !room.is_huddle()
+                && room.auto_relay,
             allow_room_topics: true,
+            allow_open_huddle,
+            huddle_peer_names,
+            huddle_peer_summary,
+            allow_conclude_huddle,
             ..Default::default()
         });
         local_ctx.platform_mcp = mcp_lease.as_ref().map(|lease| lease.mount().clone());
@@ -1042,6 +1090,8 @@ impl OrchestratorService {
         }
         let mut mcp_launched_order_id = mcp_effects.launched_work_order_id.clone();
         let mut pending_write_perm = mcp_effects.write_permission_request.clone();
+        let mcp_opened_huddle = mcp_effects.opened_huddle.clone();
+        let mcp_concluded_huddle = mcp_effects.concluded_huddle.clone();
         for (doc_id, doc_title, doc_ver) in &mcp_effects.fetched_docs {
             if !fetched_docs_used.iter().any(|(id, _, _)| id == doc_id) {
                 fetched_docs_used.push((*doc_id, doc_title.clone(), *doc_ver));
@@ -1066,6 +1116,17 @@ impl OrchestratorService {
         let mut fallback_synthesized_denial = false;
         if mcp_launched_order_id.is_some() && result.text.trim().is_empty() {
             result.text = "已将任务转入工作台执行，完成后由我汇总汇报。".to_string();
+            result.error.clear();
+        } else if let Some(ref hreq) = mcp_opened_huddle {
+            if result.text.trim().is_empty() {
+                result.text = format!(
+                    "问题较为复杂，我已拉起同角色内部讨论小群「{}」，待意见收敛后由我统一汇总回主群。",
+                    hreq.title
+                );
+                result.error.clear();
+            }
+        } else if mcp_concluded_huddle.is_some() && result.text.trim().is_empty() {
+            result.text = "讨论已收敛，正在将最终结论汇总回主群并归档当前讨论小群。".to_string();
             result.error.clear();
         } else if let Some(ref req) = pending_write_perm {
             if result.text.trim().is_empty() {
@@ -1824,7 +1885,31 @@ impl OrchestratorService {
             });
         }
 
-        // ---- Parent-Agent Scoped WorkOrder Launch / Rework / Chat Review Verdict ----
+        // ---- Parent-Agent Scoped WorkOrder Launch / Rework / Role Huddle / Chat Review Verdict ----
+        if let Some(hreq) = mcp_opened_huddle {
+            self.state.discard_wave_member(trace_id, hop, &agent_id);
+            if let Err(e) = self.start_role_huddle(&room_id, &agent_id, &hreq, Some(out_msg.id)) {
+                tracing::warn!(
+                    "[huddle:open_failed] room={} lead={} err={} {}",
+                    room_id,
+                    agent_id,
+                    e.code,
+                    e.detail
+                );
+            }
+            return;
+        }
+        if let Some(conclusion) = mcp_concluded_huddle {
+            self.state.discard_wave_member(trace_id, hop, &agent_id);
+            let svc = self.clone();
+            let rid = room_id.clone();
+            spawn_background(async move {
+                if let Err(e) = svc.conclude_role_huddle(&rid, Some(&conclusion), false).await {
+                    tracing::warn!("[huddle:conclude_failed] huddle={} err={} {}", rid, e.code, e.detail);
+                }
+            });
+            return;
+        }
         if mcp_launched_order_id.is_some() {
             // WorkOrder was already created or reworked live during this turn via the built-in
             // Workbench MCP tool (`launch_work_order` / `rework_work_order`); stop the chat wave
@@ -1946,6 +2031,12 @@ impl OrchestratorService {
         let Ok(Some(latest_room)) = room_repo.get(&room_id) else {
             return;
         };
+        // Hard concurrency guard: if a sibling peer in the same parallel Round-1 wave already
+        // escalated this Role Huddle to `awaiting_human`, never let a slower sibling's completion
+        // override the pause and dispatch Group Admin or auto-conclude.
+        if latest_room.is_huddle_awaiting_human() {
+            return;
+        }
 
         let pending_req_left = trace_id
             .map(|tid| self.state.has_pending_required(tid))
@@ -1991,7 +2082,38 @@ impl OrchestratorService {
         );
 
         match relay.action {
-            RelayAction::Stop => {}
+            RelayAction::Stop => {
+                if latest_room.is_active_huddle() {
+                    if processed.handoff_status == "NEED_HUMAN" {
+                        self.mark_huddle_awaiting_human(&room_id, &processed.clean_reply);
+                    } else if completion.complete {
+                        if !latest_room.admin_enabled
+                            && hop == 1
+                            && agent_id != latest_room.huddle_lead_agent_id
+                            && !latest_room.huddle_lead_agent_id.is_empty()
+                        {
+                            self.dispatch_wave(
+                                &room_id,
+                                vec![latest_room.huddle_lead_agent_id.clone()],
+                                2,
+                                trace_id,
+                                Some(out_msg.id),
+                                &agent_id,
+                                &processed.display_name,
+                                false,
+                            );
+                        } else if relay.trace.matched_rule == "AllDoneStopRule"
+                            || agent_id == latest_room.huddle_lead_agent_id
+                        {
+                            let svc = self.clone();
+                            let rid = room_id.clone();
+                            spawn_background(async move {
+                                let _ = svc.conclude_role_huddle(&rid, None, false).await;
+                            });
+                        }
+                    }
+                }
+            }
             RelayAction::DispatchWave {
                 target_ids,
                 next_hop,
@@ -2009,7 +2131,13 @@ impl OrchestratorService {
                 );
             }
             RelayAction::HopLimitReached { max_hops } => {
-                if let Some(tid) = trace_id {
+                if latest_room.is_active_huddle() {
+                    let svc = self.clone();
+                    let rid = room_id.clone();
+                    spawn_background(async move {
+                        let _ = svc.conclude_role_huddle(&rid, None, false).await;
+                    });
+                } else if let Some(tid) = trace_id {
                     let mut gmeta = Map::new();
                     gmeta.insert("hop_limit_reached".to_string(), json!(true));
                     gmeta.insert("trace_id".to_string(), json!(tid));

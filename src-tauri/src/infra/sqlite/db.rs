@@ -96,6 +96,11 @@ impl Database {
                 paused INTEGER NOT NULL DEFAULT 0,
                 last_read_msg_id INTEGER NOT NULL DEFAULT 0,
                 dissolved_at REAL,
+                parent_room_id TEXT NOT NULL DEFAULT '',
+                parent_msg_id INTEGER,
+                huddle_role_key TEXT NOT NULL DEFAULT '',
+                huddle_lead_agent_id TEXT NOT NULL DEFAULT '',
+                huddle_status TEXT NOT NULL DEFAULT '',
                 created_at REAL NOT NULL,
                 updated_at REAL NOT NULL
             );
@@ -104,6 +109,7 @@ impl Database {
                 room_id TEXT NOT NULL,
                 agent_id TEXT NOT NULL,
                 nickname TEXT NOT NULL DEFAULT '',
+                is_role_lead INTEGER NOT NULL DEFAULT 0,
                 last_seen_msg_id INTEGER NOT NULL DEFAULT 0,
                 joined_at REAL NOT NULL,
                 PRIMARY KEY (room_id, agent_id),
@@ -494,6 +500,10 @@ impl Database {
             "source_session_id",
             "workspace_id",
             "active_goal",
+            "parent_room_id",
+            "huddle_role_key",
+            "huddle_lead_agent_id",
+            "huddle_status",
         ] {
             if !room_cols.contains(col) {
                 conn.execute(&format!("ALTER TABLE rooms ADD COLUMN {col} TEXT NOT NULL DEFAULT ''"), [])?;
@@ -505,6 +515,13 @@ impl Database {
                 [],
             )?;
         }
+        if !room_cols.contains("parent_msg_id") {
+            conn.execute("ALTER TABLE rooms ADD COLUMN parent_msg_id INTEGER", [])?;
+        }
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_rooms_parent ON rooms(parent_room_id)",
+            [],
+        )?;
         if !room_cols.contains("admin_enabled") {
             conn.execute("ALTER TABLE rooms ADD COLUMN admin_enabled INTEGER NOT NULL DEFAULT 0", [])?;
         }
@@ -551,6 +568,30 @@ impl Database {
         let member_cols = Self::table_columns(&conn, "room_members")?;
         if !member_cols.contains("nickname") {
             conn.execute("ALTER TABLE room_members ADD COLUMN nickname TEXT NOT NULL DEFAULT ''", [])?;
+        }
+        if !member_cols.contains("is_role_lead") {
+            conn.execute(
+                "ALTER TABLE room_members ADD COLUMN is_role_lead INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
+
+        // Backfill Role Lead invariant on existing main groups via the single shared normalizer.
+        {
+            let mut room_stmt = conn.prepare(
+                "SELECT id FROM rooms WHERE kind = 'group' AND COALESCE(parent_room_id, '') = ''",
+            )?;
+            let main_group_ids: Vec<String> = room_stmt
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            let empty_pref = HashMap::new();
+            for rid in main_group_ids {
+                crate::infra::sqlite::room_repo::RoomRepo::normalize_role_leads_conn(
+                    &conn,
+                    &rid,
+                    &empty_pref,
+                )?;
+            }
         }
 
         let ws_cols = Self::table_columns(&conn, "workspaces")?;

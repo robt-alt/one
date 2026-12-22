@@ -151,6 +151,15 @@ export function isSameMessageList(a: Message[], b: Message[]): boolean {
     ) {
       return false;
     }
+    if (ma.meta?.is_huddle_card || mb.meta?.is_huddle_card) {
+      if (
+        ma.meta?.huddle_status !== mb.meta?.huddle_status ||
+        ma.meta?.huddle_round !== mb.meta?.huddle_round ||
+        ma.meta?.huddle_summary !== mb.meta?.huddle_summary
+      ) {
+        return false;
+      }
+    }
   }
   return true;
 }

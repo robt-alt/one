@@ -1,0 +1,392 @@
+/* ============================================================================
+ * Role Cap (4/role), Role Lead (主核心骨) & Autonomous Role Huddle (角色小群)
+ * ============================================================================ */
+
+.role-cap-notice-bar {
+  padding: 7px 18px;
+  font-size: 12px;
+  color: var(--text-sub);
+  background: var(--bg-side);
+  border-bottom: 1px solid var(--border);
+}
+
+.picker-row.is-disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.picker-row.is-disabled:hover {
+  background: transparent;
+}
+
+.role-lead-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #b45309;
+  background: #fef3c7;
+  border: 1px solid #fde68a;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.role-lead-switch-btn {
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-canvas);
+  color: var(--text-sub);
+  font-family: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: all 0.14s ease;
+}
+
+.role-lead-switch-btn:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+  background: var(--bg-active);
+}
+
+.role-lead-corner-badge {
+  position: absolute;
+  bottom: -4px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 1px 5px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: #92400e;
+  background: #fef3c7;
+  border: 1px solid #fcd34d;
+  white-space: nowrap;
+}
+
+/* Sidebar nested Role Huddle rows (`└─` elbow under parent room) */
+.ws-room-cluster {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+
+.huddle-tree-toggle-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-side);
+  color: var(--text-sub);
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.14s ease;
+}
+
+.huddle-tree-toggle-pill:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+.huddle-tree-toggle-pill.is-active {
+  color: var(--primary);
+  background: var(--bg-active);
+  border-color: rgba(20, 86, 240, 0.24);
+}
+
+.huddle-tree-toggle-pill.is-awaiting {
+  color: var(--warning);
+  background: var(--warning-bg);
+  border-color: #fcd34d;
+}
+
+.huddle-tree-caret {
+  display: inline-block;
+  font-size: 9px;
+  transition: transform 0.14s ease;
+}
+
+.huddle-tree-caret.is-open {
+  transform: rotate(90deg);
+}
+
+.ws-huddle-children {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 1px 4px 4px 20px;
+}
+
+.ws-huddle-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 5px 8px 5px 4px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-sub);
+  font-family: inherit;
+  font-size: 12.2px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.ws-huddle-row:hover {
+  background: var(--bg-hover);
+  color: var(--text-main);
+}
+
+.ws-huddle-row.active {
+  background: var(--bg-active);
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.ws-huddle-row.is-concluded {
+  opacity: 0.72;
+}
+
+.ws-huddle-row.is-concluded:hover,
+.ws-huddle-row.is-concluded.active {
+  opacity: 1;
+}
+
+.ws-huddle-elbow {
+  color: var(--text-muted);
+  opacity: 0.65;
+  flex-shrink: 0;
+  margin-top: -4px;
+}
+
+.ws-huddle-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ws-huddle-pill {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.ws-huddle-pill.is-active {
+  color: var(--primary);
+  background: rgba(20, 86, 240, 0.1);
+}
+
+.ws-huddle-pill.is-awaiting {
+  color: var(--warning);
+  background: var(--warning-bg);
+}
+
+.ws-huddle-pill.is-concluded {
+  color: var(--text-muted);
+  background: var(--bg-side);
+}
+
+.ws-huddle-unread {
+  min-width: 16px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--danger);
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.huddle-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.huddle-status-dot.is-active {
+  background: var(--primary);
+  box-shadow: 0 0 0 3px rgba(20, 86, 240, 0.16);
+}
+
+.huddle-status-dot.is-awaiting_human {
+  background: #f59e0b;
+  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.22);
+}
+
+.huddle-status-dot.is-concluded {
+  background: #94a3b8;
+}
+
+/* Main-room clickable Huddle Progress Card */
+.huddle-card {
+  margin: 8px auto;
+  max-width: 680px;
+  width: 100%;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--bg-canvas);
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.huddle-card.is-active {
+  border-color: rgba(20, 86, 240, 0.28);
+  background: linear-gradient(180deg, rgba(20, 86, 240, 0.04), var(--bg-canvas));
+}
+
+.huddle-card.is-awaiting_human {
+  border-color: #f59e0b;
+  background: linear-gradient(180deg, var(--warning-bg), var(--bg-canvas));
+}
+
+.huddle-card.is-concluded {
+  border-color: var(--border);
+  background: var(--bg-side);
+}
+
+.huddle-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.huddle-card-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.huddle-card-badge {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-sub);
+}
+
+.huddle-card-title {
+  font-size: 13.5px;
+  color: var(--text-main);
+}
+
+.huddle-card-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 11.8px;
+  color: var(--text-sub);
+}
+
+.huddle-card-peers {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.huddle-peer-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: var(--bg-side);
+  border: 1px solid var(--border);
+  color: var(--text-main);
+}
+
+.huddle-peer-chip.is-lead {
+  background: #fef3c7;
+  border-color: #fde68a;
+  color: #92400e;
+}
+
+.huddle-peer-prov {
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.huddle-card-preview {
+  font-size: 12.2px;
+  line-height: 1.5;
+  color: var(--text-sub);
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+}
+
+/* Huddle room top breadcrumb banner */
+.huddle-top-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 18px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-side);
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.huddle-top-banner.is-awaiting_human {
+  background: rgba(245, 158, 11, 0.08);
+  border-bottom-color: rgba(245, 158, 11, 0.35);
+}
+
+.huddle-top-banner-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.huddle-back-btn {
+  border: none;
+  background: transparent;
+  color: var(--primary);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 2px 4px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.huddle-back-btn:hover {
+  background: var(--bg-active);
+}
+
+.huddle-banner-sep {
+  color: var(--text-muted);
+}

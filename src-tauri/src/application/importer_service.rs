@@ -224,6 +224,7 @@ impl ImporterService {
             admin_effort: String::new(),
             source_kind: input.source.clone(),
             source_session_id: input.session_id.clone(),
+            ..Default::default()
         })?;
 
         let clone_note = if info.supports_native_fork {

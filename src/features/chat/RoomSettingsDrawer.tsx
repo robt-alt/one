@@ -12,7 +12,7 @@ import type { MessageReference, Room } from "@/shared/types/domain";
 import { AgentAvatar, RoomAvatar, UserAvatar } from "@/shared/ui/Avatar";
 import { Select } from "@/shared/ui/Select";
 import { SlideOverDrawer } from "@/shared/ui/SlideOverDrawer";
-import { getAgentRoleLabel } from "@/shared/utils/agentRoles";
+import { getAgentRoleLabel, normalizeAgentRoleKey } from "@/shared/utils/agentRoles";
 import { readFileAsBase64 } from "@/shared/utils/media";
 import {
   getCustomRoomNickname,
@@ -137,6 +137,17 @@ export const RoomSettingsDrawer: React.FC<RoomSettingsDrawerProps> = ({ room, on
       ).length,
     [workOrders, room.id]
   );
+
+  const roleCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    if (room.kind !== "group" || room.parent_room_id) return map;
+    for (const m of room.members) {
+      if (room.admin_agent_id && m.id === room.admin_agent_id) continue;
+      const rk = normalizeAgentRoleKey(m.title);
+      map.set(rk, (map.get(rk) || 0) + 1);
+    }
+    return map;
+  }, [room.kind, room.parent_room_id, room.admin_agent_id, room.members]);
 
   const sortedMembers = [...room.members]
     .sort((a, b) => Number(b.id === room.admin_agent_id) - Number(a.id === room.admin_agent_id))
@@ -401,6 +412,15 @@ export const RoomSettingsDrawer: React.FC<RoomSettingsDrawerProps> = ({ room, on
                       {room.kind === "group" && m.id === room.admin_agent_id && (
                         <span className="admin-corner-badge">{t("chat:drawer.adminBadge")}</span>
                       )}
+                      {room.kind === "group" &&
+                        !room.parent_room_id &&
+                        m.id !== room.admin_agent_id &&
+                        m.is_role_lead &&
+                        (roleCounts.get(normalizeAgentRoleKey(m.title)) || 0) >= 2 && (
+                          <span className="role-lead-corner-badge">
+                            {t("chat:drawer.roleLeadBadge")}
+                          </span>
+                        )}
                     </div>
                     <span className="member-tile-name">{m.display_name}</span>
                   </button>
@@ -539,10 +559,12 @@ export const RoomSettingsDrawer: React.FC<RoomSettingsDrawerProps> = ({ room, on
                 onChange={(e) => setUserNickname(e.target.value)}
               />
             </div>
-            <label className="inline-check">
-              <input type="checkbox" checked={pinned} onChange={(e) => setPinned(e.target.checked)} />
-              <span>{t("chat:drawer.pinRoom")}</span>
-            </label>
+            {!room.parent_room_id && (
+              <label className="inline-check">
+                <input type="checkbox" checked={pinned} onChange={(e) => setPinned(e.target.checked)} />
+                <span>{t("chat:drawer.pinRoom")}</span>
+              </label>
+            )}
           </div>
 
           {/* 6. 协作与群管（仅群聊） */}

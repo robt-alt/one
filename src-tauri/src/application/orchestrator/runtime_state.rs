@@ -52,6 +52,20 @@ pub(crate) struct OrchestratorState {
     trace_required: StdMutex<HashMap<i64, HashSet<String>>>,
     goal_shift_paused_traces: StdMutex<HashSet<i64>>,
     active_handles: StdMutex<HashMap<String, Vec<AbortHandle>>>,
+    concluding_huddles: Arc<StdMutex<HashSet<String>>>,
+}
+
+pub(crate) struct HuddleConclusionGuard {
+    room_id: String,
+    set: Arc<StdMutex<HashSet<String>>>,
+}
+
+impl Drop for HuddleConclusionGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.set.lock() {
+            guard.remove(&self.room_id);
+        }
+    }
 }
 
 impl OrchestratorState {
@@ -78,6 +92,19 @@ impl OrchestratorState {
             trace_required: StdMutex::new(HashMap::new()),
             goal_shift_paused_traces: StdMutex::new(HashSet::new()),
             active_handles: StdMutex::new(HashMap::new()),
+            concluding_huddles: Arc::new(StdMutex::new(HashSet::new())),
+        }
+    }
+
+    pub fn try_begin_huddle_conclusion(&self, huddle_room_id: &str) -> Option<HuddleConclusionGuard> {
+        let mut set = self.concluding_huddles.lock().unwrap();
+        if set.insert(huddle_room_id.to_string()) {
+            Some(HuddleConclusionGuard {
+                room_id: huddle_room_id.to_string(),
+                set: self.concluding_huddles.clone(),
+            })
+        } else {
+            None
         }
     }
 

@@ -49,6 +49,9 @@ pub enum PromptId {
     MemberFetchedDocs,
     MemberClonedDm,
     MemberReadonlyRecovery,
+    MemberHuddleLead,
+    MemberHuddlePeer,
+    HuddleLeadSynthesize,
     SeedAdmin,
     WorkProduce,
     WorkProduceReadonly,
@@ -87,6 +90,9 @@ pub const ALL_PROMPT_IDS: &[PromptId] = &[
     PromptId::MemberFetchedDocs,
     PromptId::MemberClonedDm,
     PromptId::MemberReadonlyRecovery,
+    PromptId::MemberHuddleLead,
+    PromptId::MemberHuddlePeer,
+    PromptId::HuddleLeadSynthesize,
     PromptId::SeedAdmin,
     PromptId::WorkProduce,
     PromptId::WorkProduceReadonly,
@@ -194,6 +200,15 @@ pub fn load_template(id: PromptId, locale: PromptLocale) -> &'static str {
         (PromptLocale::ZhCn, PromptId::MemberReadonlyRecovery) => {
             include_str!("../../../prompts/zh-CN/member_readonly_recovery.txt")
         }
+        (PromptLocale::ZhCn, PromptId::MemberHuddleLead) => {
+            include_str!("../../../prompts/zh-CN/member_huddle_lead.txt")
+        }
+        (PromptLocale::ZhCn, PromptId::MemberHuddlePeer) => {
+            include_str!("../../../prompts/zh-CN/member_huddle_peer.txt")
+        }
+        (PromptLocale::ZhCn, PromptId::HuddleLeadSynthesize) => {
+            include_str!("../../../prompts/zh-CN/huddle_lead_synthesize.txt")
+        }
         (PromptLocale::ZhCn, PromptId::SeedAdmin) => {
             include_str!("../../../prompts/zh-CN/seed_admin.txt")
         }
@@ -296,6 +311,15 @@ pub fn load_template(id: PromptId, locale: PromptLocale) -> &'static str {
         }
         (PromptLocale::EnUs, PromptId::MemberReadonlyRecovery) => {
             include_str!("../../../prompts/en-US/member_readonly_recovery.txt")
+        }
+        (PromptLocale::EnUs, PromptId::MemberHuddleLead) => {
+            include_str!("../../../prompts/en-US/member_huddle_lead.txt")
+        }
+        (PromptLocale::EnUs, PromptId::MemberHuddlePeer) => {
+            include_str!("../../../prompts/en-US/member_huddle_peer.txt")
+        }
+        (PromptLocale::EnUs, PromptId::HuddleLeadSynthesize) => {
+            include_str!("../../../prompts/en-US/huddle_lead_synthesize.txt")
         }
         (PromptLocale::EnUs, PromptId::SeedAdmin) => {
             include_str!("../../../prompts/en-US/seed_admin.txt")

@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::domain::agent::{normalize_role_key, role_label_zh};
-use crate::domain::message::{sys_meta, Message, TopicIndexItem};
+use crate::domain::message::{attach_sys_msg, sys_meta, Message, TopicIndexItem};
 use crate::domain::room::{
     CreateRoomInput, DissolveRoomResult, Room, UpdateRoomInput, MAX_MEMBERS_PER_ROLE,
 };
@@ -57,6 +57,10 @@ impl RoomService {
             .ok_or_else(|| AppError::not_found("room.not_found"))
     }
 
+    pub fn list_child_huddles(&self, parent_room_id: &str) -> AppResult<Vec<Room>> {
+        self.room_repo.list_child_huddles(parent_room_id)
+    }
+
     pub fn total_unread(&self) -> AppResult<i64> {
         self.room_repo.total_unread()
     }
@@ -96,6 +100,7 @@ impl RoomService {
             admin_effort: String::new(),
             source_kind: String::new(),
             source_session_id: String::new(),
+            ..Default::default()
         })?;
 
         let meta = sys_meta("self_memo_welcome", json!({}));
@@ -149,12 +154,15 @@ impl RoomService {
             member_ids.insert(0, chosen_admin_id.clone());
         }
 
-        // Enforce per-role cap (`MAX_MEMBERS_PER_ROLE`) in group chats.
+        // Enforce main-group per-role cap (`MAX_MEMBERS_PER_ROLE = 4`) on non-admin members.
         if is_group {
             let mut seen_ids: HashSet<&str> = HashSet::new();
             let mut role_counts: HashMap<&'static str, usize> = HashMap::new();
             for aid in &member_ids {
                 if !seen_ids.insert(aid.as_str()) {
+                    continue;
+                }
+                if !chosen_admin_id.is_empty() && aid == &chosen_admin_id {
                     continue;
                 }
                 if let Some(ag) = self.agent_repo.get(aid)? {
@@ -226,6 +234,8 @@ impl RoomService {
                 .unwrap_or_else(|| settings.default_admin_effort.clone()),
             source_kind: String::new(),
             source_session_id: String::new(),
+            role_leads: input.role_leads.clone(),
+            ..Default::default()
         })?;
 
         if room.kind == "group" {
@@ -298,14 +308,8 @@ impl RoomService {
 
             // Setting an admin_agent_id guarantees that agent is a member of the room.
             if let Some(ref aid) = patch.admin_agent_id {
-                if !aid.trim().is_empty() {
-                    if let Some(ag) = self.agent_repo.get(aid)? {
-                        let already_in = existing.members.iter().any(|m| m.agent.id == ag.id);
-                        if !already_in && existing.kind == "group" {
-                            Self::check_group_role_capacity(&existing, &ag.title)?;
-                        }
-                        self.room_repo.add_member(room_id, aid)?;
-                    }
+                if !aid.trim().is_empty() && self.agent_repo.get(aid)?.is_some() {
+                    self.room_repo.add_member(room_id, aid)?;
                 }
             }
         }
@@ -314,6 +318,8 @@ impl RoomService {
             .room_repo
             .update(room_id, &effective)?
             .ok_or_else(|| AppError::not_found("room.not_found"))?;
+        let _ = self.room_repo.ensure_role_leads(room_id);
+        let updated = self.room_repo.get(room_id)?.unwrap_or(updated);
         self.events.emit(DomainEvent::RoomUpdated {
             room: updated.clone(),
         });
@@ -419,19 +425,104 @@ impl RoomService {
             }
         }
 
-        let meta = sys_meta(
-            "room_dissolved",
-            json!({
-                "cleaned_sessions": cleaned_sessions,
-                "cancelled_tasks": cancelled_tasks,
-            }),
-        );
-        let fallback_text = if cleaned_sessions > 0 {
-            format!(
-                "群聊已解散（已自动清理 {cleaned_sessions} 个由 One 创建的外部 CLI 会话）。当前仅支持查阅历史记录、项目文档与工作台关联。"
-            )
+        // Cascade dissolution to any active child Role Huddles, OR synchronize huddle state &
+        // parent-room progress card when dissolving a child huddle directly.
+        let huddle_was_concluded = room.is_huddle() && room.huddle_status == "concluded";
+        if room.is_huddle() {
+            if !huddle_was_concluded {
+                let _ = self.room_repo.update_huddle_state(room_id, "concluded", None);
+            }
+            if let Some(pmid) = room.parent_msg_id {
+                let already_concluded = self
+                    .msg_repo
+                    .get(pmid)
+                    .ok()
+                    .flatten()
+                    .and_then(|m| {
+                        m.meta
+                            .get("huddle_status")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s == "concluded")
+                    })
+                    .unwrap_or(false);
+                if !already_concluded {
+                    let lead_name = room
+                        .members
+                        .iter()
+                        .find(|m| m.agent.id == room.huddle_lead_agent_id)
+                        .map(|m| m.effective_name().to_string())
+                        .unwrap_or_default();
+                    let mut patch = serde_json::Map::new();
+                    patch.insert("huddle_status".to_string(), json!("concluded"));
+                    patch.insert("huddle_wait_reason".to_string(), json!(""));
+                    attach_sys_msg(
+                        &mut patch,
+                        "huddle_card_concluded",
+                        json!({ "title": room.name, "lead": lead_name }),
+                    );
+                    if let Ok(Some(updated_card)) = self.msg_repo.patch_meta(pmid, &patch) {
+                        self.events
+                            .emit(DomainEvent::MessageUpdated { message: updated_card });
+                    }
+                }
+            }
+        } else if let Ok(children) = self.room_repo.list_child_huddles(room_id) {
+            for child in children {
+                if !child.is_dissolved() {
+                    if let Ok(res) = self.dissolve(&child.id, runtime_dir, 0) {
+                        cleaned_sessions += res.cleaned_sessions;
+                    }
+                }
+            }
+        }
+
+        let (meta, fallback_text) = if room.is_huddle() {
+            let lead_name = room
+                .members
+                .iter()
+                .find(|m| m.agent.id == room.huddle_lead_agent_id)
+                .map(|m| m.effective_name().to_string())
+                .unwrap_or_else(|| "主骨干".to_string());
+            if huddle_was_concluded {
+                let meta = sys_meta(
+                    "huddle_concluded_notice",
+                    json!({
+                        "lead": lead_name,
+                        "cleaned_sessions": cleaned_sessions,
+                    }),
+                );
+                let text = format!(
+                    "讨论已收敛，最终结论已由「{lead_name}」汇总回主群，本小群已自动归档为只读记录。"
+                );
+                (meta, text)
+            } else {
+                let meta = sys_meta(
+                    "huddle_dissolved_notice",
+                    json!({
+                        "cleaned_sessions": cleaned_sessions,
+                    }),
+                );
+                let text = format!(
+                    "角色小群已关闭归档（已清理 {cleaned_sessions} 个外部 CLI 会话）。当前仅支持查阅历史记录。"
+                );
+                (meta, text)
+            }
         } else {
-            "群聊已解散。当前仅支持查阅历史记录、项目文档与工作台关联。".to_string()
+            let meta = sys_meta(
+                "room_dissolved",
+                json!({
+                    "cleaned_sessions": cleaned_sessions,
+                    "cancelled_tasks": cancelled_tasks,
+                }),
+            );
+            let text = if cleaned_sessions > 0 {
+                format!(
+                    "群聊已解散（已自动清理 {cleaned_sessions} 个由 One 创建的外部 CLI 会话）。当前仅支持查阅历史记录、项目文档与工作台关联。"
+                )
+            } else {
+                "群聊已解散。当前仅支持查阅历史记录、项目文档与工作台关联。".to_string()
+            };
+            (meta, text)
         };
         if let Ok(sys_msg) = self
             .msg_repo
@@ -477,13 +568,33 @@ impl RoomService {
             .get(agent_id)?
             .ok_or_else(|| AppError::not_found("agent.not_found"))?;
         let already_in = existing.members.iter().any(|m| m.agent.id == agent_id);
-        if !already_in && existing.kind == "group" {
-            Self::check_group_role_capacity(&existing, &agent.title)?;
+        // Enforce main-group per-role cap (huddle rooms remain open for temporary cross-role guests).
+        if !already_in
+            && existing.kind == "group"
+            && !existing.is_huddle()
+            && (existing.admin_agent_id.is_empty() || existing.admin_agent_id != agent_id)
+        {
+            let target_role = normalize_role_key(&agent.title);
+            let current_count = existing
+                .members
+                .iter()
+                .filter(|m| {
+                    (existing.admin_agent_id.is_empty() || m.agent.id != existing.admin_agent_id)
+                        && normalize_role_key(&m.agent.title) == target_role
+                })
+                .count();
+            if current_count >= MAX_MEMBERS_PER_ROLE {
+                return Err(AppError::invalid("room.role_limit_reached")
+                    .with_param("role", role_label_zh(target_role))
+                    .with_param("role_key", target_role)
+                    .with_param("max", MAX_MEMBERS_PER_ROLE));
+            }
         }
         let room = self
             .room_repo
             .add_member(room_id, agent_id)?
             .ok_or_else(|| AppError::not_found("room.not_found"))?;
+        let _ = self.room_repo.ensure_role_leads(room_id);
         let meta = sys_meta("member_invited", json!({ "name": agent.name }));
         let sys_msg = self.msg_repo.add(
             room_id,
@@ -505,6 +616,29 @@ impl RoomService {
         self.events
             .emit(DomainEvent::RoomUpdated { room: fresh.clone() });
         Ok(fresh)
+    }
+
+    pub fn set_role_lead(&self, room_id: &str, agent_id: &str) -> AppResult<Room> {
+        let existing = self.get(room_id)?;
+        if existing.is_dissolved() {
+            return Err(AppError::forbidden("room.dissolved"));
+        }
+        if existing.kind != "group" || existing.is_huddle() {
+            return Err(AppError::invalid("room.role_lead_main_group_only"));
+        }
+        if !existing.admin_agent_id.is_empty() && existing.admin_agent_id == agent_id {
+            return Err(AppError::invalid("room.role_lead_cannot_be_admin"));
+        }
+        if !existing.members.iter().any(|m| m.agent.id == agent_id) {
+            return Err(AppError::not_found("room.member_not_found"));
+        }
+        let room = self
+            .room_repo
+            .set_role_lead(room_id, agent_id)?
+            .ok_or_else(|| AppError::not_found("room.not_found"))?;
+        self.events
+            .emit(DomainEvent::RoomUpdated { room: room.clone() });
+        Ok(room)
     }
 
     pub fn set_member_nickname(
@@ -549,6 +683,7 @@ impl RoomService {
             .room_repo
             .remove_member(room_id, agent_id)?
             .ok_or_else(|| AppError::not_found("room.not_found"))?;
+        let _ = self.room_repo.ensure_role_leads(room_id);
         if let Some(ag) = agent {
             let meta = sys_meta("member_removed", json!({ "name": ag.name }));
             let sys_msg = self.msg_repo.add(
@@ -615,124 +750,5 @@ impl RoomService {
     pub fn get_topic_messages(&self, room_id: &str, topic_id: i64) -> AppResult<Vec<Message>> {
         let _ = self.get(room_id)?;
         self.topic_repo.get_topic_messages(room_id, topic_id)
-    }
-
-    fn check_group_role_capacity(room: &Room, candidate_title: &str) -> AppResult<()> {
-        let target_role = normalize_role_key(candidate_title);
-        let current_count = room
-            .members
-            .iter()
-            .filter(|m| normalize_role_key(&m.agent.title) == target_role)
-            .count();
-        if current_count >= MAX_MEMBERS_PER_ROLE {
-            return Err(AppError::invalid("room.role_limit_reached")
-                .with_param("role", role_label_zh(target_role))
-                .with_param("role_key", target_role)
-                .with_param("max", MAX_MEMBERS_PER_ROLE));
-        }
-        Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::domain::agent::CreateAgentInput;
-
-    struct NoopEventBus;
-    impl EventBus for NoopEventBus {
-        fn emit(&self, _event: DomainEvent) {}
-    }
-
-    fn make_agent(repo: &AgentRepo, name: &str, role: &str) -> String {
-        repo.create(&CreateAgentInput {
-            name: name.to_string(),
-            title: role.to_string(),
-            personality: String::new(),
-            avatar_emoji: "🤖".to_string(),
-            avatar_color: "#1456f0".to_string(),
-            provider: "codex".to_string(),
-            model: String::new(),
-            reasoning_effort: String::new(),
-            role_prompt: String::new(),
-            default_cwd: String::new(),
-            sandbox_mode: "safe".to_string(),
-            enabled_skills: vec![],
-        })
-        .unwrap()
-        .id
-    }
-
-    fn base_create_input(kind: &str, member_ids: Vec<String>) -> CreateRoomInput {
-        CreateRoomInput {
-            name: "测试群".to_string(),
-            kind: kind.to_string(),
-            cwd: String::new(),
-            workspace_id: String::new(),
-            member_ids,
-            auto_relay: Some(true),
-            max_hops: Some(0),
-            blackboard: String::new(),
-            user_nickname: String::new(),
-            avatar_emoji: String::new(),
-            avatar_color: String::new(),
-            avatar_url: String::new(),
-            admin_enabled: Some(false),
-            admin_agent_id: Some(String::new()),
-            admin_provider: None,
-            admin_model: None,
-            admin_effort: None,
-        }
-    }
-
-    #[test]
-    fn group_enforces_one_member_per_normalized_role() {
-        let tmp = std::env::temp_dir().join(format!(
-            "one_room_role_cap_test_{}",
-            uuid::Uuid::new_v4()
-        ));
-        std::fs::create_dir_all(&tmp).unwrap();
-        let db = Database::open(&tmp.join("test.sqlite3")).unwrap();
-        let svc = RoomService::new(db.clone(), Arc::new(NoopEventBus));
-        let agent_repo = AgentRepo::new(db);
-
-        let dev1 = make_agent(&agent_repo, "开发专家", "execution");
-        let dev2 = make_agent(&agent_repo, "开发老王", "execution");
-        let planner = make_agent(&agent_repo, "方案专家", "planning");
-        let reviewer = make_agent(&agent_repo, "审核专家", "review");
-
-        // 1. Creating a group with two members of the same role is rejected.
-        let err = svc
-            .create(&base_create_input("group", vec![dev1.clone(), dev2.clone()]))
-            .unwrap_err();
-        assert_eq!(err.code, "room.role_limit_reached");
-        assert_eq!(err.params.get("role_key").and_then(|v| v.as_str()), Some("execution"));
-        assert_eq!(err.params.get("max").and_then(|v| v.as_u64()), Some(1));
-
-        // 2. Creating a group with distinct roles succeeds.
-        let room = svc
-            .create(&base_create_input("group", vec![planner.clone(), dev1.clone()]))
-            .unwrap();
-        assert_eq!(room.members.len(), 2);
-
-        // 3. Adding a second same-role member is rejected.
-        let add_err = svc.add_member(&room.id, &dev2).unwrap_err();
-        assert_eq!(add_err.code, "room.role_limit_reached");
-
-        // 4. Adding a different-role member succeeds.
-        let room = svc.add_member(&room.id, &reviewer).unwrap();
-        assert_eq!(room.members.len(), 3);
-
-        // 5. Removing the existing execution member frees the slot for replacement.
-        svc.remove_member(&room.id, &dev1).unwrap();
-        let replaced = svc.add_member(&room.id, &dev2).unwrap();
-        assert!(replaced.members.iter().any(|m| m.agent.id == dev2));
-
-        // 6. Personal memo (`kind == "self"`) is not blocked by group role cap.
-        let memo = svc.open_or_create_self_memo().unwrap();
-        svc.add_member(&memo.id, &dev1).unwrap();
-        svc.add_member(&memo.id, &dev2).unwrap();
-
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

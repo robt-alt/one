@@ -2,6 +2,7 @@ use serde_json::{json, Map};
 use std::collections::{HashMap, HashSet};
 
 use crate::application::group_admin_service::decide_next_speakers;
+use crate::application::orchestrator::runtime_state::spawn_background;
 use crate::application::orchestrator::OrchestratorService;
 use crate::domain::message::{attach_sys_msg, Message};
 use crate::domain::orchestration::loop_detector::{extract_trace_nodes, TurnTraceNode};
@@ -68,7 +69,11 @@ impl OrchestratorService {
         let Ok(Some(initial_room)) = room_repo.get(&room_id) else {
             return;
         };
-        if initial_room.paused || !initial_room.admin_enabled {
+        if initial_room.paused
+            || initial_room.is_dissolved()
+            || !initial_room.admin_enabled
+            || initial_room.is_huddle_awaiting_human()
+        {
             return;
         }
 
@@ -83,7 +88,11 @@ impl OrchestratorService {
         let Ok(Some(room)) = room_repo.get(&room_id) else {
             return;
         };
-        if room.paused || !room.admin_enabled {
+        if room.paused
+            || room.is_dissolved()
+            || !room.admin_enabled
+            || room.is_huddle_awaiting_human()
+        {
             return;
         }
         let admin_agent = room.admin_agent.clone();
@@ -428,6 +437,9 @@ impl OrchestratorService {
                     .events
                     .emit(DomainEvent::MessageCreated { message: notice_msg });
             }
+            if room.is_active_huddle() {
+                self.mark_huddle_awaiting_human(&room_id, &decision.notice);
+            }
             return;
         }
 
@@ -476,6 +488,12 @@ impl OrchestratorService {
                 &admin_name,
                 true,
             );
+        } else if decision.done && !decision.intervene && room.is_active_huddle() {
+            let svc = self.clone();
+            let rid = room_id.clone();
+            spawn_background(async move {
+                let _ = svc.conclude_role_huddle(&rid, None, false).await;
+            });
         }
     }
 }

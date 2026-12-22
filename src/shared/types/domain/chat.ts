@@ -32,6 +32,7 @@ export interface RoomSession {
 export interface RoomMember extends Agent {
   room_nickname: string;
   display_name: string;
+  is_role_lead?: boolean;
   last_seen_msg_id: number;
   session: RoomSession;
 }
@@ -98,6 +99,11 @@ export interface Room {
   last_read_msg_id: number;
   unread_count: number;
   dissolved_at?: number | null;
+  parent_room_id?: string;
+  parent_msg_id?: number | null;
+  huddle_role_key?: string;
+  huddle_lead_agent_id?: string;
+  huddle_status?: "active" | "awaiting_human" | "concluded" | string;
   created_at: number;
   updated_at: number;
   members: RoomMember[];

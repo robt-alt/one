@@ -6,7 +6,7 @@ import { ipc } from "@/shared/api/ipcClient";
 import { useImeInput } from "@/shared/hooks/useImeInput";
 import { AgentAvatar } from "@/shared/ui/Avatar";
 import { Modal } from "@/shared/ui/Modal";
-import { getAgentRoleLabel } from "@/shared/utils/agentRoles";
+import { getAgentRoleLabel, normalizeAgentRoleKey } from "@/shared/utils/agentRoles";
 
 interface MemberDetailModalProps {
   roomId: string;
@@ -56,6 +56,14 @@ export const MemberDetailModal: React.FC<MemberDetailModalProps> = ({
   const isAdmin = room.admin_agent_id === member.id;
   const isProtectedAdmin = isAdmin || member.id === defaultAdminId;
   const sid = member.session?.provider_session_id;
+  const memberRoleKey = normalizeAgentRoleKey(member.title);
+  const memberRoleLabel = getAgentRoleLabel(member.title, t);
+  const sameRoleCount =
+    room.kind === "group" && !room.parent_room_id && !isAdmin
+      ? room.members.filter(
+          (m) => m.id !== room.admin_agent_id && normalizeAgentRoleKey(m.title) === memberRoleKey
+        ).length
+      : 0;
 
   return (
     <Modal
@@ -183,6 +191,52 @@ export const MemberDetailModal: React.FC<MemberDetailModalProps> = ({
               {t("common:actions.save")}
             </button>
           </div>
+        </div>
+      )}
+
+      {room.kind === "group" && !room.parent_room_id && !isAdmin && sameRoleCount >= 2 && (
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 10,
+            paddingTop: 6,
+            borderTop: "1px solid var(--border)",
+          }}
+        >
+          <div>
+            <div style={{ fontSize: 13, fontWeight: 600 }}>
+              {t("chat:memberModal.roleLeadSection")}
+            </div>
+            <div style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+              {t("chat:memberModal.roleLeadHint")}
+            </div>
+          </div>
+          {member.is_role_lead ? (
+            <span className="role-lead-pill">★ {t("chat:memberModal.isCurrentRoleLead")}</span>
+          ) : (
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={async () => {
+                try {
+                  await ipc.setRoomRoleLead(room.id, member.id);
+                  toast(
+                    t("chat:memberModal.setRoleLeadDone", {
+                      name: member.display_name,
+                      role: memberRoleLabel,
+                    })
+                  );
+                  onClose();
+                } catch (e) {
+                  toast((e as Error).message);
+                }
+              }}
+            >
+              {t("chat:memberModal.setAsRoleLead")}
+            </button>
+          )}
         </div>
       )}
 
