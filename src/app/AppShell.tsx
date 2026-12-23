@@ -9,6 +9,7 @@ import { ChatView } from "@/features/chat/ChatView";
 import { ContactDetail } from "@/features/contacts/ContactDetail";
 import { ContactsSideList } from "@/features/contacts/ContactsSideList";
 import { LocalFileDock } from "@/features/files/LocalFileDock";
+import { SpotlightTour } from "@/features/onboarding/SpotlightTour";
 import { ProjectSpaceDock } from "@/features/projectSpace/ProjectSpaceDock";
 import { ProjectSpaceHome } from "@/features/projectSpace/ProjectSpaceHome";
 import { ProjectSpaceView } from "@/features/projectSpace/ProjectSpaceView";
@@ -45,6 +46,7 @@ export const AppShell: React.FC = () => {
   const bootstrap = useAppStore((s) => s.bootstrap);
   const tab = useAppStore((s) => s.tab);
   const rooms = useAppStore((s) => s.rooms);
+  const settings = useAppStore((s) => s.settings);
   const workspaces = useAppStore((s) => s.workspaces);
   const projectDocs = useAppStore((s) => s.projectDocs);
   const memories = useAppStore((s) => s.memories);
@@ -320,6 +322,7 @@ export const AppShell: React.FC = () => {
                 <button
                   type="button"
                   className="icon-btn"
+                  data-tour="add-friend-btn"
                   onClick={() => openModal({ type: "agent", existing: null })}
                 >
                   + {t("actions.addFriend")}
@@ -329,6 +332,7 @@ export const AppShell: React.FC = () => {
                 <button
                   type="button"
                   className="icon-btn primary-tint"
+                  data-tour="new-group-btn"
                   onClick={() => openModal({ type: "createGroup" })}
                 >
                   + {t("common:actions.newGroup")}
@@ -430,6 +434,7 @@ export const AppShell: React.FC = () => {
         />
       )}
 
+      {ready && !settings.admin_onboarding_completed && <SpotlightTour />}
       <ModalRoot />
       <ToastHost />
       <ImageLightbox />

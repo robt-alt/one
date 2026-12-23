@@ -35,6 +35,9 @@ export const CreateGroupModal: React.FC<CreateGroupModalProps> = ({
   const initialWs =
     workspaces.find((w) => w.id === initialWorkspaceId)?.id ||
     workspaces.find((w) => w.id === activeWsId)?.id ||
+    (!settings.admin_onboarding_completed
+      ? workspaces.find((w) => !w.is_default)?.id
+      : undefined) ||
     workspaces.find((w) => w.is_default)?.id ||
     workspaces[0]?.id ||
     "";

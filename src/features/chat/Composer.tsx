@@ -242,6 +242,7 @@ export const Composer: React.FC<ComposerProps> = ({ room }) => {
   return (
     <div
       className="composer-wrap"
+      data-tour="chat-composer"
       style={{
         height: extraHeight > 0 ? Math.max(composerPane.size, 168 + extraHeight) : composerPane.size,
       }}

@@ -49,7 +49,11 @@ export const LocalRuntimeCard: React.FC<LocalRuntimeCardProps> = ({
 
   const handleDownloadModel = async (modelId: string) => {
     try {
-      await ipc.startBuiltinSetup(modelId, false);
+      const bindAdmin = !settings.admin_onboarding_completed;
+      await ipc.startBuiltinSetup(modelId, bindAdmin);
+      if (bindAdmin) {
+        window.dispatchEvent(new Event("one:tour-admin-configured"));
+      }
     } catch (e) {
       toast((e as Error).message);
     }
@@ -61,10 +65,11 @@ export const LocalRuntimeCard: React.FC<LocalRuntimeCardProps> = ({
         provider: "builtin",
         model: modelId,
         effort: "",
-        mark_onboarded: true,
+        mark_onboarded: settings.admin_onboarding_completed,
       });
       await refreshProviders();
       toast(t("onboarding:builtin.readyToast"));
+      window.dispatchEvent(new Event("one:tour-admin-configured"));
     } catch (e) {
       toast((e as Error).message);
     }
@@ -93,7 +98,11 @@ export const LocalRuntimeCard: React.FC<LocalRuntimeCardProps> = ({
     const clean = pullModelName.trim();
     if (!clean) return;
     try {
-      await ipc.startOllamaPull(clean, false);
+      const bindAdmin = !settings.admin_onboarding_completed;
+      await ipc.startOllamaPull(clean, bindAdmin);
+      if (bindAdmin) {
+        window.dispatchEvent(new Event("one:tour-admin-configured"));
+      }
       setPullModelName("");
     } catch (e) {
       toast((e as Error).message);
@@ -129,6 +138,7 @@ export const LocalRuntimeCard: React.FC<LocalRuntimeCardProps> = ({
   return (
     <CollapsibleCard
       title={t("settings:localRuntime.title")}
+      dataTour="settings-local-runtime"
       collapsed={collapsed}
       onToggle={() => onToggle?.()}
       summary={headerSummary}

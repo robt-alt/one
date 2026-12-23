@@ -16,7 +16,7 @@
     },
     "custom": {
       "title": "使用已有 CLI 自己配置",
-      "desc": "继续使用本机已登录的 Antigravity / Codex / Qoder 作为群管理员，随时可在通讯录中修改。"
+      "desc": "继续使用本机已登录的 CLI 底座作为群管理员，随时可在通讯录或设置中修改。"
     }
   },
   "builtin": {
@@ -26,7 +26,7 @@
     "installedTag": "已下载",
     "downloadAndEnable": "一键下载并启用",
     "enableInstalled": "立即启用",
-    "hideToBackground": "后台下载，先去聊天",
+    "hideToBackground": "后台下载，继续引导",
     "cancelDownload": "取消下载",
     "readyToast": "内置极速小模型已就绪，群管理员已自动切换"
   },
@@ -59,5 +59,68 @@
   "actions": {
     "skipForNow": "稍后再说",
     "savedToast": "群管理员已配置为「{{provider}}」"
+  },
+  "tour": {
+    "stepCounter": "新手引导 {{current}} / {{total}}",
+    "prevBtn": "上一步",
+    "nextBtn": "下一步",
+    "bgDownloadPill": "小模型后台下载中 {{percent}}%",
+    "tempFallbackToast": "小模型正在后台下载，就绪前先由「{{provider}}」临时担任群管",
+    "completedToast": "新手引导已完成，开始体验 One 吧！",
+    "steps": {
+      "cli": {
+        "title": "第一步：对接本地 CLI 底座",
+        "desc": "点击高亮区域中的任意 CLI 卡片完成安装或登录认证（至少就绪 1 个底座，也可点击右上角添加自定义 ACP 或刷新）。",
+        "modalHint": "步骤 1/6 · 完成 CLI 安装、登录或保存配置后关闭弹窗即可继续",
+        "readyStatus": "已检测到 {{count}} 个可用 CLI 底座",
+        "pendingStatus": "等待就绪至少 1 个本地 CLI 底座",
+        "nextLabel": "下一步：选用小模型与群管"
+      },
+      "admin": {
+        "title": "第二步：选用小模型 & 配置群管理员",
+        "desc": "在这里一键下载内置极速小模型并设为群管理员，或点右上角「配置 / 切换群管理员」选择 Ollama / 已有 CLI。开始下载后即可后台继续，直接进入下一步。",
+        "modalHint": "步骤 2/6 · 选择小模型或 CLI 底座并点击启用/保存",
+        "readyStatus": "群管理员已配置就绪（{{provider}}）",
+        "downloadingStatus": "小模型正在后台下载（{{percent}}%），可直接继续下一步",
+        "pendingStatus": "请先下载小模型或点击右上角配置群管理员",
+        "nextLabel": "下一步：添加 AI 好友"
+      },
+      "friends": {
+        "title": "第三步：添加你的 AI 好友",
+        "desc": "点击高亮的「+ 好友」按钮创建你的第一位协作伙伴。选择「职责类型」会自动填入内置提示词，建议多建 1～3 位不同职责的好友。",
+        "modalHint": "步骤 3/6 · 填写好友名称与职责，点击「添加好友」完成创建",
+        "readyStatus": "已添加 {{count}} 位 AI 好友（可继续添加或直接下一步）",
+        "pendingStatus": "请点击高亮的「+ 好友」添加至少 1 位好友",
+        "nextLabel": "下一步：新建项目"
+      },
+      "project": {
+        "title": "第四步：创建你的第一个项目",
+        "desc": "点击高亮的「＋ 新建项目」按钮。One 按项目隔离群聊、项目文档与经验沉淀；本地代码目录可按需绑定，也可以留空。",
+        "modalHint": "步骤 4/6 · 输入项目名称（目录可选），点击「创建」后将自动进入下一步",
+        "readyStatus": "已创建项目「{{name}}」",
+        "pendingStatus": "请点击高亮的「＋ 新建项目」创建首个项目",
+        "nextLabel": "下一步：拉群协作"
+      },
+      "group": {
+        "title": "第五步：拉起你的第一个协作群",
+        "desc": "点击高亮的「+ 群聊」按钮，勾选刚才创建的好友拉入群中（群管理员已默认包含，且已自动选中你刚建好的项目）。",
+        "modalHint": "步骤 5/6 · 选择入群好友并点击「创建群聊」，创建后自动进入最后一步",
+        "readyStatus": "已创建群聊「{{name}}」",
+        "pendingStatus": "请点击高亮的「+ 群聊」拉起首个协作群",
+        "nextLabel": "下一步：发送首条消息"
+      },
+      "firstMessage": {
+        "title": "第六步：发出第一条消息",
+        "desc": "在下方高亮的输入框里输入你的第一个需求或话题（也可点下方快捷示例一键填入），按 Enter 或点击「发送」即可完成新手引导！",
+        "modalHint": "步骤 6/6 · 发送第一条消息完成引导",
+        "pendingStatus": "发送后将立即结束引导并开启多智能体协作",
+        "quickPromptsLabel": "快捷填入开场语：",
+        "quickPrompts": [
+          "大家好！先各自做个简短的自我介绍，说说你在这个项目里最擅长哪一块？",
+          "请帮我一起梳理这个项目的核心目标、潜在风险和第一步行动计划。",
+          "我有一个新想法，想请大家分别从各自的专业角度评估可行性并提建议。"
+        ]
+      }
+    }
   }
 }

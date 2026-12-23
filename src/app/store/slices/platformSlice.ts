@@ -99,8 +99,13 @@ export const createPlatformSlice: AppSliceCreator<PlatformSlice> = (set, get) =>
           }
         }
 
-        const shouldShowOnboarding =
-          !data.settings.admin_onboarding_completed && !get().activeModal;
+        const hasLegacyExistingWorkspace =
+          !data.settings.admin_onboarding_completed &&
+          data.rooms.some((r) => r.kind === "group") &&
+          data.agents.some((a) => a.id !== data.settings.default_admin_agent_id);
+        const effectiveSettings = hasLegacyExistingWorkspace
+          ? { ...data.settings, admin_onboarding_completed: true }
+          : data.settings;
 
         // Commit all hydrated collections + active room & messages in one atomic update so the
         // workspace reveals completely populated on the very first frame (zero empty-screen flash).
@@ -111,7 +116,7 @@ export const createPlatformSlice: AppSliceCreator<PlatformSlice> = (set, get) =>
           providers: data.providers,
           defaultWorkspace: data.default_workspace,
           uploadsDir: data.uploads_dir,
-          settings: data.settings,
+          settings: effectiveSettings,
           workspaces: data.workspaces,
           projectDocs: data.project_docs || [],
           agents: data.agents,
@@ -125,8 +130,12 @@ export const createPlatformSlice: AppSliceCreator<PlatformSlice> = (set, get) =>
           activeRoomId: initialRoomId,
           messages: initialMessages,
           activeAgentId: initialAgentId,
-          activeModal: shouldShowOnboarding ? { type: "adminOnboarding" } : s.activeModal,
+          activeModal: s.activeModal,
         }));
+
+        if (hasLegacyExistingWorkspace) {
+          void ipc.completeAdminOnboarding().catch(() => {});
+        }
 
         if (initialRoomId && initialMessages.length > 0) {
           const latestId = initialMessages[initialMessages.length - 1].id;

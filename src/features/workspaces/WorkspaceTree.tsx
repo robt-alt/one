@@ -456,6 +456,7 @@ export const WorkspaceTree: React.FC = () => {
         <button
           type="button"
           className="ws-add-btn"
+          data-tour="new-project-btn"
           onClick={() => openModal({ type: "workspace", existing: null })}
         >
           ＋ {t("workspace:newWorkspace")}

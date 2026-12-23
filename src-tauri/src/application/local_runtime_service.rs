@@ -517,10 +517,11 @@ impl LocalRuntimeService {
             .await?;
         }
 
-        // Step 3: Warm up engine & bind admin if requested
+        // Step 3: Warm up engine & bind admin if requested (without prematurely marking the
+        // full multi-step first-run wizard completed while user is still on later steps).
         let _ = self.inner.sidecar.ensure_running(spec.id).await;
         if bind_admin {
-            self.configure_admin("builtin", spec.id, "", true)?;
+            self.configure_admin("builtin", spec.id, "", false)?;
         } else {
             let fallback = default_workspace_dir();
             let updated = SettingsRepo::new(self.inner.db.clone()).update(
@@ -597,7 +598,7 @@ impl LocalRuntimeService {
             match res {
                 Ok(()) => {
                     if bind_admin {
-                        let _ = svc.configure_admin("ollama", &clean_name, "", true);
+                        let _ = svc.configure_admin("ollama", &clean_name, "", false);
                     }
                     svc.emit_progress(DownloadTaskState {
                         kind: "ollama_pull".to_string(),

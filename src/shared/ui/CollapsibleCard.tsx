@@ -10,6 +10,7 @@ export interface CollapsibleCardProps {
   summary?: React.ReactNode;
   /** Optional right-side header action buttons; clicks here will not toggle collapse. */
   actions?: React.ReactNode;
+  dataTour?: string;
   className?: string;
   children: React.ReactNode;
 }
@@ -25,11 +26,13 @@ export const CollapsibleCard: React.FC<CollapsibleCardProps> = ({
   onToggle,
   summary,
   actions,
+  dataTour,
   className = "",
   children,
 }) => {
   return (
     <section
+      data-tour={dataTour}
       className={`detail-card settings-sec-card ${collapsed ? "is-collapsed" : ""} ${className}`.trim()}
     >
       <div className="settings-sec-head">

@@ -77,11 +77,15 @@ export const AdminOnboardingModal: React.FC<AdminOnboardingModalProps> = ({ onCl
       : t("onboarding:hardwareBadgeCpu", { gpu: hw.gpu_name })
     : "";
 
+  const inTour = !settings.admin_onboarding_completed;
+
   const handleSkip = async () => {
-    try {
-      await ipc.completeAdminOnboarding();
-    } catch {
-      // ignore
+    if (!inTour) {
+      try {
+        await ipc.completeAdminOnboarding();
+      } catch {
+        // ignore
+      }
     }
     onClose();
   };
@@ -94,13 +98,15 @@ export const AdminOnboardingModal: React.FC<AdminOnboardingModalProps> = ({ onCl
           provider: "builtin",
           model: selectedModelId,
           effort: "",
-          mark_onboarded: true,
+          mark_onboarded: !inTour,
         });
         await refreshProviders();
         toast(t("onboarding:builtin.readyToast"));
+        window.dispatchEvent(new Event("one:tour-admin-configured"));
         onClose();
       } else {
         await ipc.startBuiltinSetup(selectedModelId, true);
+        window.dispatchEvent(new Event("one:tour-admin-configured"));
       }
     } catch (e) {
       toast((e as Error).message);
@@ -134,10 +140,11 @@ export const AdminOnboardingModal: React.FC<AdminOnboardingModalProps> = ({ onCl
         provider: "ollama",
         model: ollamaModel,
         effort: "",
-        mark_onboarded: true,
+        mark_onboarded: !inTour,
       });
       await refreshProviders();
       toast(t("onboarding:actions.savedToast", { provider: `Ollama (${ollamaModel})` }));
+      window.dispatchEvent(new Event("one:tour-admin-configured"));
       onClose();
     } catch (e) {
       toast((e as Error).message);
@@ -153,6 +160,7 @@ export const AdminOnboardingModal: React.FC<AdminOnboardingModalProps> = ({ onCl
     try {
       await ipc.updateSettings({ ollama_base_url: ollamaUrl.trim() });
       await ipc.startOllamaPull(clean, true);
+      window.dispatchEvent(new Event("one:tour-admin-configured"));
     } catch (e) {
       toast((e as Error).message);
     } finally {
@@ -167,10 +175,11 @@ export const AdminOnboardingModal: React.FC<AdminOnboardingModalProps> = ({ onCl
         provider: cliProvider,
         model: cliModel,
         effort: cliEffort,
-        mark_onboarded: true,
+        mark_onboarded: !inTour,
       });
       const label = providers.find((p) => p.id === cliProvider)?.label || cliProvider;
       toast(t("onboarding:actions.savedToast", { provider: label }));
+      window.dispatchEvent(new Event("one:tour-admin-configured"));
       onClose();
     } catch (e) {
       toast((e as Error).message);
@@ -188,10 +197,14 @@ export const AdminOnboardingModal: React.FC<AdminOnboardingModalProps> = ({ onCl
   };
 
   const handleHideToBackground = async () => {
-    try {
-      await ipc.completeAdminOnboarding();
-    } catch {
-      // ignore
+    if (!inTour) {
+      try {
+        await ipc.completeAdminOnboarding();
+      } catch {
+        // ignore
+      }
+    } else {
+      window.dispatchEvent(new Event("one:tour-admin-configured"));
     }
     onClose();
   };

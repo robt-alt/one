@@ -1,0 +1,270 @@
+/* In-App Interactive Spotlight Tour Overlay */
+.tour-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  pointer-events: none;
+}
+
+/* 4-panel translucent click-shield around the interactive cutout */
+.tour-shield {
+  position: fixed;
+  background: rgba(15, 23, 42, 0.44);
+  pointer-events: auto;
+  transition: top 0.22s ease, left 0.22s ease, width 0.22s ease, height 0.22s ease;
+}
+
+.tour-spotlight-ring {
+  position: fixed;
+  border-radius: 11px;
+  pointer-events: none;
+  border: 2px solid var(--primary);
+  box-shadow:
+    0 0 0 4px rgba(20, 86, 240, 0.22),
+    0 8px 28px rgba(20, 86, 240, 0.16);
+  transition: top 0.22s ease, left 0.22s ease, width 0.22s ease, height 0.22s ease;
+  animation: tourRingPulse 2.2s ease-in-out infinite;
+}
+
+.tour-spotlight-ring.is-nudge {
+  animation: tourRingNudge 0.42s ease;
+}
+
+@keyframes tourRingPulse {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 4px rgba(20, 86, 240, 0.22),
+      0 8px 24px rgba(20, 86, 240, 0.14);
+  }
+  50% {
+    box-shadow:
+      0 0 0 7px rgba(20, 86, 240, 0.12),
+      0 10px 30px rgba(20, 86, 240, 0.2);
+  }
+}
+
+@keyframes tourRingNudge {
+  0% {
+    box-shadow: 0 0 0 4px rgba(20, 86, 240, 0.32);
+  }
+  50% {
+    box-shadow: 0 0 0 10px rgba(20, 86, 240, 0.35);
+  }
+  100% {
+    box-shadow: 0 0 0 4px rgba(20, 86, 240, 0.22);
+  }
+}
+
+/* Floating Coachmark Popover Card */
+.tour-popover {
+  position: fixed;
+  z-index: 108;
+  width: 356px;
+  max-width: calc(100vw - 32px);
+  background: #fff;
+  border: 1px solid rgba(20, 86, 240, 0.22);
+  border-radius: 14px;
+  box-shadow:
+    0 18px 46px rgba(15, 23, 42, 0.22),
+    0 4px 12px rgba(15, 23, 42, 0.08);
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  pointer-events: auto;
+  transition: top 0.22s ease, left 0.22s ease;
+}
+
+.tour-popover-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tour-step-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--primary);
+  background: rgba(20, 86, 240, 0.09);
+  padding: 3px 9px;
+  border-radius: 99px;
+}
+
+.tour-top-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tour-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.tour-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 99px;
+  background: rgba(31, 35, 41, 0.16);
+  transition: width 0.18s ease, background 0.18s ease;
+}
+
+.tour-dot.is-done {
+  background: #10a37f;
+}
+
+.tour-dot.is-active {
+  width: 16px;
+  background: var(--primary);
+}
+
+.tour-lang-switch {
+  display: inline-flex;
+  background: rgba(31, 35, 41, 0.06);
+  border-radius: 6px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.tour-lang-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-sub);
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 500;
+  padding: 2px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.tour-lang-btn.active {
+  background: #fff;
+  color: var(--primary);
+  box-shadow: 0 1px 2px rgba(31, 35, 41, 0.08);
+}
+
+.tour-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text-main);
+  line-height: 1.35;
+}
+
+.tour-desc {
+  margin: 0;
+  font-size: 12.8px;
+  color: var(--text-sub);
+  line-height: 1.55;
+}
+
+.tour-status-chip {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  line-height: 1.4;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--bg-side);
+  color: var(--text-sub);
+  border: 1px solid var(--border);
+}
+
+.tour-status-chip.is-ok {
+  background: #f1fbf7;
+  border-color: rgba(16, 163, 127, 0.28);
+  color: #0e6f56;
+  font-weight: 500;
+}
+
+.tour-status-chip.is-info {
+  background: #f4f8ff;
+  border-color: rgba(20, 86, 240, 0.22);
+  color: var(--primary);
+  font-weight: 500;
+}
+
+.tour-quick-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.tour-quick-label {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.tour-quick-btn {
+  border: 1px solid var(--border);
+  background: var(--bg-side);
+  border-radius: 8px;
+  padding: 6px 9px;
+  text-align: left;
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-sub);
+  cursor: pointer;
+  transition: border-color 0.14s, background 0.14s, color 0.14s;
+}
+
+.tour-quick-btn:hover {
+  border-color: var(--primary);
+  background: #f5f8ff;
+  color: var(--text-main);
+}
+
+.tour-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.tour-bg-dl-tag {
+  font-size: 11px;
+  color: var(--primary);
+  background: rgba(20, 86, 240, 0.08);
+  padding: 3px 8px;
+  border-radius: 99px;
+  font-weight: 500;
+}
+
+/* Compact non-blocking floating pill shown while user interacts with a real modal */
+.tour-modal-pill {
+  position: fixed;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 210;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 14px;
+  border-radius: 99px;
+  background: rgba(15, 23, 42, 0.9);
+  color: #fff;
+  font-size: 12.5px;
+  font-weight: 500;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.25);
+  max-width: calc(100vw - 40px);
+}
+
+.tour-modal-pill-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #38bdf8;
+  flex-shrink: 0;
+}

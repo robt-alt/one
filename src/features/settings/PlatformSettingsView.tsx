@@ -145,6 +145,21 @@ export const PlatformSettingsView: React.FC = () => {
     setWorkAutonomy(settings.work_autonomy_policy || "gate_start_and_deliver");
   }, [settings]);
 
+  useEffect(() => {
+    const onTourExpand = (ev: Event) => {
+      const section = (ev as CustomEvent<SettingsSectionKey>).detail;
+      if (!section || !ALL_SECTION_KEYS.includes(section)) return;
+      setCollapsedMap((prev) => {
+        if (!prev[section]) return prev;
+        const next = { ...prev, [section]: false };
+        saveCollapsedSections(next);
+        return next;
+      });
+    };
+    window.addEventListener("one:tour-expand-settings", onTourExpand);
+    return () => window.removeEventListener("one:tour-expand-settings", onTourExpand);
+  }, []);
+
   const handleWorkAutonomyChange = async (nextPolicy: ApprovalPolicy) => {
     setWorkAutonomy(nextPolicy);
     try {
@@ -405,6 +420,7 @@ export const PlatformSettingsView: React.FC = () => {
         <CollapsibleCard
           title={t("settings:providers.title")}
           subtitle={t("settings:providers.subtitle")}
+          dataTour="settings-providers"
           collapsed={collapsedMap.providers}
           onToggle={() => toggleSection("providers")}
           summary={
