@@ -7,6 +7,7 @@ pub mod claude_control;
 pub mod cli_executor;
 pub mod cli_locator;
 pub mod codex_app_server;
+pub mod codex_home;
 pub mod installer;
 pub mod ollama;
 pub mod output_parser;

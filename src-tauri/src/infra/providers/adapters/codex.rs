@@ -23,6 +23,9 @@ use crate::infra::providers::cli_locator::{
 use crate::infra::providers::codex_app_server::{
     run_codex_app_server_turn, CodexAppServerTurnConfig,
 };
+use crate::infra::providers::codex_home::{
+    isolated_codex_home_dir, prepare_isolated_codex_home,
+};
 use crate::shared::paths::{expand_tilde, home_dir};
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -368,7 +371,7 @@ impl ProviderAdapter for CodexAdapter {
         }
     }
 
-    fn delete_session(&self, session_id: &str, _ctx: &ProbeContext<'_>) -> bool {
+    fn delete_session(&self, session_id: &str, ctx: &ProbeContext<'_>) -> bool {
         use crate::infra::providers::session_cleanup::{
             is_safe_session_id, remove_exact_session_files,
         };
@@ -378,10 +381,18 @@ impl ProviderAdapter for CodexAdapter {
         }
         let exact = format!("{sid}.jsonl");
         let suffix = format!("-{sid}.jsonl");
-        let sessions_root = crate::shared::paths::home_dir().join(".codex").join("sessions");
-        remove_exact_session_files(&sessions_root, 5, |name| {
+        let mut removed = 0usize;
+        if let Some(rt_dir) = ctx.runtime_dir {
+            let iso_sessions = isolated_codex_home_dir(rt_dir).join("sessions");
+            removed += remove_exact_session_files(&iso_sessions, 5, |name| {
+                name == exact || (name.starts_with("rollout-") && name.ends_with(&suffix))
+            });
+        }
+        let base_sessions = codex_home_dir(ctx).join("sessions");
+        removed += remove_exact_session_files(&base_sessions, 5, |name| {
             name == exact || (name.starts_with("rollout-") && name.ends_with(&suffix))
-        }) > 0
+        });
+        removed > 0
     }
 
     fn run_turn<'a>(&'a self, req: TurnRequest<'a>) -> BoxFuture<'a, ProviderTurnResult> {
@@ -406,7 +417,20 @@ impl ProviderAdapter for CodexAdapter {
                 &ProbeContext::default_loopback(),
             );
             let images = collect_image_paths(req.recent_messages);
-            let extra_env = collect_provider_env(self.meta().id, req.local_ctx);
+            let mut extra_env = collect_provider_env(self.meta().id, req.local_ctx);
+            if let Some(rt_dir) = req.local_ctx.and_then(|c| c.runtime_dir.as_deref()) {
+                if let Some(iso_home) = prepare_isolated_codex_home(
+                    rt_dir,
+                    &home_dir().join(".codex"),
+                    &extra_env,
+                    &[req.session_id, req.fork_from_session_id],
+                ) {
+                    extra_env.push((
+                        "CODEX_HOME".to_string(),
+                        iso_home.to_string_lossy().into_owned(),
+                    ));
+                }
+            }
             let caps = probe_codex_binary_caps(&exe, &extra_env).await;
 
             // Preferred path: bidirectional JSON-RPC `codex app-server --listen stdio://`
