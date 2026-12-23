@@ -65,143 +65,142 @@
     "prevBtn": "Back",
     "nextBtn": "Next",
     "bgDownloadPill": "Downloading {{percent}}%",
-    "tempFallbackToast": "Small model downloading in background; using {{provider}} temporarily as Admin",
-    "completedToast": "Setup complete! Welcome to One.",
-    "guideToggleExpand": "Field Guide",
+    "tempFallbackToast": "Small model downloading in background; {{provider}} will cover as Admin until it's ready",
+    "completedToast": "All set! Start chatting with your AI team.",
+    "guideToggleExpand": "Tips",
     "guideToggleCollapse": "Hide",
-    "subStepCounter": "Field {{current}} / {{total}}",
-    "subStepFillRequired": "Enter a name first to continue",
+    "subStepCounter": "Tip {{current}} / {{total}}",
+    "subStepFillRequired": "Type a name first to continue",
     "modalSubSteps": {
       "agent_name": {
-        "title": "Name Your Agent",
-        "desc": "Give this teammate a clear name (e.g., Solution Lead, Reviewer), then click Next."
+        "title": "Give Them a Name",
+        "desc": "Pick any name you like (e.g., Planner, Reviewer), then hit Next."
       },
       "agent_role": {
-        "title": "Pick a Role Category",
-        "desc": "Group Admin routes tasks by role—switching roles also auto-fills a tailored prompt."
+        "title": "Pick What They Do",
+        "desc": "Group Admin uses this to decide who should reply—and it auto-fills the prompt below."
       },
       "agent_personality": {
-        "title": "Set Personality (Optional)",
-        "desc": "Shapes tone and speaking style—click any preset chip below or leave blank."
+        "title": "Pick a Vibe (Optional)",
+        "desc": "Want them sharp, witty, or calm? Tap a tag below, or just skip it."
       },
       "agent_provider": {
-        "title": "Choose CLI Engine",
-        "desc": "A single CLI engine can power multiple distinct personas with isolated sessions."
+        "title": "Pick the Engine Behind Them",
+        "desc": "Choose a ready CLI—one CLI can power as many different teammates as you want."
       },
       "agent_sandbox": {
-        "title": "Set Permission Mode",
-        "desc": "Use Read-Only for reviewers/researchers; Workspace Safe Write when editing files."
+        "title": "Can They Edit Files?",
+        "desc": "Keep it Read-Only for chatting or reviews; pick Safe Write if they'll edit code or files."
       },
       "agent_model": {
-        "title": "Model & Reasoning Effort",
-        "desc": "Keep the default or assign a specific model and reasoning depth for this role."
+        "title": "Model & Effort",
+        "desc": "Not sure? Leave it on Default—you can change this anytime."
       },
       "agent_prompt": {
-        "title": "Identity & Role Prompt",
-        "desc": "Defines expertise and quality bar—prefilled from the role and editable anytime."
+        "title": "How They Should Work",
+        "desc": "Tell them what to focus on and how to reply. We filled in a starter for you—edit freely."
       },
       "agent_submit": {
-        "title": "Create Your First Agent",
-        "desc": "Click the highlighted Create Agent button to add your first teammate!"
+        "title": "Hit Create",
+        "desc": "Your first AI teammate is ready—click Create Agent to add them!"
       },
       "ws_name": {
         "title": "Name Your Project",
-        "desc": "One scopes group chats, project docs, and learnings per project."
+        "desc": "Each project keeps its own chats, docs, and learnings separate so nothing mixes up."
       },
       "ws_folder": {
-        "title": "Bind Local Folder (Optional)",
-        "desc": "Pick a directory for coding/files, or leave unbound for planning and writing."
+        "title": "Link a Folder? (Optional)",
+        "desc": "Pick a folder if they'll read or edit local files; leave blank for writing or brainstorming."
       },
       "ws_submit": {
-        "title": "Create Project",
-        "desc": "Click Create to finish and move straight to creating your first group."
+        "title": "Create the Project",
+        "desc": "Click Create, and we'll start your first group chat next!"
       },
       "group_meta": {
         "title": "Group Name & Project",
-        "desc": "Your new project is pre-selected; leave group name blank to auto-name from members."
+        "desc": "Your new project is already picked—leave the name blank to auto-name from members."
       },
       "group_members": {
-        "title": "Select Teammates",
-        "desc": "Group Admin is included automatically—check the teammates you created to add them."
+        "title": "Add Your Teammates",
+        "desc": "Group Admin is already in—just check the teammates you created on the left."
       },
       "group_submit": {
-        "title": "Create Group",
-        "desc": "Click here to create the group and send your first opening message!"
+        "title": "Start the Group",
+        "desc": "Click Create Group, then send your very first message!"
       }
     },
     "steps": {
       "cli": {
-        "title": "Connect a Local CLI",
-        "desc": "Click any card to install or sign in (at least 1 ready).",
-        "modalHint": "1/6 · Finish install or sign-in, then close the dialog",
-        "modalGuideTitle": "Engine Setup Guide",
+        "title": "Connect a Local AI",
+        "desc": "Click any card to install or sign in—once at least 1 shows Ready, you're good to go.",
+        "modalHint": "1/6 · Install or sign in, then close this dialog",
+        "modalGuideTitle": "Quick Setup Tips",
         "modalGuideItems": [
-          "Install or Detect|Use one-click install if missing, or verify an already-installed CLI.",
-          "Sign In / Auth|Sign in via terminal OAuth or enter an API key, then run a quick test.",
-          "Add More Later|1 ready engine is enough to continue; you can add more anytime in Settings."
+          "Install or Reuse|One-click install if missing; CLIs already on your Mac are detected automatically.",
+          "Sign In|Use terminal login or paste an API key, then hit Test to make sure it works.",
+          "Just 1 to Start|You only need 1 ready engine now—add more anytime in Settings."
         ],
-        "readyStatus": "{{count}} engine(s) ready",
-        "pendingStatus": "Connect at least 1 engine"
+        "readyStatus": "{{count}} ready",
+        "pendingStatus": "Connect at least 1 local CLI"
       },
       "admin": {
-        "title": "Set Small Model & Admin",
-        "desc": "Download a small model here, or use the top-right wizard for Ollama / CLI.",
-        "modalHint": "2/6 · Choose a model and click Enable or Save",
-        "modalGuideTitle": "Group Admin Guide",
+        "title": "Pick a Small Model for Admin",
+        "desc": "Group Admin decides who speaks next. A local small model is fast and free—you can keep going while it downloads.",
+        "modalHint": "2/6 · Pick a model and hit Enable or Save",
+        "modalGuideTitle": "Which One to Pick?",
         "modalGuideItems": [
-          "Built-in Small Model|Instant offline routing with zero CLI quota cost; downloads in background.",
-          "Local Ollama|Reuse models you already pulled in Ollama with no extra download.",
-          "Existing CLI|Or assign any ready CLI engine as your Group Admin."
+          "Built-in Small Model|Fast, offline, zero CLI quota—starts downloading in the background.",
+          "Local Ollama|Already use Ollama? Just pick a model you already have.",
+          "Existing CLI|Skip downloading and let one of your ready CLIs act as Admin."
         ],
-        "readyStatus": "Admin: {{provider}}",
-        "downloadingStatus": "Downloading {{percent}}% · ready to continue",
-        "pendingStatus": "Download a model or configure Admin above"
+        "readyStatus": "Admin set to {{provider}}",
+        "downloadingStatus": "Downloading {{percent}}% — you can hit Next now",
+        "pendingStatus": "Download a small model or open the wizard above"
       },
       "friends": {
-        "title": "Add AI Teammates",
-        "desc": "Click \"+ Agent\" to create teammates—roles auto-fill prompts.",
-        "modalHint": "3/6 · Enter a name & role, then click Create Agent",
-        "modalGuideTitle": "Agent Fields Guide",
+        "title": "Add an AI Teammate",
+        "desc": "Click \"+ Agent\" to create your first teammate—feel free to add a couple with different roles.",
+        "modalHint": "3/6 · Fill in the form and hit Create Agent",
+        "modalGuideTitle": "What Each Field Does",
         "modalGuideItems": [
-          "Name & Role|Group Admin routes tasks by Role Category; switching roles auto-fills a prompt.",
-          "Personality|Shapes tone and speaking style—click chips for quick presets.",
-          "Engine & Model|One CLI can power multiple personas with different models and effort.",
-          "Permissions|Use Read-Only for reviewers/researchers; Workspace Safe Write for builders.",
-          "Role Prompt|Defines expertise and standards—prefilled for you and editable anytime."
+          "Name & Role|Group Admin assigns work by role and auto-fills a starter prompt for you.",
+          "Vibe|Tap a preset tag for their tone, or leave it blank.",
+          "Engine & Model|One CLI can power multiple teammates—leave Model on Default if unsure.",
+          "File Access|Read-Only for reviews/chat; Safe Write when they need to edit files.",
+          "Instructions|How you want them to work—prefilled for you and editable anytime."
         ],
-        "readyStatus": "{{count}} added · add more or continue",
-        "pendingStatus": "Add at least 1 AI agent"
+        "readyStatus": "{{count}} added — add more or hit Next",
+        "pendingStatus": "Click \"+ Agent\" to add your first teammate"
       },
       "project": {
-        "title": "Create First Project",
-        "desc": "Click \"+ New Project\" to scope chats & docs (folder optional).",
-        "modalHint": "4/6 · Enter a project name and click Create",
-        "modalGuideTitle": "Project Guide",
+        "title": "Create Your First Project",
+        "desc": "Click \"+ New Project\" to keep each project's chats and docs neatly separated.",
+        "modalHint": "4/6 · Type a project name and hit Create",
+        "modalGuideTitle": "Why Projects?",
         "modalGuideItems": [
-          "Clean Isolation|Group chats, project docs, and learned experiences stay scoped per project.",
-          "Local Folder (Optional)|Bind a directory for coding/files; leave blank for planning or writing."
+          "Stay Organized|Every project has its own chats, docs, and learned tips—nothing bleeds over.",
+          "Folder Optional|Link a local folder for code/files, or leave blank for pure discussion."
         ],
         "readyStatus": "Created \"{{name}}\"",
-        "pendingStatus": "Create 1 project to continue"
+        "pendingStatus": "Click \"+ New Project\" to create one"
       },
       "group": {
         "title": "Start a Group Chat",
-        "desc": "Click \"+ Group\" and pick your new teammates.",
-        "modalHint": "5/6 · Select teammates and click Create Group",
-        "modalGuideTitle": "Group Chat Guide",
+        "desc": "Click \"+ Group\" to bring your new teammates into one chat.",
+        "modalHint": "5/6 · Check your teammates and hit Create Group",
+        "modalGuideTitle": "Group Tips",
         "modalGuideItems": [
-          "Group Admin Included|Group Admin joins automatically to route turns and keep discussions on track.",
-          "Mix Roles|Pick 1 or more complementary teammates to plan, build, and critique together.",
-          "Auto-Relay|Lets agents hand off to each other via @mentions without manual prompting."
+          "Admin Included|Group Admin routes turns automatically so you don't have to @mention everyone.",
+          "Mix Roles|Adding teammates with different roles lets them brainstorm and review each other."
         ],
         "readyStatus": "Created \"{{name}}\"",
-        "pendingStatus": "Create 1 group to continue"
+        "pendingStatus": "Click \"+ Group\" to start your first group"
       },
       "firstMessage": {
-        "title": "Send First Message",
-        "desc": "Type below or pick a starter—sending finishes the guide.",
-        "modalHint": "6/6 · Send your first message to finish",
-        "quickPromptsLabel": "Quick fill:",
+        "title": "Say Hello to Your Team",
+        "desc": "Type a message below or tap a starter—hitting Send finishes the tour!",
+        "modalHint": "6/6 · Send a message to wrap up",
+        "quickPromptsLabel": "Or tap a quick starter:",
         "quickPrompts": [
           "Hi team, please briefly introduce yourselves!",
           "Help me outline this project's goals and first steps.",
