@@ -73,6 +73,7 @@ impl OrchestratorService {
         _triggered_by_id: String,
         triggered_by_name: String,
         admin_managed: bool,
+        replace_msg_id: Option<i64>,
     ) {
         let lock = self.state.session_lock(&room_id, &agent_id);
         let _guard = lock.lock().await;
@@ -157,6 +158,7 @@ impl OrchestratorService {
             trace_id,
             parent_msg_id,
             hop: Some(hop),
+            replace_msg_id,
             triggered_by_name: triggered_by_name.clone(),
             session_id: String::new(),
             error: String::new(),
@@ -174,7 +176,7 @@ impl OrchestratorService {
         let active_start_id = active_phase_start_msg_id(&milestones);
         let current_seq = current_phase_seq(&milestones);
 
-        let new_messages = if is_cloned_dm {
+        let mut new_messages = if is_cloned_dm {
             topic_repo
                 .list_current_topic_messages(&room_id, trace_id, if is_resume { last_seen } else { 0 })
                 .unwrap_or_default()
@@ -201,6 +203,31 @@ impl OrchestratorService {
                     .unwrap_or_default()
             }
         };
+        if let Some(rid) = replace_msg_id {
+            new_messages.retain(|m| {
+                m.id != rid
+                    && !m
+                        .meta
+                        .get("is_error")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false)
+            });
+            if new_messages.is_empty() {
+                new_messages = topic_repo
+                    .list_current_topic_messages(&room_id, trace_id, 0)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|m| {
+                        m.id != rid
+                            && !m
+                                .meta
+                                .get("is_error")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(false)
+                    })
+                    .collect();
+            }
+        }
         let read_through_msg_id = new_messages.last().map(|m| m.id).unwrap_or(last_seen);
 
         let (root_ws_id, root_ws_name) = ws_repo
@@ -565,6 +592,7 @@ impl OrchestratorService {
                     trace_id,
                     parent_msg_id,
                     hop: Some(hop),
+                    replace_msg_id,
                     triggered_by_name: triggered_by_name.clone(),
                     session_id: String::new(),
                     error: String::new(),
@@ -589,6 +617,7 @@ impl OrchestratorService {
                     trace_id,
                     parent_msg_id,
                     hop: Some(hop),
+                    replace_msg_id,
                     triggered_by_name: triggered_by_name.clone(),
                     session_id: String::new(),
                     error: String::new(),
@@ -837,12 +866,26 @@ impl OrchestratorService {
                     })
                 },
             );
-            if let Ok(err_msg) = msg_repo.add(
+            let err_content = format!("本轮回复失败：{}", result.error);
+            if let Some(rid) = replace_msg_id {
+                if let Ok(err_msg) = msg_repo.update_in_place(
+                    &room_id,
+                    rid,
+                    &display_name,
+                    &err_content,
+                    &[],
+                    &emeta,
+                ) {
+                    self.state
+                        .events
+                        .emit(DomainEvent::MessageUpdated { message: err_msg });
+                }
+            } else if let Ok(err_msg) = msg_repo.add(
                 &room_id,
                 "agent",
                 &agent_id,
                 &display_name,
-                &format!("本轮回复失败：{}", result.error),
+                &err_content,
                 &[],
                 &[],
                 &emeta,
@@ -862,6 +905,7 @@ impl OrchestratorService {
                 trace_id,
                 parent_msg_id,
                 hop: Some(hop),
+                replace_msg_id,
                 triggered_by_name,
                 session_id: String::new(),
                 error: result.error,
@@ -1028,17 +1072,30 @@ impl OrchestratorService {
             );
         }
 
-        let Ok(out_msg) = msg_repo.add(
-            &room_id,
-            "agent",
-            &agent_id,
-            &processed.display_name,
-            &processed.clean_reply,
-            &[],
-            &processed.mentioned_ids,
-            &processed.meta,
-            None,
-        ) else {
+        let replaced_existing = replace_msg_id.is_some();
+        let save_res = if let Some(rid) = replace_msg_id {
+            msg_repo.update_in_place(
+                &room_id,
+                rid,
+                &processed.display_name,
+                &processed.clean_reply,
+                &processed.mentioned_ids,
+                &processed.meta,
+            )
+        } else {
+            msg_repo.add(
+                &room_id,
+                "agent",
+                &agent_id,
+                &processed.display_name,
+                &processed.clean_reply,
+                &[],
+                &processed.mentioned_ids,
+                &processed.meta,
+                None,
+            )
+        };
+        let Ok(out_msg) = save_res else {
             self.state.discard_wave_member(trace_id, hop, &agent_id);
             return;
         };
@@ -1085,9 +1142,9 @@ impl OrchestratorService {
             .has_intervening_visible_messages(&room_id, read_through_msg_id, out_msg.id, &agent_id)
             .unwrap_or(false);
         let next_last_seen = if has_concurrent_intervening {
-            read_through_msg_id
+            read_through_msg_id.max(last_seen)
         } else {
-            out_msg.id.max(read_through_msg_id)
+            out_msg.id.max(read_through_msg_id).max(last_seen)
         };
 
         if auto_rolled_over {
@@ -1127,9 +1184,15 @@ impl OrchestratorService {
             }
         }
 
-        self.state
-            .events
-            .emit(DomainEvent::MessageCreated { message: out_msg.clone() });
+        if replaced_existing {
+            self.state
+                .events
+                .emit(DomainEvent::MessageUpdated { message: out_msg.clone() });
+        } else {
+            self.state
+                .events
+                .emit(DomainEvent::MessageCreated { message: out_msg.clone() });
+        }
         self.state.events.emit(DomainEvent::AgentStatus {
             room_id: room_id.clone(),
             agent_id: agent_id.clone(),
@@ -1140,6 +1203,7 @@ impl OrchestratorService {
             trace_id,
             parent_msg_id,
             hop: Some(hop),
+            replace_msg_id,
             triggered_by_name: String::new(),
             session_id: final_sid,
             error: String::new(),

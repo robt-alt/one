@@ -1,4 +1,4 @@
-import { memo, useMemo } from "react";
+import { memo, useMemo, useRef } from "react";
 import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
@@ -97,6 +97,7 @@ export const MessageRow: React.FC<MessageRowProps> = memo(
     const setVaultSubTab = useAppStore((s) => s.setVaultSubTab);
     const openLightbox = useAppStore((s) => s.openLightbox);
     const toast = useAppStore((s) => s.toast);
+    const retryingRef = useRef(false);
 
     const resolveRoomRootWsId = () => {
       const wsList = useAppStore.getState().workspaces;
@@ -545,11 +546,14 @@ export const MessageRow: React.FC<MessageRowProps> = memo(
                 key: "retry",
                 label: `🔄 ${t("chat:message.retryAgent")}`,
                 onClick: async () => {
+                  if (retryingRef.current) return;
+                  retryingRef.current = true;
                   try {
-                    await ipc.triggerMember(roomId, member.id);
-                    toast(t("chat:memberModal.woken", { name: member.display_name }));
+                    await ipc.retryFailedMessage(roomId, m.id);
                   } catch (e) {
                     toast((e as Error).message);
+                  } finally {
+                    retryingRef.current = false;
                   }
                 },
               });

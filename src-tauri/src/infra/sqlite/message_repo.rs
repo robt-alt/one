@@ -97,6 +97,59 @@ impl MessageRepo {
         Ok(msg)
     }
 
+    /// Replace an existing message's content, mentions, and metadata in place (used by failed-turn
+    /// retry regeneration so the original slot updates cleanly without leaving stale error bubbles).
+    pub fn update_in_place(
+        &self,
+        room_id: &str,
+        msg_id: i64,
+        sender_name: &str,
+        content: &str,
+        mentions: &[String],
+        meta: &Map<String, Value>,
+    ) -> AppResult<Message> {
+        let ts = now_epoch();
+        let mentions_json = serde_json::to_string(mentions)?;
+        let meta_json = serde_json::to_string(meta)?;
+        let conn = self.db.lock();
+        let dissolved_at: Option<f64> = conn
+            .query_row(
+                "SELECT dissolved_at FROM rooms WHERE id = ?1",
+                params![room_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        if dissolved_at.is_some() {
+            return Err(AppError::forbidden("room.dissolved"));
+        }
+        let changed = conn.execute(
+            r#"
+            UPDATE messages
+            SET sender_name = ?1,
+                content = ?2,
+                mentions_json = ?3,
+                meta_json = ?4,
+                created_at = ?5
+            WHERE id = ?6 AND room_id = ?7
+            "#,
+            params![sender_name, content, mentions_json, meta_json, ts, msg_id, room_id],
+        )?;
+        if changed == 0 {
+            return Err(AppError::not_found("message.not_found"));
+        }
+        conn.execute(
+            "UPDATE rooms SET updated_at = MAX(updated_at, ?1) WHERE id = ?2",
+            params![ts, room_id],
+        )?;
+        let msg = conn.query_row(
+            "SELECT * FROM messages WHERE id = ?1",
+            params![msg_id],
+            Database::decode_message,
+        )?;
+        Ok(msg)
+    }
+
     /// Append the single read-only archive tombstone notice to a dissolved room and keep
     /// `last_read_msg_id` caught up so the notice never produces unread badges.
     pub fn add_dissolution_notice(
@@ -598,7 +651,32 @@ mod tests {
         assert_eq!(unread_for_rev.len(), 1);
         assert_eq!(unread_for_rev[0].id, m2.id);
 
-        // 6. Deleting a room cleans up its FTS5 index rows via trg_rooms_fts_delete (no orphans on cascade)
+        // 6. In-place message update (failed-turn retry) refreshes content, meta, and FTS5 index cleanly
+        let mut retry_meta = Map::new();
+        retry_meta.insert("hop".to_string(), Value::from(1));
+        let replaced = repo
+            .update_in_place(
+                &room_id,
+                m3.id,
+                "审查官",
+                "已重试成功：补齐分页对账与防重放校验",
+                &[],
+                &retry_meta,
+            )
+            .unwrap();
+        assert_eq!(replaced.id, m3.id);
+        assert!(replaced.content.contains("分页对账"));
+        let updated_hits = repo.search_room_history(&room_id, "分页对账", 10).unwrap();
+        assert_eq!(updated_hits.len(), 1);
+        assert_eq!(updated_hits[0].id, m3.id);
+        assert!(
+            repo.search_room_history(&room_id, "缓存未设置上限", 10)
+                .unwrap()
+                .is_empty(),
+            "old replaced text must be purged from FTS5 index"
+        );
+
+        // 7. Deleting a room cleans up its FTS5 index rows via trg_rooms_fts_delete (no orphans on cascade)
         assert!(room_repo.delete(&other_room.id).unwrap());
         {
             let conn = repo.db.lock();

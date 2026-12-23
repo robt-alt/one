@@ -140,6 +140,7 @@ pub fn run() {
             ipc::rooms::cmd_reset_member_session,
             ipc::rooms::cmd_stop_room,
             ipc::rooms::cmd_trigger_member,
+            ipc::rooms::cmd_retry_failed_message,
             ipc::memory::cmd_list_room_milestones,
             ipc::memory::cmd_create_room_milestone,
             ipc::memory::cmd_update_room_milestone,

@@ -160,3 +160,17 @@ pub async fn cmd_trigger_member(
     })
     .await
 }
+
+#[tauri::command]
+pub async fn cmd_retry_failed_message(
+    services: State<'_, AppServices>,
+    room_id: String,
+    msg_id: i64,
+) -> AppResult<bool> {
+    let orch = services.orchestrator.clone();
+    run_blocking(move || {
+        orch.retry_failed_message(&room_id, msg_id)?;
+        Ok(true)
+    })
+    .await
+}

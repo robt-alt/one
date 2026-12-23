@@ -94,6 +94,7 @@ impl OrchestratorService {
                         trace_id: None,
                         parent_msg_id: None,
                         hop: None,
+                        replace_msg_id: None,
                         triggered_by_name: String::new(),
                         session_id: String::new(),
                         error: String::new(),
@@ -162,6 +163,7 @@ impl OrchestratorService {
                     trace_id: None,
                     parent_msg_id: None,
                     hop: None,
+                    replace_msg_id: None,
                     triggered_by_name: String::new(),
                     session_id: String::new(),
                     error: String::new(),
@@ -300,6 +302,106 @@ impl OrchestratorService {
         Ok(())
     }
 
+    /// Retry a previously failed agent message IN-PLACE, preserving its original slot, trace_id,
+    /// parent_msg_id, and hop so the failed error bubble is replaced seamlessly instead of spawning
+    /// a duplicate message below it.
+    pub fn retry_failed_message(&self, room_id: &str, msg_id: i64) -> AppResult<()> {
+        let room_repo = RoomRepo::new(self.state.db.clone());
+        let msg_repo = MessageRepo::new(self.state.db.clone());
+        let room = room_repo
+            .get(room_id)?
+            .ok_or_else(|| AppError::not_found("room.not_found"))?;
+        if room.is_dissolved() {
+            return Err(AppError::forbidden("room.dissolved"));
+        }
+        let failed = msg_repo
+            .get(msg_id)?
+            .filter(|m| m.room_id == room_id)
+            .ok_or_else(|| AppError::not_found("message.not_found"))?;
+        if failed.sender_type != "agent"
+            || !failed
+                .meta
+                .get("is_error")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+        {
+            return Err(AppError::invalid("message.not_retryable"));
+        }
+        let agent_id = failed.sender_id.clone();
+        if !room.members.iter().any(|m| m.agent.id == agent_id) {
+            return Err(AppError::not_found("room.member_not_found"));
+        }
+        let room = if room.paused {
+            if let Ok(Some(resumed)) = room_repo.update(
+                room_id,
+                &UpdateRoomInput {
+                    paused: Some(false),
+                    ..Default::default()
+                },
+            ) {
+                self.state
+                    .events
+                    .emit(DomainEvent::RoomUpdated { room: resumed.clone() });
+                resumed
+            } else {
+                room
+            }
+        } else {
+            room
+        };
+
+        let recent = msg_repo.list(room_id, 0, 20)?;
+        let latest_user = recent.iter().rev().find(|m| m.sender_type == "user");
+        let trace_id = failed
+            .meta
+            .get("trace_id")
+            .and_then(|v| v.as_i64())
+            .or_else(|| latest_user.map(|m| m.id));
+        let parent_id = failed
+            .meta
+            .get("parent_msg_id")
+            .and_then(|v| v.as_i64())
+            .or(trace_id);
+        let hop = failed
+            .meta
+            .get("hop")
+            .and_then(|v| v.as_i64())
+            .map(|h| (h as i32).max(1))
+            .unwrap_or(1);
+        let triggered_by_name = failed
+            .meta
+            .get("triggered_by_name")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| room.effective_user_label("手动唤醒").to_string());
+        let admin_managed = room.kind == "group" && room.admin_enabled && room.auto_relay;
+
+        if let Some(tid) = trace_id {
+            self.state
+                .register_wave_targets(tid, hop, &[agent_id.clone()]);
+        }
+        let svc = self.clone();
+        let rid = room_id.to_string();
+        let abort_handle = spawn_background(async move {
+            svc.run_agent_turn(
+                rid,
+                agent_id,
+                hop,
+                trace_id,
+                parent_id,
+                "user".to_string(),
+                triggered_by_name,
+                admin_managed,
+                Some(msg_id),
+            )
+            .await;
+        });
+        self.state.track_handle(room_id, abort_handle);
+        Ok(())
+    }
+
     pub async fn handle_user_message(&self, room_id: &str, msg: &Message, trigger_all: bool) {
         let room_repo = RoomRepo::new(self.state.db.clone());
         let Ok(Some(mut room)) = room_repo.get(room_id) else {
@@ -420,6 +522,7 @@ impl OrchestratorService {
                     trig_id,
                     trig_name,
                     admin_managed,
+                    None,
                 )
                 .await;
             });

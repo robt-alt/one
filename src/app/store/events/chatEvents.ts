@@ -4,6 +4,7 @@ import {
   markMessageEventSeen,
   pruneRoomMessagesCache,
   saveLastActiveRoomId,
+  updateCachedRoomMessage,
   upsertExecutionStep,
 } from "@/app/store/persistence";
 import type { StoreGet, StoreSet } from "@/app/store/types";
@@ -22,6 +23,7 @@ export type ChatDomainEvent = Extract<
       | "room_read"
       | "room_memory_changed"
       | "message_created"
+      | "message_updated"
       | "agent_status"
       | "agent_stream"
       | "admin_status";
@@ -165,6 +167,26 @@ export function handleChatDomainEvent(
       get().syncDocumentTitle();
       break;
     }
+    case "message_updated": {
+      const msg = payload.data.message;
+      updateCachedRoomMessage(msg.room_id, msg);
+      set((s) => ({
+        rooms: s.rooms.map((r) => {
+          if (r.id !== msg.room_id) return r;
+          if (r.last_message?.id !== msg.id) return r;
+          return {
+            ...r,
+            last_message: msg,
+            updated_at: Math.max(r.updated_at, msg.created_at),
+          };
+        }),
+        messages:
+          msg.room_id === s.activeRoomId
+            ? s.messages.map((m) => (m.id === msg.id ? msg : m))
+            : s.messages,
+      }));
+      break;
+    }
     case "agent_status": {
       const d = payload.data;
       set((s) => {
@@ -203,6 +225,10 @@ export function handleChatDomainEvent(
             avatar_color: d.avatar_color,
             hop: d.hop || 1,
             parent_msg_id: d.parent_msg_id,
+            replace_msg_id:
+              typeof d.replace_msg_id === "number"
+                ? d.replace_msg_id
+                : prevEntry?.replace_msg_id,
             triggered_by_name: d.triggered_by_name || "",
             status_code: d.status_code,
             status_params: d.status_params,

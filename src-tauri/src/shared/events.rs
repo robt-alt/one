@@ -43,6 +43,9 @@ pub enum DomainEvent {
     #[serde(rename = "message_created")]
     MessageCreated { message: Message },
 
+    #[serde(rename = "message_updated")]
+    MessageUpdated { message: Message },
+
     #[serde(rename = "agent_status")]
     AgentStatus {
         room_id: String,
@@ -57,6 +60,8 @@ pub enum DomainEvent {
         parent_msg_id: Option<i64>,
         #[serde(skip_serializing_if = "Option::is_none")]
         hop: Option<i32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        replace_msg_id: Option<i64>,
         #[serde(skip_serializing_if = "String::is_empty")]
         triggered_by_name: String,
         #[serde(skip_serializing_if = "String::is_empty")]

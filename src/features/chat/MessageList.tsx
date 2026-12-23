@@ -2,7 +2,11 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import type React from "react";
 import { useAppStore } from "@/app/store";
 import { useStickyAutoScroll } from "@/shared/hooks/useStickyAutoScroll";
-import { LiveThinkingSection, type LiveThinkingItem } from "@/features/chat/LiveThinkingSection";
+import {
+  LiveThinkingRow,
+  LiveThinkingSection,
+  type LiveThinkingItem,
+} from "@/features/chat/LiveThinkingSection";
 import { MessageRow } from "@/features/chat/MessageRow";
 import type { LiveThinkingEntry, Memory, Message, Room } from "@/shared/types/domain";
 import { normalizeAgentRoleKey } from "@/shared/utils/agentRoles";
@@ -121,11 +125,23 @@ export const MessageList: React.FC<MessageListProps> = memo(({ room }) => {
     [thinkingForRoom]
   );
 
-  // Build trace summaries keyed by root user msg id
+  const inlineThinkingByReplaceMsgId = useMemo(() => {
+    const map = new Map<number, LiveThinkingItem>();
+    for (const th of thinkingForRoom) {
+      if (typeof th.replace_msg_id === "number" && th.replace_msg_id > 0) {
+        map.set(th.replace_msg_id, th);
+      }
+    }
+    return map;
+  }, [thinkingForRoom]);
+
+  // Build trace summaries keyed by root user msg id (skip messages currently regenerating in place
+  // so RelayTraceStrip does not double-count the old failed bubble alongside its live replacement).
   const traceMap = useMemo(() => {
     const map = new Map<number, Message[]>();
     for (const m of messages) {
       if (m.sender_type !== "agent") continue;
+      if (inlineThinkingByReplaceMsgId.has(m.id)) continue;
       const tid = typeof m.meta?.trace_id === "number" ? m.meta.trace_id : null;
       if (tid) {
         const list = map.get(tid) || [];
@@ -134,7 +150,7 @@ export const MessageList: React.FC<MessageListProps> = memo(({ room }) => {
       }
     }
     return map;
-  }, [messages]);
+  }, [messages, inlineThinkingByReplaceMsgId]);
 
   const visibleMessages = useMemo(
     () =>
@@ -156,6 +172,15 @@ export const MessageList: React.FC<MessageListProps> = memo(({ room }) => {
         : visibleMessages,
     [needsProgressiveExpand, visibleMessages]
   );
+
+  const footerThinking = useMemo(() => {
+    if (inlineThinkingByReplaceMsgId.size === 0) return thinkingForRoom;
+    const displayedIds = new Set(displayedMessages.map((m) => m.id));
+    return thinkingForRoom.filter(
+      (th) =>
+        !(typeof th.replace_msg_id === "number" && displayedIds.has(th.replace_msg_id))
+    );
+  }, [thinkingForRoom, inlineThinkingByReplaceMsgId, displayedMessages]);
 
   useEffect(() => {
     if (!needsProgressiveExpand) return;
@@ -197,7 +222,7 @@ export const MessageList: React.FC<MessageListProps> = memo(({ room }) => {
     if (el) {
       el.scrollTop = el.scrollHeight;
     }
-  }, [room.id, messages.length, thinkingForRoom.length, activeAdminRouting.length]);
+  }, [room.id, messages.length, footerThinking.length, activeAdminRouting.length]);
 
   useEffect(() => {
     if (!jumpTarget || jumpTarget.roomId !== room.id) return;
@@ -277,6 +302,19 @@ export const MessageList: React.FC<MessageListProps> = memo(({ room }) => {
     <div className="messages-scroll" ref={scrollRef}>
       <div className="messages-inner">
         {displayedMessages.map((m) => {
+          const inlineThinking = inlineThinkingByReplaceMsgId.get(m.id);
+          if (inlineThinking) {
+            return (
+              <LiveThinkingRow
+                key={m.id}
+                dataMsgId={m.id}
+                th={inlineThinking}
+                member={memberById.get(inlineThinking.agent_id)}
+                effectiveRoomCwd={effectiveRoomCwd}
+                onSelectFile={handleSelectFile}
+              />
+            );
+          }
           const isUser = m.sender_type === "user";
           const liveAdmin =
             isUser && adminRoutingByTrace[m.id]?.room_id === room.id
@@ -312,7 +350,7 @@ export const MessageList: React.FC<MessageListProps> = memo(({ room }) => {
 
         <LiveThinkingSection
           activeAdminRouting={activeAdminRouting}
-          thinkingForRoom={thinkingForRoom}
+          thinkingForRoom={footerThinking}
           memberById={memberById}
           effectiveRoomCwd={effectiveRoomCwd}
           onSelectFile={handleSelectFile}

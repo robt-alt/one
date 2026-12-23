@@ -234,6 +234,7 @@ export interface LiveThinkingEntry {
   avatar_color: string;
   hop: number;
   parent_msg_id?: number;
+  replace_msg_id?: number;
   triggered_by_name: string;
   status_code?: string;
   status_params?: Record<string, unknown>;

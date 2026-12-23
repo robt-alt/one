@@ -143,7 +143,12 @@ export function isSameMessageList(a: Message[], b: Message[]): boolean {
   for (let i = 0; i < a.length; i += 1) {
     const ma = a[i];
     const mb = b[i];
-    if (ma.id !== mb.id || ma.content !== mb.content || ma.created_at !== mb.created_at) {
+    if (
+      ma.id !== mb.id ||
+      ma.content !== mb.content ||
+      ma.created_at !== mb.created_at ||
+      Boolean(ma.meta?.is_error) !== Boolean(mb.meta?.is_error)
+    ) {
       return false;
     }
   }

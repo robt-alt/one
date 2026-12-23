@@ -189,6 +189,8 @@ export const ipc = {
   stopRoom: (roomId: string) => call<number>("cmd_stop_room", { roomId }),
   triggerMember: (roomId: string, agentId: string) =>
     call<boolean>("cmd_trigger_member", { roomId, agentId }),
+  retryFailedMessage: (roomId: string, msgId: number) =>
+    call<boolean>("cmd_retry_failed_message", { roomId, msgId }),
 
   // Room Memory & Milestones
   listRoomMilestones: (roomId: string) =>

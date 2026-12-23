@@ -21,6 +21,7 @@ export type DomainEventPayload =
   | { event: "room_read"; data: { room_id: string; last_read_msg_id: number; unread_count: number } }
   | { event: "room_memory_changed"; data: { room_id: string } }
   | { event: "message_created"; data: { message: Message } }
+  | { event: "message_updated"; data: { message: Message } }
   | {
       event: "agent_status";
       data: {
@@ -33,6 +34,7 @@ export type DomainEventPayload =
         trace_id?: number;
         parent_msg_id?: number;
         hop?: number;
+        replace_msg_id?: number;
         triggered_by_name?: string;
         session_id?: string;
         error?: string;

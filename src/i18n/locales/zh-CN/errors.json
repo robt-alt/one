@@ -48,6 +48,8 @@
   "journal.nothing_to_summarize": "该成员在本群暂无新的实质发言可供整理阶段报告",
   "journal.cancelled_for_foreground": "因前台对话优先，后台阶段报告整理已让路取消",
   "message.empty": "消息内容与附件不能同时为空",
+  "message.not_found": "消息不存在",
+  "message.not_retryable": "仅支持对失败的智能体回复执行原地重试",
   "vault.memory_fields_required": "请填写经验标题与内容",
   "vault.memory_not_found": "经验记录不存在",
   "vault.invalid_review_action": "无效的经验审核操作",

@@ -157,6 +157,15 @@ impl Database {
                 VALUES (NEW.id, NEW.content, NEW.sender_name, NEW.room_id);
             END;
 
+            CREATE TRIGGER IF NOT EXISTS trg_messages_fts_update
+            AFTER UPDATE OF content, sender_name ON messages
+            BEGIN
+                DELETE FROM messages_fts WHERE rowid = OLD.id;
+                INSERT INTO messages_fts(rowid, content, sender_name, room_id)
+                SELECT NEW.id, NEW.content, NEW.sender_name, NEW.room_id
+                WHERE NEW.sender_type != 'system';
+            END;
+
             CREATE TRIGGER IF NOT EXISTS trg_messages_fts_delete
             AFTER DELETE ON messages
             BEGIN
