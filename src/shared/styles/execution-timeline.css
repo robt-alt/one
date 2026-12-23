@@ -26,6 +26,11 @@
   background: #f7faff;
 }
 
+.wk-activity-panel .exec-timeline.is-live {
+  border-color: #e2e8f0;
+  background: #f8fafc;
+}
+
 .exec-tl-header {
   width: 100%;
   display: flex;
@@ -376,8 +381,6 @@
   border: 1px solid #e6ebf2;
   font-size: 12.8px;
   line-height: 1.6;
-  max-height: 300px;
-  overflow-y: auto;
 }
 
 .wk-activity-thinking-toggle {
