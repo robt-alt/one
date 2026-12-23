@@ -7,5 +7,6 @@ pub mod prompt_builder;
 pub mod prompt_templates;
 pub mod routing_pipeline;
 pub mod routing_rules;
+pub mod text_similarity;
 pub mod topic_summarizer;
 pub mod unread_minutes;

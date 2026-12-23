@@ -11,6 +11,11 @@
 
 use std::collections::{HashMap, HashSet};
 
+pub use crate::domain::orchestration::text_similarity::{
+    bigram_jaccard, extract_similarity_tokens, normalize_prose_for_similarity,
+    query_lexical_strength, token_set_jaccard,
+};
+
 /// Step-decay factor per crossed milestone (`gamma^delta_m`).
 pub const MILESTONE_DECAY_GAMMA: f64 = 0.25;
 /// Standard Reciprocal Rank Fusion smoothing constant (Cormack et al., SIGIR 2009).
@@ -195,92 +200,6 @@ pub fn is_chatter_message(text: &str) -> bool {
             | "sure"
             | "go"
     )
-}
-
-/// Extract deterministic mixed-language tokens for Chinese bigrams + ASCII/code identifiers.
-/// Shared by MMR deduplication, Stage Report pre-check, and Experience deduplication.
-pub fn extract_similarity_tokens(text: &str) -> HashSet<String> {
-    let mut tokens = HashSet::new();
-    let mut ascii_buf = String::new();
-    let mut cjk_run: Vec<char> = Vec::new();
-
-    let flush_ascii = |buf: &mut String, out: &mut HashSet<String>| {
-        if buf.len() >= 2 {
-            out.insert(buf.clone());
-        }
-        buf.clear();
-    };
-
-    let flush_cjk = |run: &mut Vec<char>, out: &mut HashSet<String>| {
-        if run.len() == 1 {
-            out.insert(run[0].to_string());
-        } else if run.len() >= 2 {
-            for win in run.windows(2) {
-                let mut bi = String::with_capacity(6);
-                bi.push(win[0]);
-                bi.push(win[1]);
-                out.insert(bi);
-            }
-        }
-        run.clear();
-    };
-
-    for ch in text.chars() {
-        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
-            flush_cjk(&mut cjk_run, &mut tokens);
-            ascii_buf.push(ch.to_ascii_lowercase());
-        } else if is_cjk(ch) {
-            flush_ascii(&mut ascii_buf, &mut tokens);
-            cjk_run.push(ch);
-        } else {
-            flush_ascii(&mut ascii_buf, &mut tokens);
-            flush_cjk(&mut cjk_run, &mut tokens);
-        }
-    }
-    flush_ascii(&mut ascii_buf, &mut tokens);
-    flush_cjk(&mut cjk_run, &mut tokens);
-    tokens
-}
-
-fn is_cjk(ch: char) -> bool {
-    matches!(
-        ch as u32,
-        0x4E00..=0x9FFF | 0x3400..=0x4DBF | 0xF900..=0xFAFF
-    )
-}
-
-/// Symmetric Jaccard similarity over mixed CJK-bigram + ASCII/code tokens in `[0.0, 1.0]`.
-pub fn bigram_jaccard(a: &str, b: &str) -> f64 {
-    let ta = extract_similarity_tokens(a);
-    let tb = extract_similarity_tokens(b);
-    token_set_jaccard(&ta, &tb)
-}
-
-pub fn token_set_jaccard(a: &HashSet<String>, b: &HashSet<String>) -> f64 {
-    if a.is_empty() || b.is_empty() {
-        return 0.0;
-    }
-    let inter = a.intersection(b).count();
-    let union = a.len() + b.len() - inter;
-    if union == 0 {
-        0.0
-    } else {
-        inter as f64 / union as f64
-    }
-}
-
-/// Query-focused overlap in `[0.0, 1.0]` (recall-weighted so short focused queries match longer items).
-pub fn query_lexical_strength(query_tokens: &HashSet<String>, cand_tokens: &HashSet<String>) -> f64 {
-    if query_tokens.is_empty() || cand_tokens.is_empty() {
-        return 0.0;
-    }
-    let hits = query_tokens.intersection(cand_tokens).count();
-    if hits == 0 {
-        return 0.0;
-    }
-    let recall = hits as f64 / query_tokens.len() as f64;
-    let jaccard = token_set_jaccard(query_tokens, cand_tokens);
-    (0.75 * recall + 0.25 * jaccard).clamp(0.0, 1.0)
 }
 
 /// Score all candidates with FSRS×Milestone + RRF lexical recall, then pack under `budget_chars`
