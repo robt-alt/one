@@ -61,64 +61,58 @@
     "savedToast": "Group Admin configured to {{provider}}"
   },
   "tour": {
-    "stepCounter": "Quick Guide {{current}} / {{total}}",
+    "stepCounter": "{{current}} / {{total}}",
     "prevBtn": "Back",
-    "nextBtn": "Continue",
-    "bgDownloadPill": "Small model downloading {{percent}}%",
-    "tempFallbackToast": "Small model downloading in background; using {{provider}} temporarily as Group Admin until ready",
+    "nextBtn": "Next",
+    "bgDownloadPill": "Downloading {{percent}}%",
+    "tempFallbackToast": "Small model downloading in background; using {{provider}} temporarily as Admin",
     "completedToast": "Setup complete! Welcome to One.",
     "steps": {
       "cli": {
-        "title": "Step 1: Connect a Local CLI Engine",
-        "desc": "Click any CLI card in the highlighted section to install or sign in (at least 1 ready engine is required; you can also add custom ACP engines).",
-        "modalHint": "Step 1/6 · Finish installing, signing in, or saving config, then close the modal",
-        "readyStatus": "{{count}} ready CLI engine(s) detected",
-        "pendingStatus": "Waiting for at least 1 ready CLI engine",
-        "nextLabel": "Next: Small Model & Admin"
+        "title": "Connect a Local CLI",
+        "desc": "Click any card to install or sign in (at least 1 ready).",
+        "modalHint": "1/6 · Finish install or sign-in, then close the dialog",
+        "readyStatus": "{{count}} engine(s) ready",
+        "pendingStatus": "Connect at least 1 engine"
       },
       "admin": {
-        "title": "Step 2: Choose Small Model & Group Admin",
-        "desc": "Download a built-in fast small model here, or click the top-right wizard button to choose Ollama / an existing CLI. You can continue while the download runs in the background.",
-        "modalHint": "Step 2/6 · Choose a small model or CLI engine and click Enable / Save",
-        "readyStatus": "Group Admin configured ({{provider}})",
-        "downloadingStatus": "Small model downloading ({{percent}}%) — you can continue now",
-        "pendingStatus": "Download a small model or configure Group Admin above",
-        "nextLabel": "Next: Add AI Agents"
+        "title": "Set Small Model & Admin",
+        "desc": "Download a small model here, or use the top-right wizard for Ollama / CLI.",
+        "modalHint": "2/6 · Choose a model and click Enable or Save",
+        "readyStatus": "Admin: {{provider}}",
+        "downloadingStatus": "Downloading {{percent}}% · ready to continue",
+        "pendingStatus": "Download a model or configure Admin above"
       },
       "friends": {
-        "title": "Step 3: Add Your AI Teammates",
-        "desc": "Click the highlighted \"+ Agent\" button to create your first teammate. Picking a Role Category auto-fills a tailored prompt—feel free to add 1–3 complementary teammates.",
-        "modalHint": "Step 3/6 · Enter a name & role, then click Create Agent",
-        "readyStatus": "{{count}} AI agent(s) added (add more or continue)",
-        "pendingStatus": "Click \"+ Agent\" to add at least 1 AI teammate",
-        "nextLabel": "Next: Create Project"
+        "title": "Add AI Teammates",
+        "desc": "Click \"+ Agent\" to create teammates—roles auto-fill prompts.",
+        "modalHint": "3/6 · Enter a name & role, then click Create Agent",
+        "readyStatus": "{{count}} added · add more or continue",
+        "pendingStatus": "Add at least 1 AI agent"
       },
       "project": {
-        "title": "Step 4: Create Your First Project",
-        "desc": "Click the highlighted \"+ New Project\" button. One isolates group chats, project docs, and learned experiences per project; binding a local folder is optional.",
-        "modalHint": "Step 4/6 · Enter a project name (folder optional) and click Create",
-        "readyStatus": "Project \"{{name}}\" created",
-        "pendingStatus": "Click \"+ New Project\" to create your first project",
-        "nextLabel": "Next: Create Group"
+        "title": "Create First Project",
+        "desc": "Click \"+ New Project\" to scope chats & docs (folder optional).",
+        "modalHint": "4/6 · Enter a project name and click Create",
+        "readyStatus": "Created \"{{name}}\"",
+        "pendingStatus": "Create 1 project to continue"
       },
       "group": {
-        "title": "Step 5: Start Your First Group Chat",
-        "desc": "Click the highlighted \"+ Group\" button and select your new teammates (Group Admin and your newly created project are pre-selected automatically).",
-        "modalHint": "Step 5/6 · Select teammates and click Create Group to continue",
-        "readyStatus": "Group \"{{name}}\" created",
-        "pendingStatus": "Click \"+ Group\" to create your first group chat",
-        "nextLabel": "Next: Send First Message"
+        "title": "Start a Group Chat",
+        "desc": "Click \"+ Group\" and pick your new teammates.",
+        "modalHint": "5/6 · Select teammates and click Create Group",
+        "readyStatus": "Created \"{{name}}\"",
+        "pendingStatus": "Create 1 group to continue"
       },
       "firstMessage": {
-        "title": "Step 6: Send Your First Message",
-        "desc": "Type your opening prompt in the highlighted composer below (or click a quick starter below), then press Enter or click Send to finish the guide!",
-        "modalHint": "Step 6/6 · Send your first message to finish setup",
-        "pendingStatus": "Sending your first message completes onboarding right away",
-        "quickPromptsLabel": "Quick-fill starter:",
+        "title": "Send First Message",
+        "desc": "Type below or pick a starter—sending finishes the guide.",
+        "modalHint": "6/6 · Send your first message to finish",
+        "quickPromptsLabel": "Quick fill:",
         "quickPrompts": [
-          "Hi team! Please briefly introduce yourselves and share what part of this project you're best at.",
-          "Let's align on this project's core goals, key risks, and the first concrete action plan.",
-          "I have a new idea—please evaluate its feasibility and risks from each of your perspectives."
+          "Hi team, please briefly introduce yourselves!",
+          "Help me outline this project's goals and first steps.",
+          "I have a new idea—share feasibility & risks from your angle."
         ]
       }
     }

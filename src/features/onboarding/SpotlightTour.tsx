@@ -72,7 +72,7 @@ interface BoxRect {
   height: number;
 }
 
-const POPOVER_WIDTH = 356;
+const POPOVER_WIDTH = 308;
 const VIEWPORT_MARGIN = 16;
 
 function computePopoverPosition(
@@ -552,9 +552,6 @@ export const SpotlightTour: React.FC = () => {
     statusText = canNext
       ? t("onboarding:tour.steps.group.readyStatus", { name: groupRooms[0]?.name || "" })
       : t("onboarding:tour.steps.group.pendingStatus");
-  } else {
-    statusClass = "is-info";
-    statusText = t("onboarding:tour.steps.firstMessage.pendingStatus");
   }
 
   return (
@@ -662,10 +659,12 @@ export const SpotlightTour: React.FC = () => {
         <h3 className="tour-title">{t(`onboarding:tour.steps.${step.id}.title`)}</h3>
         <p className="tour-desc">{t(`onboarding:tour.steps.${step.id}.desc`)}</p>
 
-        <div className={`tour-status-chip ${statusClass}`}>
-          <span>{statusClass === "is-ok" ? "✓" : statusClass === "is-info" ? "●" : "○"}</span>
-          <span>{statusText}</span>
-        </div>
+        {statusText && (
+          <div className={`tour-status-chip ${statusClass}`}>
+            <span>{statusClass === "is-ok" ? "✓" : statusClass === "is-info" ? "●" : "○"}</span>
+            <span>{statusText}</span>
+          </div>
+        )}
 
         {step.id === "firstMessage" && quickPrompts.length > 0 && (
           <div className="tour-quick-list">
@@ -710,7 +709,7 @@ export const SpotlightTour: React.FC = () => {
               disabled={!canNext}
               onClick={() => void handleAdvanceStep()}
             >
-              {t(`onboarding:tour.steps.${step.id}.nextLabel`)} →
+              {t("onboarding:tour.nextBtn")} →
             </button>
           )}
         </div>
