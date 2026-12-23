@@ -59,6 +59,7 @@ pub enum PromptId {
     WorkParentSynthesize,
     MemoryStageReportSelf,
     MemoryStageReportTranscript,
+    MemoryWeeklyRollup,
     MemoryMilestoneClosingSummary,
     MemoryDistillCritique,
 }
@@ -96,6 +97,7 @@ pub const ALL_PROMPT_IDS: &[PromptId] = &[
     PromptId::WorkParentSynthesize,
     PromptId::MemoryStageReportSelf,
     PromptId::MemoryStageReportTranscript,
+    PromptId::MemoryWeeklyRollup,
     PromptId::MemoryMilestoneClosingSummary,
     PromptId::MemoryDistillCritique,
 ];
@@ -118,9 +120,11 @@ pub const INTERNAL_PROMPT_PREFIXES: &[&str] = &[
     "[System Recovery]",
     "You are the group's administrator",
     "【后台个人阶段报告整理",
+    "【后台个人周报提炼",
     "【后台里程碑结项纪要润色】",
     "【后台返工经验提炼】",
     "[Background Personal Stage Report",
+    "[Background Weekly Rollup",
     "[Background Milestone Closing Summary]",
     "[Background Rework Experience Distillation]",
 ];
@@ -219,6 +223,9 @@ pub fn load_template(id: PromptId, locale: PromptLocale) -> &'static str {
         }
         (PromptLocale::ZhCn, PromptId::MemoryStageReportTranscript) => {
             include_str!("../../../prompts/zh-CN/memory_stage_report_transcript.txt")
+        }
+        (PromptLocale::ZhCn, PromptId::MemoryWeeklyRollup) => {
+            include_str!("../../../prompts/zh-CN/memory_weekly_rollup.txt")
         }
         (PromptLocale::ZhCn, PromptId::MemoryMilestoneClosingSummary) => {
             include_str!("../../../prompts/zh-CN/memory_milestone_closing_summary.txt")
@@ -319,6 +326,9 @@ pub fn load_template(id: PromptId, locale: PromptLocale) -> &'static str {
         }
         (PromptLocale::EnUs, PromptId::MemoryStageReportTranscript) => {
             include_str!("../../../prompts/en-US/memory_stage_report_transcript.txt")
+        }
+        (PromptLocale::EnUs, PromptId::MemoryWeeklyRollup) => {
+            include_str!("../../../prompts/en-US/memory_weekly_rollup.txt")
         }
         (PromptLocale::EnUs, PromptId::MemoryMilestoneClosingSummary) => {
             include_str!("../../../prompts/en-US/memory_milestone_closing_summary.txt")

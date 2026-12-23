@@ -8,8 +8,9 @@
 //! - Deterministic rule-based report builder & LLM JSON output parser (forward-compatible with Phase 4 `critique_lessons`)
 //! - ISO week rollup aggregator & fresh/rolled-over session handover prompt builder
 
-use chrono::{DateTime, Datelike, Local};
+use chrono::{DateTime, Datelike, Local, NaiveDate};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 
 use crate::domain::message::Message;
 use crate::domain::orchestration::prompt_templates::PromptLocale;
@@ -99,6 +100,13 @@ pub fn local_iso_week_key(epoch_secs: f64) -> String {
         .unwrap_or_else(Local::now);
     let iso = dt.iso_week();
     format!("{:04}-W{:02}", iso.year(), iso.week())
+}
+
+/// Convert a `YYYY-MM-DD` calendar day key into its ISO-8601 week key `YYYY-Www`.
+pub fn day_key_to_iso_week(day_key: &str) -> Option<String> {
+    let date = NaiveDate::parse_from_str(day_key.trim(), "%Y-%m-%d").ok()?;
+    let iso = date.iso_week();
+    Some(format!("{:04}-W{:02}", iso.year(), iso.week()))
 }
 
 fn has_structural_work_signal(msg: &Message) -> bool {
@@ -516,6 +524,112 @@ pub fn build_weekly_rollup_draft(
     ))
 }
 
+/// Format chronological Stage Reports from one ISO week into a compact structured digest
+/// fed into the LLM weekly distillation prompt (much cheaper and cleaner than raw chat logs).
+pub fn format_stages_for_weekly_prompt(stages: &[AgentJournal], locale: PromptLocale) -> String {
+    let mut blocks: Vec<String> = Vec::with_capacity(stages.len());
+    for (idx, st) in stages.iter().enumerate() {
+        let range = if st.start_msg_id > 0 && st.end_msg_id >= st.start_msg_id {
+            format!("#{}~#{}", st.start_msg_id, st.end_msg_id)
+        } else {
+            format!("#{}", st.end_msg_id)
+        };
+        let mut lines = vec![format!(
+            "{}. [{} · {}] {}",
+            idx + 1,
+            st.period_key,
+            range,
+            st.summary.trim()
+        )];
+        if !st.responsibilities.trim().is_empty() {
+            let label = match locale {
+                PromptLocale::ZhCn => "职责",
+                PromptLocale::EnUs => "Scope",
+            };
+            lines.push(format!("   {label}: {}", take_chars(st.responsibilities.trim(), 120)));
+        }
+        if !st.deliverables.is_empty() {
+            let label = match locale {
+                PromptLocale::ZhCn => "产物",
+                PromptLocale::EnUs => "Deliverables",
+            };
+            lines.push(format!("   {label}: {}", st.deliverables.join(", ")));
+        }
+        if !st.open_items.trim().is_empty() {
+            let label = match locale {
+                PromptLocale::ZhCn => "待跟进",
+                PromptLocale::EnUs => "Open",
+            };
+            lines.push(format!("   {label}: {}", take_chars(st.open_items.trim(), 180)));
+        }
+        blocks.push(lines.join("\n"));
+    }
+    take_chars(&blocks.join("\n\n"), 4800)
+}
+
+/// Tiered memory deduplication shared by session handover and MCP `list_journals`:
+/// - **Current ISO week**: prefer granular `stage` reports; suppress any overlapping current-week
+///   `weekly` rollup so the exact same week's work is never injected twice.
+/// - **Completed past ISO weeks** (`week < current_week_key`): prefer the compressed `weekly`
+///   rollup and collapse its superseded individual `stage` reports (agents can still drill into
+///   `source_stage_ids` via `read_journal`). If a past week has no weekly rollup (e.g. only 1
+///   stage report that week), keep its `stage` report intact.
+pub fn select_tiered_journals_for_recall(
+    journals: &[AgentJournal],
+    current_week_key: &str,
+    max_items: usize,
+) -> Vec<AgentJournal> {
+    if journals.is_empty() || max_items == 0 {
+        return Vec::new();
+    }
+    let mut past_weekly_buckets: HashSet<(&str, &str)> = HashSet::new();
+    let mut covered_past_stage_ids: HashSet<&str> = HashSet::new();
+    let mut current_week_stage_agents: HashSet<&str> = HashSet::new();
+
+    for j in journals {
+        if j.kind == "weekly" {
+            if !j.period_key.is_empty() && j.period_key.as_str() < current_week_key {
+                past_weekly_buckets.insert((j.agent_id.as_str(), j.period_key.as_str()));
+                for sid in &j.source_stage_ids {
+                    covered_past_stage_ids.insert(sid.as_str());
+                }
+            }
+        } else if let Some(wk) = day_key_to_iso_week(&j.period_key) {
+            if wk == current_week_key {
+                current_week_stage_agents.insert(j.agent_id.as_str());
+            }
+        }
+    }
+
+    let mut out = Vec::with_capacity(max_items.min(journals.len()));
+    for j in journals {
+        if out.len() >= max_items {
+            break;
+        }
+        if j.kind == "weekly" {
+            if j.period_key == current_week_key
+                && current_week_stage_agents.contains(j.agent_id.as_str())
+            {
+                continue;
+            }
+            out.push(j.clone());
+        } else {
+            let is_covered_past_stage = covered_past_stage_ids.contains(j.id.as_str())
+                || day_key_to_iso_week(&j.period_key)
+                    .map(|wk| {
+                        wk.as_str() < current_week_key
+                            && past_weekly_buckets.contains(&(j.agent_id.as_str(), wk.as_str()))
+                    })
+                    .unwrap_or(false);
+            if is_covered_past_stage {
+                continue;
+            }
+            out.push(j.clone());
+        }
+    }
+    out
+}
+
 /// Format an agent's recent personal Stage Reports / Weekly Rollup for seamless handover into a
 /// fresh or rolled-over CLI session (Plan 1A).
 pub fn build_journal_handover_section(
@@ -709,5 +823,45 @@ mod tests {
         assert!(weekly.summary.contains("2026-W52"));
         assert!(weekly.deliverables.contains(&"auth_gateway.rs".to_string()));
         assert!(weekly.deliverables.contains(&"payment_webhook.rs".to_string()));
+    }
+
+    #[test]
+    fn tiered_recall_prefers_current_week_stages_and_past_week_rollups_without_duplication() {
+        // Current week is 2026-W52 (2026-12-21..2026-12-27); past weeks are W51 and W50.
+        let cur_stage = sample_prev_stage("2026-12-24", 2);
+        let mut cur_weekly = sample_prev_stage("2026-W52", 2);
+        cur_weekly.id = "jrn_w52".to_string();
+        cur_weekly.kind = "weekly".to_string();
+        cur_weekly.source_stage_ids = vec![cur_stage.id.clone()];
+
+        let mut past_w51_weekly = sample_prev_stage("2026-W51", 1);
+        past_w51_weekly.id = "jrn_w51".to_string();
+        past_w51_weekly.kind = "weekly".to_string();
+        past_w51_weekly.source_stage_ids = vec!["jrn_w51_s1".to_string(), "jrn_w51_s2".to_string()];
+
+        let mut past_w51_stage1 = sample_prev_stage("2026-12-16", 1);
+        past_w51_stage1.id = "jrn_w51_s1".to_string();
+        let mut past_w51_stage2 = sample_prev_stage("2026-12-18", 1);
+        past_w51_stage2.id = "jrn_w51_s2".to_string();
+
+        // Past week W50 had only 1 stage report (no weekly rollup) -> must still be recalled!
+        let mut past_w50_solo = sample_prev_stage("2026-12-10", 1);
+        past_w50_solo.id = "jrn_w50_solo".to_string();
+
+        let all = vec![
+            cur_weekly,
+            cur_stage.clone(),
+            past_w51_weekly,
+            past_w51_stage2,
+            past_w51_stage1,
+            past_w50_solo,
+        ];
+        let picked = select_tiered_journals_for_recall(&all, "2026-W52", 10);
+        let ids: Vec<&str> = picked.iter().map(|j| j.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec!["jrn_prev", "jrn_w51", "jrn_w50_solo"],
+            "Must drop overlapping current-week weekly and rolled-up past stages while keeping solo past stages"
+        );
     }
 }

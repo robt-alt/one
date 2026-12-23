@@ -1,5 +1,6 @@
 use serde_json::{json, Map, Value};
 
+use crate::domain::journal::{local_iso_week_key, select_tiered_journals_for_recall};
 use crate::domain::message::Message;
 use crate::domain::orchestration::prompt_templates::PromptLocale;
 use crate::domain::orchestration::unread_minutes::format_message_header;
@@ -11,6 +12,7 @@ use crate::infra::sqlite::{
     project_doc_repo::ProjectDocRepo, topic_repo::TopicRepo, Database,
 };
 use crate::shared::text::take_chars;
+use crate::shared::time::now_epoch;
 
 const MAX_READ_DOCS_PER_CALL: usize = 5;
 const MAX_FETCH_TOPICS_PER_CALL: usize = 5;
@@ -248,7 +250,7 @@ impl KnowledgeToolGroup {
 
         let repo = JournalRepo::new(self.db.clone());
         let mut items = repo
-            .list_by_room(&scope.room_id, None, kind, 50)
+            .list_by_room(&scope.room_id, None, kind, 80)
             .map_err(|e| format!("Failed to list journals: {}", e.detail))?;
         if let Some(ref name_q) = agent_filter {
             items.retain(|j| {
@@ -256,7 +258,14 @@ impl KnowledgeToolGroup {
                     || j.agent_id.to_ascii_lowercase() == *name_q
             });
         }
-        items.truncate(limit);
+        // In mixed recall (`kind` omitted), deduplicate hierarchically: prefer granular Stage
+        // Reports for the current ISO week and distilled Weekly Rollups for completed past weeks.
+        if kind.is_none() {
+            let current_week = local_iso_week_key(now_epoch());
+            items = select_tiered_journals_for_recall(&items, &current_week, limit);
+        } else {
+            items.truncate(limit);
+        }
         let rows: Vec<Value> = items
             .into_iter()
             .map(|j| {

@@ -183,7 +183,7 @@ export const RoomJournalsTab: React.FC<RoomJournalsTabProps> = ({
         </span>
       );
     }
-    if (j.author_mode === "rule_fallback" && j.kind === "stage") {
+    if (j.author_mode === "rule_fallback") {
       return (
         <span className="journal-author-badge">
           {t("chat:memoryDrawer.journals.authorRule")}

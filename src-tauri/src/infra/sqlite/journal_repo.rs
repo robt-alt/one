@@ -1,10 +1,19 @@
 use rusqlite::{params, OptionalExtension, Row};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
-use crate::domain::journal::AgentJournal;
+use crate::domain::journal::{day_key_to_iso_week, AgentJournal};
 use crate::infra::sqlite::db::Database;
 use crate::shared::error::AppResult;
 use crate::shared::id::uid;
 use crate::shared::time::now_epoch;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingWeeklyRollupCandidate {
+    pub room_id: String,
+    pub agent_id: String,
+    pub provider: String,
+    pub week_key: String,
+}
 
 #[derive(Clone)]
 pub struct JournalRepo {
@@ -151,6 +160,118 @@ impl JournalRepo {
         Ok(matched)
     }
 
+    pub fn get_weekly_for_member_week(
+        &self,
+        room_id: &str,
+        agent_id: &str,
+        week_key: &str,
+    ) -> AppResult<Option<AgentJournal>> {
+        let conn = self.db.lock();
+        let row = conn
+            .query_row(
+                r#"
+                SELECT * FROM agent_journals
+                WHERE room_id = ?1 AND agent_id = ?2 AND kind = 'weekly' AND period_key = ?3
+                LIMIT 1
+                "#,
+                params![room_id, agent_id, week_key],
+                Self::decode,
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    /// Find all `(room_id, agent_id, provider, week_key)` buckets for **strictly completed past ISO
+    /// weeks** (`week_key < current_week_key`) that have `>= 2` Stage Reports and either have no
+    /// Weekly Rollup yet or are missing newly added stage reports in `source_stage_ids`.
+    /// Never selects the in-progress `current_week_key` (zero mid-week token waste).
+    pub fn list_pending_past_week_rollups(
+        &self,
+        current_week_key: &str,
+    ) -> AppResult<Vec<PendingWeeklyRollupCandidate>> {
+        let conn = self.db.lock();
+        let mut stage_stmt = conn.prepare(
+            r#"
+            SELECT j.id, j.room_id, j.agent_id, a.provider, j.period_key
+            FROM agent_journals j
+            JOIN rooms r ON r.id = j.room_id
+            JOIN room_members rm ON rm.room_id = j.room_id AND rm.agent_id = j.agent_id
+            JOIN agents a ON a.id = j.agent_id
+            WHERE j.kind = 'stage'
+              AND r.kind = 'group'
+              AND r.dissolved_at IS NULL
+              AND COALESCE(r.admin_agent_id, '') != j.agent_id
+            "#,
+        )?;
+        let stage_rows: Vec<(String, String, String, String, String)> = stage_stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        // Group strictly past-week stages by `(room_id, agent_id, week_key)`
+        let mut buckets: BTreeMap<(String, String, String), (String, Vec<String>)> = BTreeMap::new();
+        for (stage_id, room_id, agent_id, provider, period_key) in stage_rows {
+            let Some(week_key) = day_key_to_iso_week(&period_key) else {
+                continue;
+            };
+            if week_key.as_str() >= current_week_key {
+                continue;
+            }
+            buckets
+                .entry((room_id, agent_id, week_key))
+                .or_insert_with(|| (provider, Vec::new()))
+                .1
+                .push(stage_id);
+        }
+
+        let mut weekly_stmt = conn.prepare(
+            r#"
+            SELECT room_id, agent_id, period_key, source_stage_ids_json
+            FROM agent_journals
+            WHERE kind = 'weekly' AND period_key < ?1
+            "#,
+        )?;
+        let mut existing_weekly: HashMap<(String, String, String), HashSet<String>> = HashMap::new();
+        let w_rows = weekly_stmt.query_map(params![current_week_key], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?;
+        for row in w_rows.flatten() {
+            let src_ids: Vec<String> = serde_json::from_str(&row.3).unwrap_or_default();
+            existing_weekly.insert((row.0, row.1, row.2), src_ids.into_iter().collect());
+        }
+
+        let mut pending = Vec::new();
+        for ((room_id, agent_id, week_key), (provider, stage_ids)) in buckets {
+            if stage_ids.len() < 2 {
+                continue;
+            }
+            let already_settled = existing_weekly
+                .get(&(room_id.clone(), agent_id.clone(), week_key.clone()))
+                .map(|covered| stage_ids.iter().all(|sid| covered.contains(sid)))
+                .unwrap_or(false);
+            if !already_settled {
+                pending.push(PendingWeeklyRollupCandidate {
+                    room_id,
+                    agent_id,
+                    provider,
+                    week_key,
+                });
+            }
+        }
+        // Settle the most recent completed week first
+        pending.sort_by(|a, b| {
+            b.week_key
+                .cmp(&a.week_key)
+                .then_with(|| a.room_id.cmp(&b.room_id))
+                .then_with(|| a.agent_id.cmp(&b.agent_id))
+        });
+        Ok(pending)
+    }
+
     pub fn create(&self, rec: &NewJournalRecord) -> AppResult<AgentJournal> {
         let id = uid("jrn");
         let ts = now_epoch();
@@ -267,8 +388,10 @@ impl JournalRepo {
                         deliverables_json = ?7,
                         open_items = ?8,
                         source_stage_ids_json = ?9,
-                        updated_at = ?10
-                    WHERE id = ?11
+                        author_mode = ?10,
+                        author_agent_name = ?11,
+                        updated_at = ?12
+                    WHERE id = ?13
                     "#,
                     params![
                         rec.start_msg_id,
@@ -280,6 +403,8 @@ impl JournalRepo {
                         deliv_json,
                         rec.open_items,
                         src_json,
+                        rec.author_mode,
+                        rec.author_agent_name,
                         ts,
                         id,
                     ],
@@ -410,6 +535,107 @@ mod tests {
         assert_eq!(w1.id, w2.id);
         assert_eq!(w2.end_msg_id, 40);
         assert_eq!(repo.list_by_room(&room.id, None, Some("weekly"), 10).unwrap().len(), 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pending_past_week_rollups_skips_current_week_and_solo_past_week() {
+        use crate::domain::agent::CreateAgentInput;
+        use crate::infra::sqlite::agent_repo::AgentRepo;
+
+        let dir = std::env::temp_dir().join(format!("one-jrn-past-week-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Database::open(&dir.join("test.sqlite3")).unwrap();
+        let agent_repo = AgentRepo::new(db.clone());
+        let room_repo = RoomRepo::new(db.clone());
+        let repo = JournalRepo::new(db);
+
+        let dev = agent_repo
+            .create(&CreateAgentInput {
+                name: "开发老王".to_string(),
+                provider: "codex".to_string(),
+                title: "execution".to_string(),
+                personality: String::new(),
+                avatar_emoji: "🛠️".to_string(),
+                avatar_color: "#2563eb".to_string(),
+                model: String::new(),
+                reasoning_effort: String::new(),
+                role_prompt: String::new(),
+                default_cwd: String::new(),
+                sandbox_mode: "readonly".to_string(),
+                enabled_skills: vec![],
+            })
+            .unwrap();
+        let room = room_repo
+            .create(&NewRoomRecord {
+                name: "Weekly Rollup Room".to_string(),
+                kind: "group".to_string(),
+                workspace_id: "ws_default".to_string(),
+                member_ids: vec![dev.id.clone()],
+                ..Default::default()
+            })
+            .unwrap();
+
+        let mk_stage = |day: &str, start: i64, end: i64| NewJournalRecord {
+            room_id: room.id.clone(),
+            agent_id: dev.id.clone(),
+            agent_name: dev.name.clone(),
+            role_key: "execution".to_string(),
+            kind: "stage".to_string(),
+            period_key: day.to_string(),
+            start_msg_id: start,
+            end_msg_id: end,
+            milestone_id: String::new(),
+            milestone_seq: 1,
+            summary: format!("阶段产出 {day}"),
+            responsibilities: "后端实现".to_string(),
+            deliverables: vec![],
+            open_items: String::new(),
+            source_stage_ids: vec![],
+            author_mode: "self_session".to_string(),
+            author_agent_name: dev.name.clone(),
+        };
+
+        // Current week 2026-W52 (2 stages) -> MUST NOT trigger mid-week auto rollup
+        repo.create(&mk_stage("2026-12-22", 30, 40)).unwrap();
+        repo.create(&mk_stage("2026-12-24", 41, 50)).unwrap();
+        // Past week 2026-W50 (only 1 stage) -> MUST NOT waste tokens on solo past week
+        repo.create(&mk_stage("2026-12-10", 1, 5)).unwrap();
+        // Past week 2026-W51 (2 stages) -> MUST be selected for cross-week settlement
+        let s1 = repo.create(&mk_stage("2026-12-15", 6, 15)).unwrap();
+        let s2 = repo.create(&mk_stage("2026-12-18", 16, 29)).unwrap();
+
+        let pending = repo.list_pending_past_week_rollups("2026-W52").unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].week_key, "2026-W51");
+        assert_eq!(pending[0].agent_id, dev.id);
+        assert_eq!(pending[0].provider, "codex");
+
+        // Once settled covering both stages, author_mode updates cleanly and pending becomes empty
+        let w = repo
+            .upsert_weekly(&NewJournalRecord {
+                room_id: room.id.clone(),
+                agent_id: dev.id.clone(),
+                agent_name: dev.name.clone(),
+                role_key: "execution".to_string(),
+                kind: "weekly".to_string(),
+                period_key: "2026-W51".to_string(),
+                start_msg_id: 6,
+                end_msg_id: 29,
+                milestone_id: String::new(),
+                milestone_seq: 1,
+                summary: "W51 精炼周报".to_string(),
+                responsibilities: "后端实现".to_string(),
+                deliverables: vec!["sync.java".to_string()],
+                open_items: String::new(),
+                source_stage_ids: vec![s1.id.clone(), s2.id.clone()],
+                author_mode: "self_session".to_string(),
+                author_agent_name: dev.name.clone(),
+            })
+            .unwrap();
+        assert_eq!(w.author_mode, "self_session");
+        assert!(repo.list_pending_past_week_rollups("2026-W52").unwrap().is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

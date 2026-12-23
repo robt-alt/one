@@ -21,7 +21,8 @@ use std::time::Duration;
 
 use crate::application::memory::journal_service::JournalService;
 use crate::application::memory::spawn_memory_task;
-use crate::infra::sqlite::room_repo::RoomRepo;
+use crate::domain::journal::local_iso_week_key;
+use crate::infra::sqlite::{journal_repo::JournalRepo, room_repo::RoomRepo};
 use crate::shared::time::now_epoch;
 
 /// Per-agent quiet duration required before auto-generating a Stage Report (30 minutes).
@@ -37,16 +38,27 @@ const SCAN_INTERVAL_SECS: u64 = 60;
 /// Queue drain tick interval.
 const DRAIN_TICK_SECS: u64 = 3;
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum JournalJobKind {
+    StageReport,
+    WeeklyRollup { week_key: String },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScheduledJournalJob {
     pub room_id: String,
     pub agent_id: String,
     pub provider: String,
+    pub kind: JournalJobKind,
 }
 
 impl ScheduledJournalJob {
-    pub fn member_key(&self) -> (String, String) {
-        (self.room_id.clone(), self.agent_id.clone())
+    pub fn job_key(&self) -> (String, String, String) {
+        let tag = match &self.kind {
+            JournalJobKind::StageReport => "stage".to_string(),
+            JournalJobKind::WeeklyRollup { week_key } => format!("weekly:{week_key}"),
+        };
+        (self.room_id.clone(), self.agent_id.clone(), tag)
     }
 }
 
@@ -56,7 +68,7 @@ impl ScheduledJournalJob {
 #[derive(Debug, Default)]
 pub struct SchedulerQueueState {
     queues_by_provider: HashMap<String, VecDeque<ScheduledJournalJob>>,
-    queued_members: HashSet<(String, String)>,
+    queued_jobs: HashSet<(String, String, String)>,
     in_flight_by_provider: HashMap<String, ScheduledJournalJob>,
     cooldown_until_by_provider: HashMap<String, f64>,
     provider_order: Vec<String>,
@@ -64,14 +76,14 @@ pub struct SchedulerQueueState {
 
 impl SchedulerQueueState {
     pub fn enqueue(&mut self, job: ScheduledJournalJob) -> bool {
-        let mkey = job.member_key();
-        if self.queued_members.contains(&mkey) {
+        let jkey = job.job_key();
+        if self.queued_jobs.contains(&jkey) {
             return false;
         }
         if self
             .in_flight_by_provider
             .values()
-            .any(|j| j.room_id == job.room_id && j.agent_id == job.agent_id)
+            .any(|j| j.job_key() == jkey)
         {
             return false;
         }
@@ -79,7 +91,7 @@ impl SchedulerQueueState {
         if !self.provider_order.contains(&pkey) {
             self.provider_order.push(pkey.clone());
         }
-        self.queued_members.insert(mkey);
+        self.queued_jobs.insert(jkey);
         self.queues_by_provider
             .entry(pkey)
             .or_default()
@@ -129,7 +141,7 @@ impl SchedulerQueueState {
                 continue;
             }
             if let Some(job) = queue.pop_front() {
-                self.queued_members.remove(&job.member_key());
+                self.queued_jobs.remove(&job.job_key());
                 self.in_flight_by_provider.insert(pkey, job.clone());
                 return Some(job);
             }
@@ -227,24 +239,52 @@ impl JournalScheduler {
             }
         };
         let mut added = 0usize;
+        let mut added_weekly = 0usize;
+        let current_week = local_iso_week_key(now_epoch());
+        let journal_repo = JournalRepo::new(self.service.db().clone());
+        let weekly_candidates = match journal_repo.list_pending_past_week_rollups(&current_week) {
+            Ok(list) => list,
+            Err(err) => {
+                tracing::warn!(
+                    "[journal:scheduler] failed to scan pending past-week rollups: {}",
+                    err.detail
+                );
+                Vec::new()
+            }
+        };
+
         if let Ok(mut q) = self.state.lock() {
             for cand in candidates {
                 if q.enqueue(ScheduledJournalJob {
                     room_id: cand.room_id,
                     agent_id: cand.agent_id,
                     provider: cand.provider,
+                    kind: JournalJobKind::StageReport,
                 }) {
                     added += 1;
                 }
             }
+            for wc in weekly_candidates {
+                if q.enqueue(ScheduledJournalJob {
+                    room_id: wc.room_id,
+                    agent_id: wc.agent_id,
+                    provider: wc.provider,
+                    kind: JournalJobKind::WeeklyRollup {
+                        week_key: wc.week_key,
+                    },
+                }) {
+                    added_weekly += 1;
+                }
+            }
         }
-        if added > 0 {
+        if added > 0 || added_weekly > 0 {
             tracing::info!(
-                "[journal:scheduler] enqueued {} idle member(s) for Stage Report generation",
-                added
+                "[journal:scheduler] enqueued {} stage report(s) + {} cross-week rollup(s)",
+                added,
+                added_weekly
             );
         }
-        added
+        added + added_weekly
     }
 
     fn drain_ready_jobs(&self) {
@@ -277,21 +317,55 @@ impl JournalScheduler {
             spawn_memory_task(async move {
                 let _bg_guard = bg_guard;
                 let cancel_token = _bg_guard.cancel_token();
-                let outcome = svc
-                    .generate_stage_report(&job.room_id, &job.agent_id, false, Some(cancel_token))
-                    .await;
-                let used_cli = outcome
-                    .as_ref()
-                    .map(|o| o.used_cli())
-                    .unwrap_or(false);
-                if let Err(err) = outcome {
-                    tracing::warn!(
-                        "[journal:scheduler] background report error for {}/{}: {}",
-                        job.room_id,
-                        job.agent_id,
-                        err.detail
-                    );
-                }
+                let used_cli = match &job.kind {
+                    JournalJobKind::StageReport => {
+                        match svc
+                            .generate_stage_report(
+                                &job.room_id,
+                                &job.agent_id,
+                                false,
+                                Some(cancel_token),
+                            )
+                            .await
+                        {
+                            Ok(o) => o.used_cli(),
+                            Err(err) => {
+                                tracing::warn!(
+                                    "[journal:scheduler] background stage report error for {}/{}: {}",
+                                    job.room_id,
+                                    job.agent_id,
+                                    err.detail
+                                );
+                                false
+                            }
+                        }
+                    }
+                    JournalJobKind::WeeklyRollup { week_key } => {
+                        match svc
+                            .distill_weekly_rollup_for_member(
+                                &job.room_id,
+                                &job.agent_id,
+                                week_key,
+                                false,
+                                Some(cancel_token),
+                            )
+                            .await
+                        {
+                            Ok(Some((_, cli))) => cli,
+                            Ok(None) => false,
+                            Err(err) => {
+                                tracing::warn!(
+                                    "[journal:scheduler] background weekly rollup error for {}/{} ({}): {}",
+                                    job.room_id,
+                                    job.agent_id,
+                                    week_key,
+                                    err.detail
+                                );
+                                false
+                            }
+                        }
+                    }
+                };
                 if let Ok(mut q) = state.lock() {
                     q.mark_completed(&job.provider, now_epoch(), used_cli);
                 }
@@ -309,6 +383,7 @@ mod tests {
             room_id: room.to_string(),
             agent_id: agent.to_string(),
             provider: provider.to_string(),
+            kind: JournalJobKind::StageReport,
         }
     }
 

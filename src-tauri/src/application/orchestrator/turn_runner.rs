@@ -14,7 +14,10 @@ use crate::domain::activity::{
     MAX_LIVE_EXECUTION_STEPS,
 };
 use crate::domain::agent::{normalize_role_key, role_label_zh};
-use crate::domain::journal::{build_journal_handover_section, AUTO_ROLLOVER_TURN_THRESHOLD};
+use crate::domain::journal::{
+    build_journal_handover_section, local_iso_week_key, select_tiered_journals_for_recall,
+    AUTO_ROLLOVER_TURN_THRESHOLD,
+};
 use crate::domain::message::attach_sys_msg;
 use crate::domain::milestone::{
     active_phase_start_msg_id, build_milestone_context_section, current_phase_seq,
@@ -428,9 +431,12 @@ impl OrchestratorService {
                         );
                     }
                 }
-                let recent_journals = JournalRepo::new(self.state.db.clone())
-                    .list_recent_for_member(&room_id, &agent_id, 3)
+                let raw_journals = JournalRepo::new(self.state.db.clone())
+                    .list_recent_for_member(&room_id, &agent_id, 20)
                     .unwrap_or_default();
+                let current_week = local_iso_week_key(now_epoch());
+                let recent_journals =
+                    select_tiered_journals_for_recall(&raw_journals, &current_week, 3);
                 build_journal_handover_section(&recent_journals, has_platform_mcp, prompt_locale)
             } else {
                 None

@@ -9,9 +9,9 @@ use crate::application::memory::experience_distiller::ExperienceDistiller;
 use crate::application::memory::provider_activity::{BackgroundCancelToken, ProviderActivityHub};
 use crate::domain::agent::{normalize_role_key, role_label};
 use crate::domain::journal::{
-    build_rule_based_stage_report, build_weekly_rollup_draft, local_day_key, local_iso_week_key,
-    parse_stage_report_output, passes_min_activity_guard, should_extend_previous_stage_report,
-    AgentJournal, StageReportDraft,
+    build_rule_based_stage_report, build_weekly_rollup_draft, format_stages_for_weekly_prompt,
+    local_day_key, local_iso_week_key, parse_stage_report_output, passes_min_activity_guard,
+    should_extend_previous_stage_report, AgentJournal, StageReportDraft,
 };
 use crate::domain::message::Message;
 use crate::domain::milestone::{active_phase_start_msg_id, current_phase_seq, RoomMilestone};
@@ -285,7 +285,6 @@ impl JournalService {
 
         let now = now_epoch();
         let day_key = local_day_key(now);
-        let week_key = local_iso_week_key(now);
 
         // Guard #5: Zero-LLM Similarity Pre-Check & Range Extension (automatic background runs only)
         if !force_manual {
@@ -391,8 +390,9 @@ impl JournalService {
             }
         }
 
-        // Auto-refresh weekly rollup if this member now has >= 2 stage reports in the ISO week.
-        let _ = self.refresh_weekly_rollup_for_member(room_id, &member, &week_key, locale, false);
+        // Weekly rollups are NEVER auto-generated mid-week after 2 stage reports (avoids
+        // mid-week token waste & duplicate handover entries); completed past ISO weeks are
+        // distilled once via `JournalScheduler` cross-week settlement, or on explicit user click.
 
         self.events.emit(DomainEvent::RoomMemoryChanged {
             room_id: room_id.to_string(),
@@ -404,8 +404,9 @@ impl JournalService {
         })
     }
 
-    /// Manually (or upon milestone close) aggregate ISO-week Stage Reports into Weekly Rollups.
-    pub fn generate_weekly_rollup(
+    /// Manually distill current ISO-week Stage Reports into high-signal Weekly Rollups via LLM
+    /// (with idempotent skip when already freshly distilled for the same stage reports).
+    pub async fn generate_weekly_rollup(
         &self,
         room_id: &str,
         agent_id: Option<&str>,
@@ -414,11 +415,9 @@ impl JournalService {
             .room_repo
             .get(room_id)?
             .ok_or_else(|| AppError::not_found("room.not_found"))?;
-        let settings = self
-            .settings_repo
-            .get(&default_workspace_dir())
-            .unwrap_or_else(|_| AppSettings::with_defaults(&default_workspace_dir()));
-        let locale = PromptLocale::from_code(&settings.locale);
+        if room.dissolved_at.is_some() {
+            return Err(AppError::invalid("room.dissolved"));
+        }
         let week_key = local_iso_week_key(now_epoch());
 
         let targets: Vec<RoomMember> = room
@@ -433,49 +432,144 @@ impl JournalService {
 
         let mut results = Vec::new();
         for member in &targets {
-            if let Ok(Some(weekly)) =
-                self.refresh_weekly_rollup_for_member(room_id, member, &week_key, locale, true)
+            if let Ok(Some((weekly, _used_cli))) = self
+                .distill_weekly_rollup_for_member(room_id, &member.agent.id, &week_key, true, None)
+                .await
             {
                 results.push(weekly);
             }
         }
-        if !results.is_empty() {
-            self.events.emit(DomainEvent::RoomMemoryChanged {
-                room_id: room_id.to_string(),
-            });
-        }
         Ok(results)
     }
 
-    fn refresh_weekly_rollup_for_member(
+    /// Semantically distill a member's Stage Reports for `week_key` into one high-signal Weekly
+    /// Rollup using 3-tier model fallback (self -> same-role peer -> group admin -> rule safety net).
+    ///
+    /// Token-saving invariants:
+    /// - Background cross-week settlement requires `>= 2` stage reports (a 1-report past week is
+    ///   already concise and stays recalled directly without wasting tokens).
+    /// - Idempotency check skips re-calling any model when an LLM-distilled weekly rollup already
+    ///   covers the exact same set of stage reports.
+    /// - Manual trigger on a 1-report week reuses that stage report's distilled fields directly
+    ///   with 0 extra model calls.
+    pub async fn distill_weekly_rollup_for_member(
         &self,
         room_id: &str,
-        member: &RoomMember,
+        agent_id: &str,
         week_key: &str,
-        locale: PromptLocale,
-        allow_single: bool,
-    ) -> AppResult<Option<AgentJournal>> {
+        force_manual: bool,
+        cancel_token: Option<BackgroundCancelToken>,
+    ) -> AppResult<Option<(AgentJournal, bool)>> {
+        let mlock = self.member_lock(room_id, agent_id);
+        let _member_guard = if force_manual {
+            self.activity.cancel_background_job(room_id, agent_id);
+            mlock.lock_owned().await
+        } else {
+            match mlock.try_lock_owned() {
+                Ok(g) => g,
+                Err(_) => return Ok(None),
+            }
+        };
+
+        let room = self
+            .room_repo
+            .get(room_id)?
+            .ok_or_else(|| AppError::not_found("room.not_found"))?;
+        if room.dissolved_at.is_some() {
+            return Err(AppError::invalid("room.dissolved"));
+        }
+        let Some(member) = room.members.iter().find(|m| m.agent.id == agent_id).cloned() else {
+            return Ok(None);
+        };
+
         let day_keys = iso_week_day_keys(week_key);
-        let stages = self.journal_repo.list_stages_for_member_in_days(
-            room_id,
-            &member.agent.id,
-            &day_keys,
-        )?;
-        let min_stages = if allow_single { 1 } else { 2 };
+        let stages = self
+            .journal_repo
+            .list_stages_for_member_in_days(room_id, agent_id, &day_keys)?;
+        let min_stages = if force_manual { 1 } else { 2 };
         if stages.len() < min_stages {
             return Ok(None);
         }
-        let Some((min_start, max_end, source_ids, draft)) =
-            build_weekly_rollup_draft(&stages, week_key, locale)
-        else {
+
+        let source_ids: Vec<String> = stages.iter().map(|s| s.id.clone()).collect();
+        if let Some(existing) =
+            self.journal_repo
+                .get_weekly_for_member_week(room_id, agent_id, week_key)?
+        {
+            let covers_all = source_ids
+                .iter()
+                .all(|sid| existing.source_stage_ids.contains(sid));
+            let up_to_date = stages
+                .iter()
+                .all(|s| s.updated_at <= existing.updated_at + 1.0);
+            if existing.author_mode != "rule_fallback" && covers_all && up_to_date {
+                return Ok(Some((existing, false)));
+            }
+        }
+
+        if is_cancelled(&cancel_token) {
             return Ok(None);
-        };
+        }
+
+        let settings = self
+            .settings_repo
+            .get(&default_workspace_dir())
+            .unwrap_or_else(|_| AppSettings::with_defaults(&default_workspace_dir()));
+        let locale = PromptLocale::from_code(&settings.locale);
+        let role_key = normalize_role_key(&member.agent.title).to_string();
+        let role_disp = role_label(&role_key, locale);
+
+        let min_start = stages
+            .iter()
+            .map(|s| s.start_msg_id)
+            .filter(|&id| id > 0)
+            .min()
+            .unwrap_or(0);
+        let max_end = stages.iter().map(|s| s.end_msg_id).max().unwrap_or(0);
         let last = stages.last();
+
+        let (draft, author_mode, author_agent_name, used_cli) = if stages.len() == 1 {
+            // Single-stage manual rollup: reuse its already-distilled fields with 0 wasted tokens
+            let only = &stages[0];
+            (
+                StageReportDraft {
+                    summary: only.summary.clone(),
+                    responsibilities: only.responsibilities.clone(),
+                    deliverables: only.deliverables.clone(),
+                    open_items: only.open_items.clone(),
+                    critique_lessons: Vec::new(),
+                },
+                only.author_mode.clone(),
+                only.author_agent_name.clone(),
+                false,
+            )
+        } else {
+            let local_ctx = self.build_readonly_local_ctx(&settings);
+            self.run_three_tier_weekly_distillation(
+                &room,
+                &member,
+                &role_key,
+                role_disp,
+                week_key,
+                &stages,
+                &settings,
+                &local_ctx,
+                locale,
+                force_manual,
+                &cancel_token,
+            )
+            .await
+        };
+
+        if is_cancelled(&cancel_token) {
+            return Ok(None);
+        }
+
         let rec = NewJournalRecord {
             room_id: room_id.to_string(),
             agent_id: member.agent.id.clone(),
             agent_name: member.effective_name().to_string(),
-            role_key: normalize_role_key(&member.agent.title).to_string(),
+            role_key,
             kind: "weekly".to_string(),
             period_key: week_key.to_string(),
             start_msg_id: min_start,
@@ -487,11 +581,215 @@ impl JournalService {
             deliverables: draft.deliverables,
             open_items: draft.open_items,
             source_stage_ids: source_ids,
-            author_mode: "rule_fallback".to_string(),
-            author_agent_name: "One".to_string(),
+            author_mode,
+            author_agent_name,
         };
         let saved = self.journal_repo.upsert_weekly(&rec)?;
-        Ok(Some(saved))
+        self.events.emit(DomainEvent::RoomMemoryChanged {
+            room_id: room_id.to_string(),
+        });
+        tracing::info!(
+            "[journal:weekly] distilled {} for {}/{} from {} stage(s) (mode={}, used_cli={})",
+            week_key,
+            room_id,
+            agent_id,
+            stages.len(),
+            saved.author_mode,
+            used_cli
+        );
+        Ok(Some((saved, used_cli)))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run_three_tier_weekly_distillation(
+        &self,
+        room: &Room,
+        member: &RoomMember,
+        role_key: &str,
+        role_disp: &str,
+        week_key: &str,
+        stages: &[AgentJournal],
+        settings: &AppSettings,
+        local_ctx: &LocalProviderContext,
+        locale: PromptLocale,
+        force_manual: bool,
+        cancel_token: &Option<BackgroundCancelToken>,
+    ) -> (StageReportDraft, String, String, bool) {
+        let mut used_cli = false;
+        let digest = format_stages_for_weekly_prompt(stages, locale);
+        let prompt = render_weekly_rollup_prompt(
+            &room.name,
+            member.effective_name(),
+            role_disp,
+            week_key,
+            stages.len(),
+            &digest,
+            locale,
+        );
+        let fallback_resp = role_disp.to_string();
+        let runtime_dir = local_ctx.runtime_dir.as_deref();
+
+        // Tier 1: Self provider (stateless readonly disposable turn — never touches active chat session)
+        let can_run_tier1 = !member.agent.provider.trim().is_empty()
+            && !is_cancelled(cancel_token)
+            && (force_manual || !self.activity.is_provider_busy(&member.agent.provider));
+        if can_run_tier1 {
+            let mut readonly_self = member.agent.clone();
+            readonly_self.sandbox_mode = "readonly".to_string();
+            used_cli = true;
+            let Some(res) = run_cancellable_turn(
+                &readonly_self.provider,
+                &readonly_self,
+                room,
+                &prompt,
+                "",
+                "",
+                local_ctx,
+                cancel_token,
+            )
+            .await
+            else {
+                return (
+                    StageReportDraft::default(),
+                    "self_session".to_string(),
+                    member.effective_name().to_string(),
+                    used_cli,
+                );
+            };
+            cleanup_disposable_cli_session(
+                &readonly_self.provider,
+                &res.session_id,
+                member.session.provider_session_id.trim(),
+                settings,
+                runtime_dir,
+            );
+            if res.error.trim().is_empty() {
+                if let Some(parsed) = parse_stage_report_output(&res.text, &fallback_resp) {
+                    return (
+                        parsed,
+                        "self_session".to_string(),
+                        member.effective_name().to_string(),
+                        true,
+                    );
+                }
+            } else {
+                tracing::warn!(
+                    "[journal:weekly:tier1] self distillation failed for {} ({}): {}",
+                    member.agent.id,
+                    member.agent.provider,
+                    res.error
+                );
+            }
+        }
+
+        // Tier 2: Same-role idle peer fallback (preferring a different provider)
+        if let Some(peer) = select_same_role_peer(
+            room,
+            &member.agent.id,
+            role_key,
+            &member.agent.provider,
+            &self.activity,
+        ) {
+            if !is_cancelled(cancel_token) {
+                let mut readonly_peer = peer.agent.clone();
+                readonly_peer.sandbox_mode = "readonly".to_string();
+                used_cli = true;
+                let Some(res) = run_cancellable_turn(
+                    &readonly_peer.provider,
+                    &readonly_peer,
+                    room,
+                    &prompt,
+                    "",
+                    "",
+                    local_ctx,
+                    cancel_token,
+                )
+                .await
+                else {
+                    return (
+                        StageReportDraft::default(),
+                        "peer_fallback".to_string(),
+                        peer.effective_name().to_string(),
+                        used_cli,
+                    );
+                };
+                cleanup_disposable_cli_session(
+                    &readonly_peer.provider,
+                    &res.session_id,
+                    peer.session.provider_session_id.trim(),
+                    settings,
+                    runtime_dir,
+                );
+                if res.error.trim().is_empty() {
+                    if let Some(parsed) = parse_stage_report_output(&res.text, &fallback_resp) {
+                        return (
+                            parsed,
+                            "peer_fallback".to_string(),
+                            peer.effective_name().to_string(),
+                            true,
+                        );
+                    }
+                }
+            }
+        }
+
+        // Tier 3: Group Admin fallback
+        if room.admin_enabled && !is_cancelled(cancel_token) {
+            if let Some(admin) = room.admin_agent.clone() {
+                if !admin.provider.trim().is_empty() {
+                    let mut readonly_admin = admin.clone();
+                    readonly_admin.sandbox_mode = "readonly".to_string();
+                    used_cli = true;
+                    let Some(res) = run_cancellable_turn(
+                        &readonly_admin.provider,
+                        &readonly_admin,
+                        room,
+                        &prompt,
+                        "",
+                        "",
+                        local_ctx,
+                        cancel_token,
+                    )
+                    .await
+                    else {
+                        return (
+                            StageReportDraft::default(),
+                            "admin_fallback".to_string(),
+                            admin.name.clone(),
+                            used_cli,
+                        );
+                    };
+                    cleanup_disposable_cli_session(
+                        &readonly_admin.provider,
+                        &res.session_id,
+                        "",
+                        settings,
+                        runtime_dir,
+                    );
+                    if res.error.trim().is_empty() {
+                        if let Some(parsed) = parse_stage_report_output(&res.text, &fallback_resp) {
+                            return (
+                                parsed,
+                                "admin_fallback".to_string(),
+                                admin.name.clone(),
+                                true,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        // Deterministic rule-based safety net only when every model tier fails
+        let fallback_draft = build_weekly_rollup_draft(stages, week_key, locale)
+            .map(|(_, _, _, d)| d)
+            .unwrap_or_default();
+        (
+            fallback_draft,
+            "rule_fallback".to_string(),
+            "One".to_string(),
+            used_cli,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -955,6 +1253,30 @@ fn render_transcript_stage_prompt(
             ("start_msg_id", &start_s),
             ("end_msg_id", &end_s),
             ("transcript", transcript),
+        ],
+    )
+}
+
+fn render_weekly_rollup_prompt(
+    room_name: &str,
+    member_name: &str,
+    role_disp: &str,
+    week_key: &str,
+    stage_count: usize,
+    stages_digest: &str,
+    locale: PromptLocale,
+) -> String {
+    let count_s = stage_count.to_string();
+    render_template(
+        PromptId::MemoryWeeklyRollup,
+        locale,
+        &[
+            ("room_name", room_name),
+            ("member_name", member_name),
+            ("role_label", role_disp),
+            ("week_key", week_key),
+            ("stage_count", &count_s),
+            ("stages_digest", stages_digest),
         ],
     )
 }

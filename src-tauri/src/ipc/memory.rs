@@ -84,7 +84,8 @@ pub async fn cmd_generate_room_weekly_rollup(
     agent_id: Option<String>,
 ) -> AppResult<Vec<AgentJournal>> {
     let svc = services.journals.clone();
-    run_blocking(move || svc.generate_weekly_rollup(&room_id, agent_id.as_deref())).await
+    svc.generate_weekly_rollup(&room_id, agent_id.as_deref())
+        .await
 }
 
 #[tauri::command]

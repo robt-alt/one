@@ -1,0 +1,10 @@
+[Background Weekly Rollup Distillation]
+Distill {{stage_count}} Stage Reports from {{week_key}} for member @{{member_name}} (role: {{role_label}}) in group "{{room_name}}" into one high-signal Weekly Rollup for long-term memory search and session handover.
+Strict requirements:
+1. Semantic compression: do NOT mechanically concatenate date entries; collapse superseded drafts, rework cycles, and repetitive updates into final decisions, key progression, and shipped outcomes.
+2. Drop resolved items: if an earlier open item was resolved in a later stage report, exclude it from open_items; keep only unresolved blockers or pending follow-ups.
+3. Output ONLY a JSON object (no markdown fences, no preamble):
+{"summary":"3-4 dense sentences synthesizing final conclusions, key progression, and shipped outcomes","responsibilities":"1-line core scope owned this week","deliverables":["deduplicated final deliverables/docs/orders"],"open_items":"unresolved follow-ups or risks (empty if none)"}
+
+Stage Reports from {{week_key}}:
+{{stages_digest}}
