@@ -174,7 +174,13 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
           <button type="button" className="btn" onClick={onClose}>
             {t("common:actions.cancel")}
           </button>
-          <button type="button" className="btn btn-primary" disabled={saving} onClick={() => void submit()}>
+          <button
+            type="button"
+            className="btn btn-primary"
+            data-tour="ws-submit-btn"
+            disabled={saving}
+            onClick={() => void submit()}
+          >
             {existing ? t("common:actions.save") : t("workspace:createBtn")}
           </button>
         </>
@@ -188,7 +194,7 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
           </div>
         )}
 
-        <div className="field">
+        <div className="field" data-tour="ws-field-name">
           <label className="field-label-text" htmlFor="ws-name-input">
             {t("workspace:nameLabel")}
           </label>
@@ -205,7 +211,7 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
           />
         </div>
 
-        <div className="field">
+        <div className="field" data-tour="ws-field-folder">
           <label className="field-label-text">
             {isDefaultWs ? t("workspace:projectLabel") : t("workspace:projectLabelOptional")}
           </label>

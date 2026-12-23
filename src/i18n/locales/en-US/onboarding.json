@@ -69,6 +69,66 @@
     "completedToast": "Setup complete! Welcome to One.",
     "guideToggleExpand": "Field Guide",
     "guideToggleCollapse": "Hide",
+    "subStepCounter": "Field {{current}} / {{total}}",
+    "subStepFillRequired": "Enter a name first to continue",
+    "modalSubSteps": {
+      "agent_name": {
+        "title": "Name Your Agent",
+        "desc": "Give this teammate a clear name (e.g., Solution Lead, Reviewer), then click Next."
+      },
+      "agent_role": {
+        "title": "Pick a Role Category",
+        "desc": "Group Admin routes tasks by role—switching roles also auto-fills a tailored prompt."
+      },
+      "agent_personality": {
+        "title": "Set Personality (Optional)",
+        "desc": "Shapes tone and speaking style—click any preset chip below or leave blank."
+      },
+      "agent_provider": {
+        "title": "Choose CLI Engine",
+        "desc": "A single CLI engine can power multiple distinct personas with isolated sessions."
+      },
+      "agent_sandbox": {
+        "title": "Set Permission Mode",
+        "desc": "Use Read-Only for reviewers/researchers; Workspace Safe Write when editing files."
+      },
+      "agent_model": {
+        "title": "Model & Reasoning Effort",
+        "desc": "Keep the default or assign a specific model and reasoning depth for this role."
+      },
+      "agent_prompt": {
+        "title": "Identity & Role Prompt",
+        "desc": "Defines expertise and quality bar—prefilled from the role and editable anytime."
+      },
+      "agent_submit": {
+        "title": "Create Your First Agent",
+        "desc": "Click the highlighted Create Agent button to add your first teammate!"
+      },
+      "ws_name": {
+        "title": "Name Your Project",
+        "desc": "One scopes group chats, project docs, and learnings per project."
+      },
+      "ws_folder": {
+        "title": "Bind Local Folder (Optional)",
+        "desc": "Pick a directory for coding/files, or leave unbound for planning and writing."
+      },
+      "ws_submit": {
+        "title": "Create Project",
+        "desc": "Click Create to finish and move straight to creating your first group."
+      },
+      "group_meta": {
+        "title": "Group Name & Project",
+        "desc": "Your new project is pre-selected; leave group name blank to auto-name from members."
+      },
+      "group_members": {
+        "title": "Select Teammates",
+        "desc": "Group Admin is included automatically—check the teammates you created to add them."
+      },
+      "group_submit": {
+        "title": "Create Group",
+        "desc": "Click here to create the group and send your first opening message!"
+      }
+    },
     "steps": {
       "cli": {
         "title": "Connect a Local CLI",

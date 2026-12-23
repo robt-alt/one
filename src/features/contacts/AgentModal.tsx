@@ -132,6 +132,7 @@ export const AgentModal: React.FC<AgentModalProps> = ({ existing, onClose }) => 
           <button
             type="button"
             className="btn btn-primary"
+            data-tour="agent-submit-btn"
             disabled={saving || !provider}
             onClick={() => void submit()}
           >
@@ -146,7 +147,7 @@ export const AgentModal: React.FC<AgentModalProps> = ({ existing, onClose }) => 
         </div>
         <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 6 }}>
           <div className="field-row">
-            <div className="field">
+            <div className="field" data-tour="agent-field-name">
               <label className="field-label-text">{t("contacts:modal.nameLabel")}</label>
               <input
                 type="text"
@@ -155,7 +156,7 @@ export const AgentModal: React.FC<AgentModalProps> = ({ existing, onClose }) => 
                 onChange={(e) => setName(e.target.value)}
               />
             </div>
-            <div className="field">
+            <div className="field" data-tour="agent-field-role">
               <label className="field-label-text">{t("contacts:modal.titleLabel")}</label>
               <Select
                 value={title}
@@ -187,7 +188,7 @@ export const AgentModal: React.FC<AgentModalProps> = ({ existing, onClose }) => 
         </div>
       )}
 
-      <div className="field">
+      <div className="field" data-tour="agent-field-personality">
         <label className="field-label-text">{t("contacts:modal.personalityLabel")}</label>
         <input
           type="text"
@@ -210,7 +211,7 @@ export const AgentModal: React.FC<AgentModalProps> = ({ existing, onClose }) => 
       </div>
 
       <div className="field-row">
-        <div className="field">
+        <div className="field" data-tour="agent-field-provider">
           <label className="field-label-text">{t("contacts:modal.providerLabel")}</label>
           <Select
             value={provider}
@@ -230,7 +231,7 @@ export const AgentModal: React.FC<AgentModalProps> = ({ existing, onClose }) => 
             }))}
           />
         </div>
-        <div className="field">
+        <div className="field" data-tour="agent-field-sandbox">
           <label className="field-label-text">{t("contacts:modal.sandboxLabel")}</label>
           <Select
             value={sandboxMode}
@@ -244,15 +245,17 @@ export const AgentModal: React.FC<AgentModalProps> = ({ existing, onClose }) => 
         </div>
       </div>
 
-      <ModelEffortSelect
-        provider={provider}
-        model={model}
-        effort={effort}
-        onModelChange={setModel}
-        onEffortChange={setEffort}
-      />
+      <div data-tour="agent-field-model">
+        <ModelEffortSelect
+          provider={provider}
+          model={model}
+          effort={effort}
+          onModelChange={setModel}
+          onEffortChange={setEffort}
+        />
+      </div>
 
-      <div className="field">
+      <div className="field" data-tour="agent-field-prompt">
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
           <label className="field-label-text">{t("contacts:modal.promptLabel")}</label>
           {currentRoleDefaultPrompt &&

@@ -2,139 +2,36 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
+import {
+  type BoxRect,
+  computeModalSubPopoverPosition,
+  computePopoverPosition,
+  MODAL_SUB_TOURS,
+  type ModalSubTourId,
+  OUTER_TOUR_STEPS,
+  type TourStepId,
+} from "@/features/onboarding/tourConfig";
 import { applyLocale } from "@/i18n";
 import { ipc } from "@/shared/api/ipcClient";
-import type { NavTab } from "@/shared/types/domain";
 import { isDownloadActive } from "@/shared/ui/RuntimeProgressBar";
 
-type TourStepId = "cli" | "admin" | "friends" | "project" | "group" | "firstMessage";
-
-interface TourStepConfig {
-  id: TourStepId;
-  tab: NavTab;
-  target: string;
-  expandSettingsSection?: "providers" | "localRuntime";
-  padding: number;
-  preferSide: "right" | "top" | "smart";
-}
-
-const TOUR_STEPS: readonly TourStepConfig[] = [
-  {
-    id: "cli",
-    tab: "settings",
-    target: "settings-providers",
-    expandSettingsSection: "providers",
-    padding: 8,
-    preferSide: "smart",
-  },
-  {
-    id: "admin",
-    tab: "settings",
-    target: "settings-local-runtime",
-    expandSettingsSection: "localRuntime",
-    padding: 8,
-    preferSide: "smart",
-  },
-  {
-    id: "friends",
-    tab: "contacts",
-    target: "add-friend-btn",
-    padding: 6,
-    preferSide: "right",
-  },
-  {
-    id: "project",
-    tab: "messages",
-    target: "new-project-btn",
-    padding: 6,
-    preferSide: "right",
-  },
-  {
-    id: "group",
-    tab: "messages",
-    target: "new-group-btn",
-    padding: 6,
-    preferSide: "right",
-  },
-  {
-    id: "firstMessage",
-    tab: "messages",
-    target: "chat-composer",
-    padding: 6,
-    preferSide: "top",
-  },
-];
-
-interface BoxRect {
-  top: number;
-  left: number;
-  width: number;
-  height: number;
-}
-
-const POPOVER_WIDTH = 308;
-const VIEWPORT_MARGIN = 16;
-
-function computePopoverPosition(
-  rect: BoxRect | null,
-  preferSide: TourStepConfig["preferSide"],
-  popoverHeight: number
-): { top: number; left: number } {
-  const vw = window.innerWidth;
+function measureElementRect(selector: string, padding: number): BoxRect | null {
+  const el = document.querySelector(selector);
+  if (!(el instanceof HTMLElement)) return null;
+  const r = el.getBoundingClientRect();
+  if (r.width === 0 || r.height === 0) return null;
   const vh = window.innerHeight;
-  const popW = Math.min(POPOVER_WIDTH, vw - VIEWPORT_MARGIN * 2);
-  const popH = Math.max(160, popoverHeight || 220);
-
-  if (!rect) {
-    return {
-      top: Math.max(VIEWPORT_MARGIN, Math.round((vh - popH) / 2)),
-      left: Math.max(VIEWPORT_MARGIN, Math.round((vw - popW) / 2)),
-    };
-  }
-
-  const clampTop = (t: number) => Math.max(VIEWPORT_MARGIN, Math.min(vh - popH - VIEWPORT_MARGIN, t));
-  const clampLeft = (l: number) => Math.max(VIEWPORT_MARGIN, Math.min(vw - popW - VIEWPORT_MARGIN, l));
-
-  if (preferSide === "right") {
-    const rightSpace = vw - (rect.left + rect.width);
-    if (rightSpace >= popW + 24) {
-      return {
-        left: rect.left + rect.width + 16,
-        top: clampTop(rect.top - 8),
-      };
-    }
-    return {
-      left: clampLeft(rect.left),
-      top: clampTop(rect.top + rect.height + 14),
-    };
-  }
-
-  if (preferSide === "top") {
-    return {
-      left: clampLeft(rect.left + rect.width / 2 - popW / 2),
-      top: clampTop(rect.top - popH - 16),
-    };
-  }
-
-  // Smart placement for large Settings sections: prefer above or below when ample space exists,
-  // otherwise dock cleanly at bottom-right so the entire highlighted card remains interactive.
-  const spaceAbove = rect.top - VIEWPORT_MARGIN;
-  const spaceBelow = vh - (rect.top + rect.height) - VIEWPORT_MARGIN;
-  if (spaceBelow >= popH + 14) {
-    return {
-      left: clampLeft(rect.left + rect.width - popW),
-      top: rect.top + rect.height + 14,
-    };
-  }
-  if (spaceAbove >= popH + 14) {
-    return {
-      left: clampLeft(rect.left + rect.width - popW),
-      top: rect.top - popH - 14,
-    };
-  }
+  const vw = window.innerWidth;
+  const top = Math.max(8, r.top - padding);
+  const left = Math.max(8, r.left - padding);
+  const bottom = Math.min(vh - 8, r.bottom + padding);
+  const right = Math.min(vw - 8, r.right + padding);
+  if (bottom <= top || right <= left) return null;
   return {
-    left: vw - popW - 22,
-    top: vh - popH - 22,
+    top,
+    left,
+    width: right - left,
+    height: bottom - top,
   };
 }
 
@@ -201,16 +98,56 @@ export const SpotlightTour: React.FC = () => {
   const [modalRect, setModalRect] = useState<BoxRect | null>(null);
   const [modalOpenInDom, setModalOpenInDom] = useState(false);
   const [modalGuideCollapsed, setModalGuideCollapsed] = useState(false);
+  const [subStepIndex, setSubStepIndex] = useState(0);
+  const [subInputFilled, setSubInputFilled] = useState(false);
   const [scrollLocked, setScrollLocked] = useState(false);
   const [nudgeTick, setNudgeTick] = useState(0);
   const popoverRef = useRef<HTMLDivElement | null>(null);
-  const [popoverHeight, setPopoverHeight] = useState(230);
+  const [popoverHeight, setPopoverHeight] = useState(210);
   const finishingRef = useRef(false);
   const prevProjectCountRef = useRef(customProjects.length);
   const prevGroupCountRef = useRef(groupRooms.length);
 
-  const step = TOUR_STEPS[stepIndex];
+  const step = OUTER_TOUR_STEPS[stepIndex];
   const anyModalOpen = Boolean(activeModal || setupProviderId || modalOpenInDom);
+
+  // Activate field-by-field spotlight inside first-time Agent, Workspace, and Group creation modals.
+  const activeSubTourId: ModalSubTourId | null = useMemo(() => {
+    if (
+      step.id === "friends" &&
+      activeModal?.type === "agent" &&
+      !activeModal.existing &&
+      nonAdminAgents.length === 0
+    ) {
+      return "agent";
+    }
+    if (
+      step.id === "project" &&
+      activeModal?.type === "workspace" &&
+      !activeModal.existing &&
+      customProjects.length === 0
+    ) {
+      return "workspace";
+    }
+    if (
+      step.id === "group" &&
+      activeModal?.type === "createGroup" &&
+      groupRooms.length === 0
+    ) {
+      return "createGroup";
+    }
+    return null;
+  }, [step.id, activeModal, nonAdminAgents.length, customProjects.length, groupRooms.length]);
+
+  const activeSubSteps = activeSubTourId ? MODAL_SUB_TOURS[activeSubTourId] : null;
+  const activeSubStep =
+    activeSubSteps && subStepIndex < activeSubSteps.length ? activeSubSteps[subStepIndex] : null;
+
+  // Reset sub-step index whenever a modal sub-tour opens or closes.
+  useEffect(() => {
+    setSubStepIndex(0);
+    setSubInputFilled(false);
+  }, [activeSubTourId]);
 
   // Listen for explicit Admin configuration events from LocalRuntimeCard & AdminOnboardingModal.
   useEffect(() => {
@@ -283,11 +220,64 @@ export const SpotlightTour: React.FC = () => {
         void selectRoom(groupRooms[0].id);
       }
     }
-  }, [step.tab, step.expandSettingsSection, step.id, tab, setTab, refreshLocalRuntime, groupRooms, activeRoomId, selectRoom]);
+  }, [
+    step.tab,
+    step.expandSettingsSection,
+    step.id,
+    tab,
+    setTab,
+    refreshLocalRuntime,
+    groupRooms,
+    activeRoomId,
+    selectRoom,
+  ]);
 
-  // Position the highlighted target cleanly into view on step change, then lock CSS overflow
-  // once positioned so trackpad/mouse wheel cannot drift the highlighted element away.
+  // Track required text input inside modal sub-steps & auto-focus it when entering the field.
   useEffect(() => {
+    if (!activeSubStep) {
+      setSubInputFilled(false);
+      return;
+    }
+    const checkInput = () => {
+      if (!activeSubStep.requireNonEmptyInput) {
+        setSubInputFilled(true);
+        return;
+      }
+      const container = document.querySelector(`[data-tour="${activeSubStep.target}"]`);
+      const input = container?.querySelector("input, textarea");
+      const val =
+        input instanceof HTMLInputElement || input instanceof HTMLTextAreaElement
+          ? input.value.trim()
+          : "";
+      setSubInputFilled(val.length > 0);
+    };
+
+    checkInput();
+    const focusTimer = window.setTimeout(() => {
+      const container = document.querySelector(`[data-tour="${activeSubStep.target}"]`);
+      if (container instanceof HTMLElement) {
+        container.scrollIntoView({ behavior: "auto", block: "nearest" });
+        if (activeSubStep.requireNonEmptyInput) {
+          const input = container.querySelector<HTMLInputElement>("input");
+          input?.focus();
+        }
+      }
+      checkInput();
+      window.requestAnimationFrame(() => window.dispatchEvent(new Event("resize")));
+    }, 60);
+
+    document.addEventListener("input", checkInput, true);
+    document.addEventListener("change", checkInput, true);
+    return () => {
+      window.clearTimeout(focusTimer);
+      document.removeEventListener("input", checkInput, true);
+      document.removeEventListener("change", checkInput, true);
+    };
+  }, [activeSubStep]);
+
+  // Position the highlighted outer target into view on step change, then lock CSS overflow.
+  useEffect(() => {
+    if (anyModalOpen) return;
     setScrollLocked(false);
     const timer = window.setTimeout(() => {
       const el = document.querySelector(`[data-tour="${step.target}"]`);
@@ -302,12 +292,13 @@ export const SpotlightTour: React.FC = () => {
       window.requestAnimationFrame(() => window.dispatchEvent(new Event("resize")));
     }, 110);
     return () => window.clearTimeout(timer);
-  }, [step.target, tab]);
+  }, [step.target, tab, anyModalOpen]);
 
-  // Enforce strict scroll lock while spotlight is visible (released whenever a modal is open).
+  // Enforce strict scroll lock while outer spotlight is visible (released whenever a modal is open).
   useEffect(() => {
-    document.body.classList.toggle("tour-scroll-locked", scrollLocked && !anyModalOpen);
-    if (anyModalOpen) {
+    const lockOuter = !anyModalOpen;
+    document.body.classList.toggle("tour-scroll-locked", scrollLocked && lockOuter);
+    if (!lockOuter) {
       return () => {
         document.body.classList.remove("tour-scroll-locked");
       };
@@ -396,36 +387,15 @@ export const SpotlightTour: React.FC = () => {
       });
   }, [step.id, groupRooms, activeRoomId, messages, toast, t]);
 
-  // Measure highlighted target element continuously (handles resize, scroll, collapse/expand).
+  // Continuously measure whichever spotlight target is active (outer step OR in-modal sub-step).
+  const activeTargetSelector = activeSubStep
+    ? `[data-tour="${activeSubStep.target}"]`
+    : `[data-tour="${step.target}"]`;
+  const activeTargetPadding = activeSubStep ? activeSubStep.padding : step.padding;
+
   const measureTarget = useCallback(() => {
-    const el = document.querySelector(`[data-tour="${step.target}"]`);
-    if (!(el instanceof HTMLElement)) {
-      setTargetRect(null);
-      return;
-    }
-    const r = el.getBoundingClientRect();
-    if (r.width === 0 || r.height === 0) {
-      setTargetRect(null);
-      return;
-    }
-    const pad = step.padding;
-    const vh = window.innerHeight;
-    const vw = window.innerWidth;
-    const top = Math.max(8, r.top - pad);
-    const left = Math.max(8, r.left - pad);
-    const bottom = Math.min(vh - 8, r.bottom + pad);
-    const right = Math.min(vw - 8, r.right + pad);
-    if (bottom <= top || right <= left) {
-      setTargetRect(null);
-      return;
-    }
-    setTargetRect({
-      top,
-      left,
-      width: right - left,
-      height: bottom - top,
-    });
-  }, [step.target, step.padding]);
+    setTargetRect(measureElementRect(activeTargetSelector, activeTargetPadding));
+  }, [activeTargetSelector, activeTargetPadding]);
 
   useEffect(() => {
     let rafId = 0;
@@ -435,7 +405,7 @@ export const SpotlightTour: React.FC = () => {
     };
 
     schedule();
-    const timer = window.setTimeout(schedule, 140);
+    const timer = window.setTimeout(schedule, 120);
     window.addEventListener("resize", schedule);
     window.addEventListener("scroll", schedule, true);
 
@@ -449,7 +419,7 @@ export const SpotlightTour: React.FC = () => {
       window.removeEventListener("scroll", schedule, true);
       obs.disconnect();
     };
-  }, [measureTarget, tab, anyModalOpen]);
+  }, [measureTarget, tab, anyModalOpen, subStepIndex]);
 
   useEffect(() => {
     const el = popoverRef.current;
@@ -459,7 +429,15 @@ export const SpotlightTour: React.FC = () => {
     const ro = new ResizeObserver(updateHeight);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [stepIndex, anyModalOpen, readyCliProviders.length, nonAdminAgents.length, activeDownload]);
+  }, [
+    stepIndex,
+    subStepIndex,
+    anyModalOpen,
+    activeSubTourId,
+    readyCliProviders.length,
+    nonAdminAgents.length,
+    activeDownload,
+  ]);
 
   const ensureTempCliFallbackIfDownloading = async () => {
     if (!activeDownload) return;
@@ -485,7 +463,7 @@ export const SpotlightTour: React.FC = () => {
     if (step.id === "admin") {
       await ensureTempCliFallbackIfDownloading();
     }
-    if (stepIndex < TOUR_STEPS.length - 1) {
+    if (stepIndex < OUTER_TOUR_STEPS.length - 1) {
       setStepIndex((i) => i + 1);
     }
   };
@@ -517,9 +495,137 @@ export const SpotlightTour: React.FC = () => {
     textarea?.focus();
   };
 
-  // While a real modal is open (ProviderSetupModal, AdminOnboardingModal, AgentModal, etc.),
-  // hide the spotlight shield so the modal is 100% unobstructed, and display a helpful side
-  // field-guide card right beside the modal (falling back to a compact top pill on narrow screens).
+  const triggerNudge = () => setNudgeTick((n) => n + 1);
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+
+  // Mode A: In-Modal Field-by-Field Spotlight Sub-Tour (first Agent / Workspace / Group modal).
+  if (anyModalOpen && activeSubSteps && activeSubStep) {
+    const subPopPos = computeModalSubPopoverPosition(targetRect, modalRect, popoverHeight);
+    const subCanNext = !activeSubStep.requireNonEmptyInput || subInputFilled;
+
+    return (
+      <div className="tour-layer is-modal-subtour">
+        {targetRect && (
+          <>
+            <div
+              className="tour-shield is-modal-subtour"
+              style={{ top: 0, left: 0, width: vw, height: Math.max(0, targetRect.top) }}
+              onClick={triggerNudge}
+            />
+            <div
+              className="tour-shield is-modal-subtour"
+              style={{
+                top: targetRect.top + targetRect.height,
+                left: 0,
+                width: vw,
+                height: Math.max(0, vh - (targetRect.top + targetRect.height)),
+              }}
+              onClick={triggerNudge}
+            />
+            <div
+              className="tour-shield is-modal-subtour"
+              style={{
+                top: targetRect.top,
+                left: 0,
+                width: Math.max(0, targetRect.left),
+                height: targetRect.height,
+              }}
+              onClick={triggerNudge}
+            />
+            <div
+              className="tour-shield is-modal-subtour"
+              style={{
+                top: targetRect.top,
+                left: targetRect.left + targetRect.width,
+                width: Math.max(0, vw - (targetRect.left + targetRect.width)),
+                height: targetRect.height,
+              }}
+              onClick={triggerNudge}
+            />
+            <div
+              key={nudgeTick}
+              className={`tour-spotlight-ring ${nudgeTick > 0 ? "is-nudge" : ""}`}
+              style={{
+                top: targetRect.top,
+                left: targetRect.left,
+                width: targetRect.width,
+                height: targetRect.height,
+              }}
+            />
+          </>
+        )}
+
+        <div
+          ref={popoverRef}
+          className="tour-popover is-modal-subtour"
+          role="dialog"
+          aria-modal="false"
+          style={{ top: subPopPos.top, left: subPopPos.left }}
+        >
+          <div className="tour-popover-top">
+            <span className="tour-step-badge">
+              {t("onboarding:tour.subStepCounter", {
+                current: subStepIndex + 1,
+                total: activeSubSteps.length,
+              })}
+            </span>
+            <div className="tour-dots" aria-hidden="true">
+              {activeSubSteps.map((s, idx) => (
+                <span
+                  key={s.key}
+                  className={`tour-dot ${idx === subStepIndex ? "is-active" : idx < subStepIndex ? "is-done" : ""}`}
+                />
+              ))}
+            </div>
+          </div>
+
+          <h3 className="tour-title">
+            {t(`onboarding:tour.modalSubSteps.${activeSubStep.key}.title`)}
+          </h3>
+          <p className="tour-desc">
+            {t(`onboarding:tour.modalSubSteps.${activeSubStep.key}.desc`)}
+          </p>
+
+          {activeSubStep.requireNonEmptyInput && !subInputFilled && (
+            <div className="tour-status-chip">
+              <span>○</span>
+              <span>{t("onboarding:tour.subStepFillRequired")}</span>
+            </div>
+          )}
+
+          <div className="tour-actions">
+            <div>
+              {subStepIndex > 0 && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setSubStepIndex((i) => Math.max(0, i - 1))}
+                >
+                  ← {t("onboarding:tour.prevBtn")}
+                </button>
+              )}
+            </div>
+            {!activeSubStep.isSubmit && (
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                disabled={!subCanNext}
+                onClick={() =>
+                  setSubStepIndex((i) => Math.min(activeSubSteps.length - 1, i + 1))
+                }
+              >
+                {t("onboarding:tour.nextBtn")} →
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Mode B: Other modals (ProviderSetupModal, AcpAgentsModal, AdminOnboardingModal, or 2nd+ friend)
+  // — non-blocking top pill + contextual side field guide card.
   if (anyModalOpen) {
     const rawGuideItems =
       step.id === "firstMessage"
@@ -528,9 +634,7 @@ export const SpotlightTour: React.FC = () => {
             returnObjects: true,
           }) as string[]);
     const guideTitle =
-      step.id === "firstMessage"
-        ? ""
-        : t(`onboarding:tour.steps.${step.id}.modalGuideTitle`);
+      step.id === "firstMessage" ? "" : t(`onboarding:tour.steps.${step.id}.modalGuideTitle`);
     const guideItems = Array.isArray(rawGuideItems)
       ? rawGuideItems
           .filter((entry) => typeof entry === "string" && entry.trim().length > 0)
@@ -542,16 +646,11 @@ export const SpotlightTour: React.FC = () => {
           })
       : [];
     const hasGuide = guideItems.length > 0;
-    const vwNow = window.innerWidth;
-    const vhNow = window.innerHeight;
     const sideCardWidth = 272;
-    const rightSpace = modalRect ? vwNow - (modalRect.left + modalRect.width) : 0;
+    const rightSpace = modalRect ? vw - (modalRect.left + modalRect.width) : 0;
     const canDockRight = Boolean(modalRect && rightSpace >= sideCardWidth + 28);
-    const sideTop = modalRect
-      ? Math.max(16, Math.min(vhNow - 320, modalRect.top))
-      : 64;
-    const sideLeft = modalRect ? modalRect.left + modalRect.width + 16 : vwNow - sideCardWidth - 16;
-
+    const sideTop = modalRect ? Math.max(16, Math.min(vh - 320, modalRect.top)) : 64;
+    const sideLeft = modalRect ? modalRect.left + modalRect.width + 16 : vw - sideCardWidth - 16;
     const showGuideCard = canDockRight ? !modalGuideCollapsed : modalGuideCollapsed;
 
     return (
@@ -601,11 +700,8 @@ export const SpotlightTour: React.FC = () => {
     );
   }
 
-  const vw = window.innerWidth;
-  const vh = window.innerHeight;
+  // Mode C: Outer 6-step In-App Spotlight Tour.
   const popPos = computePopoverPosition(targetRect, step.preferSide, popoverHeight);
-  const triggerNudge = () => setNudgeTick((n) => n + 1);
-
   const adminProviderLabel =
     providers.find((p) => p.id === settings.default_admin_provider)?.label ||
     settings.default_admin_provider;
@@ -652,7 +748,6 @@ export const SpotlightTour: React.FC = () => {
 
   return (
     <div className="tour-layer">
-      {/* 4-panel translucent shield framing the clickable spotlight hole */}
       {targetRect ? (
         <>
           <div
@@ -709,7 +804,6 @@ export const SpotlightTour: React.FC = () => {
         />
       )}
 
-      {/* Floating Coachmark Popover */}
       <div
         ref={popoverRef}
         className="tour-popover"
@@ -721,12 +815,12 @@ export const SpotlightTour: React.FC = () => {
           <span className="tour-step-badge">
             {t("onboarding:tour.stepCounter", {
               current: stepIndex + 1,
-              total: TOUR_STEPS.length,
+              total: OUTER_TOUR_STEPS.length,
             })}
           </span>
           <div className="tour-top-right">
             <div className="tour-dots" aria-hidden="true">
-              {TOUR_STEPS.map((s, idx) => (
+              {OUTER_TOUR_STEPS.map((s, idx) => (
                 <span
                   key={s.id}
                   className={`tour-dot ${idx === stepIndex ? "is-active" : stepSatisfied[s.id] ? "is-done" : ""}`}

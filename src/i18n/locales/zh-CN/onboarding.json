@@ -69,6 +69,66 @@
     "completedToast": "新手引导已完成，开始使用 One 吧！",
     "guideToggleExpand": "展开说明",
     "guideToggleCollapse": "收起",
+    "subStepCounter": "字段指引 {{current}} / {{total}}",
+    "subStepFillRequired": "请先输入名称后再继续",
+    "modalSubSteps": {
+      "agent_name": {
+        "title": "给好友起个名字",
+        "desc": "填一个好记的称呼（如“产品经理”“审查官”），输入后点下一步。"
+      },
+      "agent_role": {
+        "title": "选择职责类型",
+        "desc": "群管理员会按职责自动分派任务，切换时还会自动填入对应提示词。"
+      },
+      "agent_personality": {
+        "title": "设定性格风格（可选）",
+        "desc": "影响 Ta 在群里的说话语气与互动方式，可直接点下方标签快选。"
+      },
+      "agent_provider": {
+        "title": "选择底层底座",
+        "desc": "同一个 CLI 底座可创建多位不同身份的好友，互不串上下文。"
+      },
+      "agent_sandbox": {
+        "title": "配置权限模式",
+        "desc": "纯讨论或审查建议选「只读审查」，需要改文件再选「工作区安全写入」。"
+      },
+      "agent_model": {
+        "title": "指定模型与推理强度",
+        "desc": "可保持跟随默认，也可为不同角色单独指定更强或更快的模型。"
+      },
+      "agent_prompt": {
+        "title": "身份与职责提示词",
+        "desc": "决定 Ta 的专业视角与输出标准，已按职责预填模板，可按需修改。"
+      },
+      "agent_submit": {
+        "title": "完成好友创建",
+        "desc": "点击高亮的「添加好友」保存，你的第一位 AI 伙伴就位！"
+      },
+      "ws_name": {
+        "title": "输入项目名称",
+        "desc": "One 按项目隔离群聊、文档空间与沉淀经验，先给项目起个名字。"
+      },
+      "ws_folder": {
+        "title": "绑定本地目录（可选）",
+        "desc": "涉及代码或读写本地文件时可选目录；纯方案、调研或写作直接留空。"
+      },
+      "ws_submit": {
+        "title": "创建项目",
+        "desc": "点击「创建」完成建项，随后自动带你拉起第一个协作群。"
+      },
+      "group_meta": {
+        "title": "群名与项目设置",
+        "desc": "已自动选中刚建好的项目；群名留空会按群成员自动生成，建议保留自动接力。"
+      },
+      "group_members": {
+        "title": "勾选入群好友",
+        "desc": "群管理员已默认包含，在左侧勾选刚才创建的好友拉入群中。"
+      },
+      "group_submit": {
+        "title": "创建群聊",
+        "desc": "点击这里建群，马上发出你的第一条群消息！"
+      }
+    },
     "steps": {
       "cli": {
         "title": "连接本地 CLI",

@@ -14,12 +14,20 @@ body.tour-scroll-locked .main-stage {
   pointer-events: none;
 }
 
+.tour-layer.is-modal-subtour {
+  z-index: 130;
+}
+
 /* 4-panel translucent click-shield around the interactive cutout */
 .tour-shield {
   position: fixed;
   background: rgba(15, 23, 42, 0.44);
   pointer-events: auto;
   transition: top 0.22s ease, left 0.22s ease, width 0.22s ease, height 0.22s ease;
+}
+
+.tour-shield.is-modal-subtour {
+  background: rgba(15, 23, 42, 0.34);
 }
 
 .tour-spotlight-ring {
@@ -82,6 +90,11 @@ body.tour-scroll-locked .main-stage {
   gap: 8px;
   pointer-events: auto;
   transition: top 0.22s ease, left 0.22s ease;
+}
+
+.tour-popover.is-modal-subtour {
+  z-index: 135;
+  width: 284px;
 }
 
 .tour-popover-top {

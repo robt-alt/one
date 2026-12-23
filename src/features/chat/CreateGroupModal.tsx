@@ -155,6 +155,7 @@ export const CreateGroupModal: React.FC<CreateGroupModalProps> = ({
           <button
             type="button"
             className="btn btn-primary"
+            data-tour="group-submit-btn"
             disabled={selectedIds.length === 0 || creating}
             onClick={() => void submit()}
           >
@@ -164,6 +165,7 @@ export const CreateGroupModal: React.FC<CreateGroupModalProps> = ({
       }
     >
       <div
+        data-tour="group-field-meta"
         style={{
           padding: "14px 18px",
           borderBottom: "1px solid var(--border)",
@@ -270,13 +272,15 @@ export const CreateGroupModal: React.FC<CreateGroupModalProps> = ({
         </div>
       </div>
 
-      <DualPanePicker
-        options={options}
-        selectedIds={selectedIds}
-        onChange={setSelectedIds}
-        searchPlaceholder={t("chat:createGroup.searchPlaceholder")}
-        selectedHeading={(c) => t("chat:createGroup.selectedTitle", { count: c })}
-      />
+      <div data-tour="group-field-members" style={{ display: "flex", flex: 1, minHeight: 0 }}>
+        <DualPanePicker
+          options={options}
+          selectedIds={selectedIds}
+          onChange={setSelectedIds}
+          searchPlaceholder={t("chat:createGroup.searchPlaceholder")}
+          selectedHeading={(c) => t("chat:createGroup.selectedTitle", { count: c })}
+        />
+      </div>
     </Modal>
   );
 };
