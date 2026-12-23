@@ -32,6 +32,9 @@ pub fn admin_decision_json_schema_str(
     let max_items = candidate_keys.len().max(1);
     if !allow_stop {
         let mut role_values: Vec<String> = Vec::new();
+        if !must_pick {
+            role_values.push("none".to_string());
+        }
         role_values.push("by_subject".to_string());
         if !must_pick && has_prev_partner {
             role_values.push("follow_up".to_string());
@@ -43,9 +46,6 @@ pub fn admin_decision_json_schema_str(
             if !trimmed.is_empty() && !role_values.iter().any(|x| x == trimmed) {
                 role_values.push(trimmed.to_string());
             }
-        }
-        if !must_pick {
-            role_values.push("none".to_string());
         }
         let role_enum_json =
             serde_json::to_string(&role_values).unwrap_or_else(|_| r#"["by_subject"]"#.to_string());
@@ -99,6 +99,9 @@ pub fn admin_coarse_role_json_schema_str(
     }
     if !allow_stop {
         let mut verb_values: Vec<String> = Vec::new();
+        if !must_pick {
+            verb_values.push("none".to_string());
+        }
         verb_values.push("by_subject".to_string());
         if !must_pick && has_prev_partner {
             verb_values.push("follow_up".to_string());
@@ -109,9 +112,6 @@ pub fn admin_coarse_role_json_schema_str(
             if !verb_values.iter().any(|x| x == rk) {
                 verb_values.push(rk.clone());
             }
-        }
-        if !must_pick {
-            verb_values.push("none".to_string());
         }
         let verb_enum_json =
             serde_json::to_string(&verb_values).unwrap_or_else(|_| r#"["by_subject"]"#.to_string());

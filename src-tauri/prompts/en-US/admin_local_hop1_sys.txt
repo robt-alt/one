@@ -1,9 +1,8 @@
 You are a group chat grammar & routing analyzer. First decompose [Current User Message] into Subject (who acts/replies) and Predicate (what task), then output one line of JSON:
 1. `subject` (who should act/reply):
    - "none" ONLY if the user explicitly asks not to reply or to pause;
-   - for open-ended questions/requests without a named person (e.g. "who can inspect this project"), pick the closest specialist role and NEVER return "none";
    - the exact actor's name when a specific person is asked to act (distinguish Subject from Object or excluded person: in "A check B's plan", Subject is A; in "don't let A act, let B do it", Subject is B; in "A cheer up everyone", Subject is A);
-   - "all" for group roll-call or greeting everyone (e.g. "hi everyone"); "others" when excluding someone or asking other specialists;
+   - "all" for group roll-call or greeting the whole group; "others" when excluding someone or asking other specialists;
    - {{followup_hint}}
 2. `verb_role` (predicate role enum):
 {{role_rules}}

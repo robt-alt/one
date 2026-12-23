@@ -510,16 +510,16 @@ pub fn build_admin_prompt(
 fn hop1_followup_subject_hint(has_prev_partner: bool, locale: PromptLocale) -> &'static str {
     match (has_prev_partner, locale) {
         (true, PromptLocale::ZhCn) => {
-            "消息省略主语且未切换新专业任务（如承接【上文】补充条件/答复确认，或短追问“那有什么更好的办法”“展开说说”“继续”“为什么”），结合【上文】与上文承接主语延续对话，填该承接主语人名；未点人名但提出明确新专业任务（如挑刺/修bug/写代码/出方案），填“按职责”。"
+            "消息没有点人名且没有切换新专业任务（如“那有什么更好的办法”“展开说说”“继续”“还有别的思路吗”“为什么”），结合【上文】摘要延续上轮发言者，填上轮发言者名；未点人名但提出明确新任务（如挑刺/修bug/写代码/出方案），填“按职责”。"
         }
         (false, PromptLocale::ZhCn) => {
-            "省略主语的承接答复或短追问结合【上文】确定承接主语；未点人名但有明确任务填“按职责”。"
+            "省略主语的短追问填上轮发言者；未点人名但有明确任务填“按职责”。"
         }
         (true, PromptLocale::EnUs) => {
-            "when the message omits a subject and continues [Prior Context] without switching to a new specialist task (e.g. answering a pending confirmation/question or short follow-ups like \"any better way?\", \"elaborate\", \"continue\", \"why?\"), put the prior continuation subject's name; when unnamed for a distinct new task (review/debug/code/plan), put \"by_role\"."
+            "when the message omits a subject and continues [Prior Context] without switching to a new specialist task (e.g. \"any better way?\", \"elaborate\", \"continue\", \"why?\"), put the prior continuation speaker's name; when unnamed for a distinct new task (review/debug/code/plan), put \"by_role\"."
         }
         (false, PromptLocale::EnUs) => {
-            "resolve the continuation subject from [Prior Context] for elliptical replies; \"by_role\" when no name is given for a task."
+            "resolve elliptical follow-ups to the prior speaker; put \"by_role\" when no name is given for a task."
         }
     }
 }
@@ -533,30 +533,36 @@ fn build_hop1_role_rules(
     let mut role_rules = String::new();
     match locale {
         PromptLocale::ZhCn => {
+            if include_none {
+                role_rules.push_str("   - \"none\"：无需回复/暂停\n");
+            }
             role_rules.push_str(
                 "   - \"by_subject\"：已明确点出具体主语人名，直接按 subject 选人\n",
             );
             if include_follow_up {
                 role_rules.push_str(
-                    "   - \"follow_up\"：省略主语、承接【上文】答复/补充条件或追问（未切换其他专业职责），交给上文承接主语\n",
+                    "   - \"follow_up\"：省略主语、顺着【上文】继续追问或补充说明（未切换其他专业职责，非全群问候）\n",
                 );
             }
             role_rules.push_str(
-                "   - \"all\"：全员点名/报到/向各位或大家问候打招呼\n\
+                "   - \"all\"：全员点名/报到/向全群问候打招呼\n\
                  \x20  - \"others\"：问其他专业成员意见/排除某人后问大家\n",
             );
         }
         PromptLocale::EnUs => {
+            if include_none {
+                role_rules.push_str("   - \"none\": no reply needed / pause\n");
+            }
             role_rules.push_str(
                 "   - \"by_subject\": explicit acting subject named; pick directly by `subject`\n",
             );
             if include_follow_up {
                 role_rules.push_str(
-                    "   - \"follow_up\": omitted subject answering/continuing [Prior Context] without switching to a new specialist role, routed to the prior continuation subject\n",
+                    "   - \"follow_up\": omitted subject continuing [Prior Context] or adding details (not switching role, not greeting the group)\n",
                 );
             }
             role_rules.push_str(
-                "   - \"all\": group roll-call / greeting everyone (e.g. hi all, hello everyone)\n\
+                "   - \"all\": group roll-call / greeting the whole group\n\
                  \x20  - \"others\": ask other specialist members / exclude someone (excluding companion)\n",
             );
         }
@@ -566,16 +572,6 @@ fn build_hop1_role_rules(
         match locale {
             PromptLocale::ZhCn => role_rules.push_str(&format!("   - \"{rk}\"：{hint}\n")),
             PromptLocale::EnUs => role_rules.push_str(&format!("   - \"{rk}\": {hint}\n")),
-        }
-    }
-    if include_none {
-        match locale {
-            PromptLocale::ZhCn => role_rules.push_str(
-                "   - \"none\"：仅当用户明确表示无需回复/先这样/暂停时选用；凡提问、求助（如“谁帮我看看…”）或安排任务绝不选 none\n",
-            ),
-            PromptLocale::EnUs => role_rules.push_str(
-                "   - \"none\": ONLY when the user explicitly says no reply/pause/never mind; NEVER choose none for questions or requests\n",
-            ),
         }
     }
     role_rules.trim_end_matches('\n').to_string()
