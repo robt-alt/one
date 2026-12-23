@@ -1,4 +1,12 @@
 /* In-App Interactive Spotlight Tour Overlay */
+body.tour-scroll-locked .detail-view,
+body.tour-scroll-locked .side-list,
+body.tour-scroll-locked .msg-list,
+body.tour-scroll-locked .main-stage {
+  overflow: hidden !important;
+  overscroll-behavior: none !important;
+}
+
 .tour-layer {
   position: fixed;
   inset: 0;

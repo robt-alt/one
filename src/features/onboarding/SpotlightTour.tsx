@@ -199,6 +199,7 @@ export const SpotlightTour: React.FC = () => {
 
   const [targetRect, setTargetRect] = useState<BoxRect | null>(null);
   const [modalOpenInDom, setModalOpenInDom] = useState(false);
+  const [scrollLocked, setScrollLocked] = useState(false);
   const [nudgeTick, setNudgeTick] = useState(0);
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const [popoverHeight, setPopoverHeight] = useState(230);
@@ -261,16 +262,78 @@ export const SpotlightTour: React.FC = () => {
     }
   }, [step.tab, step.expandSettingsSection, step.id, tab, setTab, refreshLocalRuntime, groupRooms, activeRoomId, selectRoom]);
 
-  // Smoothly scroll highlighted element into view when step changes.
+  // Position the highlighted target cleanly into view on step change, then lock CSS overflow
+  // once positioned so trackpad/mouse wheel cannot drift the highlighted element away.
   useEffect(() => {
+    setScrollLocked(false);
     const timer = window.setTimeout(() => {
       const el = document.querySelector(`[data-tour="${step.target}"]`);
       if (el instanceof HTMLElement) {
-        el.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        const elHeight = el.getBoundingClientRect().height;
+        el.scrollIntoView({
+          behavior: "auto",
+          block: elHeight > window.innerHeight - 80 ? "start" : "center",
+        });
       }
+      setScrollLocked(true);
+      window.requestAnimationFrame(() => window.dispatchEvent(new Event("resize")));
     }, 110);
     return () => window.clearTimeout(timer);
   }, [step.target, tab]);
+
+  // Enforce strict scroll lock while spotlight is visible (released whenever a modal is open).
+  useEffect(() => {
+    document.body.classList.toggle("tour-scroll-locked", scrollLocked && !anyModalOpen);
+    if (anyModalOpen) {
+      return () => {
+        document.body.classList.remove("tour-scroll-locked");
+      };
+    }
+
+    const isAllowedScrollable = (target: EventTarget | null): boolean => {
+      if (!(target instanceof Element)) return false;
+      return Boolean(target.closest("textarea, .ui-select-menu, .tour-popover"));
+    };
+
+    const blockScroll = (e: Event) => {
+      if (isAllowedScrollable(e.target)) return;
+      e.preventDefault();
+    };
+
+    const blockScrollKeys = (e: KeyboardEvent) => {
+      const target = e.target;
+      if (
+        target instanceof HTMLElement &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (
+        e.key === "PageUp" ||
+        e.key === "PageDown" ||
+        e.key === "Home" ||
+        e.key === "End" ||
+        e.key === "ArrowUp" ||
+        e.key === "ArrowDown" ||
+        e.key === " "
+      ) {
+        e.preventDefault();
+      }
+    };
+
+    window.addEventListener("wheel", blockScroll, { passive: false, capture: true });
+    window.addEventListener("touchmove", blockScroll, { passive: false, capture: true });
+    window.addEventListener("keydown", blockScrollKeys, { capture: true });
+
+    return () => {
+      document.body.classList.remove("tour-scroll-locked");
+      window.removeEventListener("wheel", blockScroll, true);
+      window.removeEventListener("touchmove", blockScroll, true);
+      window.removeEventListener("keydown", blockScrollKeys, true);
+    };
+  }, [scrollLocked, anyModalOpen]);
 
   // Auto-advance single-action steps once the user creates their first project or first group.
   useEffect(() => {
