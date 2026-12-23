@@ -19,6 +19,7 @@ export type DomainEventPayload =
   | { event: "rooms_changed"; data: { rooms: Room[] } }
   | { event: "room_updated"; data: { room: Room } }
   | { event: "room_read"; data: { room_id: string; last_read_msg_id: number; unread_count: number } }
+  | { event: "room_memory_changed"; data: { room_id: string } }
   | { event: "message_created"; data: { message: Message } }
   | {
       event: "agent_status";

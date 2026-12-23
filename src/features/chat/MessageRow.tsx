@@ -89,6 +89,7 @@ export const MessageRow: React.FC<MessageRowProps> = memo(
     const { t } = useTranslation(["chat", "common", "work"]);
     const appendToComposer = useAppStore((s) => s.appendToComposer);
     const openModal = useAppStore((s) => s.openModal);
+    const openMemoryDrawer = useAppStore((s) => s.openMemoryDrawer);
     const openProjectSpaceDrawer = useAppStore((s) => s.openProjectSpaceDrawer);
     const setTab = useAppStore((s) => s.setTab);
     const setVaultSubTab = useAppStore((s) => s.setVaultSubTab);
@@ -115,7 +116,64 @@ export const MessageRow: React.FC<MessageRowProps> = memo(
       if (workOrderId) {
         return null;
       }
-      return <div className="msg-system">{renderedText}</div>;
+      if (Boolean(m.meta?.is_room_milestone_marker)) {
+        return (
+          <div
+            data-msg-id={m.id}
+            className={`msg-milestone-divider ${isHighlighted ? "is-jump-highlight" : ""}`}
+          >
+            <span className="msg-milestone-divider-line" />
+            <span className="msg-milestone-divider-pill">
+              <span className="msg-milestone-divider-text">{renderedText}</span>
+              <button
+                type="button"
+                className="msg-milestone-divider-action"
+                onClick={() => openMemoryDrawer("milestones")}
+              >
+                {t("chat:memoryDrawer.milestones.viewSummaryBtn")}
+              </button>
+            </span>
+            <span className="msg-milestone-divider-line" />
+          </div>
+        );
+      }
+      const isWorkDelivered =
+        Boolean(m.meta?.is_work_milestone) && m.meta?.work_milestone === "delivered";
+      if (isWorkDelivered && !isRoomDissolved && roomKind === "group") {
+        const sysParams =
+          m.meta?.sys_params && typeof m.meta.sys_params === "object"
+            ? (m.meta.sys_params as Record<string, unknown>)
+            : null;
+        const workTitle = typeof sysParams?.title === "string" ? sysParams.title.trim() : "";
+        return (
+          <div
+            data-msg-id={m.id}
+            className={`msg-system msg-system-with-action ${isHighlighted ? "is-jump-highlight" : ""}`}
+          >
+            <span>{renderedText}</span>
+            <button
+              type="button"
+              className="msg-system-split-btn"
+              onClick={() =>
+                openMemoryDrawer("milestones", {
+                  title: workTitle || undefined,
+                  endMsgId: m.id,
+                })
+              }
+            >
+              {t("chat:memoryDrawer.milestones.splitFromDeliveryBtn")}
+            </button>
+          </div>
+        );
+      }
+      return (
+        <div
+          data-msg-id={m.id}
+          className={`msg-system ${isHighlighted ? "is-jump-highlight" : ""}`}
+        >
+          {renderedText}
+        </div>
+      );
     }
 
     const isUser = m.sender_type === "user";

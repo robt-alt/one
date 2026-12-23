@@ -13,6 +13,7 @@ export async function dispatchDomainEvent(
     case "rooms_changed":
     case "room_updated":
     case "room_read":
+    case "room_memory_changed":
     case "message_created":
     case "agent_status":
     case "agent_stream":

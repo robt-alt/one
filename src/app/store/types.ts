@@ -16,6 +16,7 @@ import type {
   Memory,
   Message,
   MessageReference,
+  MilestonePrefill,
   NavTab,
   ProjectDoc,
   ProjectDocCategory,
@@ -23,6 +24,7 @@ import type {
   ProviderInfo,
   ProviderInstallState,
   Room,
+  RoomMemoryTab,
   RuntimeInteractionRequest,
   RuntimeInteractionResponse,
   Skill,
@@ -109,6 +111,9 @@ export interface UiSlice {
   userProfile: UserProfile;
   activeAgentId: string | null;
   settingsDrawerOpen: boolean;
+  memoryDrawerOpen: boolean;
+  memoryDrawerTab: RoomMemoryTab;
+  milestonePrefill: MilestonePrefill | null;
   collapsedWorkspaces: string[];
   activeModal: ActiveModal;
   setupProviderId: string | null;
@@ -121,6 +126,9 @@ export interface UiSlice {
   setVaultSubTab: (sub: VaultSubTab) => void;
   setSearchQuery: (q: string) => void;
   setSettingsDrawerOpen: (open: boolean) => void;
+  openMemoryDrawer: (tab?: RoomMemoryTab, prefill?: MilestonePrefill | null) => void;
+  closeMemoryDrawer: () => void;
+  clearMilestonePrefill: () => void;
   toggleWorkspaceCollapsed: (wsId: string) => void;
   expandWorkspaces: (wsIds: string[]) => void;
   selectAgent: (agentId: string | null) => void;
@@ -143,6 +151,7 @@ export interface ChatSlice {
   roomBusyStartedAt: Record<string, number>;
   liveTraces: Record<number, Record<string, LiveThinkingEntry>>;
   adminRoutingByTrace: Record<number, LiveAdminRoutingEntry>;
+  roomMemoryRevisionByRoom: Record<string, number>;
 
   setComposerDraft: (text: string) => void;
   appendToComposer: (text: string) => void;

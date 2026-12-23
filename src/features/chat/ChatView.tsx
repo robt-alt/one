@@ -4,9 +4,10 @@ import { useAppStore } from "@/app/store";
 import { ipc } from "@/shared/api/ipcClient";
 import { Composer } from "@/features/chat/Composer";
 import { MessageList } from "@/features/chat/MessageList";
+import { RoomMemoryDrawer } from "@/features/chat/RoomMemoryDrawer";
 import { RoomSettingsDrawer } from "@/features/chat/RoomSettingsDrawer";
 import { RoomAvatar } from "@/shared/ui/Avatar";
-import { BrandWatermarkIcon, FolderIcon } from "@/shared/ui/Icons";
+import { BrandWatermarkIcon, FolderIcon, MemoryLayersIcon } from "@/shared/ui/Icons";
 import { RuntimeInteractionBanner } from "@/shared/ui/RuntimeInteractionBanner";
 import { folderBaseName, normalizePath } from "@/shared/utils/media";
 import { buildWorkspacePathMap } from "@/shared/utils/workspaceTree";
@@ -24,6 +25,9 @@ export const ChatView: React.FC<ChatViewProps> = ({ renderFloatingWorkBar }) => 
   const defaultWorkspace = useAppStore((s) => s.settings.default_workspace || s.defaultWorkspace);
   const settingsDrawerOpen = useAppStore((s) => s.settingsDrawerOpen);
   const setSettingsDrawerOpen = useAppStore((s) => s.setSettingsDrawerOpen);
+  const memoryDrawerOpen = useAppStore((s) => s.memoryDrawerOpen);
+  const openMemoryDrawer = useAppStore((s) => s.openMemoryDrawer);
+  const closeMemoryDrawer = useAppStore((s) => s.closeMemoryDrawer);
   const openModal = useAppStore((s) => s.openModal);
   const toast = useAppStore((s) => s.toast);
 
@@ -115,6 +119,20 @@ export const ChatView: React.FC<ChatViewProps> = ({ renderFloatingWorkBar }) => 
         </div>
 
         <div className="chat-header-right">
+          {room.kind === "group" && (
+            <button
+              type="button"
+              className={`btn btn-sm chat-memory-btn ${memoryDrawerOpen ? "is-active" : ""}`}
+              title={t("chat:header.memoryTip")}
+              onClick={() => {
+                if (memoryDrawerOpen) closeMemoryDrawer();
+                else openMemoryDrawer("milestones");
+              }}
+            >
+              <MemoryLayersIcon size={13.5} />
+              <span>{t("chat:header.memory")}</span>
+            </button>
+          )}
           {!isDissolved && room.kind === "group" && (
             <label className="inline-check">
               <input
@@ -168,6 +186,9 @@ export const ChatView: React.FC<ChatViewProps> = ({ renderFloatingWorkBar }) => 
 
       {settingsDrawerOpen && (
         <RoomSettingsDrawer room={room} onClose={() => setSettingsDrawerOpen(false)} />
+      )}
+      {memoryDrawerOpen && (
+        <RoomMemoryDrawer room={room} onClose={closeMemoryDrawer} />
       )}
     </div>
   );

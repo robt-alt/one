@@ -141,6 +141,89 @@
   text-align: center;
 }
 
+.msg-system-with-action {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  padding: 6px 12px 6px 14px;
+}
+
+.msg-system-split-btn {
+  border: 1px solid rgba(20, 86, 240, 0.25);
+  background: #fff;
+  color: var(--primary);
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 2px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.msg-system-split-btn:hover {
+  background: var(--bg-active);
+  border-color: var(--primary);
+}
+
+.msg-milestone-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  margin: 6px 0;
+}
+
+.msg-milestone-divider-line {
+  flex: 1;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(20, 86, 240, 0.22), transparent);
+}
+
+.msg-milestone-divider-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: var(--bg-active);
+  border: 1px solid rgba(20, 86, 240, 0.18);
+  color: var(--primary);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.msg-milestone-divider-text {
+  color: var(--text-main);
+}
+
+.msg-milestone-divider-action {
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: var(--primary);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.msg-milestone-divider-action:hover {
+  text-decoration: underline;
+}
+
+.chat-memory-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.chat-memory-btn.is-active {
+  background: var(--bg-active);
+  border-color: rgba(20, 86, 240, 0.32);
+  color: var(--primary);
+}
+
 .msg-row {
   display: flex;
   align-items: flex-start;

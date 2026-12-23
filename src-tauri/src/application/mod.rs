@@ -4,6 +4,7 @@ pub mod importer_service;
 pub mod local_runtime_service;
 pub mod maintenance_service;
 pub mod mcp_tools;
+pub mod memory;
 pub mod orchestrator;
 pub mod project_doc_service;
 pub mod provider_setup_service;
@@ -23,6 +24,7 @@ use crate::application::{
     importer_service::ImporterService,
     local_runtime_service::LocalRuntimeService,
     maintenance_service::MaintenanceService,
+    memory::MilestoneService,
     orchestrator::OrchestratorService,
     project_doc_service::ProjectDocService,
     provider_setup_service::ProviderSetupService,
@@ -58,6 +60,7 @@ pub struct AppServices {
     pub maintenance: MaintenanceService,
     pub updater: UpdaterService,
     pub work: WorkService,
+    pub milestones: MilestoneService,
     pub orchestrator: OrchestratorService,
     pub platform_mcp: Option<Arc<OnePlatformMcpServer>>,
     pub interactions: Arc<RuntimeInteractionHub>,
@@ -100,6 +103,7 @@ impl AppServices {
         if let Some(ref mcp) = platform_mcp {
             work.set_platform_mcp(mcp.clone());
         }
+        let milestones = MilestoneService::new(db.clone(), sidecar.clone(), events.clone());
         let orchestrator = OrchestratorService::new(
             db.clone(),
             events.clone(),
@@ -114,6 +118,7 @@ impl AppServices {
             provider_setup,
             maintenance,
             updater,
+            milestones,
             orchestrator,
             platform_mcp,
             interactions,

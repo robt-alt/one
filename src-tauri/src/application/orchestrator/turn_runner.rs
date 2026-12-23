@@ -14,6 +14,9 @@ use crate::domain::activity::{
 };
 use crate::domain::agent::{normalize_role_key, role_label_zh};
 use crate::domain::message::attach_sys_msg;
+use crate::domain::milestone::{
+    active_phase_start_msg_id, build_milestone_context_section, current_phase_seq,
+};
 use crate::domain::work::ReworkWorkOrderInput;
 use crate::domain::reference::{extract_message_references, MessageReference};
 use crate::domain::orchestration::context_delta::{compute_context_delta, ContextFingerprints};
@@ -41,6 +44,7 @@ use crate::infra::providers::{StreamCallback, StreamProgress};
 use crate::infra::sqlite::{
     agent_repo::AgentRepo,
     message_repo::MessageRepo,
+    milestone_repo::MilestoneRepo,
     project_doc_repo::ProjectDocRepo,
     room_repo::{RoomRepo, SessionPatch},
     topic_repo::TopicRepo,
@@ -137,6 +141,15 @@ impl OrchestratorService {
         });
 
         let started = Instant::now();
+        let milestone_repo = MilestoneRepo::new(self.state.db.clone());
+        let milestones = if is_cloned_dm {
+            Vec::new()
+        } else {
+            milestone_repo.list_by_room(&room_id).unwrap_or_default()
+        };
+        let active_start_id = active_phase_start_msg_id(&milestones);
+        let current_seq = current_phase_seq(&milestones);
+
         let new_messages = if is_cloned_dm {
             topic_repo
                 .list_current_topic_messages(&room_id, trace_id, if is_resume { last_seen } else { 0 })
@@ -153,7 +166,9 @@ impl OrchestratorService {
                     .unwrap_or_default()
             }
         } else {
-            let recent = msg_repo.list_recent_visible(&room_id, 12).unwrap_or_default();
+            let recent = msg_repo
+                .list_recent_visible_after(&room_id, active_start_id, 12)
+                .unwrap_or_default();
             if !recent.is_empty() {
                 recent
             } else {
@@ -272,7 +287,7 @@ impl OrchestratorService {
                     .list_room_topics(&room_id, trace_id, last_seen, 12)
                     .unwrap_or_default()
                     .into_iter()
-                    .filter(|t| t.max_msg_id < earliest_in_window)
+                    .filter(|t| t.max_msg_id < earliest_in_window && t.max_msg_id > active_start_id)
                     .collect()
             };
             let memories = vault_repo
@@ -293,19 +308,21 @@ impl OrchestratorService {
                     .search_bm25_ranks(&room_id, &trigger_query, 24)
                     .unwrap_or_default()
             };
+            let now_secs = now_epoch();
             let unread_plan = build_unread_context_plan(
                 &new_messages,
+                &milestones,
                 trace_id,
                 parent_msg_id,
                 is_resume,
                 has_platform_mcp,
                 &bm25_ranks,
-                now_epoch(),
+                now_secs,
                 prompt_locale,
             );
             tracing::info!(
                 "{}",
-                unread_plan.trace.format_log(&room_id, &agent_id, 0)
+                unread_plan.trace.format_log(&room_id, &agent_id, current_seq)
             );
             let prev_fp = room_repo
                 .get_context_fingerprints(&room_id, &agent_id)
@@ -315,10 +332,36 @@ impl OrchestratorService {
                 &project_docs,
                 &memories,
                 &skills,
+                &milestones,
                 prompt_locale,
             );
             let delta_flags = compute_context_delta(&prev_fp, &curr_fp, is_resume);
             next_context_fingerprints = Some(curr_fp);
+
+            let milestone_section = if milestones.is_empty() {
+                None
+            } else {
+                let ms_plan = build_milestone_context_section(
+                    &milestones,
+                    &trigger_query,
+                    &bm25_ranks,
+                    now_secs,
+                    has_platform_mcp,
+                    delta_flags.updated_milestones,
+                    prompt_locale,
+                );
+                if !ms_plan.recalled_milestone_ids.is_empty() {
+                    let _ = milestone_repo.increment_access_counts(&ms_plan.recalled_milestone_ids);
+                }
+                if !is_resume
+                    || delta_flags.include_milestones
+                    || !ms_plan.recalled_milestone_ids.is_empty()
+                {
+                    ms_plan.section
+                } else {
+                    None
+                }
+            };
             build_turn_prompt_with_memory(
                 &agent,
                 &room,
@@ -334,6 +377,7 @@ impl OrchestratorService {
                 room.max_hops,
                 has_platform_mcp,
                 prompt_locale,
+                milestone_section.as_deref(),
                 Some(&unread_plan),
                 delta_flags,
             )

@@ -5,6 +5,7 @@ pub mod importer;
 pub mod interactions;
 pub mod local_runtime;
 pub mod maintenance;
+pub mod memory;
 pub mod messages;
 pub mod project_docs;
 pub mod providers;

@@ -688,6 +688,45 @@ impl RoomRepo {
         self.save_context_fingerprints(room_id, agent_id, &ContextFingerprints::default())
     }
 
+    /// Start a fresh lightweight CLI session for every non-admin room member upon milestone split,
+    /// clearing native session bloat & static fingerprints while advancing `last_seen_msg_id`
+    /// to at least `phase_end_msg_id` so old-phase chatter is not re-fed raw.
+    pub fn reset_all_member_sessions_for_phase(
+        &self,
+        room_id: &str,
+        phase_end_msg_id: i64,
+        exclude_agent_id: Option<&str>,
+    ) -> AppResult<usize> {
+        let ts = now_epoch();
+        let ex = exclude_agent_id.unwrap_or("");
+        let conn = self.db.lock();
+        let affected = conn.execute(
+            r#"
+            UPDATE room_sessions
+            SET provider_session_id = '',
+                fork_from_session_id = '',
+                turn_count = 0,
+                status = 'idle',
+                last_error = '',
+                context_fingerprints_json = '{}',
+                updated_at = ?1
+            WHERE room_id = ?2
+              AND (?3 = '' OR agent_id != ?3)
+            "#,
+            params![ts, room_id, ex],
+        )?;
+        conn.execute(
+            r#"
+            UPDATE room_members
+            SET last_seen_msg_id = MAX(last_seen_msg_id, ?1)
+            WHERE room_id = ?2
+              AND (?3 = '' OR agent_id != ?3)
+            "#,
+            params![phase_end_msg_id.max(0), room_id, ex],
+        )?;
+        Ok(affected)
+    }
+
     pub fn get_context_fingerprints(
         &self,
         room_id: &str,

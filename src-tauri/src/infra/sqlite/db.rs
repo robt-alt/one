@@ -167,6 +167,24 @@ impl Database {
                 DELETE FROM messages_fts WHERE room_id = OLD.id;
             END;
 
+            CREATE TABLE IF NOT EXISTS room_milestones (
+                id TEXT PRIMARY KEY,
+                room_id TEXT NOT NULL,
+                seq INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                start_msg_id INTEGER NOT NULL DEFAULT 0,
+                end_msg_id INTEGER NOT NULL DEFAULT 0,
+                summary TEXT NOT NULL DEFAULT '',
+                deliverables_json TEXT NOT NULL DEFAULT '[]',
+                status TEXT NOT NULL DEFAULT 'closed',
+                access_count INTEGER NOT NULL DEFAULT 0,
+                created_at REAL NOT NULL,
+                closed_at REAL NOT NULL,
+                FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_room_milestones_room_seq
+                ON room_milestones(room_id, seq);
+
             CREATE TABLE IF NOT EXISTS memories (
                 id TEXT PRIMARY KEY,
                 scope TEXT NOT NULL DEFAULT 'global',

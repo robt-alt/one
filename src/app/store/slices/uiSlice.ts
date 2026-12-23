@@ -17,6 +17,9 @@ export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
   userProfile: loadUserProfile(),
   activeAgentId: null,
   settingsDrawerOpen: false,
+  memoryDrawerOpen: false,
+  memoryDrawerTab: "milestones",
+  milestonePrefill: null,
   collapsedWorkspaces: loadCollapsedWorkspaces(),
   activeModal: null,
   setupProviderId: null,
@@ -54,6 +57,8 @@ export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
       }
       if (tab !== "messages") {
         patch.settingsDrawerOpen = false;
+        patch.memoryDrawerOpen = false;
+        patch.milestonePrefill = null;
         patch.projectSpaceDrawerOpen = false;
         patch.workDeliveryDrawerOpen = false;
       }
@@ -76,7 +81,20 @@ export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
 
   setVaultSubTab: (sub) => set({ vaultSubTab: sub }),
   setSearchQuery: (q) => set({ searchQuery: q }),
-  setSettingsDrawerOpen: (open) => set({ settingsDrawerOpen: open }),
+  setSettingsDrawerOpen: (open) =>
+    set((s) => ({
+      settingsDrawerOpen: open,
+      memoryDrawerOpen: open ? false : s.memoryDrawerOpen,
+    })),
+  openMemoryDrawer: (tab, prefill = null) =>
+    set((s) => ({
+      settingsDrawerOpen: false,
+      memoryDrawerOpen: true,
+      memoryDrawerTab: tab ?? s.memoryDrawerTab,
+      milestonePrefill: prefill,
+    })),
+  closeMemoryDrawer: () => set({ memoryDrawerOpen: false, milestonePrefill: null }),
+  clearMilestonePrefill: () => set({ milestonePrefill: null }),
 
   toggleWorkspaceCollapsed: (wsId) => {
     const cur = get().collapsedWorkspaces;

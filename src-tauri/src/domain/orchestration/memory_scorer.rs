@@ -23,6 +23,8 @@ pub const DEFAULT_MMR_LAMBDA: f64 = 0.75;
 pub const DETAILED_MINUTE_THRESHOLD: f64 = 0.45;
 /// Score threshold below which a non-pinned item drops to cold archive (0 bytes in prompt).
 pub const COLD_ARCHIVE_THRESHOLD: f64 = 0.12;
+/// Minimum in-memory bigram strength required to lift a non-BM25 item (suppresses single-bigram noise).
+const NON_BM25_LEXICAL_FLOOR: f64 = 0.15;
 
 /// Structural signal class determining FSRS baseline stability `S` (in hours).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -305,8 +307,10 @@ pub fn rank_and_pack_mmr(
                 // FTS5 Okapi BM25 already verified IDF-weighted keyword match; blend a strong base
                 // so conversational wrapper words in the user's prompt don't suppress old-milestone recall.
                 (0.70 + 0.30 * local_strength).clamp(0.0, 1.0)
-            } else {
+            } else if local_strength >= NON_BM25_LEXICAL_FLOOR {
                 local_strength
+            } else {
+                0.0
             }
         })
         .collect();

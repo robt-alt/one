@@ -1,5 +1,6 @@
 use crate::domain::agent::{normalize_role_key, role_label, Agent};
 use crate::domain::message::{Attachment, Message, TopicIndexItem};
+use crate::domain::milestone::RoomMilestone;
 use crate::domain::orchestration::context_delta::{
     fingerprint_text, ContextDeltaFlags, ContextFingerprints,
 };
@@ -251,6 +252,7 @@ pub fn compute_static_context_fingerprints(
     project_docs: &[ProjectDoc],
     memories: &[Memory],
     skills: &[Skill],
+    milestones: &[RoomMilestone],
     locale: PromptLocale,
 ) -> ContextFingerprints {
     let doc_toc = build_project_doc_toc_lines(project_docs, locale).join("\n");
@@ -264,11 +266,18 @@ pub fn compute_static_context_fingerprints(
         .map(|s| format!("{}:{}:{}", s.name, s.description, s.instructions))
         .collect::<Vec<_>>()
         .join("\n");
+    let ms_blob = milestones
+        .iter()
+        .filter(|m| m.status == "closed")
+        .map(|m| format!("{}:{}:{}:{}:{}", m.seq, m.title, m.start_msg_id, m.end_msg_id, m.summary))
+        .collect::<Vec<_>>()
+        .join("\n");
     ContextFingerprints {
         blackboard: fingerprint_text(blackboard),
         docs_toc: fingerprint_text(&doc_toc),
         memories: fingerprint_text(&mem_blob),
         skills: fingerprint_text(&skill_blob),
+        milestones: fingerprint_text(&ms_blob),
     }
 }
 
@@ -305,6 +314,7 @@ pub fn build_turn_prompt(
         has_platform_mcp,
         locale,
         None,
+        None,
         ContextDeltaFlags::include_all(),
     )
 }
@@ -325,6 +335,7 @@ pub fn build_turn_prompt_with_memory(
     max_hops: i32,
     has_platform_mcp: bool,
     locale: PromptLocale,
+    milestone_section: Option<&str>,
     unread_plan: Option<&UnreadContextPlan>,
     delta: ContextDeltaFlags,
 ) -> String {
@@ -674,6 +685,10 @@ pub fn build_turn_prompt_with_memory(
 
     if let Some(ref_section) = format_resolved_references(resolved_refs, locale) {
         sections.push(ref_section);
+    }
+
+    if let Some(ms_sec) = milestone_section.map(str::trim).filter(|s| !s.is_empty()) {
+        sections.push(ms_sec.to_string());
     }
 
     if let Some(plan) = unread_plan {

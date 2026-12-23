@@ -16,6 +16,8 @@ pub struct ContextFingerprints {
     pub memories: String,
     #[serde(default)]
     pub skills: String,
+    #[serde(default)]
+    pub milestones: String,
 }
 
 impl ContextFingerprints {
@@ -42,6 +44,8 @@ pub struct ContextDeltaFlags {
     pub updated_memories: bool,
     pub include_skills: bool,
     pub updated_skills: bool,
+    pub include_milestones: bool,
+    pub updated_milestones: bool,
 }
 
 impl Default for ContextDeltaFlags {
@@ -61,6 +65,8 @@ impl ContextDeltaFlags {
             updated_memories: false,
             include_skills: true,
             updated_skills: false,
+            include_milestones: true,
+            updated_milestones: false,
         }
     }
 }
@@ -98,6 +104,8 @@ pub fn compute_context_delta(
             updated_memories: false,
             include_skills: !curr.skills.is_empty(),
             updated_skills: false,
+            include_milestones: !curr.milestones.is_empty(),
+            updated_milestones: false,
         };
     }
 
@@ -113,6 +121,12 @@ pub fn compute_context_delta(
     let (include_docs_toc, updated_docs_toc) = check(&prev.docs_toc, &curr.docs_toc);
     let (include_memories, updated_memories) = check(&prev.memories, &curr.memories);
     let (include_skills, updated_skills) = check(&prev.skills, &curr.skills);
+    // Any brand-new milestone (even transitioning from "" -> M1) counts as a phase switch update.
+    let (include_milestones, updated_milestones) = if curr.milestones.is_empty() || prev.milestones == curr.milestones {
+        (false, false)
+    } else {
+        (true, true)
+    };
 
     ContextDeltaFlags {
         include_blackboard,
@@ -123,6 +137,8 @@ pub fn compute_context_delta(
         updated_memories,
         include_skills,
         updated_skills,
+        include_milestones,
+        updated_milestones,
     }
 }
 
@@ -137,6 +153,7 @@ mod tests {
             docs_toc: fingerprint_text("Doc #1 v1"),
             memories: fingerprint_text("经验 1"),
             skills: String::new(),
+            milestones: String::new(),
         };
 
         // Fresh turn includes all non-empty sections without "updated" markers
@@ -145,6 +162,7 @@ mod tests {
         assert!(fresh.include_docs_toc && !fresh.updated_docs_toc);
         assert!(fresh.include_memories && !fresh.updated_memories);
         assert!(!fresh.include_skills);
+        assert!(!fresh.include_milestones);
 
         // Resumed turn with identical content skips every static section
         let same = compute_context_delta(&v1, &v1, true);
@@ -152,15 +170,18 @@ mod tests {
         assert!(!same.include_docs_toc);
         assert!(!same.include_memories);
         assert!(!same.include_skills);
+        assert!(!same.include_milestones);
 
-        // Resumed turn where only docs_toc changed includes ONLY docs_toc with updated=true
+        // Resumed turn where only docs_toc + milestones changed includes ONLY those with updated=true
         let v2 = ContextFingerprints {
             docs_toc: fingerprint_text("Doc #1 v2\nDoc #2 v1"),
+            milestones: fingerprint_text("M1:鉴权交付:50"),
             ..v1.clone()
         };
         let changed = compute_context_delta(&v1, &v2, true);
         assert!(!changed.include_blackboard);
         assert!(changed.include_docs_toc && changed.updated_docs_toc);
+        assert!(changed.include_milestones && changed.updated_milestones);
         assert!(!changed.include_memories);
     }
 }

@@ -19,6 +19,7 @@ export const createChatSlice: AppSliceCreator<ChatSlice> = (set, get) => ({
   roomBusyStartedAt: {},
   liveTraces: {},
   adminRoutingByTrace: {},
+  roomMemoryRevisionByRoom: {},
 
   setComposerDraft: (text) => set({ composerDraft: text }),
 
@@ -50,6 +51,8 @@ export const createChatSlice: AppSliceCreator<ChatSlice> = (set, get) => ({
       messages: cached ?? [],
       jumpTarget: null,
       settingsDrawerOpen: false,
+      memoryDrawerOpen: false,
+      milestonePrefill: null,
       projectSpaceDrawerOpen: false,
       localFileDockTarget: null,
       localFileDockHistory: [],
@@ -90,6 +93,8 @@ export const createChatSlice: AppSliceCreator<ChatSlice> = (set, get) => ({
       messages: cached ?? [],
       jumpTarget: target,
       settingsDrawerOpen: false,
+      memoryDrawerOpen: false,
+      milestonePrefill: null,
       projectSpaceDrawerOpen: false,
       localFileDockTarget: null,
       localFileDockHistory: [],
@@ -126,6 +131,8 @@ export const createChatSlice: AppSliceCreator<ChatSlice> = (set, get) => ({
       activeRoomId: null,
       messages: [],
       settingsDrawerOpen: false,
+      memoryDrawerOpen: false,
+      milestonePrefill: null,
       projectSpaceDrawerOpen: false,
       localFileDockTarget: null,
       localFileDockHistory: [],
@@ -169,6 +176,8 @@ export const createChatSlice: AppSliceCreator<ChatSlice> = (set, get) => ({
       tab: "messages",
       activeModal: null,
       settingsDrawerOpen: false,
+      memoryDrawerOpen: false,
+      milestonePrefill: null,
       projectSpaceDrawerOpen: false,
       rooms: s.rooms.some((r) => r.id === memo.id)
         ? s.rooms.map((r) => (r.id === memo.id ? memo : r))

@@ -120,6 +120,41 @@ export interface TopicIndexItem {
   created_at: number;
 }
 
+export type RoomMemoryTab = "milestones" | "journals" | "experiences";
+
+export interface MilestonePrefill {
+  title?: string;
+  endMsgId?: number;
+}
+
+export interface RoomMilestone {
+  id: string;
+  room_id: string;
+  seq: number;
+  title: string;
+  start_msg_id: number;
+  end_msg_id: number;
+  summary: string;
+  deliverables: string[];
+  status: string;
+  access_count: number;
+  created_at: number;
+  closed_at: number;
+}
+
+export interface CreateMilestoneInput {
+  title: string;
+  summary?: string;
+  end_msg_id?: number;
+  reset_member_sessions?: boolean;
+}
+
+export interface UpdateMilestoneInput {
+  title?: string;
+  summary?: string;
+  deliverables?: string[];
+}
+
 export interface Memory {
   id: string;
   scope: "global" | "agent";

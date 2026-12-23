@@ -37,6 +37,9 @@ pub enum DomainEvent {
         unread_count: i64,
     },
 
+    #[serde(rename = "room_memory_changed")]
+    RoomMemoryChanged { room_id: String },
+
     #[serde(rename = "message_created")]
     MessageCreated { message: Message },
 

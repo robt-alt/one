@@ -143,6 +143,13 @@ export const CheckIcon: React.FC<IconProps> = ({ size = 12, className }) => (
   </svg>
 );
 
+export const MemoryLayersIcon: React.FC<IconProps> = ({ size = 14, className }) => (
+  <svg viewBox="0 0 24 24" width={size} height={size} className={className} fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z" />
+    <line x1="4" y1="22" x2="4" y2="15" />
+  </svg>
+);
+
 export const BrandWatermarkIcon: React.FC = () => (
   <img
     src={oneLogo}

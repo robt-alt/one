@@ -10,6 +10,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::domain::message::{Attachment, Message};
+use crate::domain::milestone::{resolve_message_milestone_delta, RoomMilestone};
 use crate::domain::orchestration::memory_scorer::{
     is_chatter_message, rank_and_pack_mmr, MemoryCandidate, MemorySelectionTrace, MemorySignalKind,
     MemoryTier, DEFAULT_MMR_LAMBDA,
@@ -380,6 +381,7 @@ pub fn extract_trigger_query(
 #[allow(clippy::too_many_arguments)]
 pub fn build_unread_context_plan(
     visible_messages: &[Message],
+    milestones: &[RoomMilestone],
     trace_id: Option<i64>,
     parent_msg_id: Option<i64>,
     is_resume: bool,
@@ -429,13 +431,26 @@ pub fn build_unread_context_plan(
         } else {
             0.0
         };
+        // Keep similarity text purely topical (summary + message body) without timestamp prefixes
+        // or speaker role names so shared hours (`12-23 16:xx`) or role titles (`@设计师`) never
+        // cause false lexical matches or inflated MMR similarity.
+        let sim_text = match m
+            .meta
+            .get("summary")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(sum) => format!("{sum} {}", take_chars(m.content.trim(), 160)),
+            None => take_chars(m.content.trim(), 220),
+        };
         candidates.push(MemoryCandidate {
             id: m.id,
-            text_for_similarity: format!("{} {}", m.sender_name, detailed),
+            text_for_similarity: sim_text,
             detailed_chars: detailed.chars().count(),
             compact_chars: compact.chars().count(),
             elapsed_hours,
-            milestone_delta: 0, // Phase 2 plugs real milestone delta here
+            milestone_delta: resolve_message_milestone_delta(m.id, milestones),
             signal: classify_message_signal(m),
             access_count: 0,
             pinned: is_pinned,
@@ -580,6 +595,7 @@ mod tests {
 
         let plan = build_unread_context_plan(
             &[arch, rev, short_confirm, trigger],
+            &[],
             Some(105),
             Some(105),
             true,
@@ -639,6 +655,7 @@ mod tests {
 
         let plan = build_unread_context_plan(
             &msgs,
+            &[],
             Some(201),
             Some(203),
             true,
@@ -655,5 +672,62 @@ mod tests {
         assert!(!minutes.contains('：'));
         assert!(!minutes.contains('｜'));
         assert!(!minutes.contains('（'));
+    }
+
+    #[test]
+    fn milestone_boundary_downweights_pre_milestone_unread_messages() {
+        let now = 1_766_500_000.0;
+        let ms = vec![
+            RoomMilestone {
+                id: "ms_1".to_string(),
+                room_id: "r1".to_string(),
+                seq: 1,
+                title: "阶段1".to_string(),
+                start_msg_id: 1,
+                end_msg_id: 50,
+                summary: "旧阶段1".to_string(),
+                deliverables: vec![],
+                status: "closed".to_string(),
+                access_count: 0,
+                created_at: now - 48.0 * 3600.0,
+                closed_at: now - 48.0 * 3600.0,
+            },
+            RoomMilestone {
+                id: "ms_2".to_string(),
+                room_id: "r1".to_string(),
+                seq: 2,
+                title: "阶段2".to_string(),
+                start_msg_id: 51,
+                end_msg_id: 100,
+                summary: "旧阶段2".to_string(),
+                deliverables: vec![],
+                status: "closed".to_string(),
+                access_count: 0,
+                created_at: now - 12.0 * 3600.0,
+                closed_at: now - 12.0 * 3600.0,
+            },
+        ];
+
+        // Msg #20 belongs to M1 (delta=2 -> gamma^2 = 0.0625 < COLD_ARCHIVE_THRESHOLD),
+        // Msg #105 belongs to active M3 (delta=0 -> high retention),
+        // Msg #106 is the trigger (Pinned).
+        let old_m1 = make_msg(20, "agent", "设计师", "讨论首页按钮圆角细节", now - 3600.0);
+        let active_m3 = make_msg(105, "agent", "架构师", "本阶段数据库分片设计已确认", now - 600.0);
+        let trigger = make_msg(106, "user", "老大", "@开发 按最新分片设计落表", now);
+
+        let plan = build_unread_context_plan(
+            &[old_m1, active_m3, trigger],
+            &ms,
+            Some(106),
+            Some(106),
+            true,
+            true,
+            &HashMap::new(),
+            now,
+            PromptLocale::ZhCn,
+        );
+        let minutes = plan.minutes_section.expect("active phase minutes present");
+        assert!(minutes.contains("#105"));
+        assert!(!minutes.contains("#20"), "2-milestone-old unrelated chatter should be cold-archived");
     }
 }

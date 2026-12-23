@@ -7,7 +7,8 @@ use crate::infra::mcp::{
     McpToolAnnotations, McpToolSpec, McpTurnEffects, McpTurnScope, PlatformToolGroup,
 };
 use crate::infra::sqlite::{
-    message_repo::MessageRepo, project_doc_repo::ProjectDocRepo, topic_repo::TopicRepo, Database,
+    message_repo::MessageRepo, milestone_repo::MilestoneRepo, project_doc_repo::ProjectDocRepo,
+    topic_repo::TopicRepo, Database,
 };
 use crate::shared::text::take_chars;
 
@@ -213,6 +214,9 @@ impl KnowledgeToolGroup {
                 "No visible messages found in range #{start_id}..#{end_id} for the current room."
             ));
         }
+        // ACT-R reinforcement: inspecting verbatim messages inside a closed milestone boosts its recall stability.
+        let _ = MilestoneRepo::new(self.db.clone())
+            .increment_access_for_range(&scope.room_id, start_id, end_id);
         let body = format_mcp_message_lines(&msgs, MAX_TOPIC_MSG_CHARS);
         Ok(format!(
             "=== Room Messages #{start_id}..#{end_id} ({} msg(s)) ===\n{body}",

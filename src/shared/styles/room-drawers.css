@@ -29,6 +29,10 @@
   width: 480px;
 }
 
+.settings-drawer.is-memory {
+  width: 432px;
+}
+
 @keyframes drawerSlideIn {
   from {
     transform: translateX(18px);
@@ -1036,5 +1040,321 @@
   border-radius: 8px;
   font-size: 13px;
   box-shadow: var(--shadow-lg);
+}
+
+/* Room Memory Drawer (Milestones / Stage Reports / Experiences) */
+.memory-drawer-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 16px 0;
+  border-bottom: 1px solid var(--border);
+  background: #fff;
+}
+
+.memory-tab-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: none;
+  background: transparent;
+  padding: 7px 10px 9px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-sub);
+  cursor: pointer;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  transition: color 0.14s ease, border-color 0.14s ease;
+}
+
+.memory-tab-btn:hover {
+  color: var(--text-main);
+}
+
+.memory-tab-btn.is-active {
+  color: var(--primary);
+  font-weight: 600;
+  border-bottom-color: var(--primary);
+}
+
+.memory-tab-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  color: var(--text-sub);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.memory-tab-btn.is-active .memory-tab-count {
+  background: var(--bg-active);
+  color: var(--primary);
+}
+
+.memory-tab-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.memory-phase-banner {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--bg-side);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.memory-phase-banner-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.memory-phase-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.memory-phase-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--primary);
+  color: #fff;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.memory-phase-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.memory-phase-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-sub);
+}
+
+.milestone-form-card {
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(20, 86, 240, 0.22);
+  background: #f8fbff;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.milestone-form-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.milestone-anchor-tag {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--primary);
+  background: var(--bg-active);
+  padding: 2px 7px;
+  border-radius: 999px;
+}
+
+.milestone-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.milestone-field-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-sub);
+}
+
+.milestone-summary-textarea {
+  min-height: 68px;
+  resize: vertical;
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.milestone-rollover-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-sub);
+  cursor: pointer;
+}
+
+.milestone-rollover-check input {
+  margin-top: 2px;
+}
+
+.milestone-form-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.milestone-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.milestone-card {
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: #fff;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.milestone-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.milestone-card-title-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.milestone-seq-badge {
+  flex-shrink: 0;
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: var(--bg-active);
+  color: var(--primary);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.milestone-card-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-main);
+  word-break: break-word;
+}
+
+.milestone-card-meta {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.milestone-card-summary {
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text-sub);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.milestone-deliverables {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.milestone-deliv-tag {
+  font-size: 11px;
+  color: var(--text-sub);
+  background: var(--bg-subtle);
+  padding: 2px 7px;
+  border-radius: 6px;
+}
+
+.milestone-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px solid #f0f2f5;
+}
+
+.milestone-range-btn {
+  border: none;
+  background: var(--bg-subtle);
+  color: var(--primary);
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 3px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 0.14s ease;
+}
+
+.milestone-range-btn:hover {
+  background: var(--bg-active);
+}
+
+.milestone-card-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.drawer-text-action.is-danger {
+  color: var(--danger);
+}
+
+.milestone-edit-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.memory-empty-state {
+  padding: 28px 16px;
+  text-align: center;
+  border-radius: 10px;
+  border: 1px dashed var(--border-strong);
+  background: var(--bg-side);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.memory-empty-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.memory-empty-desc {
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-muted);
 }
 

@@ -8,6 +8,8 @@
     "dissolvedBadge": "Dissolved · Read-Only",
     "dmBranchBadge": "{{source}} Branch",
     "autoRelay": "Auto Relay",
+    "memory": "Memory",
+    "memoryTip": "Milestones, Stage Reports & Experiences",
     "pause": "Pause",
     "paused": "Paused",
     "settingsTip": "Chat Details & Settings",
@@ -318,6 +320,49 @@
     "work_awaiting_gate": "WorkOrder \"{{title}}\" completed the current stage — awaiting your approval to advance.",
     "work_review_gate": "WorkOrder \"{{title}}\" review needs your decision to approve or request rework.",
     "work_failed": "WorkOrder \"{{title}}\" encountered an error — inspect details in the delivery panel.",
-    "work_delivered": "WorkOrder \"{{title}}\" has been delivered."
+    "work_delivered": "WorkOrder \"{{title}}\" has been delivered.",
+    "room_milestone_split": "Milestone M{{seq}} \"{{title}}\" closed · Entering Phase M{{next_seq}}"
+  },
+  "memoryDrawer": {
+    "title": "Group Memory",
+    "tabs": {
+      "milestones": "Milestones",
+      "journals": "Stage Reports",
+      "experiences": "Experiences"
+    },
+    "journalsPlaceholderTitle": "Personal Stage Reports & Weekly Rollups Coming Next",
+    "journalsPlaceholderDesc": "Active agents will automatically distill personal Stage Reports after 30 minutes of quiet time and roll them up weekly for seamless session handovers and range traceback.",
+    "experiencesPlaceholderTitle": "Project Pending & Approved Experiences Coming Next",
+    "experiencesPlaceholderDesc": "Lessons distilled from review critiques will land in a per-project review queue so you decide what stays project-scoped or becomes global.",
+    "milestones": {
+      "activePhaseLabel": "Current Active Phase",
+      "markBtn": "Mark Milestone",
+      "activePhaseAfter": "Messages after M{{seq}} (#{{endId}}) keep full priority; earlier phases are automatically down-weighted while remaining searchable on demand.",
+      "activePhaseInitial": "No milestones sealed yet. Close a phase once a goal ships so future turns stay focused on the active phase.",
+      "formHeading": "Close M{{seq}} & Start Next Phase",
+      "anchoredAt": "Anchored at #{{id}}",
+      "titleLabel": "Milestone Title",
+      "titlePlaceholder": "e.g. Phase M{{seq}} Architecture Sign-off / Delivery",
+      "defaultTitle": "Phase M{{seq}} Closing",
+      "summaryLabel": "Closing Summary (optional)",
+      "summaryPlaceholder": "Leave blank to auto-summarize key decisions & deliverables (with async Group Admin polish), or write your own summary.",
+      "resetSessionsLabel": "Also start fresh member sessions (keeps closed milestone summary while clearing old native session baggage)",
+      "creating": "Sealing…",
+      "confirmMarkBtn": "Seal Milestone",
+      "createdToast": "Milestone M{{seq}} sealed — moved to next phase",
+      "createdWithResetToast": "Milestone M{{seq}} sealed with fresh member sessions",
+      "titleRequired": "Please enter a milestone title",
+      "updatedToast": "Milestone summary updated",
+      "deleteTitle": "Delete Milestone",
+      "deleteConfirm": "Delete Milestone M{{seq}} \"{{title}}\"? Chat messages are preserved; only the phase boundary is removed.",
+      "deletedToast": "Milestone deleted",
+      "emptyTitle": "No Closed Milestones Yet",
+      "emptyDesc": "After signing off a design or delivering a Workbench order, click \"Mark Milestone\" above to seal the phase and keep context lean.",
+      "noSummary": "No closing summary",
+      "locateRangeTip": "Jump to and highlight the start of this milestone",
+      "rangeChip": "Messages {{range}}",
+      "viewSummaryBtn": "View Summary",
+      "splitFromDeliveryBtn": "Split Milestone Here"
+    }
   }
 }

@@ -4,6 +4,7 @@ pub mod harness;
 pub mod local_runtime;
 pub mod maintenance;
 pub mod message;
+pub mod milestone;
 pub mod orchestration;
 pub mod project_doc;
 pub mod provider;

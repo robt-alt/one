@@ -20,6 +20,7 @@ export type ChatDomainEvent = Extract<
       | "rooms_changed"
       | "room_updated"
       | "room_read"
+      | "room_memory_changed"
       | "message_created"
       | "agent_status"
       | "agent_stream"
@@ -112,6 +113,16 @@ export function handleChatDomainEvent(
         ),
       }));
       get().syncDocumentTitle();
+      break;
+    }
+    case "room_memory_changed": {
+      const { room_id } = payload.data;
+      set((s) => ({
+        roomMemoryRevisionByRoom: {
+          ...s.roomMemoryRevisionByRoom,
+          [room_id]: (s.roomMemoryRevisionByRoom[room_id] || 0) + 1,
+        },
+      }));
       break;
     }
     case "message_created": {

@@ -42,6 +42,7 @@
   "room.self_no_members": "Cannot add members to Personal Memo",
   "room.self_cannot_dissolve": "Personal Memo cannot be dissolved",
   "room.dissolved": "This chat has been dissolved and is read-only",
+  "milestone.not_found": "Milestone not found",
   "message.empty": "Message content and attachments cannot both be empty",
   "vault.memory_fields_required": "Please provide both memory title and content",
   "vault.memory_not_found": "Memory not found",

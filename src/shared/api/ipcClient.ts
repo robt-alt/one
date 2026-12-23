@@ -7,6 +7,7 @@ import type {
   ArtifactPreview,
   Attachment,
   BootstrapPayload,
+  CreateMilestoneInput,
   CreateWorkOrderInput,
   DeliverWorkOrderInput,
   DissolveRoomResult,
@@ -31,12 +32,14 @@ import type {
   QuickLaunchWorkOrderInput,
   ReworkWorkOrderInput,
   Room,
+  RoomMilestone,
   RuntimeInteractionRequest,
   RuntimeInteractionResponse,
   Skill,
   StorageReport,
   SyncDefaultNicknameResult,
   TopicIndexItem,
+  UpdateMilestoneInput,
   WorkArtifact,
   WorkDeliveryResult,
   WorkOrder,
@@ -184,6 +187,16 @@ export const ipc = {
   stopRoom: (roomId: string) => call<number>("cmd_stop_room", { roomId }),
   triggerMember: (roomId: string, agentId: string) =>
     call<boolean>("cmd_trigger_member", { roomId, agentId }),
+
+  // Room Memory & Milestones
+  listRoomMilestones: (roomId: string) =>
+    call<RoomMilestone[]>("cmd_list_room_milestones", { roomId }),
+  createRoomMilestone: (roomId: string, input: CreateMilestoneInput) =>
+    call<RoomMilestone>("cmd_create_room_milestone", { roomId, input }),
+  updateRoomMilestone: (milestoneId: string, input: UpdateMilestoneInput) =>
+    call<RoomMilestone>("cmd_update_room_milestone", { milestoneId, input }),
+  deleteRoomMilestone: (milestoneId: string) =>
+    call<boolean>("cmd_delete_room_milestone", { milestoneId }),
 
   // Messages & Topics
   listMessages: (roomId: string, afterId = 0, limit = 200) =>

@@ -232,6 +232,93 @@ impl MessageRepo {
         self.list_imported_recent(room_id, limit.clamp(1, 100))
     }
 
+    /// Fetch the latest `limit` visible non-system messages strictly after `after_id` (chronological order),
+    /// ensuring fresh/reset sessions stay scoped to the active milestone phase.
+    pub fn list_recent_visible_after(
+        &self,
+        room_id: &str,
+        after_id: i64,
+        limit: i64,
+    ) -> AppResult<Vec<Message>> {
+        if after_id <= 0 {
+            return self.list_recent_visible(room_id, limit);
+        }
+        let conn = self.db.lock();
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT * FROM (
+                SELECT * FROM messages
+                WHERE room_id = ?1
+                  AND id > ?2
+                  AND sender_type != 'system'
+                ORDER BY id DESC LIMIT ?3
+            ) ORDER BY id ASC
+            "#,
+        )?;
+        let rows = stmt
+            .query_map(params![room_id, after_id, limit.clamp(1, 100)], Database::decode_message)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Return the latest message ID (visible or system) in `room_id`, or `0` if empty.
+    pub fn latest_msg_id(&self, room_id: &str) -> AppResult<i64> {
+        let conn = self.db.lock();
+        let max_id: i64 = conn.query_row(
+            "SELECT COALESCE(MAX(id), 0) FROM messages WHERE room_id = ?1",
+            params![room_id],
+            |r| r.get(0),
+        )?;
+        Ok(max_id)
+    }
+
+    /// Return the earliest message ID strictly after `after_id` in `room_id`, if any.
+    pub fn first_msg_id_after(&self, room_id: &str, after_id: i64) -> AppResult<Option<i64>> {
+        let conn = self.db.lock();
+        let id: Option<i64> = conn
+            .query_row(
+                "SELECT MIN(id) FROM messages WHERE room_id = ?1 AND id > ?2 AND sender_type != 'system'",
+                params![room_id, after_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(id)
+    }
+
+    /// List messages (including work-delivery system notices, excluding admin routing traces)
+    /// in `[start_msg_id..=end_msg_id]` for milestone closing summaries.
+    pub fn list_range_for_milestone(
+        &self,
+        room_id: &str,
+        start_msg_id: i64,
+        end_msg_id: i64,
+        max_items: i64,
+    ) -> AppResult<Vec<Message>> {
+        let (lo, hi) = if start_msg_id <= end_msg_id {
+            (start_msg_id.max(1), end_msg_id.max(1))
+        } else {
+            (end_msg_id.max(1), start_msg_id.max(1))
+        };
+        let conn = self.db.lock();
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT * FROM (
+                SELECT * FROM messages
+                WHERE room_id = ?1
+                  AND id >= ?2
+                  AND id <= ?3
+                ORDER BY id DESC
+                LIMIT ?4
+            ) ORDER BY id ASC
+            "#,
+        )?;
+        let rows = stmt
+            .query_map(params![room_id, lo, hi, max_items.clamp(1, 120)], Database::decode_message)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
     /// Check whether another participant inserted any visible message in `(after_id, before_id)`
     /// while `self_agent_id` was thinking (prevents concurrent parallel waves from skipping teammate messages).
     pub fn has_intervening_visible_messages(
