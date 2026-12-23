@@ -272,15 +272,14 @@ export const CreateGroupModal: React.FC<CreateGroupModalProps> = ({
         </div>
       </div>
 
-      <div data-tour="group-field-members" style={{ display: "flex", flex: 1, minHeight: 0 }}>
-        <DualPanePicker
-          options={options}
-          selectedIds={selectedIds}
-          onChange={setSelectedIds}
-          searchPlaceholder={t("chat:createGroup.searchPlaceholder")}
-          selectedHeading={(c) => t("chat:createGroup.selectedTitle", { count: c })}
-        />
-      </div>
+      <DualPanePicker
+        dataTour="group-field-members"
+        options={options}
+        selectedIds={selectedIds}
+        onChange={setSelectedIds}
+        searchPlaceholder={t("chat:createGroup.searchPlaceholder")}
+        selectedHeading={(c) => t("chat:createGroup.selectedTitle", { count: c })}
+      />
     </Modal>
   );
 };

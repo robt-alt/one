@@ -453,6 +453,7 @@
 
 /* Feishu Dual-Pane Picker */
 .picker-shell {
+  width: 100%;
   display: grid;
   grid-template-columns: 1.15fr 0.85fr;
   grid-template-rows: minmax(0, 1fr);

@@ -20,6 +20,7 @@ interface DualPanePickerProps {
   searchPlaceholder: string;
   selectedHeading: (count: number) => string;
   emptyText?: string;
+  dataTour?: string;
 }
 
 /** Unified Feishu two-pane searchable selector shared by CreateGroupModal & AddMembersModal. */
@@ -30,6 +31,7 @@ export const DualPanePicker: React.FC<DualPanePickerProps> = ({
   searchPlaceholder,
   selectedHeading,
   emptyText,
+  dataTour,
 }) => {
   const { t } = useTranslation("common");
   const [query, setQuery] = useState("");
@@ -78,7 +80,7 @@ export const DualPanePicker: React.FC<DualPanePickerProps> = ({
   };
 
   return (
-    <div className="picker-shell">
+    <div className="picker-shell" data-tour={dataTour}>
       <div className="picker-left">
         <div className="picker-search-wrap">
           <input
