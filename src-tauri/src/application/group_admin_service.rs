@@ -510,12 +510,21 @@ pub async fn decide_next_speakers(
 
     if decision.raw_error.is_empty() {
         let mode = if use_compact_schema { "schema" } else { "prompt" };
+        let svo_tag = if !decision.declared_route.is_empty() || !decision.declared_subject.is_empty() {
+            format!(
+                ", route={}, subj={}",
+                decision.declared_route,
+                take_chars(&decision.declared_subject, 24)
+            )
+        } else {
+            String::new()
+        };
         ctx.trace.record(
             "LlmAdminDecisionRule",
             "admin_llm",
             "matched",
             format!(
-                "provider={provider}, mode={mode}, pool={}, next=[{}], done={}, intervene={}",
+                "provider={provider}, mode={mode}, pool={}, next=[{}], done={}, intervene={}{svo_tag}",
                 candidates.len(),
                 decision.next_ids.join(","),
                 decision.done,

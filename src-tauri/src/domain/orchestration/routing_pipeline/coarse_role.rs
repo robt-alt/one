@@ -8,6 +8,7 @@ use crate::shared::text::take_chars;
 
 use super::admin_guards::{
     is_all_subject_token, is_others_subject_token, match_members_in_text,
+    text_addresses_all_members,
 };
 use super::TWO_STAGE_CANDIDATE_THRESHOLD;
 
@@ -255,6 +256,27 @@ pub fn apply_coarse_role_decision(
             "verb_role=none".to_string(),
         ),
         "all" => {
+            if !prev_convo_partner.is_empty()
+                && !text_addresses_all_members(round_root_text)
+                && match_members_in_text(candidates, round_root_text).is_empty()
+            {
+                let target: Vec<&RoomMember> =
+                    match_members_in_text(candidates, prev_convo_partner)
+                        .into_iter()
+                        .take(1)
+                        .collect();
+                if !target.is_empty() {
+                    let ids: Vec<String> = target.iter().map(|m| m.agent.id.clone()).collect();
+                    return CoarseRoleOutcome::Handled(
+                        make_direct_pick_decision(
+                            &target,
+                            format!("延续上轮与「{}」的上下文对话", target[0].effective_name()),
+                            session_id,
+                        ),
+                        format!("verb_role=all_followup_guard -> direct_pick=[{}]", ids.join(",")),
+                    );
+                }
+            }
             let refs: Vec<&RoomMember> = candidates.iter().collect();
             CoarseRoleOutcome::Handled(
                 make_direct_pick_decision(&refs, "全员点名/全体成员回复".to_string(), session_id),

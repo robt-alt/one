@@ -399,6 +399,54 @@ pub(super) fn is_all_subject_token(subj: &str) -> bool {
     )
 }
 
+/// True only when the user's message explicitly addresses the group as a whole
+/// (e.g. "各位大家好", "大家怎么看", "hi everyone"), never triggered by 3rd-person
+/// pronouns like "他们" or technical words like "一起加密 / 分别传参".
+pub(super) fn text_addresses_all_members(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    const ZH_CUES: &[&str] = &[
+        "各位",
+        "大家",
+        "所有人",
+        "全体",
+        "全员",
+        "大伙",
+        "你们",
+        "每人",
+        "每个人",
+        "群里",
+        "全群",
+        "报个到",
+        "报到",
+        "自我介绍",
+        "都说说",
+        "都聊聊",
+        "都来",
+    ];
+    if ZH_CUES.iter().any(|c| trimmed.contains(c)) {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    const EN_CUES: &[&str] = &[
+        "everyone",
+        "everybody",
+        "all of you",
+        "each of you",
+        "you all",
+        "you guys",
+        "hi all",
+        "hello all",
+        "hey all",
+        "@all",
+        "all members",
+        "folks",
+    ];
+    EN_CUES.iter().any(|c| lower.contains(c))
+}
+
 pub(super) fn hop2_eligible_candidates(
     all_eligible: &[RoomMember],
     last_speakers: &[String],
@@ -512,7 +560,10 @@ impl AdminPostRule for RouteAlignmentGuardRule {
         if route == "follow_up" {
             if is_others_subject_token(subj) {
                 route = "others".to_string();
-            } else if is_all_subject_token(subj) {
+            } else if is_all_subject_token(subj)
+                && (input.prev_convo_partner.is_empty()
+                    || text_addresses_all_members(input.round_root_text))
+            {
                 route = "all".to_string();
             } else if input.all_eligible.len() > 1
                 && !decision.done
@@ -521,10 +572,11 @@ impl AdminPostRule for RouteAlignmentGuardRule {
                     .iter()
                     .all(|m| decision.next_ids.contains(&m.agent.id))
                 && match_members_in_text(input.all_eligible, input.round_root_text).is_empty()
+                && text_addresses_all_members(input.round_root_text)
             {
-                // Preserve an explicit unanimous all-member pick (e.g., group greeting "各位大家好")
-                // when small models carry over `verb_role="follow_up"` from a prior speaker,
-                // as long as the user's message did not name a specific member.
+                // Preserve an explicit unanimous all-member pick ONLY when the user's message
+                // genuinely addresses the whole group (e.g. "各位大家好"), not when a small model
+                // dumps every candidate key on an ordinary follow-up remark.
                 return None;
             } else {
                 let subj_matches = match_members_in_text(input.all_eligible, subj);
@@ -569,6 +621,36 @@ impl AdminPostRule for RouteAlignmentGuardRule {
         }
 
         if route == "all" {
+            if input.hop == 1
+                && !input.prev_convo_partner.is_empty()
+                && !text_addresses_all_members(input.round_root_text)
+                && match_members_in_text(input.all_eligible, input.round_root_text).is_empty()
+            {
+                let prev_matches: Vec<&RoomMember> =
+                    match_members_in_text(input.all_eligible, input.prev_convo_partner)
+                        .into_iter()
+                        .take(1)
+                        .collect();
+                if !prev_matches.is_empty() {
+                    let next_ids: Vec<String> =
+                        prev_matches.iter().map(|m| m.agent.id.clone()).collect();
+                    if next_ids != decision.next_ids || decision.done {
+                        let prev = decision.next_ids.join(",");
+                        decision.next_ids = next_ids;
+                        decision.next_names = prev_matches
+                            .iter()
+                            .map(|m| m.effective_name().to_string())
+                            .collect();
+                        decision.done = false;
+                        return Some(format!(
+                            "verb_role=all_followup_guard, partner={}, [{prev}] -> [{}]",
+                            input.prev_convo_partner,
+                            decision.next_ids.join(",")
+                        ));
+                    }
+                    return None;
+                }
+            }
             if decision.next_ids.len() < input.all_eligible.len() && !input.all_eligible.is_empty() {
                 let prev = decision.next_ids.join(",");
                 decision.next_ids = input.all_eligible.iter().map(|m| m.agent.id.clone()).collect();
@@ -667,6 +749,32 @@ impl AdminPostRule for RouteAlignmentGuardRule {
                 match_members_in_text(input.all_eligible, input.round_root_text)
             };
             if alias_matches.is_empty() {
+                if input.hop == 1
+                    && decision.next_ids.len() > 1
+                    && !input.prev_convo_partner.is_empty()
+                    && !text_addresses_all_members(input.round_root_text)
+                {
+                    let prev_matches: Vec<&RoomMember> =
+                        match_members_in_text(input.all_eligible, input.prev_convo_partner)
+                            .into_iter()
+                            .take(1)
+                            .collect();
+                    if !prev_matches.is_empty() {
+                        let prev = decision.next_ids.join(",");
+                        decision.next_ids =
+                            prev_matches.iter().map(|m| m.agent.id.clone()).collect();
+                        decision.next_names = prev_matches
+                            .iter()
+                            .map(|m| m.effective_name().to_string())
+                            .collect();
+                        decision.done = false;
+                        return Some(format!(
+                            "verb_role={route}, unmatched_subject={subj}, partner={}, [{prev}] -> [{}]",
+                            input.prev_convo_partner,
+                            decision.next_ids.join(",")
+                        ));
+                    }
+                }
                 return None;
             }
             let matched_id_set: HashSet<&str> =
