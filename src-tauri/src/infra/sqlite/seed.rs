@@ -1,17 +1,9 @@
-use serde_json::json;
-
 use crate::domain::agent::{Agent, CreateAgentInput};
-use crate::domain::message::sys_meta;
 use crate::domain::orchestration::prompt_templates::{load_template, PromptId, PromptLocale};
-use crate::domain::room::UpdateRoomInput;
 use crate::domain::settings::UpdateSettingsInput;
-use crate::domain::vault::CreateSkillInput;
 use crate::infra::sqlite::agent_repo::AgentRepo;
 use crate::infra::sqlite::db::Database;
-use crate::infra::sqlite::message_repo::MessageRepo;
-use crate::infra::sqlite::room_repo::{NewRoomRecord, RoomRepo};
 use crate::infra::sqlite::settings_repo::SettingsRepo;
-use crate::infra::sqlite::vault_repo::VaultRepo;
 use crate::infra::sqlite::workspace_repo::WorkspaceRepo;
 use crate::shared::error::AppResult;
 
@@ -71,126 +63,39 @@ pub fn ensure_default_admin_agent(db: &Database, default_workspace: &str) -> App
     Ok(admin)
 }
 
-/// Seed starter agents, universal SRP skill, default workspace, and default group on an empty DB.
+/// Seed minimal baseline state on an empty DB: default workspace + default Group Admin agent.
+/// Fresh installations never pre-create persona agents, preset skills, or starter group chats.
 pub fn seed_defaults_if_empty(db: &Database, default_cwd: &str) -> AppResult<()> {
-    let agent_repo = AgentRepo::new(db.clone());
     let ws_repo = WorkspaceRepo::new(db.clone());
-    let default_ws = ws_repo.ensure_default(default_cwd)?;
-
-    if agent_repo.count()? > 0 {
-        ensure_default_admin_agent(db, default_cwd)?;
-        return Ok(());
-    }
-
-    let architect = agent_repo.create(&CreateAgentInput {
-        name: "架构师".to_string(),
-        title: "planning".to_string(),
-        personality: "冷静克制".to_string(),
-        avatar_emoji: "🧠".to_string(),
-        avatar_color: "#1456f0".to_string(),
-        provider: "agy".to_string(),
-        model: String::new(),
-        reasoning_effort: String::new(),
-        role_prompt: load_template(PromptId::SeedArchitect, PromptLocale::ZhCn)
-            .trim()
-            .to_string(),
-        default_cwd: String::new(),
-        sandbox_mode: "safe".to_string(),
-        enabled_skills: Vec::new(),
-    })?;
-
-    let reviewer = agent_repo.create(&CreateAgentInput {
-        name: "审查官".to_string(),
-        title: "review".to_string(),
-        personality: "严谨犀利".to_string(),
-        avatar_emoji: "🔍".to_string(),
-        avatar_color: "#7c5cff".to_string(),
-        provider: "qodercli".to_string(),
-        model: String::new(),
-        reasoning_effort: String::new(),
-        role_prompt: load_template(PromptId::SeedReviewer, PromptLocale::ZhCn)
-            .trim()
-            .to_string(),
-        default_cwd: String::new(),
-        sandbox_mode: "readonly".to_string(),
-        enabled_skills: Vec::new(),
-    })?;
-
-    let coder = agent_repo.create(&CreateAgentInput {
-        name: "开发工程师".to_string(),
-        title: "execution".to_string(),
-        personality: "务实沉稳".to_string(),
-        avatar_emoji: "🛠️".to_string(),
-        avatar_color: "#10a37f".to_string(),
-        provider: "codex".to_string(),
-        model: String::new(),
-        reasoning_effort: String::new(),
-        role_prompt: load_template(PromptId::SeedCoder, PromptLocale::ZhCn)
-            .trim()
-            .to_string(),
-        default_cwd: String::new(),
-        sandbox_mode: "safe".to_string(),
-        enabled_skills: Vec::new(),
-    })?;
-
-    let vault_repo = VaultRepo::new(db.clone());
-    vault_repo.create_skill(&CreateSkillInput {
-        name: "单一职责拆分".to_string(),
-        description: "编写代码或架构设计时，按单一职责原则拆分模块。".to_string(),
-        instructions: concat!(
-            "代码与文件拆分以单一职责（SRP）为唯一标准：一个文件/类只承担一项清晰、内聚的职责。",
-            "不要为了机械行数限制做破坏可读性的拆分。"
-        )
-        .to_string(),
-        enabled: true,
-    })?;
-
-    let admin = ensure_default_admin_agent(db, default_cwd)?;
-    let room_repo = RoomRepo::new(db.clone());
-    let room = room_repo.create(&NewRoomRecord {
-        name: "默认协作群（方案 · 审查 · 开发）".to_string(),
-        kind: "group".to_string(),
-        cwd: default_ws.cwd.clone(),
-        workspace_id: default_ws.id,
-        member_ids: vec![admin.id.clone(), architect.id, reviewer.id, coder.id],
-        auto_relay: true,
-        max_hops: 0,
-        pinned: true,
-        blackboard: "# 当前群黑板\n\n在这里记录本群的方案、已达成决策与待办事项（仅本群可见，不会串到其他群）。".to_string(),
-        user_nickname: String::new(),
-        avatar_emoji: String::new(),
-        avatar_color: String::new(),
-        avatar_url: String::new(),
-        admin_enabled: true,
-        admin_agent_id: admin.id.clone(),
-        admin_provider: admin.provider,
-        admin_model: admin.model,
-        admin_effort: admin.reasoning_effort,
-        source_kind: String::new(),
-        source_session_id: String::new(),
-    })?;
-    room_repo.update(
-        &room.id,
-        &UpdateRoomInput {
-            admin_enabled: Some(true),
-            admin_agent_id: Some(admin.id),
-            ..Default::default()
-        },
-    )?;
-
-    let msg_repo = MessageRepo::new(db.clone());
-    let welcome_meta = sys_meta("welcome", json!({}));
-    msg_repo.add(
-        &room.id,
-        "system",
-        "system",
-        "系统",
-        "欢迎来到 One！已预置群管理员、架构师、审查官与开发工程师，群聊上下文彼此隔离，沉淀的经验与技能全对话通用。",
-        &[],
-        &[],
-        &welcome_meta,
-        None,
-    )?;
-    room_repo.mark_read(&room.id, 0)?;
+    ws_repo.ensure_default(default_cwd)?;
+    ensure_default_admin_agent(db, default_cwd)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::infra::sqlite::room_repo::RoomRepo;
+    use crate::infra::sqlite::vault_repo::VaultRepo;
+
+    #[test]
+    fn seed_defaults_creates_only_workspace_and_admin() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::open(&tmp.path().join("fresh.sqlite3")).unwrap();
+
+        seed_defaults_if_empty(&db, "/tmp/ws").unwrap();
+        // Idempotent on second invocation.
+        seed_defaults_if_empty(&db, "/tmp/ws").unwrap();
+
+        let agents = AgentRepo::new(db.clone()).list().unwrap();
+        assert_eq!(agents.len(), 1);
+        assert_eq!(agents[0].name, "群管理员");
+
+        let settings = SettingsRepo::new(db.clone()).get("/tmp/ws").unwrap();
+        assert_eq!(settings.default_admin_agent_id, agents[0].id);
+
+        assert!(RoomRepo::new(db.clone()).list().unwrap().is_empty());
+        assert!(VaultRepo::new(db.clone()).list_skills(false).unwrap().is_empty());
+        assert_eq!(WorkspaceRepo::new(db.clone()).list().unwrap().len(), 1);
+    }
 }

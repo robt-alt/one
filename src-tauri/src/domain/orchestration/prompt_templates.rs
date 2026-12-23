@@ -52,9 +52,6 @@ pub enum PromptId {
     MemberClonedDm,
     MemberReadonlyRecovery,
     SeedAdmin,
-    SeedArchitect,
-    SeedReviewer,
-    SeedCoder,
     WorkProduce,
     WorkProduceReadonly,
     WorkVerifyFix,
@@ -94,9 +91,6 @@ pub const ALL_PROMPT_IDS: &[PromptId] = &[
     PromptId::MemberClonedDm,
     PromptId::MemberReadonlyRecovery,
     PromptId::SeedAdmin,
-    PromptId::SeedArchitect,
-    PromptId::SeedReviewer,
-    PromptId::SeedCoder,
     PromptId::WorkProduce,
     PromptId::WorkProduceReadonly,
     PromptId::WorkVerifyFix,
@@ -209,15 +203,6 @@ pub fn load_template(id: PromptId, locale: PromptLocale) -> &'static str {
         (PromptLocale::ZhCn, PromptId::SeedAdmin) => {
             include_str!("../../../prompts/zh-CN/seed_admin.txt")
         }
-        (PromptLocale::ZhCn, PromptId::SeedArchitect) => {
-            include_str!("../../../prompts/zh-CN/seed_architect.txt")
-        }
-        (PromptLocale::ZhCn, PromptId::SeedReviewer) => {
-            include_str!("../../../prompts/zh-CN/seed_reviewer.txt")
-        }
-        (PromptLocale::ZhCn, PromptId::SeedCoder) => {
-            include_str!("../../../prompts/zh-CN/seed_coder.txt")
-        }
         (PromptLocale::ZhCn, PromptId::WorkProduce) => {
             include_str!("../../../prompts/zh-CN/work_produce.txt")
         }
@@ -323,15 +308,6 @@ pub fn load_template(id: PromptId, locale: PromptLocale) -> &'static str {
         }
         (PromptLocale::EnUs, PromptId::SeedAdmin) => {
             include_str!("../../../prompts/en-US/seed_admin.txt")
-        }
-        (PromptLocale::EnUs, PromptId::SeedArchitect) => {
-            include_str!("../../../prompts/en-US/seed_architect.txt")
-        }
-        (PromptLocale::EnUs, PromptId::SeedReviewer) => {
-            include_str!("../../../prompts/en-US/seed_reviewer.txt")
-        }
-        (PromptLocale::EnUs, PromptId::SeedCoder) => {
-            include_str!("../../../prompts/en-US/seed_coder.txt")
         }
         (PromptLocale::EnUs, PromptId::WorkProduce) => {
             include_str!("../../../prompts/en-US/work_produce.txt")
