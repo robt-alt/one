@@ -1,3 +1,4 @@
+pub mod lazy_backup;
 mod output_naming;
 mod snapshot;
 
@@ -18,15 +19,47 @@ use crate::infra::work::driver::{
 use crate::shared::error::{AppError, AppResult};
 use crate::shared::paths::{folder_base_name, AppPaths};
 
+pub use lazy_backup::{record_post_turn_paths, LazyBackupInteractionHandler};
 pub use output_naming::{suggest_one_output_subdir, ONE_OUTPUTS_DIR};
 pub(crate) use snapshot::{MAX_SANDBOX_BYTES, MAX_SANDBOX_FILES};
 
+use lazy_backup::{lazy_backups_dir, load_lazy_journal, save_lazy_journal, LazyBackupJournal};
 use output_naming::is_ascii_output_subdir;
 use snapshot::{
     build_simple_unified_diff, copy_file_cow_or_std, copy_tree_filtered_cancellable,
-    load_manifest, preflight_inspect_dir, prune_empty_subdirs, save_manifest, scan_manifest,
-    scan_manifest_cancellable, snapshot_root, CopyProgress, PreflightOutcome, SnapshotManifest,
+    hash_file_fnv64, load_manifest, preflight_inspect_dir, prune_empty_subdirs, save_manifest,
+    scan_manifest, scan_manifest_cancellable, snapshot_root, CopyProgress, FileFingerprint,
+    PreflightOutcome, SnapshotManifest,
 };
+
+fn is_lazy_inplace(sandbox: &SandboxHandle) -> bool {
+    sandbox
+        .meta
+        .get("lazy_inplace")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+}
+
+/// Remove empty newly-created ancestor directories climbing UP from `start_dir` strictly inside
+/// `stop_root` in O(depth) time without scanning the entire target tree.
+fn prune_empty_ancestors(start_dir: &Path, stop_root: &Path) {
+    let mut cur = start_dir;
+    while cur != stop_root && cur.starts_with(stop_root) {
+        let Ok(mut rd) = std::fs::read_dir(cur) else {
+            break;
+        };
+        if rd.next().is_some() {
+            break;
+        }
+        if std::fs::remove_dir(cur).is_err() {
+            break;
+        }
+        match cur.parent() {
+            Some(p) => cur = p,
+            None => break,
+        }
+    }
+}
 
 /// Universal non-Git directory execution driver for 3D modeling, design assets, scripts,
 /// datasets, or document folders:
@@ -35,6 +68,111 @@ use snapshot::{
 pub struct FileAssetDriver;
 
 impl FileAssetDriver {
+    /// Provision an instant (<1ms, zero-copy) blank isolated sandbox under `paths.sandboxes_dir`
+    /// for container directories or explicit new-subdirectory tasks.
+    pub(crate) fn prepare_blank_sandbox(
+        &self,
+        unit_id: &str,
+        target_cwd: &Path,
+        isolation: &IsolationMode,
+        paths: &AppPaths,
+        extra_meta: Option<&Map<String, serde_json::Value>>,
+        on_progress: Option<&(dyn Fn(String) + Send + Sync)>,
+    ) -> AppResult<SandboxHandle> {
+        if !target_cwd.is_dir() {
+            return Err(AppError::with_detail(
+                "work.target_dir_missing",
+                format!("Directory does not exist: {}", target_cwd.display()),
+            ));
+        }
+        let base_name = folder_base_name(&target_cwd.to_string_lossy());
+        let safe_name = if base_name.is_empty() {
+            "workspace".to_string()
+        } else {
+            base_name
+        };
+        let sb_root = paths.sandboxes_dir.join(safe_name).join(unit_id);
+        let snap_r0 = sb_root.join("snapshots").join("r0");
+        if sb_root.exists() {
+            let _ = std::fs::remove_dir_all(&sb_root);
+        }
+        let work_dir = sb_root.join("work");
+        std::fs::create_dir_all(&snap_r0)?;
+        std::fs::create_dir_all(&work_dir)?;
+        save_manifest(
+            &sb_root.join("snapshots").join("manifest_r0.json"),
+            &SnapshotManifest::default(),
+        )?;
+        let mut meta = Map::new();
+        if let Some(extra) = extra_meta {
+            for (k, v) in extra {
+                if !matches!(k.as_str(), "error_code" | "error_params" | "lazy_inplace") {
+                    meta.insert(k.clone(), v.clone());
+                }
+            }
+        }
+        meta.insert("sandbox_root".to_string(), json!(sb_root.to_string_lossy()));
+        meta.insert("base_ref".to_string(), json!("r0"));
+        meta.insert("blank_sandbox".to_string(), json!(true));
+        if let Some(cb) = on_progress {
+            cb("blank_sandbox_ready".to_string());
+        }
+        Ok(SandboxHandle {
+            unit_id: unit_id.to_string(),
+            driver_id: self.id().to_string(),
+            target_cwd: target_cwd.to_path_buf(),
+            sandbox_path: work_dir,
+            isolation: isolation.clone(),
+            meta,
+        })
+    }
+
+    /// Unified cross-platform Lazy Backup-Before-Write: skip eager 5,000+ file copy
+    /// and back up only files actually targeted for modification right before write approval.
+    fn prepare_lazy_inplace_sandbox(
+        &self,
+        unit_id: &str,
+        target_cwd: &Path,
+        isolation: &IsolationMode,
+        sb_root: &Path,
+        snap_r0: &Path,
+        files_seen: Option<usize>,
+        seen_mb: Option<u64>,
+        on_progress: Option<&(dyn Fn(String) + Send + Sync)>,
+    ) -> AppResult<SandboxHandle> {
+        if sb_root.exists() {
+            let _ = std::fs::remove_dir_all(sb_root);
+        }
+        std::fs::create_dir_all(lazy_backups_dir(sb_root))?;
+        std::fs::create_dir_all(snap_r0)?;
+        save_manifest(
+            &sb_root.join("snapshots").join("manifest_r0.json"),
+            &SnapshotManifest::default(),
+        )?;
+        save_lazy_journal(sb_root, &LazyBackupJournal::default())?;
+        let mut meta = Map::new();
+        meta.insert("sandbox_root".to_string(), json!(sb_root.to_string_lossy()));
+        meta.insert("base_ref".to_string(), json!("r0"));
+        meta.insert("lazy_inplace".to_string(), json!(true));
+        if let Some(files) = files_seen {
+            meta.insert("scanned_files".to_string(), json!(files));
+        }
+        if let Some(mb) = seen_mb {
+            meta.insert("scanned_mb".to_string(), json!(mb));
+        }
+        if let Some(cb) = on_progress {
+            cb("lazy_inplace_ready".to_string());
+        }
+        Ok(SandboxHandle {
+            unit_id: unit_id.to_string(),
+            driver_id: self.id().to_string(),
+            target_cwd: target_cwd.to_path_buf(),
+            sandbox_path: target_cwd.to_path_buf(),
+            isolation: isolation.clone(),
+            meta,
+        })
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn prepare_sandbox_with_limits(
         &self,
@@ -71,44 +209,38 @@ impl FileAssetDriver {
         match preflight {
             PreflightOutcome::AggregateMultiRepo { child_git_repos } => {
                 if *isolation == IsolationMode::InPlace {
-                    return Err(AppError::with_detail(
-                        "work.aggregate_workspace_blocked",
-                        format!(
-                            "Directory '{}' contains {} nested Git repositories; select a specific project folder instead of editing an aggregate workspace in place.",
-                            target_cwd.display(),
-                            child_git_repos
-                        ),
-                    )
-                    .with_param("repos", child_git_repos));
+                    if child_git_repos >= 2 {
+                        return Err(AppError::with_detail(
+                            "work.aggregate_workspace_blocked",
+                            format!(
+                                "Directory '{}' contains {} nested Git repositories; select a specific project folder instead of editing an aggregate workspace in place.",
+                                target_cwd.display(),
+                                child_git_repos
+                            ),
+                        )
+                        .with_param("repos", child_git_repos));
+                    }
+                    return self.prepare_lazy_inplace_sandbox(
+                        unit_id,
+                        target_cwd,
+                        isolation,
+                        &sb_root,
+                        &snap_r0,
+                        None,
+                        None,
+                        on_progress,
+                    );
                 }
-                // Aggregate multi-project parent directory (e.g. Default Workspace `~/work`):
-                // Provision a clean, empty isolated sandbox in <1ms without copying sibling repos.
-                if sb_root.exists() {
-                    let _ = std::fs::remove_dir_all(&sb_root);
-                }
-                let work_dir = sb_root.join("work");
-                std::fs::create_dir_all(&snap_r0)?;
-                std::fs::create_dir_all(&work_dir)?;
-                save_manifest(
-                    &sb_root.join("snapshots").join("manifest_r0.json"),
-                    &SnapshotManifest::default(),
-                )?;
-                let mut meta = Map::new();
-                meta.insert("sandbox_root".to_string(), json!(sb_root.to_string_lossy()));
-                meta.insert("base_ref".to_string(), json!("r0"));
-                meta.insert("blank_sandbox".to_string(), json!(true));
-                meta.insert("aggregate_child_repos".to_string(), json!(child_git_repos));
-                if let Some(cb) = on_progress {
-                    cb("blank_sandbox_ready".to_string());
-                }
-                Ok(SandboxHandle {
-                    unit_id: unit_id.to_string(),
-                    driver_id: self.id().to_string(),
-                    target_cwd: target_cwd.to_path_buf(),
-                    sandbox_path: work_dir,
-                    isolation: isolation.clone(),
-                    meta,
-                })
+                let mut extra = Map::new();
+                extra.insert("aggregate_child_repos".to_string(), json!(child_git_repos));
+                self.prepare_blank_sandbox(
+                    unit_id,
+                    target_cwd,
+                    isolation,
+                    paths,
+                    Some(&extra),
+                    on_progress,
+                )
             }
             PreflightOutcome::TooLarge {
                 files_seen,
@@ -116,6 +248,18 @@ impl FileAssetDriver {
             } => {
                 let max_mb = (max_bytes / (1024 * 1024)).max(1);
                 let seen_mb = bytes_seen / (1024 * 1024);
+                if *isolation == IsolationMode::InPlace {
+                    return self.prepare_lazy_inplace_sandbox(
+                        unit_id,
+                        target_cwd,
+                        isolation,
+                        &sb_root,
+                        &snap_r0,
+                        Some(files_seen),
+                        Some(seen_mb),
+                        on_progress,
+                    );
+                }
                 Err(AppError::with_detail(
                     "work.sandbox_dir_too_large",
                     format!(
@@ -273,12 +417,70 @@ impl WorkDriver for FileAssetDriver {
     ) -> AppResult<CheckpointCapture> {
         let sb_root = snapshot_root(sandbox);
         let snaps_dir = sb_root.join("snapshots");
-        let base_manifest = load_manifest(&snaps_dir.join("manifest_r0.json"));
-        let cur_manifest = scan_manifest(&sandbox.sandbox_path);
-
         let ref_token = format!("r{round}");
         let round_dir = snaps_dir.join(&ref_token);
         std::fs::create_dir_all(&round_dir)?;
+
+        if is_lazy_inplace(sandbox) {
+            let journal = load_lazy_journal(&sb_root);
+            let mut cur_manifest = SnapshotManifest::default();
+            let mut artifacts = Vec::new();
+            for (rel, entry) in &journal.entries {
+                let live_path = sandbox.sandbox_path.join(rel);
+                let cur_fp = if live_path.is_file() {
+                    hash_file_fnv64(&live_path)
+                        .ok()
+                        .map(|(size, hash)| FileFingerprint { size, hash })
+                } else {
+                    None
+                };
+                if let Some(ref fp) = cur_fp {
+                    cur_manifest.files.insert(rel.clone(), fp.clone());
+                }
+                let (change_kind, size_bytes) = match (entry.existed_before, &cur_fp) {
+                    (false, Some(a)) => ("added", a.size),
+                    (true, Some(a))
+                        if a.hash != entry.before_hash || a.size != entry.before_size =>
+                    {
+                        ("modified", a.size)
+                    }
+                    (true, None) => ("deleted", entry.before_size),
+                    _ => continue,
+                };
+                if change_kind != "deleted" {
+                    let _ = copy_file_cow_or_std(&live_path, &round_dir.join(rel));
+                }
+                let mut meta = Map::new();
+                if entry.existed_before {
+                    meta.insert("before_size".to_string(), json!(entry.before_size));
+                }
+                artifacts.push(CapturedArtifact {
+                    artifact_kind: classify_artifact_kind(rel).to_string(),
+                    relative_path: rel.clone(),
+                    change_kind: change_kind.to_string(),
+                    size_bytes,
+                    meta,
+                });
+            }
+            save_manifest(
+                &snaps_dir.join(format!("manifest_{ref_token}.json")),
+                &cur_manifest,
+            )?;
+            let summary = if artifacts.is_empty() {
+                "No tracked file changes recorded".to_string()
+            } else {
+                format!("{} file(s) changed (lazy backup)", artifacts.len())
+            };
+            return Ok(CheckpointCapture {
+                ref_token,
+                summary,
+                artifacts,
+            });
+        }
+
+        let base_manifest = load_manifest(&snaps_dir.join("manifest_r0.json"));
+        let cur_manifest = scan_manifest(&sandbox.sandbox_path);
+
         save_manifest(&snaps_dir.join(format!("manifest_{ref_token}.json")), &cur_manifest)?;
 
         let mut all_keys: BTreeSet<&String> = BTreeSet::new();
@@ -336,7 +538,12 @@ impl WorkDriver for FileAssetDriver {
         let base_token = if from_ref.trim().is_empty() { "r0" } else { from_ref.trim() };
         let target_token = to_ref.trim();
 
-        let before_path = snaps_dir.join(base_token).join(&clean_rel);
+        let lazy = is_lazy_inplace(sandbox);
+        let before_path = if lazy && base_token == "r0" {
+            lazy_backups_dir(&sb_root).join(&clean_rel)
+        } else {
+            snaps_dir.join(base_token).join(&clean_rel)
+        };
         // When inspecting a historical checkpoint (`to_ref`), consult its manifest strictly so
         // deleted files in an earlier round never leak newer files from the live sandbox.
         let after_path_opt: Option<PathBuf> = if !target_token.is_empty() {
@@ -348,7 +555,11 @@ impl WorkDriver for FileAssetDriver {
                     if round_file.is_file() {
                         Some(round_file)
                     } else {
-                        let base_fallback = snaps_dir.join("r0").join(&clean_rel);
+                        let base_fallback = if lazy {
+                            lazy_backups_dir(&sb_root).join(&clean_rel)
+                        } else {
+                            snaps_dir.join("r0").join(&clean_rel)
+                        };
                         if base_fallback.is_file() {
                             Some(base_fallback)
                         } else {
@@ -480,6 +691,52 @@ impl WorkDriver for FileAssetDriver {
     fn restore_checkpoint(&self, sandbox: &SandboxHandle, ref_token: &str) -> AppResult<()> {
         let sb_root = snapshot_root(sandbox);
         let snaps_dir = sb_root.join("snapshots");
+
+        if is_lazy_inplace(sandbox) {
+            let journal = load_lazy_journal(&sb_root);
+            let backups = lazy_backups_dir(&sb_root);
+            if ref_token == "r0" {
+                for (rel, entry) in &journal.entries {
+                    let live = sandbox.sandbox_path.join(rel);
+                    if entry.existed_before {
+                        let bak = backups.join(rel);
+                        if bak.is_file() {
+                            copy_file_cow_or_std(&bak, &live)?;
+                        }
+                    } else if entry.prewrite_verified && live.exists() {
+                        let _ = std::fs::remove_file(&live);
+                        if let Some(parent) = live.parent() {
+                            prune_empty_ancestors(parent, &sandbox.sandbox_path);
+                        }
+                    }
+                }
+                return Ok(());
+            }
+
+            let target_manifest =
+                load_manifest(&snaps_dir.join(format!("manifest_{ref_token}.json")));
+            let snap_dir = snaps_dir.join(ref_token);
+            for (rel, entry) in &journal.entries {
+                let live = sandbox.sandbox_path.join(rel);
+                if target_manifest.files.contains_key(rel) {
+                    let src = if snap_dir.join(rel).is_file() {
+                        snap_dir.join(rel)
+                    } else if entry.existed_before && backups.join(rel).is_file() {
+                        backups.join(rel)
+                    } else {
+                        continue;
+                    };
+                    copy_file_cow_or_std(&src, &live)?;
+                } else if entry.prewrite_verified && live.exists() {
+                    let _ = std::fs::remove_file(&live);
+                    if let Some(parent) = live.parent() {
+                        prune_empty_ancestors(parent, &sandbox.sandbox_path);
+                    }
+                }
+            }
+            return Ok(());
+        }
+
         let target_manifest = load_manifest(&snaps_dir.join(format!("manifest_{ref_token}.json")));
         let cur_manifest = scan_manifest(&sandbox.sandbox_path);
 
@@ -515,17 +772,17 @@ impl WorkDriver for FileAssetDriver {
     }
 
     fn deliver(&self, sandbox: &SandboxHandle, options: &DeliveryOptions) -> AppResult<String> {
-        let sb_root = snapshot_root(sandbox);
-        let snaps_dir = sb_root.join("snapshots");
-        let base_manifest = load_manifest(&snaps_dir.join("manifest_r0.json"));
-        let cur_manifest = scan_manifest(&sandbox.sandbox_path);
-
         if sandbox.isolation == IsolationMode::InPlace {
             if options.cleanup_sandbox {
                 let _ = self.cleanup_sandbox(sandbox);
             }
             return Ok("Accepted in-place workspace changes".to_string());
         }
+
+        let sb_root = snapshot_root(sandbox);
+        let snaps_dir = sb_root.join("snapshots");
+        let base_manifest = load_manifest(&snaps_dir.join("manifest_r0.json"));
+        let cur_manifest = scan_manifest(&sandbox.sandbox_path);
 
         let is_blank = sandbox
             .meta

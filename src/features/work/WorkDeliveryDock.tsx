@@ -38,7 +38,7 @@ export const WorkDeliveryDock: React.FC<WorkDeliveryDockProps> = ({
   onCollapse,
   showJumpToChat = false,
 }) => {
-  const { t } = useTranslation(["work", "common"]);
+  const { t, i18n } = useTranslation(["work", "common", "errors"]);
   const workOrders = useAppStore((s) => s.workOrders);
   const rooms = useAppStore((s) => s.rooms);
   const agents = useAppStore((s) => s.agents);
@@ -126,13 +126,23 @@ export const WorkDeliveryDock: React.FC<WorkDeliveryDockProps> = ({
 
   const suggestedOutputSubdir = useMemo(() => {
     if (!order) return "";
+    const metaHint = order.stages
+      .filter((s) => s.stage_kind === "produce")
+      .flatMap((s) => s.units)
+      .map((u) =>
+        typeof u.sandbox_meta?.suggested_target_subdir === "string"
+          ? u.sandbox_meta.suggested_target_subdir.trim()
+          : ""
+      )
+      .find(Boolean);
+    if (metaHint) return metaHint;
     return suggestOneOutputSubdir(
       order.title,
       order.id,
       order.created_at,
       fileProduceArtifactPaths
     );
-  }, [order?.id, order?.title, order?.created_at, fileProduceArtifactPaths]);
+  }, [order, fileProduceArtifactPaths]);
 
   // Keep stage/unit selections in sync when switching orders.
   useEffect(() => {
@@ -231,6 +241,7 @@ export const WorkDeliveryDock: React.FC<WorkDeliveryDockProps> = ({
     effectiveUnitStatus === "running" ||
     effectiveUnitStatus === "verifying";
   const isBlankSandboxUnit = Boolean(activeUnit?.sandbox_meta?.blank_sandbox === true);
+  const isLazyInPlaceUnit = Boolean(activeUnit?.sandbox_meta?.lazy_inplace === true);
   const activeAgent = activeUnit ? agents.find((a) => a.id === activeUnit.agent_id) || null : null;
   const isGitUnit = activeUnit?.driver_id === "git_worktree";
   const isKnowledgeUnit = activeUnit?.driver_id === "knowledge_doc";
@@ -264,8 +275,10 @@ export const WorkDeliveryDock: React.FC<WorkDeliveryDockProps> = ({
     .flatMap((s) => s.units)
     .find((u) => u.sandbox_meta?.blank_sandbox === true);
   const hasBlankSandboxProduce = Boolean(blankSandboxUnit);
+  const isInPlaceFileOrder = order.isolation_mode === "in_place" && hasFileProduce;
   const usesIsolatedOutputSubdir =
-    hasBlankSandboxProduce || (hasFileProduce && fileDeliveryMode === "one_outputs");
+    hasBlankSandboxProduce ||
+    (hasFileProduce && !isInPlaceFileOrder && fileDeliveryMode === "one_outputs");
   const outputPreviewBaseCwd =
     blankSandboxUnit?.target_cwd || firstFileProduceUnit?.target_cwd || "";
   const isKnowledgeOnlyOrder = hasZeroDiskArtifactsDelivery(order);
@@ -337,6 +350,17 @@ export const WorkDeliveryDock: React.FC<WorkDeliveryDockProps> = ({
     setBusyAction(true);
     try {
       await ipc.approveWorkOrder(order.id);
+    } catch (e) {
+      toast((e as Error).message);
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleRetryWithMode = async (mode: "blank_sandbox" | "in_place") => {
+    setBusyAction(true);
+    try {
+      await ipc.retryWorkOrderWithMode(order.id, mode);
     } catch (e) {
       toast((e as Error).message);
     } finally {
@@ -630,6 +654,7 @@ export const WorkDeliveryDock: React.FC<WorkDeliveryDockProps> = ({
               isGitUnit={isGitUnit}
               isKnowledgeUnit={isKnowledgeUnit}
               isBlankSandboxUnit={isBlankSandboxUnit}
+              isLazyInPlaceUnit={isLazyInPlaceUnit}
               isSourceRoomDissolved={isSourceRoomDissolved}
               selectedCheckpointId={selectedCheckpointId}
               onSelectCheckpoint={setSelectedCheckpointId}
@@ -637,13 +662,65 @@ export const WorkDeliveryDock: React.FC<WorkDeliveryDockProps> = ({
               onOpenExternal={(target) => void handleOpenExternal(target)}
             />
 
-            {activeUnit.error && (
-              <div className="wk-error-banner">
-                {activeUnit.error === "interrupted_by_restart"
-                  ? t("work:detail.interruptedByRestart")
-                  : activeUnit.error}
-              </div>
-            )}
+            {activeUnit.error &&
+              (() => {
+                const errCode =
+                  typeof activeUnit.sandbox_meta?.error_code === "string"
+                    ? activeUnit.sandbox_meta.error_code
+                    : "";
+                const errParams =
+                  activeUnit.sandbox_meta?.error_params &&
+                  typeof activeUnit.sandbox_meta.error_params === "object"
+                    ? (activeUnit.sandbox_meta.error_params as Record<string, unknown>)
+                    : undefined;
+                const isLegacyOversized =
+                  !errCode &&
+                  activeUnit.error.includes("exceeds the file-sandbox safety limit");
+                const isOversizedSandboxError =
+                  errCode === "work.sandbox_dir_too_large" || isLegacyOversized;
+                const displayUnitError =
+                  activeUnit.error === "interrupted_by_restart"
+                    ? t("work:detail.interruptedByRestart")
+                    : errCode && i18n.exists(errCode, { ns: "errors" })
+                      ? String(t(`errors:${errCode}` as never, (errParams || {}) as never))
+                      : isLegacyOversized
+                        ? t("work:detail.oversizedSandboxLegacyError")
+                        : activeUnit.error;
+                const showOversizedRecovery =
+                  isOversizedSandboxError &&
+                  !isSourceRoomDissolved &&
+                  order.status === "failed";
+                return (
+                  <div className="wk-error-banner">
+                    <div>{displayUnitError}</div>
+                    {showOversizedRecovery && (
+                      <div className="wk-error-recovery">
+                        <span className="wk-error-recovery-hint">
+                          {t("work:detail.oversizedRecoveryHint")}
+                        </span>
+                        <div className="wk-error-recovery-actions">
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-primary"
+                            disabled={busyAction}
+                            onClick={() => void handleRetryWithMode("blank_sandbox")}
+                          >
+                            {t("work:detail.retryBlankSandboxBtn")}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            disabled={busyAction}
+                            onClick={() => void handleRetryWithMode("in_place")}
+                          >
+                            {t("work:detail.retryLazyInPlaceBtn")}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
             <RuntimeInteractionBanner
               items={pendingInteractions.filter((i) => i.order_id === order.id)}
@@ -790,6 +867,7 @@ export const WorkDeliveryDock: React.FC<WorkDeliveryDockProps> = ({
         hasGitProduce={hasGitProduce}
         hasFileProduce={hasFileProduce}
         hasBlankSandboxProduce={hasBlankSandboxProduce}
+        isInPlaceFileOrder={isInPlaceFileOrder}
         usesIsolatedOutputSubdir={usesIsolatedOutputSubdir}
         outputPreviewBaseCwd={outputPreviewBaseCwd}
         combinedConclusionText={combinedConclusionText}

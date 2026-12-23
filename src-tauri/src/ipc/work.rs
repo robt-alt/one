@@ -62,6 +62,18 @@ pub async fn cmd_approve_work_order(
 }
 
 #[tauri::command]
+pub async fn cmd_retry_work_order_with_mode(
+    services: State<'_, AppServices>,
+    order_id: String,
+    mode: String,
+    target_subdir: Option<String>,
+) -> AppResult<WorkOrder> {
+    let svc = services.work.clone();
+    run_blocking(move || svc.retry_order_with_mode(&order_id, &mode, target_subdir.as_deref()))
+        .await
+}
+
+#[tauri::command]
 pub async fn cmd_rework_work_order(
     services: State<'_, AppServices>,
     order_id: String,

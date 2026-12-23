@@ -11,6 +11,7 @@ export interface WorkUnitToolbarProps {
   isGitUnit: boolean;
   isKnowledgeUnit: boolean;
   isBlankSandboxUnit: boolean;
+  isLazyInPlaceUnit?: boolean;
   isSourceRoomDissolved: boolean;
   selectedCheckpointId: string;
   onSelectCheckpoint: (id: string) => void;
@@ -26,6 +27,7 @@ export const WorkUnitToolbar: React.FC<WorkUnitToolbarProps> = ({
   isGitUnit,
   isKnowledgeUnit,
   isBlankSandboxUnit,
+  isLazyInPlaceUnit = false,
   isSourceRoomDissolved,
   selectedCheckpointId,
   onSelectCheckpoint,
@@ -54,6 +56,11 @@ export const WorkUnitToolbar: React.FC<WorkUnitToolbarProps> = ({
             {isBlankSandboxUnit && (
               <span className="badge ok" title={t("work:detail.blankSandboxNotice")}>
                 {t("work:drivers.blank_sandbox")}
+              </span>
+            )}
+            {isLazyInPlaceUnit && (
+              <span className="badge warn" title={t("work:detail.lazyInPlaceNotice")}>
+                {t("work:drivers.lazy_inplace")}
               </span>
             )}
             {typeof activeUnit.sandbox_meta?.branch === "string" &&

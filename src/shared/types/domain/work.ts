@@ -242,6 +242,7 @@ export interface WritePermissionRequestMeta {
   driver_id: string;
   doc_ids?: number[];
   subtasks?: WorkSubtaskSpec[];
+  target_subdir?: string;
 }
 
 export interface QuickLaunchWorkOrderInput {
@@ -255,6 +256,7 @@ export interface QuickLaunchWorkOrderInput {
   next_role?: string;
   doc_ids?: number[];
   subtasks?: WorkSubtaskSpec[];
+  target_subdir?: string;
 }
 
 export interface DeliverWorkOrderInput {

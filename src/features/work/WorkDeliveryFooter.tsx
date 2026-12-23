@@ -19,6 +19,7 @@ interface WorkDeliveryFooterProps {
   hasGitProduce: boolean;
   hasFileProduce: boolean;
   hasBlankSandboxProduce: boolean;
+  isInPlaceFileOrder?: boolean;
   usesIsolatedOutputSubdir: boolean;
   outputPreviewBaseCwd: string;
   combinedConclusionText: string;
@@ -68,6 +69,7 @@ export const WorkDeliveryFooter: React.FC<WorkDeliveryFooterProps> = ({
   hasGitProduce,
   hasFileProduce,
   hasBlankSandboxProduce,
+  isInPlaceFileOrder = false,
   usesIsolatedOutputSubdir,
   outputPreviewBaseCwd,
   combinedConclusionText,
@@ -180,7 +182,7 @@ export const WorkDeliveryFooter: React.FC<WorkDeliveryFooterProps> = ({
                   />
                 </div>
               )}
-              {hasFileProduce && !hasBlankSandboxProduce && (
+              {hasFileProduce && !hasBlankSandboxProduce && !isInPlaceFileOrder && (
                 <div className="wk-deliver-row">
                   <div style={{ width: 250 }}>
                     <Select
@@ -202,6 +204,11 @@ export const WorkDeliveryFooter: React.FC<WorkDeliveryFooterProps> = ({
                       ]}
                     />
                   </div>
+                </div>
+              )}
+              {isInPlaceFileOrder && (
+                <div className="wk-knowledge-deliver-hint">
+                  {t("work:detail.inPlaceDeliverHint")}
                 </div>
               )}
               {usesIsolatedOutputSubdir && (
@@ -228,7 +235,7 @@ export const WorkDeliveryFooter: React.FC<WorkDeliveryFooterProps> = ({
                   )}
                 </div>
               )}
-              {hasFileProduce && !usesIsolatedOutputSubdir && (
+              {hasFileProduce && !usesIsolatedOutputSubdir && !isInPlaceFileOrder && (
                 <label className="inline-check" style={{ fontSize: 12 }}>
                   <input
                     type="checkbox"

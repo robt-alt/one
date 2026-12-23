@@ -72,6 +72,11 @@ pub fn build_produce_prompt(
         .get("blank_sandbox")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
+    let is_lazy_inplace = unit
+        .sandbox_meta
+        .get("lazy_inplace")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     let isolation_desc = if is_readonly_knowledge {
         match locale {
             PromptLocale::ZhCn => "只读分析与报告模式（严禁修改、新建或删除任何本地文件）",
@@ -80,10 +85,19 @@ pub fn build_produce_prompt(
     } else if is_blank_sandbox {
         match locale {
             PromptLocale::ZhCn => {
-                "空白独立沙箱（父目录为聚合多项目工作区，未复制其他项目文件；请直接在当前空目录内从零创建并验证本项目文件，交付时将落盘到指定新子目录）"
+                "空白独立沙箱（未复制父目录中其他项目文件；请直接在当前空目录内从零创建并验证本项目文件，交付时将落盘到指定新子目录）"
             }
             PromptLocale::EnUs => {
-                "Clean blank isolated sandbox (parent folder is an aggregate multi-project workspace so sibling repos were not copied; create and verify all files directly inside this empty working directory—delivery will place them into a new subfolder)"
+                "Clean blank isolated sandbox (sibling files in the parent folder were not copied; create and verify all files directly inside this empty working directory—delivery will place them into a new subfolder)"
+            }
+        }
+    } else if is_lazy_inplace {
+        match locale {
+            PromptLocale::ZhCn => {
+                "原地按需写前备份模式（目录较大未整拷，平台会在每次文件写入审批前自动备份原文件以便一键还原；请优先使用文件编辑工具而非 shell 重定向改写文件，仅改必要文件）"
+            }
+            PromptLocale::EnUs => {
+                "In-place lazy backup-before-write mode (oversized directory was not cloned; One automatically backs up each edited file right before write approval for clean rollback—prefer file edit tools over shell redirections and touch only required files)"
             }
         }
     } else {

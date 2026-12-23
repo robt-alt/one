@@ -42,6 +42,7 @@ pub struct WorkOrderDirective {
     pub brief: String,
     pub next_role: String,
     pub target_order_id: String,
+    pub target_subdir: String,
     pub doc_ids: Vec<i64>,
     pub subtasks: Vec<WorkSubtaskSpec>,
 }
@@ -269,6 +270,11 @@ pub fn extract_work_order(text: &str) -> Option<WorkOrderDirective> {
         .and_then(|v| v.as_str())
         .map(|s| s.trim().to_string())
         .unwrap_or_default();
+    let target_subdir = obj
+        .get("target_subdir")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
 
     let mut doc_ids = Vec::new();
     if let Some(arr) = obj
@@ -337,6 +343,7 @@ pub fn extract_work_order(text: &str) -> Option<WorkOrderDirective> {
         brief,
         next_role,
         target_order_id,
+        target_subdir,
         doc_ids,
         subtasks,
     })

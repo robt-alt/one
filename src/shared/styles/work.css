@@ -1564,6 +1564,28 @@
   border: 1px solid #fecaca;
   color: #b91c1c;
   font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.wk-error-recovery {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid #fecaca;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wk-error-recovery-hint {
+  font-size: 12px;
+  color: #7f1d1d;
+}
+
+.wk-error-recovery-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 .wk-warn-banner {

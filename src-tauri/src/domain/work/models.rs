@@ -469,6 +469,8 @@ pub struct WritePermissionRequest {
     pub doc_ids: Vec<i64>,
     #[serde(default)]
     pub subtasks: Vec<WorkSubtaskSpec>,
+    #[serde(default)]
+    pub target_subdir: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -494,6 +496,8 @@ pub struct QuickLaunchWorkOrderInput {
     pub doc_ids: Vec<i64>,
     #[serde(default)]
     pub subtasks: Vec<WorkSubtaskSpec>,
+    #[serde(default)]
+    pub target_subdir: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]

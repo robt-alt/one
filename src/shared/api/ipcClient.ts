@@ -360,6 +360,16 @@ export const ipc = {
     call<WorkOrder>("cmd_quick_launch_work_order", { input }),
   approveWorkOrder: (orderId: string) =>
     call<WorkOrder>("cmd_approve_work_order", { orderId }),
+  retryWorkOrderWithMode: (
+    orderId: string,
+    mode: "blank_sandbox" | "in_place",
+    targetSubdir?: string
+  ) =>
+    call<WorkOrder>("cmd_retry_work_order_with_mode", {
+      orderId,
+      mode,
+      targetSubdir: targetSubdir || null,
+    }),
   reworkWorkOrder: (orderId: string, input: ReworkWorkOrderInput) =>
     call<WorkOrder>("cmd_rework_work_order", { orderId, input }),
   appendWorkReviewStage: (orderId: string, agentIds: string[]) =>

@@ -148,7 +148,11 @@ impl WorkService {
                 target_order_id: String::new(),
                 stages: vec![stage],
             };
-            return self.create_order_with_launch_flag(&create_input, true);
+            return self.create_order_with_subdir_hint(
+                &create_input,
+                true,
+                input.target_subdir.trim(),
+            );
         }
 
         let from_chat_proposal = input.source_msg_id.is_some();
@@ -184,7 +188,7 @@ impl WorkService {
             target_order_id: String::new(),
             stages,
         };
-        self.create_order_with_launch_flag(&create_input, true)
+        self.create_order_with_subdir_hint(&create_input, true, input.target_subdir.trim())
     }
 
     fn verify_room_doc_ids(&self, workspace_id: &str, raw_doc_ids: &[i64]) -> Vec<i64> {
@@ -356,6 +360,7 @@ impl WorkService {
                 driver_id,
                 doc_ids: verified_doc_ids,
                 subtasks: directive.subtasks.clone(),
+                target_subdir: directive.target_subdir.trim().to_string(),
             },
         ))
     }
@@ -430,6 +435,7 @@ impl WorkService {
             driver_id,
             doc_ids: Vec::new(),
             subtasks: Vec::new(),
+            target_subdir: String::new(),
         })
     }
 
@@ -582,7 +588,7 @@ impl WorkService {
             target_order_id: target_oid,
             stages: vec![stage],
         };
-        self.create_order_with_launch_flag(&create_input, explicit_launch)
+        self.create_order_with_subdir_hint(&create_input, explicit_launch, directive.target_subdir.trim())
     }
 
     /// Build injected read-only sandbox review or rework context for an active room WorkOrder

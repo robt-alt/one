@@ -70,6 +70,12 @@ impl WorkbenchToolGroup {
             .map(str::trim)
             .unwrap_or("")
             .to_string();
+        let target_subdir = args
+            .get("target_subdir")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string();
         let doc_ids: Vec<i64> = args
             .get("doc_ids")
             .and_then(|v| v.as_array())
@@ -142,6 +148,7 @@ impl WorkbenchToolGroup {
             brief,
             next_role,
             target_order_id,
+            target_subdir,
             doc_ids,
             subtasks,
         };
@@ -402,6 +409,10 @@ impl PlatformToolGroup for WorkbenchToolGroup {
                         "target_order_id": {
                             "type": "string",
                             "description": "Optional existing WorkOrder ID when spawning a parallel review order for an active sandbox."
+                        },
+                        "target_subdir": {
+                            "type": "string",
+                            "description": "Optional new ASCII subdirectory name under the workspace root when creating an independent new project/module/script without modifying existing sibling folders (e.g. 'library-sync'). Provisions an instant zero-copy blank isolated sandbox."
                         },
                         "subtasks": {
                             "type": "array",

@@ -240,7 +240,9 @@ impl WorkService {
                 let handle = sandbox_handle_from_unit(u, &order);
 
                 let mut unit_opts = opts.clone();
-                if u.driver_id.eq_ignore_ascii_case("file_asset") {
+                if u.driver_id.eq_ignore_ascii_case("file_asset")
+                    && order.isolation_mode != crate::domain::work::IsolationMode::InPlace
+                {
                     let is_blank = u
                         .sandbox_meta
                         .get("blank_sandbox")
@@ -249,17 +251,27 @@ impl WorkService {
                     if unit_opts.target_subdir.trim().is_empty()
                         && (is_blank || unit_opts.mode.eq_ignore_ascii_case("one_outputs"))
                     {
-                        let art_paths: Vec<&str> = u
-                            .latest_artifacts
-                            .iter()
-                            .map(|a| a.relative_path.as_str())
-                            .collect();
-                        unit_opts.target_subdir = suggest_one_output_subdir(
-                            &order.title,
-                            &order.id,
-                            order.created_at,
-                            &art_paths,
-                        );
+                        let suggested_hint = u
+                            .sandbox_meta
+                            .get("suggested_target_subdir")
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .unwrap_or("");
+                        if !suggested_hint.is_empty() {
+                            unit_opts.target_subdir = suggested_hint.to_string();
+                        } else {
+                            let art_paths: Vec<&str> = u
+                                .latest_artifacts
+                                .iter()
+                                .map(|a| a.relative_path.as_str())
+                                .collect();
+                            unit_opts.target_subdir = suggest_one_output_subdir(
+                                &order.title,
+                                &order.id,
+                                order.created_at,
+                                &art_paths,
+                            );
+                        }
                     }
                     if !unit_opts.target_subdir.trim().is_empty() && delivered_file_units > 0 {
                         unit_opts.target_subdir = format!(

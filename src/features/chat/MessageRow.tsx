@@ -531,6 +531,7 @@ export const MessageRow: React.FC<MessageRowProps> = memo(
                   next_role: writePermReq?.next_role || undefined,
                   doc_ids: writePermReq?.doc_ids?.length ? writePermReq.doc_ids : undefined,
                   subtasks: writePermReq?.subtasks?.length ? writePermReq.subtasks : undefined,
+                  target_subdir: writePermReq?.target_subdir?.trim() || undefined,
                 });
                 toast(t("chat:message.quickLaunchedToast", { title: created.title }));
               } catch (e) {

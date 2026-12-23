@@ -42,6 +42,9 @@ function formatActivityLabel(
   if (trimmed === "blank_sandbox_ready") {
     return t("work:detail.prepBlankReady");
   }
+  if (trimmed === "lazy_inplace_ready") {
+    return t("work:detail.prepLazyInPlaceReady");
+  }
   if (trimmed === "indexing_baseline") {
     return t("work:detail.prepIndexingBaseline");
   }

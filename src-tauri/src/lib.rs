@@ -197,6 +197,7 @@ pub fn run() {
             ipc::work::cmd_create_work_order,
             ipc::work::cmd_quick_launch_work_order,
             ipc::work::cmd_approve_work_order,
+            ipc::work::cmd_retry_work_order_with_mode,
             ipc::work::cmd_rework_work_order,
             ipc::work::cmd_append_work_review_stage,
             ipc::work::cmd_read_work_artifact_preview,

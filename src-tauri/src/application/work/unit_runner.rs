@@ -337,10 +337,14 @@ pub async fn execute_work_unit(
             let ev_prep = events.clone();
             let oid_prep = order.id.clone();
             let uid_prep = unit.id.clone();
+            let force_blank = unit
+                .sandbox_meta
+                .get("force_blank_sandbox")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let existing_meta_clone = unit.sandbox_meta.clone();
 
             let prep_res: AppResult<SandboxHandle> = tokio::task::spawn_blocking(move || {
-                let driver = find_driver(&driver_id_clone)
-                    .ok_or_else(|| AppError::invalid("work.driver_not_found"))?;
                 let on_progress = |activity: String| {
                     let step = make_phase_step(
                         "phase:sandbox_prep",
@@ -358,6 +362,19 @@ pub async fn execute_work_unit(
                         step_update: Some(step),
                     });
                 };
+                if force_blank && driver_id_clone == "file_asset" {
+                    return crate::infra::work::drivers::file_asset::FileAssetDriver
+                        .prepare_blank_sandbox(
+                            &unit_id_clone,
+                            &target_dir_clone,
+                            &iso_clone,
+                            &paths_clone,
+                            Some(&existing_meta_clone),
+                            Some(&on_progress),
+                        );
+                }
+                let driver = find_driver(&driver_id_clone)
+                    .ok_or_else(|| AppError::invalid("work.driver_not_found"))?;
                 driver.prepare_sandbox_with_cancel(
                     &unit_id_clone,
                     &target_dir_clone,
@@ -574,11 +591,29 @@ pub async fn execute_work_unit(
                             "cancelled".to_string(),
                         );
                     }
+                    let err_code = err.code.clone();
+                    let err_params = err.params.clone();
                     let msg = if !err.detail.is_empty() {
                         err.detail
                     } else {
                         err.code
                     };
+                    if !err_code.is_empty() {
+                        unit.sandbox_meta
+                            .insert("error_code".to_string(), serde_json::json!(err_code));
+                        if !err_params.is_empty() {
+                            unit.sandbox_meta.insert(
+                                "error_params".to_string(),
+                                serde_json::Value::Object(err_params),
+                            );
+                        }
+                        let _ = work_repo.update_unit_sandbox(
+                            &unit.id,
+                            &unit.driver_id,
+                            &unit.sandbox_path,
+                            &unit.sandbox_meta,
+                        );
+                    }
                     let prep_err = upsert_execution_step(
                         &mut unit_steps,
                         make_phase_step(
@@ -754,11 +789,37 @@ pub async fn execute_work_unit(
                     .iter()
                     .any(|t| t == "submit_review_verdict")
             });
-        let interaction_handler: Option<
+        let base_interaction_handler: Option<
             Arc<dyn crate::domain::runtime_interaction::RuntimeInteractionHandler>,
         > = interactions
             .as_ref()
             .map(|h| h.clone() as Arc<dyn crate::domain::runtime_interaction::RuntimeInteractionHandler>);
+        let is_lazy_inplace_unit = unit
+            .sandbox_meta
+            .get("lazy_inplace")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let lazy_sb_root_opt = if is_lazy_inplace_unit {
+            unit.sandbox_meta
+                .get("sandbox_root")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(PathBuf::from)
+        } else {
+            None
+        };
+        let interaction_handler: Option<
+            Arc<dyn crate::domain::runtime_interaction::RuntimeInteractionHandler>,
+        > = match (base_interaction_handler, lazy_sb_root_opt.clone()) {
+            (Some(inner), Some(sb_root)) => Some(Arc::new(
+                crate::infra::work::drivers::file_asset::LazyBackupInteractionHandler::new(
+                    inner,
+                    PathBuf::from(unit.target_cwd.trim()),
+                    sb_root,
+                ),
+            )),
+            (other, _) => other,
+        };
         let interaction_ctx = interaction_handler.as_ref().map(|_| {
             crate::domain::runtime_interaction::RuntimeInteractionContext {
                 provider_id: agent.provider.clone(),
@@ -952,6 +1013,18 @@ pub async fn execute_work_unit(
         let mut captured_artifacts: Vec<CapturedArtifact> = Vec::new();
         if stage.stage_kind == WorkStageKind::Produce {
             if let Some(ref handle) = sandbox_handle {
+                if let Some(ref sb_root) = lazy_sb_root_opt {
+                    let step_paths: Vec<String> = unit_steps
+                        .iter()
+                        .filter(|s| !s.file_path.trim().is_empty())
+                        .map(|s| s.file_path.clone())
+                        .collect();
+                    crate::infra::work::drivers::file_asset::record_post_turn_paths(
+                        &handle.target_cwd,
+                        sb_root,
+                        &step_paths,
+                    );
+                }
                 let handle_clone = handle.clone();
                 let round_num = unit.current_round;
                 let cap_res = tokio::task::spawn_blocking(move || {

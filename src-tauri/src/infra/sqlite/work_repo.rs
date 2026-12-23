@@ -492,6 +492,19 @@ impl WorkRepo {
         Ok(())
     }
 
+    pub fn update_order_isolation_mode(
+        &self,
+        order_id: &str,
+        isolation_mode: &IsolationMode,
+    ) -> AppResult<()> {
+        let conn = self.db.lock();
+        conn.execute(
+            "UPDATE work_orders SET isolation_mode = ?1, updated_at = ?2 WHERE id = ?3",
+            params![isolation_mode.as_str(), now_epoch(), order_id],
+        )?;
+        Ok(())
+    }
+
     pub fn update_order_state(
         &self,
         order_id: &str,

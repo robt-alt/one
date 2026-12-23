@@ -240,13 +240,22 @@ impl WorkService {
 
 
     pub fn create_order(&self, input: &CreateWorkOrderInput) -> AppResult<WorkOrder> {
-        self.create_order_with_launch_flag(input, false)
+        self.create_order_with_subdir_hint(input, false, "")
     }
 
     pub fn create_order_with_launch_flag(
         &self,
         input: &CreateWorkOrderInput,
         explicit_launch: bool,
+    ) -> AppResult<WorkOrder> {
+        self.create_order_with_subdir_hint(input, explicit_launch, "")
+    }
+
+    pub fn create_order_with_subdir_hint(
+        &self,
+        input: &CreateWorkOrderInput,
+        explicit_launch: bool,
+        target_subdir_hint: &str,
     ) -> AppResult<WorkOrder> {
         validate_create_input(input)
             .map_err(|(code, detail)| AppError::with_detail(code, detail))?;
@@ -351,6 +360,35 @@ impl WorkService {
 
         let mut order = self.work_repo.create_order(&rec)?;
 
+        let clean_subdir_hint = target_subdir_hint
+            .trim()
+            .replace('\\', "/")
+            .trim_matches('/')
+            .to_string();
+        if !clean_subdir_hint.is_empty() {
+            for st in &mut order.stages {
+                if st.stage_kind != WorkStageKind::Produce {
+                    continue;
+                }
+                for u in &mut st.units {
+                    if u.driver_id.eq_ignore_ascii_case("file_asset") {
+                        u.sandbox_meta
+                            .insert("force_blank_sandbox".to_string(), json!(true));
+                        u.sandbox_meta.insert(
+                            "suggested_target_subdir".to_string(),
+                            json!(clean_subdir_hint),
+                        );
+                        let _ = self.work_repo.update_unit_sandbox(
+                            &u.id,
+                            &u.driver_id,
+                            &u.sandbox_path,
+                            &u.sandbox_meta,
+                        );
+                    }
+                }
+            }
+        }
+
         // Legacy inline anchor message only for non-scoped manual launches (scoped parent-agent
         // orders appear cleanly in the top floating progress bar without extra system noise).
         if self.is_source_room_writable(&order.source_room_id) && !order.is_scoped_parent_order() {
@@ -438,6 +476,19 @@ impl WorkService {
                     || u.status == WorkUnitStatus::Failed
                     || u.status == WorkUnitStatus::Cancelled
                 {
+                    if u.sandbox_meta.contains_key("error_code")
+                        || u.sandbox_meta.contains_key("error_params")
+                    {
+                        let mut cleaned_meta = u.sandbox_meta.clone();
+                        cleaned_meta.remove("error_code");
+                        cleaned_meta.remove("error_params");
+                        let _ = self.work_repo.update_unit_sandbox(
+                            &u.id,
+                            &u.driver_id,
+                            &u.sandbox_path,
+                            &cleaned_meta,
+                        );
+                    }
                     let _ = self.work_repo.update_unit_state(
                         &u.id,
                         &WorkUnitStatus::Pending,
@@ -460,6 +511,115 @@ impl WorkService {
         )?;
         let updated = self.get_order(order_id)?;
         self.emit_order_update(&updated);
+        self.spawn_pipeline(order_id.to_string(), None);
+        Ok(updated)
+    }
+
+    /// Explicitly retry a failed/paused WorkOrder under a user-chosen file-sandbox recovery mode:
+    /// - `"blank_sandbox"`: zero-copy Blank Isolated Sandbox (`IsolationMode::Sandbox` + `force_blank_sandbox`)
+    /// - `"in_place"`: unified cross-platform Lazy Backup-Before-Write (`IsolationMode::InPlace`)
+    pub fn retry_order_with_mode(
+        &self,
+        order_id: &str,
+        mode: &str,
+        target_subdir: Option<&str>,
+    ) -> AppResult<WorkOrder> {
+        let _mutation_guard = self.acquire_order_mutation_guard(order_id)?;
+        if self
+            .running_orders
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(order_id)
+        {
+            return Err(AppError::invalid("work.busy"));
+        }
+        let order = self.get_order(order_id)?;
+        self.ensure_order_room_active(&order)?;
+        if !can_approve_or_resume(&order.status) {
+            return Err(AppError::with_detail(
+                "work.invalid_transition",
+                format!(
+                    "Cannot retry order in status '{}'",
+                    order.status.as_str()
+                ),
+            ));
+        }
+
+        let (target_isolation, force_blank) = match mode.trim() {
+            "blank_sandbox" => (crate::domain::work::IsolationMode::Sandbox, true),
+            "in_place" => (crate::domain::work::IsolationMode::InPlace, false),
+            other => {
+                return Err(AppError::with_detail(
+                    "work.invalid_transition",
+                    format!("Unsupported retry mode '{other}'"),
+                ));
+            }
+        };
+
+        self.work_repo
+            .update_order_isolation_mode(order_id, &target_isolation)?;
+
+        let stage_idx =
+            (order.current_stage_index.max(0) as usize).min(order.stages.len().saturating_sub(1));
+        let clean_subdir = target_subdir
+            .unwrap_or("")
+            .trim()
+            .replace('\\', "/")
+            .trim_matches('/')
+            .to_string();
+
+        if let Some(st) = order.stages.get(stage_idx) {
+            if st.status == WorkStageStatus::Failed {
+                let _ = self
+                    .work_repo
+                    .update_stage_state(&st.id, &WorkStageStatus::Pending, None);
+            }
+            for u in &st.units {
+                if u.status == WorkUnitStatus::Failed
+                    || u.status == WorkUnitStatus::Cancelled
+                    || u.status == WorkUnitStatus::Pending
+                {
+                    let mut meta = u.sandbox_meta.clone();
+                    meta.remove("error_code");
+                    meta.remove("error_params");
+                    meta.remove("lazy_inplace");
+                    meta.remove("blank_sandbox");
+                    meta.remove("force_blank_sandbox");
+                    if force_blank && u.driver_id.eq_ignore_ascii_case("file_asset") {
+                        meta.insert("force_blank_sandbox".to_string(), json!(true));
+                        if !clean_subdir.is_empty() {
+                            meta.insert(
+                                "suggested_target_subdir".to_string(),
+                                json!(clean_subdir),
+                            );
+                        }
+                    }
+                    let _ = self
+                        .work_repo
+                        .update_unit_sandbox(&u.id, &u.driver_id, "", &meta);
+                    let _ = self.work_repo.update_unit_state(
+                        &u.id,
+                        &WorkUnitStatus::Pending,
+                        None,
+                        Some(0),
+                        None,
+                        None,
+                        Some(""),
+                    );
+                }
+            }
+        }
+
+        self.work_repo.update_order_state(
+            order_id,
+            &WorkOrderStatus::Running,
+            stage_idx as i32,
+            order.rework_count,
+            None,
+        )?;
+        let updated = self.get_order(order_id)?;
+        self.emit_order_update(&updated);
+        self.emit_orders_list();
         self.spawn_pipeline(order_id.to_string(), None);
         Ok(updated)
     }

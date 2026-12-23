@@ -11,7 +11,7 @@ use crate::shared::error::{AppError, AppResult};
 /// Safety fuse caps for recursive FileAsset sandbox cloning (prevents copying giant folders or parent workspaces).
 pub(crate) const MAX_SANDBOX_FILES: usize = 5_000;
 pub(crate) const MAX_SANDBOX_BYTES: u64 = 1024 * 1024 * 1024; // 1 GiB
-pub(super) const AGGREGATE_CHILD_GIT_THRESHOLD: usize = 2;
+pub(super) const AGGREGATE_CHILD_GIT_THRESHOLD: usize = 1;
 
 /// Large cache / build directories excluded automatically from FileAsset sandbox cloning & hashing.
 const DEFAULT_EXCLUDES: &[&str] = &[
@@ -49,7 +49,7 @@ pub(super) fn is_excluded_name(name: &str) -> bool {
 }
 
 /// Fast 64-bit FNV-1a streaming hash (zero external dependencies).
-fn hash_file_fnv64(path: &Path) -> std::io::Result<(u64, u64)> {
+pub(super) fn hash_file_fnv64(path: &Path) -> std::io::Result<(u64, u64)> {
     let mut file = File::open(path)?;
     let mut hash: u64 = 0xcbf29ce484222325;
     let mut size: u64 = 0;
@@ -143,11 +143,14 @@ pub(super) fn preflight_inspect_dir(
             }
             if path.join(".git").exists() {
                 child_git_repos += 1;
-                if child_git_repos >= AGGREGATE_CHILD_GIT_THRESHOLD {
-                    return Ok(PreflightOutcome::AggregateMultiRepo { child_git_repos });
+                if child_git_repos >= 2 {
+                    break;
                 }
             }
         }
+    }
+    if child_git_repos >= AGGREGATE_CHILD_GIT_THRESHOLD {
+        return Ok(PreflightOutcome::AggregateMultiRepo { child_git_repos });
     }
 
     fn walk_meta(
