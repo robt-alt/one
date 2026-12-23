@@ -219,19 +219,21 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({ roomId, onCl
         </div>
       </div>
 
-      <div
-        style={{
-          background: "var(--bg-side)",
-          border: "1px solid var(--border)",
-          borderRadius: 10,
-          padding: "10px 12px",
-          fontSize: 12.5,
-          lineHeight: 1.55,
-          color: userProfile.bio ? "var(--text-sub)" : "var(--text-muted)",
-        }}
-      >
-        {userProfile.bio || t("chat:userProfileModal.bioEmpty")}
-      </div>
+      {!editingProfile && (
+        <div
+          style={{
+            background: "var(--bg-side)",
+            border: "1px solid var(--border)",
+            borderRadius: 10,
+            padding: "10px 12px",
+            fontSize: 12.5,
+            lineHeight: 1.55,
+            color: userProfile.bio ? "var(--text-sub)" : "var(--text-muted)",
+          }}
+        >
+          {userProfile.bio || t("chat:userProfileModal.bioEmpty")}
+        </div>
+      )}
 
       <div
         style={{
