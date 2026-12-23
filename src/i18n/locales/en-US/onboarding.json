@@ -61,6 +61,11 @@
     "savedToast": "Group Admin configured to {{provider}}"
   },
   "tour": {
+    "welcome": {
+      "title": "Welcome to One",
+      "subtitle": "Pick your preferred language, then follow a quick 1-minute setup.",
+      "startBtn": "Start Guide"
+    },
     "stepCounter": "{{current}} / {{total}}",
     "prevBtn": "Back",
     "nextBtn": "Next",

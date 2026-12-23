@@ -61,6 +61,11 @@
     "savedToast": "群管理员已配置为「{{provider}}」"
   },
   "tour": {
+    "welcome": {
+      "title": "欢迎使用 One",
+      "subtitle": "选择你习惯的界面语言，随后带你用 1 分钟完成初始化配置。",
+      "startBtn": "开始引导"
+    },
     "stepCounter": "{{current}} / {{total}}",
     "prevBtn": "上一步",
     "nextBtn": "下一步",

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
 import { useTranslation } from "react-i18next";
+import oneLogoUrl from "@/assets/one-logo.png";
 import { useAppStore } from "@/app/store";
 import {
   type BoxRect,
@@ -36,7 +37,7 @@ function measureElementRect(selector: string, padding: number): BoxRect | null {
 }
 
 export const SpotlightTour: React.FC = () => {
-  const { t } = useTranslation(["onboarding", "common"]);
+  const { t, i18n } = useTranslation(["onboarding", "common"]);
   const tab = useAppStore((s) => s.tab);
   const setTab = useAppStore((s) => s.setTab);
   const providers = useAppStore((s) => s.providers);
@@ -84,7 +85,17 @@ export const SpotlightTour: React.FC = () => {
     return nonAdminAgents.length > 0 || groupRooms.length > 0;
   });
 
-  // Start a brand-new user on Step 1; resume at the first incomplete step if interrupted mid-tour.
+  // Start a brand-new user with the language picker card; resume directly if interrupted mid-tour.
+  const [languageChosen, setLanguageChosen] = useState<boolean>(() => {
+    return (
+      adminConfirmed ||
+      activeDownload ||
+      nonAdminAgents.length > 0 ||
+      customProjects.length > 0 ||
+      groupRooms.length > 0
+    );
+  });
+
   const [stepIndex, setStepIndex] = useState<number>(() => {
     if (readyCliProviders.length === 0) return 0;
     if (groupRooms.length > 0) return 5;
@@ -200,6 +211,7 @@ export const SpotlightTour: React.FC = () => {
 
   // Automatically navigate to the required tab, expand Settings card, and select newly created group.
   useEffect(() => {
+    if (!languageChosen) return;
     if (tab !== step.tab) {
       setTab(step.tab);
     }
@@ -221,6 +233,7 @@ export const SpotlightTour: React.FC = () => {
       }
     }
   }, [
+    languageChosen,
     step.tab,
     step.expandSettingsSection,
     step.id,
@@ -277,7 +290,7 @@ export const SpotlightTour: React.FC = () => {
 
   // Position the highlighted outer target into view on step change, then lock CSS overflow.
   useEffect(() => {
-    if (anyModalOpen) return;
+    if (!languageChosen || anyModalOpen) return;
     setScrollLocked(false);
     const timer = window.setTimeout(() => {
       const el = document.querySelector(`[data-tour="${step.target}"]`);
@@ -292,12 +305,12 @@ export const SpotlightTour: React.FC = () => {
       window.requestAnimationFrame(() => window.dispatchEvent(new Event("resize")));
     }, 110);
     return () => window.clearTimeout(timer);
-  }, [step.target, tab, anyModalOpen]);
+  }, [languageChosen, step.target, tab, anyModalOpen]);
 
-  // Enforce strict scroll lock while outer spotlight is visible (released whenever a modal is open).
+  // Enforce strict scroll lock while welcome card or outer spotlight is visible (released for modals).
   useEffect(() => {
     const lockOuter = !anyModalOpen;
-    document.body.classList.toggle("tour-scroll-locked", scrollLocked && lockOuter);
+    document.body.classList.toggle("tour-scroll-locked", (!languageChosen || scrollLocked) && lockOuter);
     if (!lockOuter) {
       return () => {
         document.body.classList.remove("tour-scroll-locked");
@@ -347,7 +360,7 @@ export const SpotlightTour: React.FC = () => {
       window.removeEventListener("touchmove", blockScroll, true);
       window.removeEventListener("keydown", blockScrollKeys, true);
     };
-  }, [scrollLocked, anyModalOpen]);
+  }, [languageChosen, scrollLocked, anyModalOpen]);
 
   // Auto-advance single-action steps once the user creates their first project or first group.
   useEffect(() => {
@@ -419,7 +432,7 @@ export const SpotlightTour: React.FC = () => {
       window.removeEventListener("scroll", schedule, true);
       obs.disconnect();
     };
-  }, [measureTarget, tab, anyModalOpen, subStepIndex]);
+  }, [measureTarget, languageChosen, tab, anyModalOpen, subStepIndex]);
 
   useEffect(() => {
     const el = popoverRef.current;
@@ -478,7 +491,9 @@ export const SpotlightTour: React.FC = () => {
   };
 
   const canNext = stepSatisfied[step.id];
-  const currentLocale = (settings.locale || "zh-CN").startsWith("en") ? "en-US" : "zh-CN";
+  const currentLocale = (i18n.language || settings.locale || "zh-CN").startsWith("en")
+    ? "en-US"
+    : "zh-CN";
   const downloadPct = Math.max(0, Math.min(100, Math.round(downloadState?.percent || 0)));
 
   const handleLocaleSwitch = (nextLocale: "zh-CN" | "en-US") => {
@@ -498,6 +513,60 @@ export const SpotlightTour: React.FC = () => {
   const triggerNudge = () => setNudgeTick((n) => n + 1);
   const vw = window.innerWidth;
   const vh = window.innerHeight;
+
+  // Mode 0: Lightweight centered Language Picker Welcome Card before Step 1.
+  if (!languageChosen) {
+    return (
+      <div className="tour-layer">
+        <div
+          className="tour-shield is-fallback-scrim"
+          style={{ top: 0, left: 0, width: vw, height: vh }}
+        />
+        <div className="tour-welcome-card" role="dialog" aria-modal="true">
+          <div className="tour-welcome-brand">
+            <img className="tour-welcome-logo" src={oneLogoUrl} alt="One" />
+            <div>
+              <h2 className="tour-welcome-title">{t("onboarding:tour.welcome.title")}</h2>
+              <p className="tour-welcome-sub">{t("onboarding:tour.welcome.subtitle")}</p>
+            </div>
+          </div>
+
+          <div className="tour-lang-cards" role="radiogroup" aria-label="Language">
+            <button
+              type="button"
+              role="radio"
+              aria-checked={currentLocale === "zh-CN"}
+              className={`tour-lang-card ${currentLocale === "zh-CN" ? "is-selected" : ""}`}
+              onClick={() => handleLocaleSwitch("zh-CN")}
+            >
+              <span className="tour-lang-card-main">简体中文</span>
+              <span className="tour-lang-card-sub">Chinese (Simplified)</span>
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={currentLocale === "en-US"}
+              className={`tour-lang-card ${currentLocale === "en-US" ? "is-selected" : ""}`}
+              onClick={() => handleLocaleSwitch("en-US")}
+            >
+              <span className="tour-lang-card-main">English</span>
+              <span className="tour-lang-card-sub">英文界面</span>
+            </button>
+          </div>
+
+          <div className="tour-welcome-foot">
+            <button
+              type="button"
+              className="btn btn-primary tour-welcome-start"
+              onClick={() => setLanguageChosen(true)}
+            >
+              {t("onboarding:tour.welcome.startBtn")} →
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   // Mode A: In-Modal Field-by-Field Spotlight Sub-Tour (first Agent / Workspace / Group modal).
   if (anyModalOpen && activeSubSteps && activeSubStep) {
