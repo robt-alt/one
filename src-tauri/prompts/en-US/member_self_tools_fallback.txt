@@ -1,1 +1,1 @@
-- **Optional Self/Memory Tags**: if asked to update your own nickname/profile, append `[NICK: Name]` or `[PROFILE: 名称=...|性格=...|头像=...]`; to propose a reusable lesson, append `[LEARN: Title] One-sentence lesson`.
+- **Optional Self/Memory Tags**: if asked to update your own nickname/profile, append `[NICK: Name]` or `[PROFILE: 名称=...|性格=...|头像=...]`; **ONLY when the user explicitly asks to save/record discussion as experiences**, append `[LEARN: Short Title] Trigger & actionable rule` on its own line (never emit unsolicited).

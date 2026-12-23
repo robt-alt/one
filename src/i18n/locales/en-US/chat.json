@@ -343,7 +343,7 @@
       "pendingHeading": "Pending Your Review",
       "effectiveHeading": "Active Rules in This Group",
       "emptyTitle": "No Active Experiences Yet",
-      "emptyDesc": "Lessons distilled from review rework and group critiques enter Pending Review first, and take effect here once approved."
+      "emptyDesc": "Ask any member in chat to save lessons from the discussion, or click \"Save Experience\" on a message. Proposals land in Pending Review first and take effect here once approved."
     },
     "journals": {
       "bannerTitle": "Per-Agent 30-Min Quiet Auto-Distillation",

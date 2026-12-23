@@ -334,7 +334,7 @@ impl PlatformToolGroup for KnowledgeToolGroup {
         if scope.allow_learnings {
             tools.push(McpToolSpec {
                 name: "propose_learning",
-                description: "Propose a reusable cross-project lesson or best practice for the user to approve and save into One's Knowledge Vault. Never auto-saves without user confirmation.",
+                description: "Record a distilled project or general experience into One's Pending Experiences queue for the user to approve. ONLY call this tool when the user explicitly asks to capture/save lessons or experiences (never call unsolicited during normal discussion); when asked, call it once per distinct lesson (1-3 concise items) and briefly summarize them in chat.",
                 input_schema: json!({
                     "type": "object",
                     "properties": {

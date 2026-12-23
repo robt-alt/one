@@ -36,6 +36,11 @@ use crate::shared::time::now_epoch;
 
 const DISTILL_TIMEOUT_SECS: u64 = 40;
 
+/// V1 policy: disable background automatic experience distillation (Workbench rework & Stage
+/// Report piggyback). Experiences are only captured when explicitly requested by the user
+/// (e.g. asking a member in chat via `propose_learning` / `[LEARN]`, or manually adding one).
+pub const AUTO_DISTILL_EXPERIENCES_ENABLED: bool = false;
+
 #[derive(Debug, Clone)]
 pub enum ExperienceIngestOutcome {
     CreatedPending(Memory),
@@ -157,6 +162,9 @@ impl ExperienceDistiller {
         msg_id: i64,
         lessons: &[PiggybackLesson],
     ) -> usize {
+        if !AUTO_DISTILL_EXPERIENCES_ENABLED {
+            return 0;
+        }
         let mut accepted = 0usize;
         for item in lessons.iter().take(3) {
             let ev = MemoryEvidenceRef {
@@ -223,6 +231,9 @@ impl ExperienceDistiller {
     /// Path ①: Fire-and-forget experience distillation after a Workbench WorkOrder that experienced
     /// review change requests (`changes_requested`) successfully completes rework verification or delivery.
     pub fn spawn_distill_from_verified_rework(&self, order: WorkOrder) {
+        if !AUTO_DISTILL_EXPERIENCES_ENABLED {
+            return;
+        }
         let critique_notes = collect_rework_critiques(&order);
         if critique_notes.is_empty() {
             return;
@@ -659,6 +670,48 @@ mod tests {
                 .unwrap(),
             "DB idempotency guard must detect previously distilled work order after restart"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn v1_disables_automatic_experience_distillation_while_keeping_user_triggered_proposals() {
+        let dir = std::env::temp_dir().join(format!("one-v1-manual-exp-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let paths = AppPaths::from_data_dir(dir.clone());
+        paths.ensure_dirs().unwrap();
+        let db = Database::open(&paths.db_path).unwrap();
+        let bus = Arc::new(DummyBus::default());
+        let sidecar = BuiltinSidecarManager::new(paths);
+        let distiller = ExperienceDistiller::new(db.clone(), sidecar, bus);
+
+        assert!(!AUTO_DISTILL_EXPERIENCES_ENABLED);
+        let piggyback = vec![PiggybackLesson {
+            title: "自动阶段报告不应入队".to_string(),
+            content: "第一版关闭阶段报告自动顺带提炼经验。".to_string(),
+        }];
+        assert_eq!(
+            distiller.ingest_piggyback_lessons("r1", "测试群", "ws_default", 10, &piggyback),
+            0
+        );
+        assert!(VaultRepo::new(db.clone())
+            .list_memories(None, None, false)
+            .unwrap()
+            .is_empty());
+
+        // User explicitly asks an agent in chat -> `propose_learning` / `[LEARN]` still lands in pending review.
+        let proposals = vec![(
+            "对账公式必须覆盖所有分流出口".to_string(),
+            "接收总数必须等于唯一有效数 + 重复数 + 无效隔离数，避免容错被误判为漏拉。".to_string(),
+        )];
+        assert_eq!(
+            distiller.ingest_agent_proposals("r1", "测试群", "ws_default", 11, &proposals),
+            1
+        );
+        let list = VaultRepo::new(db).list_memories(None, None, false).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].status, "pending");
+        assert_eq!(list[0].source_kind, "agent_proposal");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

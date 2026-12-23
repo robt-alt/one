@@ -1,4 +1,3 @@
 【后台个人阶段报告整理（不会发到群里）】
 请基于你当前会话记忆，为你在群聊《{{room_name}}》中消息区间 #{{start_msg_id}}~#{{end_msg_id}} 的阶段工作，输出一个精炼的 JSON 对象（仅输出 JSON，不要 Markdown 代码块、不要多余解释）：
-{"summary":"2~3句概括你（@{{member_name}}）本阶段做了什么、敲定了什么","responsibilities":"一句话说明你承担的职责边界","deliverables":["产出文档/工单/代码模块"],"open_items":"待跟进或遗留风险（无则空串）","critique_lessons":[]}
-说明：仅当本阶段讨论中出现了**真实方案挑刺纠偏或经验证的避坑教训**时，才在 `critique_lessons` 中填入 1~2 项 `{"title":"一句话避坑原则","content":"踩坑场景与可执行规范"}`；否则务必保持空数组 `[]`。
+{"summary":"2~3句概括你（@{{member_name}}）本阶段做了什么、敲定了什么","responsibilities":"一句话说明你承担的职责边界","deliverables":["产出文档/工单/代码模块"],"open_items":"待跟进或遗留风险（无则空串）"}
