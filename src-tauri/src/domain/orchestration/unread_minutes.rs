@@ -66,6 +66,38 @@ pub fn format_message_header(msg: &Message, include_id: bool, locale: PromptLoca
     }
 }
 
+/// Canonical compact bullet-list transcript formatter shared by Milestone closing summaries
+/// and delegate Personal Stage Report generation (single-source summary extraction + code stripping).
+pub fn build_compact_transcript(
+    msgs: &[Message],
+    max_items: usize,
+    summary_chars: usize,
+    body_chars: usize,
+    locale: PromptLocale,
+) -> String {
+    let code_marker = match locale {
+        PromptLocale::ZhCn => " [代码] ",
+        PromptLocale::EnUs => " [code] ",
+    };
+    msgs.iter()
+        .filter(|m| m.sender_type != "system")
+        .take(max_items)
+        .map(|m| {
+            let head = format_message_header(m, true, locale);
+            let gist = m
+                .meta
+                .get("summary")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| take_chars(s, summary_chars))
+                .unwrap_or_else(|| clean_short(m.content.trim(), body_chars, code_marker));
+            format!("- {head}: {gist}")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn format_attachments_inline(attachments: &[Attachment], locale: PromptLocale) -> String {
     if attachments.is_empty() {
         return String::new();

@@ -62,6 +62,9 @@ pub enum PromptId {
     WorkReworkReadonly,
     WorkReview,
     WorkParentSynthesize,
+    MemoryStageReportSelf,
+    MemoryStageReportTranscript,
+    MemoryMilestoneClosingSummary,
 }
 
 /// Complete list of all prompt template IDs (used for parity & placeholder tests).
@@ -100,6 +103,9 @@ pub const ALL_PROMPT_IDS: &[PromptId] = &[
     PromptId::WorkReworkReadonly,
     PromptId::WorkReview,
     PromptId::WorkParentSynthesize,
+    PromptId::MemoryStageReportSelf,
+    PromptId::MemoryStageReportTranscript,
+    PromptId::MemoryMilestoneClosingSummary,
 ];
 
 /// Header prefixes emitted by internal orchestration prompts (both zh-CN and en-US),
@@ -119,6 +125,10 @@ pub const INTERNAL_PROMPT_PREFIXES: &[&str] = &[
     "[Dispatch Update",
     "[System Recovery]",
     "You are the group's administrator",
+    "【后台个人阶段报告整理",
+    "【后台里程碑结项纪要润色】",
+    "[Background Personal Stage Report",
+    "[Background Milestone Closing Summary]",
 ];
 
 pub fn load_template(id: PromptId, locale: PromptLocale) -> &'static str {
@@ -225,6 +235,15 @@ pub fn load_template(id: PromptId, locale: PromptLocale) -> &'static str {
         (PromptLocale::ZhCn, PromptId::WorkParentSynthesize) => {
             include_str!("../../../prompts/zh-CN/work_parent_synthesize.txt")
         }
+        (PromptLocale::ZhCn, PromptId::MemoryStageReportSelf) => {
+            include_str!("../../../prompts/zh-CN/memory_stage_report_self.txt")
+        }
+        (PromptLocale::ZhCn, PromptId::MemoryStageReportTranscript) => {
+            include_str!("../../../prompts/zh-CN/memory_stage_report_transcript.txt")
+        }
+        (PromptLocale::ZhCn, PromptId::MemoryMilestoneClosingSummary) => {
+            include_str!("../../../prompts/zh-CN/memory_milestone_closing_summary.txt")
+        }
 
         (PromptLocale::EnUs, PromptId::AdminLocalHop1Sys) => {
             include_str!("../../../prompts/en-US/admin_local_hop1_sys.txt")
@@ -327,6 +346,15 @@ pub fn load_template(id: PromptId, locale: PromptLocale) -> &'static str {
         }
         (PromptLocale::EnUs, PromptId::WorkParentSynthesize) => {
             include_str!("../../../prompts/en-US/work_parent_synthesize.txt")
+        }
+        (PromptLocale::EnUs, PromptId::MemoryStageReportSelf) => {
+            include_str!("../../../prompts/en-US/memory_stage_report_self.txt")
+        }
+        (PromptLocale::EnUs, PromptId::MemoryStageReportTranscript) => {
+            include_str!("../../../prompts/en-US/memory_stage_report_transcript.txt")
+        }
+        (PromptLocale::EnUs, PromptId::MemoryMilestoneClosingSummary) => {
+            include_str!("../../../prompts/en-US/memory_milestone_closing_summary.txt")
         }
     }
 }

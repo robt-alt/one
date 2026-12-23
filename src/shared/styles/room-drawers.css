@@ -1368,8 +1368,7 @@
 
 .journal-agent-select {
   flex: 1;
-  height: 32px;
-  font-size: 12.5px;
+  min-width: 0;
 }
 
 .journal-filter-row {
@@ -1407,9 +1406,8 @@
 }
 
 .journal-filter-member {
-  width: 124px;
-  height: 30px;
-  font-size: 12px;
+  width: 132px;
+  flex-shrink: 0;
 }
 
 .milestone-seq-badge.is-weekly {

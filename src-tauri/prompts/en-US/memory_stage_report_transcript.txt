@@ -1,0 +1,7 @@
+[Background Personal Stage Report (Delegate)]
+Draft a personal Stage Report for member @{{member_name}} (role: {{role_label}}) in group "{{room_name}}" covering messages #{{start_msg_id}}..#{{end_msg_id}}.
+Output ONLY a JSON object (no markdown fences, no preamble):
+{"summary":"2-3 sentences on what this member accomplished and decided","responsibilities":"1-line owned scope","deliverables":["deliverables/docs/orders"],"open_items":"pending follow-ups (empty if none)"}
+
+Transcript:
+{{transcript}}

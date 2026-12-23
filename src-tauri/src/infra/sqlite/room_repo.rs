@@ -49,6 +49,15 @@ pub struct SessionPatch {
     pub last_seen_msg_id: Option<i64>,
 }
 
+#[derive(Debug, Clone)]
+pub struct IdleJournalCandidate {
+    pub room_id: String,
+    pub agent_id: String,
+    pub provider: String,
+    pub last_activity_at: f64,
+    pub last_reported_msg_id: i64,
+}
+
 impl RoomRepo {
     pub fn new(db: Database) -> Self {
         Self { db }
@@ -776,13 +785,26 @@ impl RoomRepo {
         Ok(())
     }
 
-    /// Return `(room_id, agent_id, provider, last_activity_at, last_reported_msg_id)` for active
-    /// group-room members who did work (`last_activity_at > 0`) and have stayed quiet at least
-    /// until `idle_before_ts` while still having unreported messages authored after `last_reported_msg_id`.
+    /// Read a member's settled Stage Report message watermark (`last_reported_msg_id`), or `0`.
+    pub fn get_last_reported_msg_id(&self, room_id: &str, agent_id: &str) -> AppResult<i64> {
+        let conn = self.db.lock();
+        let val = conn
+            .query_row(
+                "SELECT COALESCE(last_reported_msg_id, 0) FROM room_sessions WHERE room_id = ?1 AND agent_id = ?2",
+                params![room_id, agent_id],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?
+            .unwrap_or(0);
+        Ok(val)
+    }
+
+    /// Return active group-room members who did work (`last_activity_at > 0`) and have stayed quiet
+    /// at least until `idle_before_ts` while still having unreported messages authored after `last_reported_msg_id`.
     pub fn list_idle_journal_candidates(
         &self,
         idle_before_ts: f64,
-    ) -> AppResult<Vec<(String, String, String, f64, i64)>> {
+    ) -> AppResult<Vec<IdleJournalCandidate>> {
         let conn = self.db.lock();
         let mut stmt = conn.prepare(
             r#"
@@ -808,13 +830,13 @@ impl RoomRepo {
         )?;
         let rows = stmt
             .query_map(params![idle_before_ts], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, f64>(3)?,
-                    r.get::<_, i64>(4)?,
-                ))
+                Ok(IdleJournalCandidate {
+                    room_id: r.get(0)?,
+                    agent_id: r.get(1)?,
+                    provider: r.get(2)?,
+                    last_activity_at: r.get(3)?,
+                    last_reported_msg_id: r.get(4)?,
+                })
             })?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)

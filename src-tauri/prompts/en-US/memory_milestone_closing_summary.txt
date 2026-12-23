@@ -1,0 +1,6 @@
+[Background Milestone Closing Summary]
+Write a concise closing summary (2-4 sentences, <= 260 chars) for milestone M{{milestone_seq}} "{{milestone_title}}" of group "{{room_name}}". Cover key decisions, delivered artifacts/outcomes, and open follow-ups if any.
+Output plain prose only (no heading, no code fence, no preamble).
+
+Phase transcript:
+{{transcript}}

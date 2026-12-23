@@ -2,15 +2,17 @@ use std::sync::Arc;
 
 use serde_json::{json, Map};
 
+use crate::application::memory::cleanup_disposable_cli_session;
 use crate::domain::agent::Agent;
 use crate::domain::message::attach_sys_msg;
 use crate::domain::milestone::{
     active_phase_start_msg_id, build_rule_based_milestone_summary, CreateMilestoneInput,
     RoomMilestone, UpdateMilestoneInput,
 };
-use crate::domain::orchestration::prompt_templates::PromptLocale;
-use crate::domain::orchestration::unread_minutes::format_message_header;
+use crate::domain::orchestration::prompt_templates::{render_template, PromptId, PromptLocale};
+use crate::domain::orchestration::unread_minutes::build_compact_transcript;
 use crate::domain::room::Room;
+use crate::domain::settings::AppSettings;
 use crate::infra::local_runtime::sidecar::BuiltinSidecarManager;
 use crate::infra::providers::process_runner::run_provider_turn;
 use crate::infra::providers::LocalProviderContext;
@@ -21,7 +23,7 @@ use crate::infra::sqlite::{
 use crate::shared::error::{AppError, AppResult};
 use crate::shared::events::{DomainEvent, EventBus};
 use crate::shared::paths::default_workspace_dir;
-use crate::shared::text::{clean_short, take_chars};
+use crate::shared::text::take_chars;
 
 const ASYNC_SUMMARY_TIMEOUT_SECS: u64 = 35;
 
@@ -73,35 +75,54 @@ impl MilestoneService {
         let existing = self.milestone_repo.list_by_room(room_id)?;
         let prev_end = active_phase_start_msg_id(&existing);
         let latest_id = self.msg_repo.latest_msg_id(room_id)?;
-        let target_end = match input.end_msg_id.filter(|&n| n > 0) {
-            Some(req_end) if latest_id > 0 => req_end.min(latest_id).max(prev_end),
-            Some(req_end) => req_end.max(prev_end),
-            None => latest_id.max(prev_end),
+
+        if let Some(req_end) = input.end_msg_id.filter(|&n| n > 0) {
+            if req_end <= prev_end {
+                return Err(AppError::invalid("milestone.already_sealed"));
+            }
+        }
+
+        let raw_target_end = match input.end_msg_id.filter(|&n| n > 0) {
+            Some(req_end) if latest_id > 0 => req_end.min(latest_id),
+            Some(req_end) => req_end,
+            None => latest_id,
         };
-        let start_id = if target_end > prev_end {
-            self.msg_repo
-                .first_msg_id_after(room_id, prev_end)?
-                .unwrap_or(prev_end + 1)
-                .min(target_end)
+        if raw_target_end <= prev_end {
+            return Err(AppError::invalid("milestone.empty_range"));
+        }
+
+        let raw_range_msgs = self
+            .msg_repo
+            .list_range_for_milestone(room_id, (prev_end + 1).max(1), raw_target_end, 100)
+            .unwrap_or_default();
+        // Exclude previous milestone divider system notices when verifying new phase activity.
+        let phase_msgs: Vec<crate::domain::message::Message> = raw_range_msgs
+            .into_iter()
+            .filter(|m| {
+                m.sender_type != "system"
+                    || (m.sender_id != "milestone" && m.meta.get("work_milestone").is_some())
+            })
+            .collect();
+
+        if phase_msgs.is_empty() {
+            return Err(AppError::invalid("milestone.empty_range"));
+        }
+
+        let start_id = phase_msgs
+            .first()
+            .map(|m| m.id)
+            .unwrap_or(prev_end + 1);
+        let target_end = if input.end_msg_id.is_some() {
+            raw_target_end
         } else {
-            prev_end
+            phase_msgs.last().map(|m| m.id).unwrap_or(raw_target_end)
         };
 
         let settings = self
             .settings_repo
             .get(&default_workspace_dir())
-            .unwrap_or_else(|_| {
-                crate::domain::settings::AppSettings::with_defaults(&default_workspace_dir())
-            });
+            .unwrap_or_else(|_| AppSettings::with_defaults(&default_workspace_dir()));
         let locale = PromptLocale::from_code(&settings.locale);
-
-        let range_msgs = if target_end > 0 && target_end >= start_id && start_id > 0 {
-            self.msg_repo
-                .list_range_for_milestone(room_id, start_id, target_end, 100)
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
 
         let user_summary = input
             .summary
@@ -109,7 +130,7 @@ impl MilestoneService {
             .map(str::trim)
             .filter(|s| !s.is_empty());
         let (rule_summary, deliverables) =
-            build_rule_based_milestone_summary(&range_msgs, &input.title, locale);
+            build_rule_based_milestone_summary(&phase_msgs, &input.title, locale);
         let initial_summary = user_summary.unwrap_or(&rule_summary);
 
         let created = self.milestone_repo.create_closed(
@@ -185,14 +206,14 @@ impl MilestoneService {
 
         // Fire-and-forget async Group Admin summary refinement when the user left summary blank
         // and there is real dialogue in the sealed range. Never blocks or fails the milestone call.
-        if user_summary.is_none() && !range_msgs.is_empty() {
+        if user_summary.is_none() && !phase_msgs.is_empty() {
             if let Some(admin) = room.admin_agent.clone() {
                 if !admin.provider.trim().is_empty() && room.admin_enabled {
                     self.spawn_async_summary_refinement(
                         room,
                         admin,
                         created.clone(),
-                        range_msgs,
+                        phase_msgs,
                         locale,
                     );
                 }
@@ -244,67 +265,45 @@ impl MilestoneService {
         handle.spawn(async move {
             let settings = SettingsRepo::new(db.clone())
                 .get(&default_workspace_dir())
-                .unwrap_or_else(|_| {
-                    crate::domain::settings::AppSettings::with_defaults(&default_workspace_dir())
-                });
+                .unwrap_or_else(|_| AppSettings::with_defaults(&default_workspace_dir()));
+            let runtime_dir = sidecar.runtime_dir().to_path_buf();
             let local_ctx = LocalProviderContext {
                 sidecar: sidecar.clone(),
-                runtime_dir: Some(sidecar.runtime_dir().to_path_buf()),
-                ollama_base_url: settings.ollama_base_url,
-                builtin_default_model: settings.builtin_model_id,
-                acp_agents: settings.acp_agents,
-                provider_configs: settings.provider_configs,
+                runtime_dir: Some(runtime_dir.clone()),
+                ollama_base_url: settings.ollama_base_url.clone(),
+                builtin_default_model: settings.builtin_model_id.clone(),
+                acp_agents: settings.acp_agents.clone(),
+                provider_configs: settings.provider_configs.clone(),
                 json_schema: None,
                 platform_mcp: None,
                 interaction_handler: None,
                 interaction_ctx: None,
             };
 
-            let code_marker = match locale {
-                PromptLocale::ZhCn => " [代码] ",
-                PromptLocale::EnUs => " [code] ",
-            };
-            let transcript: String = range_msgs
-                .iter()
-                .filter(|m| m.sender_type != "system")
-                .take(40)
-                .map(|m| {
-                    let head = format_message_header(m, true, locale);
-                    let gist = m
-                        .meta
-                        .get("summary")
-                        .and_then(|v| v.as_str())
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(|s| take_chars(s, 100))
-                        .unwrap_or_else(|| clean_short(m.content.trim(), 120, code_marker));
-                    format!("- {head}: {gist}")
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-
+            let transcript = build_compact_transcript(&range_msgs, 40, 100, 120, locale);
             if transcript.trim().is_empty() {
                 return;
             }
 
-            let prompt = match locale {
-                PromptLocale::ZhCn => format!(
-                    "请为群聊《{}》刚刚封口结项的里程碑 M{}「{}」撰写一段精炼的结项纪要（2~4 句，≤260 字），\
-                     概括核心共识/决定、已完成的关键产物或结论、以及遗留待办（如有）。\
-                     仅输出纪要正文，不要标题、不要 Markdown 代码块、不要寒暄。\n\n本阶段对话纪要：\n{}",
-                    room.name, milestone.seq, milestone.title, transcript
-                ),
-                PromptLocale::EnUs => format!(
-                    "Write a concise closing summary (2-4 sentences, <= 260 chars) for milestone M{} \"{}\" of group \"{}\". \
-                     Cover key decisions, delivered artifacts/outcomes, and open follow-ups if any. \
-                     Output plain prose only (no heading, no code fence, no preamble).\n\nPhase transcript:\n{}",
-                    milestone.seq, milestone.title, room.name, transcript
-                ),
-            };
+            let seq_s = milestone.seq.to_string();
+            let prompt = render_template(
+                PromptId::MemoryMilestoneClosingSummary,
+                locale,
+                &[
+                    ("room_name", &room.name),
+                    ("milestone_seq", &seq_s),
+                    ("milestone_title", &milestone.title),
+                    ("transcript", &transcript),
+                ],
+            );
+
+            // Enforce strict read-only sandbox boundary on background summary refinement turns.
+            let mut readonly_admin = admin.clone();
+            readonly_admin.sandbox_mode = "readonly".to_string();
 
             let result = run_provider_turn(
-                &admin.provider,
-                &admin,
+                &readonly_admin.provider,
+                &readonly_admin,
                 &room,
                 &prompt,
                 "",
@@ -315,6 +314,14 @@ impl MilestoneService {
                 None,
             )
             .await;
+
+            cleanup_disposable_cli_session(
+                &readonly_admin.provider,
+                &result.session_id,
+                "",
+                &settings,
+                Some(runtime_dir.as_path()),
+            );
 
             if !result.error.trim().is_empty() {
                 return;
@@ -366,7 +373,7 @@ mod tests {
     }
 
     #[test]
-    fn create_milestone_seals_range_posts_marker_and_optionally_resets_sessions() {
+    fn create_milestone_seals_range_posts_marker_and_rejects_empty_or_already_sealed_ranges() {
         let dir = std::env::temp_dir().join(format!("one-ms-svc-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let paths = AppPaths::from_data_dir(dir.clone());
@@ -382,7 +389,7 @@ mod tests {
         let dev = agent_repo
             .create(&CreateAgentInput {
                 name: "Dev".to_string(),
-                title: "开发工程师".to_string(),
+                title: "execution".to_string(),
                 personality: String::new(),
                 avatar_emoji: "🛠".to_string(),
                 avatar_color: "#1456f0".to_string(),
@@ -406,8 +413,24 @@ mod tests {
             })
             .unwrap();
 
+        let svc = MilestoneService::new(db.clone(), sidecar, bus.clone());
+
+        // Empty room cannot seal a milestone
+        let empty_err = svc
+            .create_milestone(
+                &room.id,
+                &CreateMilestoneInput {
+                    title: "空阶段".to_string(),
+                    summary: None,
+                    end_msg_id: None,
+                    reset_member_sessions: false,
+                },
+            )
+            .expect_err("empty room must fail");
+        assert_eq!(empty_err.code, "milestone.empty_range");
+
         let m1 = msg_repo
-            .add(&room.id, "user", "user", "老大", "搭建鉴权服务", &[], &[], &Map::new(), None)
+            .add(&room.id, "user", "user", "User", "搭建鉴权服务", &[], &[], &Map::new(), None)
             .unwrap();
         let mut dev_meta = Map::new();
         dev_meta.insert("summary".to_string(), json!("完成 JWT 鉴权模块并通过单测"));
@@ -415,7 +438,6 @@ mod tests {
             .add(&room.id, "agent", &dev.id, "Dev", "已完成实现", &[], &[], &dev_meta, None)
             .unwrap();
 
-        // Simulate an active native CLI session on `dev`
         room_repo
             .update_session(
                 &room.id,
@@ -428,7 +450,6 @@ mod tests {
             )
             .unwrap();
 
-        let svc = MilestoneService::new(db.clone(), sidecar, bus.clone());
         let ms = svc
             .create_milestone(
                 &room.id,
@@ -446,13 +467,39 @@ mod tests {
         assert_eq!(ms.end_msg_id, m2.id);
         assert!(ms.summary.contains("完成 JWT 鉴权模块并通过单测"));
 
-        // Member's old CLI session was cleared AND watermark advanced to `m2.id`
+        // Immediately trying to seal again (only M1's own marker exists) -> rejected cleanly
+        let dup_empty = svc
+            .create_milestone(
+                &room.id,
+                &CreateMilestoneInput {
+                    title: "重复空切分".to_string(),
+                    summary: None,
+                    end_msg_id: None,
+                    reset_member_sessions: false,
+                },
+            )
+            .expect_err("must reject empty phase after M1 marker");
+        assert_eq!(dup_empty.code, "milestone.empty_range");
+
+        // Trying to split at an already-sealed message ID -> rejected cleanly
+        let sealed_err = svc
+            .create_milestone(
+                &room.id,
+                &CreateMilestoneInput {
+                    title: "回溯旧交付卡".to_string(),
+                    summary: None,
+                    end_msg_id: Some(m1.id),
+                    reset_member_sessions: false,
+                },
+            )
+            .expect_err("must reject already-sealed end_msg_id");
+        assert_eq!(sealed_err.code, "milestone.already_sealed");
+
         let updated_room = room_repo.get(&room.id).unwrap().unwrap();
         let member = updated_room.members.iter().find(|m| m.agent.id == dev.id).unwrap();
         assert!(member.session.provider_session_id.is_empty());
         assert_eq!(member.last_seen_msg_id, m2.id);
 
-        // Timeline system marker message & RoomMemoryChanged event were emitted
         let events = bus.events.lock().unwrap();
         assert!(events.iter().any(|e| matches!(e, DomainEvent::RoomMemoryChanged { room_id } if room_id == &room.id)));
         assert!(events.iter().any(|e| matches!(e, DomainEvent::MessageCreated { message } if message.meta.get("is_room_milestone_marker").and_then(|v| v.as_bool()) == Some(true))));

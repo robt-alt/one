@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
+use crate::application::memory::ensure_rollover_handover_snapshot;
 use crate::application::orchestrator::reply_processor::process_agent_reply;
 use crate::application::orchestrator::OrchestratorService;
 use crate::application::references::registry::resolve_references;
@@ -386,6 +387,18 @@ impl OrchestratorService {
                 }
             };
             let journal_handover_section = if !is_resume && is_group_chat {
+                if auto_rolled_over {
+                    if let Some(member) = member_info {
+                        let _ = ensure_rollover_handover_snapshot(
+                            &self.state.db,
+                            &self.state.events,
+                            &room_id,
+                            member,
+                            &milestones,
+                            prompt_locale,
+                        );
+                    }
+                }
                 let recent_journals = JournalRepo::new(self.state.db.clone())
                     .list_recent_for_member(&room_id, &agent_id, 3)
                     .unwrap_or_default();

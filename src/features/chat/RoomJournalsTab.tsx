@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
 import { ipc } from "@/shared/api/ipcClient";
 import type { AgentJournal, Room } from "@/shared/types/domain";
+import { Select } from "@/shared/ui/Select";
 import { formatTimestamp } from "@/shared/utils/formatters";
 
 interface RoomJournalsTabProps {
@@ -41,6 +42,15 @@ export const RoomJournalsTab: React.FC<RoomJournalsTabProps> = ({
 
   const effectiveTargetId =
     workMembers.some((m) => m.id === targetAgentId) ? targetAgentId : workMembers[0]?.id || "";
+
+  const memberOptions = useMemo(
+    () => workMembers.map((m) => ({ value: m.id, label: m.display_name })),
+    [workMembers]
+  );
+  const filterMemberOptions = useMemo(
+    () => [{ value: "all", label: t("common:labels.all") }, ...memberOptions],
+    [memberOptions, t]
+  );
 
   const filtered = useMemo(
     () =>
@@ -158,17 +168,13 @@ export const RoomJournalsTab: React.FC<RoomJournalsTabProps> = ({
 
         {!isDissolved && workMembers.length > 0 && (
           <div className="journal-manual-bar">
-            <select
-              className="select journal-agent-select"
+            <Select
+              size="sm"
+              className="journal-agent-select"
               value={effectiveTargetId}
-              onChange={(e) => setTargetAgentId(e.target.value)}
-            >
-              {workMembers.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.display_name}
-                </option>
-              ))}
-            </select>
+              options={memberOptions}
+              onChange={setTargetAgentId}
+            />
             <button
               type="button"
               className="btn btn-primary btn-sm"
@@ -197,18 +203,13 @@ export const RoomJournalsTab: React.FC<RoomJournalsTabProps> = ({
           ))}
         </div>
         {workMembers.length > 1 && (
-          <select
-            className="select journal-filter-member"
+          <Select
+            size="sm"
+            className="journal-filter-member"
             value={agentFilter}
-            onChange={(e) => setAgentFilter(e.target.value)}
-          >
-            <option value="all">{t("common:labels.all")}</option>
-            {workMembers.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.display_name}
-              </option>
-            ))}
-          </select>
+            options={filterMemberOptions}
+            onChange={setAgentFilter}
+          />
         )}
       </div>
 

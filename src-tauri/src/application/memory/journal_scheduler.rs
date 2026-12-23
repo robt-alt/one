@@ -217,11 +217,11 @@ impl JournalScheduler {
         };
         let mut added = 0usize;
         if let Ok(mut q) = self.state.lock() {
-            for (room_id, agent_id, provider, _, _) in candidates {
+            for cand in candidates {
                 if q.enqueue(ScheduledJournalJob {
-                    room_id,
-                    agent_id,
-                    provider,
+                    room_id: cand.room_id,
+                    agent_id: cand.agent_id,
+                    provider: cand.provider,
                 }) {
                     added += 1;
                 }
@@ -243,18 +243,25 @@ impl JournalScheduler {
                 break;
             };
 
+            // Register the cancellation handle synchronously BEFORE spawning so foreground traffic
+            // arriving immediately after `pick_next_runnable` can never miss the background job.
+            let bg_guard = activity.register_background_job(&job.room_id, &job.agent_id);
+            if activity.is_provider_busy(&job.provider) {
+                drop(bg_guard);
+                if let Ok(mut q) = self.state.lock() {
+                    q.mark_completed(&job.provider, now_epoch(), false);
+                    let _ = q.enqueue(job);
+                }
+                break;
+            }
+
             let svc = self.service.clone();
             let state = self.state.clone();
-            let act = activity.clone();
             tokio::spawn(async move {
-                let bg_guard = act.register_background_job(&job.room_id, &job.agent_id);
+                let _bg_guard = bg_guard;
+                let cancel_token = _bg_guard.cancel_token();
                 let outcome = svc
-                    .generate_stage_report(
-                        &job.room_id,
-                        &job.agent_id,
-                        false,
-                        Some(bg_guard.cancel_flag()),
-                    )
+                    .generate_stage_report(&job.room_id, &job.agent_id, false, Some(cancel_token))
                     .await;
                 let used_cli = outcome
                     .as_ref()

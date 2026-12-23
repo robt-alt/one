@@ -43,6 +43,8 @@
   "room.self_cannot_dissolve": "个人备忘录不可解散",
   "room.dissolved": "该群聊已解散，仅支持查阅历史记录",
   "milestone.not_found": "里程碑记录不存在",
+  "milestone.already_sealed": "该消息已归入历史里程碑区间，无需重复切分",
+  "milestone.empty_range": "当前阶段尚无新的对话或交付记录，暂无需封口结项",
   "journal.nothing_to_summarize": "该成员在本群暂无新的实质发言可供整理阶段报告",
   "journal.cancelled_for_foreground": "因前台对话优先，后台阶段报告整理已让路取消",
   "message.empty": "消息内容与附件不能同时为空",

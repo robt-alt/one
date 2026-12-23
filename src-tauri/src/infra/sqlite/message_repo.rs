@@ -272,20 +272,6 @@ impl MessageRepo {
         Ok(max_id)
     }
 
-    /// Return the earliest message ID strictly after `after_id` in `room_id`, if any.
-    pub fn first_msg_id_after(&self, room_id: &str, after_id: i64) -> AppResult<Option<i64>> {
-        let conn = self.db.lock();
-        let id: Option<i64> = conn
-            .query_row(
-                "SELECT MIN(id) FROM messages WHERE room_id = ?1 AND id > ?2 AND sender_type != 'system'",
-                params![room_id, after_id],
-                |r| r.get(0),
-            )
-            .optional()?
-            .flatten();
-        Ok(id)
-    }
-
     /// List messages (including work-delivery system notices, excluding admin routing traces)
     /// in `[start_msg_id..=end_msg_id]` for milestone closing summaries.
     pub fn list_range_for_milestone(

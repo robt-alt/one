@@ -1,0 +1,3 @@
+[Background Personal Stage Report (not posted to chat)]
+Based on your current session memory for group "{{room_name}}" (message range #{{start_msg_id}}..#{{end_msg_id}}), output ONLY a concise JSON object (no markdown fences, no preamble):
+{"summary":"2-3 sentences on what you (@{{member_name}}) did and decided","responsibilities":"1-line scope you owned","deliverables":["docs/work orders/modules"],"open_items":"pending items or risks (empty string if none)"}
