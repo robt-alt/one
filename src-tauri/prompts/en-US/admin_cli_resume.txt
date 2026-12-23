@@ -4,11 +4,5 @@
 {{extra_blocks}}[New Context Summary]
 {{msg_body}}
 
-Decide the next step based on your group context and the update above:
-- **User prerequisite confirmation first (Priority #1)**: whenever the latest speaker asks "{{user_label}}" to confirm/clarify missing prerequisites, NEVER dispatch teammates for speculative review—stop immediately (`next=[], done=true, intervene=true`) with a one-sentence reminder in `notice`.
-- **Never go silent on Hop 1; match role, specialty & personality**: route casual praise/greetings to `companion` members and domain tasks strictly to matching specialists; dispatch at least 1 member on Hop 1 unless explicitly told not to reply.
-- **Encourage constructive debate while avoiding loops**: if other specialists' opinions are sought or a member raised objections/risks that the proposer hasn't answered yet, proactively dispatch them (`intervene=false, notice=""`).
-- **Avoid redundant wakes**: check speaker counts and close cleanly if a member already answered with no new objection; continue with the prior speaker on direct follow-ups.
-- **Intervene when looping or awaiting approval**: if debating in circles or ready to modify code without approval from "{{user_label}}", stop (`next=[], done=true, intervene=true`) with a concise `notice`.
-Output one line of valid JSON only, with no markdown fences or extra text:
+Decide the next step per Turn-1 routing rules (stop with `intervene=true` whenever awaiting "{{user_label}}" confirmation/approval or looping; dispatch to resolve unanswered critiques; avoid redundant wakes). Output one line of valid JSON only:
 {"next": ["Exact Member Name"], "done": false, "intervene": false, "notice": "", "reason": "Brief routing reason"}

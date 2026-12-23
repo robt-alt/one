@@ -254,6 +254,7 @@ pub fn compute_static_context_fingerprints(
     memories: &[Memory],
     skills: &[Skill],
     milestones: &[RoomMilestone],
+    topic_index: &[TopicIndexItem],
     locale: PromptLocale,
 ) -> ContextFingerprints {
     let user_fallback = match locale {
@@ -293,6 +294,11 @@ pub fn compute_static_context_fingerprints(
         .map(|m| format!("{}:{}:{}:{}:{}", m.seq, m.title, m.start_msg_id, m.end_msg_id, m.summary))
         .collect::<Vec<_>>()
         .join("\n");
+    let topics_blob = topic_index
+        .iter()
+        .map(|t| format!("{}:{}:{}:{}:{}", t.topic_id, t.unread, t.msg_count, t.status, t.summary))
+        .collect::<Vec<_>>()
+        .join("\n");
     ContextFingerprints {
         roster: fingerprint_text(&roster_blob),
         blackboard: fingerprint_text(&room.blackboard),
@@ -300,6 +306,7 @@ pub fn compute_static_context_fingerprints(
         memories: fingerprint_text(&mem_blob),
         skills: fingerprint_text(&skill_blob),
         milestones: fingerprint_text(&ms_blob),
+        topics: fingerprint_text(&topics_blob),
     }
 }
 
@@ -655,7 +662,7 @@ pub fn build_turn_prompt_with_memory(
         }
     }
 
-    if !topic_index.is_empty() {
+    if delta.include_topics && !topic_index.is_empty() {
         let idx_lines: Vec<String> = topic_index
             .iter()
             .map(|t| {
@@ -689,26 +696,28 @@ pub fn build_turn_prompt_with_memory(
                 }
             })
             .collect();
+        let upd_zh = if delta.updated_topics { "（已更新）" } else { "" };
+        let upd_en = if delta.updated_topics { " (Updated)" } else { "" };
         match (locale, has_platform_mcp) {
             (PromptLocale::ZhCn, true) => sections.push(format!(
-                "【本群过往话题清单】\n{}\n\
+                "【本群过往话题清单{upd_zh}】\n{}\n\
                 如需某个历史话题完整记录，请直接调用 `fetch_room_topic` 工具。",
                 idx_lines.join("\n")
             )),
             (PromptLocale::EnUs, true) => sections.push(format!(
-                "[Prior Group Topic Index]\n{}\n\
+                "[Prior Group Topic Index{upd_en}]\n{}\n\
                 Call `fetch_room_topic` if you need the full transcript of a listed topic.",
                 idx_lines.join("\n")
             )),
             (PromptLocale::ZhCn, false) => sections.push(format!(
-                "【本群过往话题清单（按需调阅，系统不再把无关闲聊全文灌入）】\n{}\n\
+                "【本群过往话题清单{upd_zh}（按需调阅，系统不再把无关闲聊全文灌入）】\n{}\n\
                 说明：如果本轮任务需要查阅上面某个历史话题的**完整原文**（请自动忽略闲聊或无关话题），\
                 请**仅输出一行** `[FETCH: #话题编号]`（可一次查多个，如 `[FETCH: #42, #50]`），不要先盲猜作答；\
                 平台会立刻把对应话题的完整原文发给你，再由你正式回复。如果仅凭下方本轮消息和清单已足够作答，直接正常回复即可。",
                 idx_lines.join("\n")
             )),
             (PromptLocale::EnUs, false) => sections.push(format!(
-                "[Prior Group Topic Index (Fetch On Demand)]\n{}\n\
+                "[Prior Group Topic Index{upd_en} (Fetch On Demand)]\n{}\n\
                 Note: if you need the full transcript of any topic above, output **only one line** `[FETCH: #ID]` \
                 (e.g. `[FETCH: #42, #50]`) instead of guessing; the full transcript will be supplied immediately. \
                 Otherwise reply normally.",
@@ -763,60 +772,84 @@ pub fn build_turn_prompt_with_memory(
         }
     }
 
-    if room.auto_relay {
+    // On resumed Hop-1 turns, skip redundant relay/identity footer boilerplate already established on Turn 1.
+    // Still report relay status when actually in a multi-hop relay (`hop > 1`) or on fresh sessions.
+    if !is_resume || hop > 1 {
+        if room.auto_relay {
+            match locale {
+                PromptLocale::ZhCn => {
+                    let hop_label = if max_hops > 0 {
+                        format!("第 {hop}/{max_hops} 轮")
+                    } else {
+                        format!("第 {hop} 轮（不限上限，由群管理员把控节奏）")
+                    };
+                    sections.push(format!(
+                        "【自动接力状态】当前为{hop_label}。若已达成结论或需用户决定，请勿再交接其他成员。"
+                    ));
+                }
+                PromptLocale::EnUs => {
+                    let hop_label = if max_hops > 0 {
+                        format!("hop {hop}/{max_hops}")
+                    } else {
+                        format!("hop {hop} (paced by Group Admin)")
+                    };
+                    sections.push(format!(
+                        "[Auto-Relay Status] Currently on {hop_label}. Do not hand off further once consensus is reached or awaiting user decision."
+                    ));
+                }
+            }
+        } else if !is_resume {
+            sections.push(
+                match locale {
+                    PromptLocale::ZhCn => "【回复提示】当前群聊未开启自动接力，你只需完成本轮回复。",
+                    PromptLocale::EnUs => "[Reply Note] Auto-relay is off; simply complete your reply for this turn.",
+                }
+                .to_string(),
+            );
+        }
+    }
+
+    if !is_resume {
         match locale {
             PromptLocale::ZhCn => {
-                let hop_label = if max_hops > 0 {
-                    format!("第 {hop}/{max_hops} 轮")
+                let fetch_tail = if has_platform_mcp {
+                    ""
                 } else {
-                    format!("第 {hop} 轮（不限上限，由群管理员把控节奏）")
+                    "；如需先查阅历史话题原文则仅输出 `[FETCH: #编号]`"
+                };
+                let reroute_tail = if allow_reroute {
+                    format!("；仅当问题明显属于本群其他成员职责（{reroute_enum_pipe}）时才输出 `[REROUTE: 建议职责=...|原因=...]` 快速退回")
+                } else {
+                    String::new()
                 };
                 sections.push(format!(
-                    "【自动接力状态】当前为{hop_label}。若已达成结论或需用户决定，请勿再交接其他成员。"
+                    "请以「{my_name}」的身份直接输出本轮群聊回复正文（不要在开头加「{my_name}：」或「花名(职责)：」前缀{fetch_tail}{reroute_tail}）："
                 ));
             }
             PromptLocale::EnUs => {
-                let hop_label = if max_hops > 0 {
-                    format!("hop {hop}/{max_hops}")
+                let fetch_tail = if has_platform_mcp {
+                    ""
                 } else {
-                    format!("hop {hop} (paced by Group Admin)")
+                    "; output only `[FETCH: #ID]` if you need a prior topic transcript"
+                };
+                let reroute_tail = if allow_reroute {
+                    format!("; only output `[REROUTE: 建议职责=...|原因=...]` if clearly belonging to another member's role ({reroute_enum_pipe})")
+                } else {
+                    String::new()
                 };
                 sections.push(format!(
-                    "[Auto-Relay Status] Currently on {hop_label}. Do not hand off further once consensus is reached or awaiting user decision."
+                    "Reply directly as \"{my_name}\" (do not prepend your own name prefix{fetch_tail}{reroute_tail}):"
                 ));
             }
         }
     } else {
         sections.push(
             match locale {
-                PromptLocale::ZhCn => "【回复提示】当前群聊未开启自动接力，你只需完成本轮回复。",
-                PromptLocale::EnUs => "[Reply Note] Auto-relay is off; simply complete your reply for this turn.",
+                PromptLocale::ZhCn => "请直接回复正文：",
+                PromptLocale::EnUs => "Reply directly:",
             }
             .to_string(),
         );
-    }
-
-    match locale {
-        PromptLocale::ZhCn => {
-            let reroute_tail = if allow_reroute {
-                format!("；仅当问题明显属于本群其他成员职责（{reroute_enum_pipe}）时才输出 `[REROUTE: 建议职责=...|原因=...]` 快速退回")
-            } else {
-                String::new()
-            };
-            sections.push(format!(
-                "请以「{my_name}」的身份直接输出本轮群聊回复正文（不要在开头加「{my_name}：」或「花名(职责)：」前缀；如需先查阅历史话题原文则仅输出 `[FETCH: #编号]`{reroute_tail}）："
-            ));
-        }
-        PromptLocale::EnUs => {
-            let reroute_tail = if allow_reroute {
-                format!("; only output `[REROUTE: 建议职责=...|原因=...]` if clearly belonging to another member's role ({reroute_enum_pipe})")
-            } else {
-                String::new()
-            };
-            sections.push(format!(
-                "Reply directly as \"{my_name}\" (do not prepend your own name prefix; output only `[FETCH: #ID]` if you need a prior topic transcript{reroute_tail}):"
-            ));
-        }
     }
     sections.join("\n\n")
 }

@@ -358,6 +358,7 @@ impl OrchestratorService {
                 &memories,
                 &skills,
                 &milestones,
+                &topic_index,
                 prompt_locale,
             );
             let delta_flags = compute_context_delta(&prev_fp, &curr_fp, is_resume);
