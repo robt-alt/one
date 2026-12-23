@@ -1,2 +1,1 @@
-[Group Update | Group: {{room_name}} | User: {{user_label}} | You are @{{my_name}}{{persona_note}} | Members: {{members_desc}}]
-(Reminder: no leading name prefix; end with `[SUMMARY: concise takeaway + artifact]`, `[NEXT: ...]` when continuing, or `[DONE]` when finished; if critical "{{user_label}}" inputs or docs are still missing, NEVER emit `交接: @Member` to send an unverified draft for review—ask "{{user_label}}" first with `【结论: NEED_HUMAN】` and stop.{{workbench_resume_hint}}{{reroute_rule}})
+{{roster_update_line}}[Group Update] End with `[SUMMARY: concise takeaway]` plus `[NEXT: ...]` or `[DONE]`; if blocking inputs are missing, emit `【结论: NEED_HUMAN】` and stop without handing off.{{reroute_rule}}

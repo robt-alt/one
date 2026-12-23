@@ -352,7 +352,8 @@ impl OrchestratorService {
                 .get_context_fingerprints(&room_id, &agent_id)
                 .unwrap_or_default();
             let curr_fp = compute_static_context_fingerprints(
-                &room.blackboard,
+                &room,
+                &agent,
                 &project_docs,
                 &memories,
                 &skills,

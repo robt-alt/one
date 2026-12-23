@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ContextFingerprints {
     #[serde(default)]
+    pub roster: String,
+    #[serde(default)]
     pub blackboard: String,
     #[serde(default)]
     pub docs_toc: String,
@@ -36,6 +38,8 @@ impl ContextFingerprints {
 /// Per-section inclusion and "updated" flags consumed by `build_turn_prompt`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContextDeltaFlags {
+    pub include_roster: bool,
+    pub updated_roster: bool,
     pub include_blackboard: bool,
     pub updated_blackboard: bool,
     pub include_docs_toc: bool,
@@ -57,6 +61,8 @@ impl Default for ContextDeltaFlags {
 impl ContextDeltaFlags {
     pub fn include_all() -> Self {
         Self {
+            include_roster: true,
+            updated_roster: false,
             include_blackboard: true,
             updated_blackboard: false,
             include_docs_toc: true,
@@ -96,6 +102,8 @@ pub fn compute_context_delta(
 ) -> ContextDeltaFlags {
     if !is_resume {
         return ContextDeltaFlags {
+            include_roster: !curr.roster.is_empty(),
+            updated_roster: false,
             include_blackboard: !curr.blackboard.is_empty(),
             updated_blackboard: false,
             include_docs_toc: !curr.docs_toc.is_empty(),
@@ -117,6 +125,7 @@ pub fn compute_context_delta(
         }
     };
 
+    let (include_roster, updated_roster) = check(&prev.roster, &curr.roster);
     let (include_blackboard, updated_blackboard) = check(&prev.blackboard, &curr.blackboard);
     let (include_docs_toc, updated_docs_toc) = check(&prev.docs_toc, &curr.docs_toc);
     let (include_memories, updated_memories) = check(&prev.memories, &curr.memories);
@@ -129,6 +138,8 @@ pub fn compute_context_delta(
     };
 
     ContextDeltaFlags {
+        include_roster,
+        updated_roster,
         include_blackboard,
         updated_blackboard,
         include_docs_toc,
@@ -149,6 +160,7 @@ mod tests {
     #[test]
     fn delta_skips_unchanged_sections_on_resume_and_reinjects_only_changes() {
         let v1 = ContextFingerprints {
+            roster: fingerprint_text("群A|老大|开发|冷静|@方案、@开发"),
             blackboard: fingerprint_text("规则 A"),
             docs_toc: fingerprint_text("Doc #1 v1"),
             memories: fingerprint_text("经验 1"),
@@ -158,27 +170,31 @@ mod tests {
 
         // Fresh turn includes all non-empty sections without "updated" markers
         let fresh = compute_context_delta(&ContextFingerprints::default(), &v1, false);
+        assert!(fresh.include_roster && !fresh.updated_roster);
         assert!(fresh.include_blackboard && !fresh.updated_blackboard);
         assert!(fresh.include_docs_toc && !fresh.updated_docs_toc);
         assert!(fresh.include_memories && !fresh.updated_memories);
         assert!(!fresh.include_skills);
         assert!(!fresh.include_milestones);
 
-        // Resumed turn with identical content skips every static section
+        // Resumed turn with identical content skips every static section including roster
         let same = compute_context_delta(&v1, &v1, true);
+        assert!(!same.include_roster);
         assert!(!same.include_blackboard);
         assert!(!same.include_docs_toc);
         assert!(!same.include_memories);
         assert!(!same.include_skills);
         assert!(!same.include_milestones);
 
-        // Resumed turn where only docs_toc + milestones changed includes ONLY those with updated=true
+        // Resumed turn where roster + docs_toc + milestones changed includes ONLY those with updated=true
         let v2 = ContextFingerprints {
+            roster: fingerprint_text("群A|老大|开发|冷静|@方案、@审核、@开发"),
             docs_toc: fingerprint_text("Doc #1 v2\nDoc #2 v1"),
             milestones: fingerprint_text("M1:鉴权交付:50"),
             ..v1.clone()
         };
         let changed = compute_context_delta(&v1, &v2, true);
+        assert!(changed.include_roster && changed.updated_roster);
         assert!(!changed.include_blackboard);
         assert!(changed.include_docs_toc && changed.updated_docs_toc);
         assert!(changed.include_milestones && changed.updated_milestones);

@@ -44,8 +44,6 @@ pub enum PromptId {
     MemberRerouteResume,
     MemberWorkbenchMcp,
     MemberWorkbenchFallback,
-    MemberWorkbenchResumeMcp,
-    MemberWorkbenchResumeFallback,
     MemberSelfToolsFallback,
     MemberFetchedTopics,
     MemberFetchedDocs,
@@ -83,8 +81,6 @@ pub const ALL_PROMPT_IDS: &[PromptId] = &[
     PromptId::MemberRerouteResume,
     PromptId::MemberWorkbenchMcp,
     PromptId::MemberWorkbenchFallback,
-    PromptId::MemberWorkbenchResumeMcp,
-    PromptId::MemberWorkbenchResumeFallback,
     PromptId::MemberSelfToolsFallback,
     PromptId::MemberFetchedTopics,
     PromptId::MemberFetchedDocs,
@@ -178,12 +174,6 @@ pub fn load_template(id: PromptId, locale: PromptLocale) -> &'static str {
         }
         (PromptLocale::ZhCn, PromptId::MemberWorkbenchFallback) => {
             include_str!("../../../prompts/zh-CN/member_workbench_fallback.txt")
-        }
-        (PromptLocale::ZhCn, PromptId::MemberWorkbenchResumeMcp) => {
-            include_str!("../../../prompts/zh-CN/member_workbench_resume_mcp.txt")
-        }
-        (PromptLocale::ZhCn, PromptId::MemberWorkbenchResumeFallback) => {
-            include_str!("../../../prompts/zh-CN/member_workbench_resume_fallback.txt")
         }
         (PromptLocale::ZhCn, PromptId::MemberSelfToolsFallback) => {
             include_str!("../../../prompts/zh-CN/member_self_tools_fallback.txt")
@@ -284,12 +274,6 @@ pub fn load_template(id: PromptId, locale: PromptLocale) -> &'static str {
         }
         (PromptLocale::EnUs, PromptId::MemberWorkbenchFallback) => {
             include_str!("../../../prompts/en-US/member_workbench_fallback.txt")
-        }
-        (PromptLocale::EnUs, PromptId::MemberWorkbenchResumeMcp) => {
-            include_str!("../../../prompts/en-US/member_workbench_resume_mcp.txt")
-        }
-        (PromptLocale::EnUs, PromptId::MemberWorkbenchResumeFallback) => {
-            include_str!("../../../prompts/en-US/member_workbench_resume_fallback.txt")
         }
         (PromptLocale::EnUs, PromptId::MemberSelfToolsFallback) => {
             include_str!("../../../prompts/en-US/member_self_tools_fallback.txt")

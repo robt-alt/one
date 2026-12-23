@@ -246,15 +246,36 @@ fn format_attachments(attachments: &[Attachment], locale: PromptLocale) -> Strin
 }
 
 /// Compute deterministic fingerprints for all static prompt sections so resumed CLI sessions
-/// can skip unchanged blocks via `compute_context_delta`.
+/// can skip unchanged blocks (including room roster/identity metadata) via `compute_context_delta`.
 pub fn compute_static_context_fingerprints(
-    blackboard: &str,
+    room: &Room,
+    agent: &Agent,
     project_docs: &[ProjectDoc],
     memories: &[Memory],
     skills: &[Skill],
     milestones: &[RoomMilestone],
     locale: PromptLocale,
 ) -> ContextFingerprints {
+    let user_fallback = match locale {
+        PromptLocale::ZhCn => "用户",
+        PromptLocale::EnUs => "User",
+    };
+    let user_label = room.effective_user_label(user_fallback);
+    let my_name = room
+        .members
+        .iter()
+        .find(|m| m.agent.id == agent.id)
+        .map(|m| m.effective_name())
+        .unwrap_or_else(|| agent.name.as_str());
+    let members_desc = format_member_roster_desc(room, locale);
+    let roster_blob = format!(
+        "{}|{}|{}|{}|{}",
+        room.name.trim(),
+        user_label,
+        my_name,
+        agent.personality.trim(),
+        members_desc
+    );
     let doc_toc = build_project_doc_toc_lines(project_docs, locale).join("\n");
     let mem_blob = memories
         .iter()
@@ -273,7 +294,8 @@ pub fn compute_static_context_fingerprints(
         .collect::<Vec<_>>()
         .join("\n");
     ContextFingerprints {
-        blackboard: fingerprint_text(blackboard),
+        roster: fingerprint_text(&roster_blob),
+        blackboard: fingerprint_text(&room.blackboard),
         docs_toc: fingerprint_text(&doc_toc),
         memories: fingerprint_text(&mem_blob),
         skills: fingerprint_text(&skill_blob),
@@ -484,15 +506,35 @@ pub fn build_turn_prompt_with_memory(
             ],
         ));
     } else {
-        let persona_note = if agent.personality.trim().is_empty() {
-            String::new()
-        } else {
+        let roster_update_line = if delta.include_roster {
+            let persona_note = if agent.personality.trim().is_empty() {
+                String::new()
+            } else {
+                match locale {
+                    PromptLocale::ZhCn => format!("｜性格：{}", agent.personality.trim()),
+                    PromptLocale::EnUs => format!(" | Style: {}", agent.personality.trim()),
+                }
+            };
             match locale {
-                PromptLocale::ZhCn => format!("｜性格：{}", agent.personality.trim()),
-                PromptLocale::EnUs => format!(" | Style: {}", agent.personality.trim()),
+                PromptLocale::ZhCn => {
+                    let tag = if delta.updated_roster { "已更新" } else { "上下文" };
+                    format!(
+                        "【群成员/资料{tag}｜群：《{}》｜用户：{}｜你是 @{}{}｜成员：{}】\n",
+                        room.name, user_label, my_name, persona_note, members_desc
+                    )
+                }
+                PromptLocale::EnUs => {
+                    let tag = if delta.updated_roster { " Updated" } else { "" };
+                    format!(
+                        "[Group Roster{tag} | Group: {} | User: {} | You are @{}{} | Members: {}]\n",
+                        room.name, user_label, my_name, persona_note, members_desc
+                    )
+                }
             }
+        } else {
+            String::new()
         };
-        let reroute_rule = if allow_reroute {
+        let reroute_rule = if allow_reroute && delta.include_roster {
             render_template(
                 PromptId::MemberRerouteResume,
                 locale,
@@ -505,26 +547,11 @@ pub fn build_turn_prompt_with_memory(
         } else {
             String::new()
         };
-        let workbench_resume_hint = if room.kind == "group" {
-            let pid = if has_platform_mcp {
-                PromptId::MemberWorkbenchResumeMcp
-            } else {
-                PromptId::MemberWorkbenchResumeFallback
-            };
-            render_template(pid, locale, &[])
-        } else {
-            String::new()
-        };
         sections.push(render_template(
             PromptId::MemberTurnRulesResume,
             locale,
             &[
-                ("room_name", &room.name),
-                ("user_label", user_label),
-                ("my_name", my_name),
-                ("persona_note", &persona_note),
-                ("members_desc", &members_desc),
-                ("workbench_resume_hint", &workbench_resume_hint),
+                ("roster_update_line", &roster_update_line),
                 ("reroute_rule", &reroute_rule),
             ],
         ));

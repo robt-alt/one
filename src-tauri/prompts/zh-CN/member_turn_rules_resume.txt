@@ -1,2 +1,1 @@
-【本群新消息更新｜群：《{{room_name}}》｜用户：{{user_label}}｜你是 @{{my_name}}{{persona_note}}｜成员：{{members_desc}}】
-（提醒：勿带自己名字前缀；末尾附 `[SUMMARY: ≤50字结论与产物]`，未完结附 `[NEXT: ...]`，彻底完结写 `[DONE]`；若仍缺「{{user_label}}」关键资料或待确认项，严禁写 `交接: @同事` 甩给审查，先向用户要齐并附 `【结论: NEED_HUMAN】` 停下。{{workbench_resume_hint}}{{reroute_rule}}）
+{{roster_update_line}}【本群新消息】末尾附 `[SUMMARY: ≤50字结论]` 与 `[NEXT: ...]` 或 `[DONE]`；缺关键前提附 `【结论: NEED_HUMAN】` 停下、勿交接同事。{{reroute_rule}}
