@@ -26,6 +26,7 @@ export interface TourStepConfig {
   target: string;
   expandSettingsSection?: "providers" | "localRuntime";
   padding: number;
+  radius: string;
   preferSide: "right" | "top" | "smart";
 }
 
@@ -33,6 +34,7 @@ export interface ModalSubStepConfig {
   key: ModalSubStepKey;
   target: string;
   padding: number;
+  radius: string;
   /** When true, requires an `<input>` inside the highlighted target to have non-empty value before advancing. */
   requireNonEmptyInput?: boolean;
   /** When true, this is the final submit action button (clicking it closes & submits the modal). */
@@ -52,7 +54,8 @@ export const OUTER_TOUR_STEPS: readonly TourStepConfig[] = [
     tab: "settings",
     target: "settings-providers",
     expandSettingsSection: "providers",
-    padding: 8,
+    padding: 0,
+    radius: "14px",
     preferSide: "smart",
   },
   {
@@ -60,59 +63,64 @@ export const OUTER_TOUR_STEPS: readonly TourStepConfig[] = [
     tab: "settings",
     target: "settings-local-runtime",
     expandSettingsSection: "localRuntime",
-    padding: 8,
+    padding: 0,
+    radius: "14px",
     preferSide: "smart",
   },
   {
     id: "friends",
     tab: "contacts",
     target: "add-friend-btn",
-    padding: 6,
+    padding: 4,
+    radius: "12px",
     preferSide: "right",
   },
   {
     id: "project",
     tab: "messages",
     target: "new-project-btn",
-    padding: 6,
+    padding: 4,
+    radius: "10px",
     preferSide: "right",
   },
   {
     id: "group",
     tab: "messages",
     target: "new-group-btn",
-    padding: 6,
+    padding: 4,
+    radius: "12px",
     preferSide: "right",
   },
   {
     id: "firstMessage",
     tab: "messages",
     target: "chat-composer",
-    padding: 6,
+    padding: 0,
+    radius: "0px",
     preferSide: "top",
   },
 ];
 
 export const MODAL_SUB_TOURS: Record<ModalSubTourId, readonly ModalSubStepConfig[]> = {
   agent: [
-    { key: "agent_name", target: "agent-field-name", padding: 6, requireNonEmptyInput: true },
-    { key: "agent_role", target: "agent-field-role", padding: 6 },
-    { key: "agent_personality", target: "agent-field-personality", padding: 6 },
-    { key: "agent_provider", target: "agent-field-provider", padding: 6 },
-    { key: "agent_sandbox", target: "agent-field-sandbox", padding: 6 },
-    { key: "agent_model", target: "agent-field-model", padding: 6 },
-    { key: "agent_prompt", target: "agent-field-prompt", padding: 6 },
-    { key: "agent_submit", target: "agent-submit-btn", padding: 5, isSubmit: true },
+    { key: "agent_name", target: "agent-field-name", padding: 8, radius: "12px", requireNonEmptyInput: true },
+    { key: "agent_role", target: "agent-field-role", padding: 8, radius: "12px" },
+    { key: "agent_personality", target: "agent-field-personality", padding: 8, radius: "12px" },
+    { key: "agent_provider", target: "agent-field-provider", padding: 8, radius: "12px" },
+    { key: "agent_sandbox", target: "agent-field-sandbox", padding: 8, radius: "12px" },
+    { key: "agent_model", target: "agent-field-model", padding: 8, radius: "12px" },
+    { key: "agent_prompt", target: "agent-field-prompt", padding: 8, radius: "12px" },
+    { key: "agent_submit", target: "agent-submit-btn", padding: 4, radius: "12px", isSubmit: true },
   ],
   workspace: [
-    { key: "ws_name", target: "ws-field-name", padding: 6, requireNonEmptyInput: true },
-    { key: "ws_folder", target: "ws-field-folder", padding: 6 },
-    { key: "ws_submit", target: "ws-submit-btn", padding: 5, isSubmit: true },
+    { key: "ws_name", target: "ws-field-name", padding: 8, radius: "12px", requireNonEmptyInput: true },
+    { key: "ws_folder", target: "ws-field-folder", padding: 8, radius: "12px" },
+    { key: "ws_submit", target: "ws-submit-btn", padding: 4, radius: "12px", isSubmit: true },
   ],
   createGroup: [
-    { key: "group_meta", target: "group-field-meta", padding: 6 },
-    { key: "group_members", target: "group-field-members", padding: 6 },
-    { key: "group_submit", target: "group-submit-btn", padding: 5, isSubmit: true },
+    { key: "group_meta", target: "group-field-meta", padding: 0, radius: "10px" },
+    { key: "group_members", target: "group-field-members", padding: 0, radius: "10px" },
+    { key: "group_submit", target: "group-submit-btn", padding: 4, radius: "12px", isSubmit: true },
   ],
 };
 

@@ -22,10 +22,10 @@ function measureElementRect(selector: string, padding: number): BoxRect | null {
   if (r.width === 0 || r.height === 0) return null;
   const vh = window.innerHeight;
   const vw = window.innerWidth;
-  const top = Math.max(8, r.top - padding);
-  const left = Math.max(8, r.left - padding);
-  const bottom = Math.min(vh - 8, r.bottom + padding);
-  const right = Math.min(vw - 8, r.right + padding);
+  const top = Math.max(0, r.top - padding);
+  const left = Math.max(0, r.left - padding);
+  const bottom = Math.min(vh, r.bottom + padding);
+  const right = Math.min(vw, r.right + padding);
   if (bottom <= top || right <= left) return null;
   return {
     top,
@@ -545,12 +545,13 @@ export const SpotlightTour: React.FC = () => {
             />
             <div
               key={nudgeTick}
-              className={`tour-spotlight-ring ${nudgeTick > 0 ? "is-nudge" : ""}`}
+              className={`tour-spotlight-cutout is-modal-subtour ${nudgeTick > 0 ? "is-nudge" : ""}`}
               style={{
                 top: targetRect.top,
                 left: targetRect.left,
                 width: targetRect.width,
                 height: targetRect.height,
+                borderRadius: activeSubStep.radius,
               }}
             />
           </>
@@ -787,18 +788,19 @@ export const SpotlightTour: React.FC = () => {
           />
           <div
             key={nudgeTick}
-            className={`tour-spotlight-ring ${nudgeTick > 0 ? "is-nudge" : ""}`}
+            className={`tour-spotlight-cutout ${nudgeTick > 0 ? "is-nudge" : ""}`}
             style={{
               top: targetRect.top,
               left: targetRect.left,
               width: targetRect.width,
               height: targetRect.height,
+              borderRadius: step.radius,
             }}
           />
         </>
       ) : (
         <div
-          className="tour-shield"
+          className="tour-shield is-fallback-scrim"
           style={{ top: 0, left: 0, width: vw, height: vh }}
           onClick={triggerNudge}
         />

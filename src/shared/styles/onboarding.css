@@ -18,57 +18,88 @@ body.tour-scroll-locked .main-stage {
   z-index: 130;
 }
 
-/* 4-panel translucent click-shield around the interactive cutout */
+/* Invisible 4-panel click-blocker around the interactive spotlight hole (zero visual edges) */
 .tour-shield {
   position: fixed;
-  background: rgba(15, 23, 42, 0.44);
+  background: transparent;
   pointer-events: auto;
-  transition: top 0.22s ease, left 0.22s ease, width 0.22s ease, height 0.22s ease;
 }
 
-.tour-shield.is-modal-subtour {
-  background: rgba(15, 23, 42, 0.34);
+.tour-shield.is-fallback-scrim {
+  background: rgba(15, 23, 42, 0.42);
 }
 
-.tour-spotlight-ring {
+/* Single seamless rounded cutout: the 9999px spread shadow radiates directly from border-radius */
+.tour-spotlight-cutout {
   position: fixed;
-  border-radius: 11px;
   pointer-events: none;
-  border: 2px solid var(--primary);
+  background: transparent;
   box-shadow:
-    0 0 0 4px rgba(20, 86, 240, 0.22),
-    0 8px 28px rgba(20, 86, 240, 0.16);
-  transition: top 0.22s ease, left 0.22s ease, width 0.22s ease, height 0.22s ease;
-  animation: tourRingPulse 2.2s ease-in-out infinite;
+    0 0 0 1.5px rgba(20, 86, 240, 0.85),
+    0 0 0 4px rgba(20, 86, 240, 0.14),
+    0 0 0 9999px rgba(15, 23, 42, 0.42);
+  transition:
+    top 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+    left 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+    width 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+    height 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+    border-radius 0.24s ease;
 }
 
-.tour-spotlight-ring.is-nudge {
-  animation: tourRingNudge 0.42s ease;
+.tour-spotlight-cutout.is-modal-subtour {
+  box-shadow:
+    0 0 0 1.5px rgba(20, 86, 240, 0.8),
+    0 0 0 4px rgba(20, 86, 240, 0.13),
+    0 0 0 9999px rgba(15, 23, 42, 0.25);
 }
 
-@keyframes tourRingPulse {
-  0%,
-  100% {
-    box-shadow:
-      0 0 0 4px rgba(20, 86, 240, 0.22),
-      0 8px 24px rgba(20, 86, 240, 0.14);
-  }
-  50% {
-    box-shadow:
-      0 0 0 7px rgba(20, 86, 240, 0.12),
-      0 10px 30px rgba(20, 86, 240, 0.2);
-  }
+.tour-spotlight-cutout.is-nudge {
+  animation: tourCutoutNudge 0.38s ease;
 }
 
-@keyframes tourRingNudge {
+.tour-spotlight-cutout.is-modal-subtour.is-nudge {
+  animation: tourSubCutoutNudge 0.38s ease;
+}
+
+@keyframes tourCutoutNudge {
   0% {
-    box-shadow: 0 0 0 4px rgba(20, 86, 240, 0.32);
+    box-shadow:
+      0 0 0 1.5px rgba(20, 86, 240, 0.85),
+      0 0 0 4px rgba(20, 86, 240, 0.14),
+      0 0 0 9999px rgba(15, 23, 42, 0.42);
   }
   50% {
-    box-shadow: 0 0 0 10px rgba(20, 86, 240, 0.35);
+    box-shadow:
+      0 0 0 2px rgba(20, 86, 240, 0.95),
+      0 0 0 8px rgba(20, 86, 240, 0.22),
+      0 0 0 9999px rgba(15, 23, 42, 0.42);
   }
   100% {
-    box-shadow: 0 0 0 4px rgba(20, 86, 240, 0.22);
+    box-shadow:
+      0 0 0 1.5px rgba(20, 86, 240, 0.85),
+      0 0 0 4px rgba(20, 86, 240, 0.14),
+      0 0 0 9999px rgba(15, 23, 42, 0.42);
+  }
+}
+
+@keyframes tourSubCutoutNudge {
+  0% {
+    box-shadow:
+      0 0 0 1.5px rgba(20, 86, 240, 0.8),
+      0 0 0 4px rgba(20, 86, 240, 0.13),
+      0 0 0 9999px rgba(15, 23, 42, 0.25);
+  }
+  50% {
+    box-shadow:
+      0 0 0 2px rgba(20, 86, 240, 0.92),
+      0 0 0 8px rgba(20, 86, 240, 0.2),
+      0 0 0 9999px rgba(15, 23, 42, 0.25);
+  }
+  100% {
+    box-shadow:
+      0 0 0 1.5px rgba(20, 86, 240, 0.8),
+      0 0 0 4px rgba(20, 86, 240, 0.13),
+      0 0 0 9999px rgba(15, 23, 42, 0.25);
   }
 }
 
@@ -79,17 +110,17 @@ body.tour-scroll-locked .main-stage {
   width: 308px;
   max-width: calc(100vw - 32px);
   background: #fff;
-  border: 1px solid rgba(20, 86, 240, 0.22);
+  border: 1px solid rgba(15, 23, 42, 0.08);
   border-radius: 13px;
   box-shadow:
-    0 18px 46px rgba(15, 23, 42, 0.22),
-    0 4px 12px rgba(15, 23, 42, 0.08);
+    0 14px 36px rgba(15, 23, 42, 0.16),
+    0 2px 8px rgba(15, 23, 42, 0.06);
   padding: 13px 15px;
   display: flex;
   flex-direction: column;
   gap: 8px;
   pointer-events: auto;
-  transition: top 0.22s ease, left 0.22s ease;
+  transition: top 0.24s cubic-bezier(0.22, 1, 0.36, 1), left 0.24s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .tour-popover.is-modal-subtour {
