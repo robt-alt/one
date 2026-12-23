@@ -173,7 +173,7 @@ impl AgentService {
             max_hops: 1,
             pinned: false,
             blackboard: String::new(),
-            user_nickname: String::new(),
+            user_nickname: settings.default_user_nickname.clone(),
             avatar_emoji: String::new(),
             avatar_color: String::new(),
             avatar_url: String::new(),

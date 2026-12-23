@@ -260,6 +260,7 @@ export const INITIAL_SETTINGS: AppSettings = {
   log_retention_days: 7,
   last_cleanup_at: 0,
   user_avatar_url: "",
+  default_user_nickname: "",
   work_autonomy_policy: "gate_start_and_deliver",
   acp_agents: [],
   provider_configs: {},

@@ -176,12 +176,7 @@ export const AppShell: React.FC = () => {
           className="rail-user-avatar-btn"
           title={t("chat:userProfileModal.title")}
           aria-label={t("chat:userProfileModal.title")}
-          onClick={() =>
-            openModal({
-              type: "userProfile",
-              roomId: tab === "messages" ? activeRoomId || undefined : undefined,
-            })
-          }
+          onClick={() => openModal({ type: "userProfile" })}
         >
           <UserAvatar />
         </button>

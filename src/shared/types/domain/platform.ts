@@ -29,9 +29,15 @@ export interface AppSettings {
   log_retention_days: number;
   last_cleanup_at: number;
   user_avatar_url: string;
+  default_user_nickname: string;
   work_autonomy_policy: ApprovalPolicy;
   acp_agents: AcpAgentConfig[];
   provider_configs: Record<string, ProviderUserConfig>;
+}
+
+export interface SyncDefaultNicknameResult {
+  nickname: string;
+  synced_rooms: number;
 }
 
 export interface StorageCategoryStat {

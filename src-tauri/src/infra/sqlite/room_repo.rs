@@ -768,4 +768,41 @@ impl RoomRepo {
         )?;
         Ok(n)
     }
+
+    /// Sync the global default user nickname to all active (non-dissolved) rooms that
+    /// have not configured a custom per-room nickname (empty or matching `prev_default`).
+    pub fn sync_default_user_nickname(
+        &self,
+        prev_default: &str,
+        next_default: &str,
+    ) -> AppResult<usize> {
+        let prev = prev_default.trim();
+        let next = next_default.trim();
+        let ts = now_epoch();
+        let conn = self.db.lock();
+        let n = if prev.is_empty() {
+            conn.execute(
+                r#"
+                UPDATE rooms
+                SET user_nickname = ?1, updated_at = ?2
+                WHERE dissolved_at IS NULL
+                  AND TRIM(user_nickname) = ''
+                  AND user_nickname != ?1
+                "#,
+                params![next, ts],
+            )?
+        } else {
+            conn.execute(
+                r#"
+                UPDATE rooms
+                SET user_nickname = ?1, updated_at = ?2
+                WHERE dissolved_at IS NULL
+                  AND (TRIM(user_nickname) = '' OR TRIM(user_nickname) = ?3)
+                  AND user_nickname != ?1
+                "#,
+                params![next, ts, prev],
+            )?
+        };
+        Ok(n)
+    }
 }

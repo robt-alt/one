@@ -14,6 +14,10 @@ import { Select } from "@/shared/ui/Select";
 import { SlideOverDrawer } from "@/shared/ui/SlideOverDrawer";
 import { getAgentRoleLabel } from "@/shared/utils/agentRoles";
 import { readFileAsBase64 } from "@/shared/utils/media";
+import {
+  getCustomRoomNickname,
+  resolveEffectiveUserNickname,
+} from "@/shared/utils/userProfile";
 
 interface RoomSettingsDrawerProps {
   room: Room;
@@ -26,8 +30,16 @@ export const RoomSettingsDrawer: React.FC<RoomSettingsDrawerProps> = ({ room, on
   const messages = useAppStore((s) => s.messages);
   const projectDocs = useAppStore((s) => s.projectDocs);
   const workOrders = useAppStore((s) => s.workOrders);
+  const settings = useAppStore((s) => s.settings);
+  const userProfile = useAppStore((s) => s.userProfile);
   const openModal = useAppStore((s) => s.openModal);
   const toast = useAppStore((s) => s.toast);
+
+  const globalNickname = (
+    settings?.default_user_nickname ||
+    userProfile.defaultNickname ||
+    ""
+  ).trim();
 
   type DrawerSubView = null | { kind: "explorer"; tab: ExplorerTab } | { kind: "blackboard" };
 
@@ -36,7 +48,9 @@ export const RoomSettingsDrawer: React.FC<RoomSettingsDrawerProps> = ({ room, on
   const [memberSearchOpen, setMemberSearchOpen] = useState(false);
   const [name, setName] = useState(room.name);
   const [blackboard, setBlackboard] = useState(room.blackboard);
-  const [userNickname, setUserNickname] = useState(room.user_nickname);
+  const [userNickname, setUserNickname] = useState(() =>
+    getCustomRoomNickname(room.user_nickname, globalNickname)
+  );
   const [autoRelay, setAutoRelay] = useState(room.auto_relay);
   const [maxHops, setMaxHops] = useState(room.max_hops > 0 ? String(room.max_hops) : "");
   const [pinned, setPinned] = useState(room.pinned);
@@ -53,7 +67,7 @@ export const RoomSettingsDrawer: React.FC<RoomSettingsDrawerProps> = ({ room, on
   useEffect(() => {
     setName(room.name);
     setBlackboard(room.blackboard);
-    setUserNickname(room.user_nickname);
+    setUserNickname(getCustomRoomNickname(room.user_nickname, globalNickname));
     setAutoRelay(room.auto_relay);
     setMaxHops(room.max_hops > 0 ? String(room.max_hops) : "");
     setPinned(room.pinned);
@@ -61,7 +75,7 @@ export const RoomSettingsDrawer: React.FC<RoomSettingsDrawerProps> = ({ room, on
     setAdminAgentId(room.admin_agent_id);
     setAvatarEmoji(room.avatar_emoji);
     setAvatarUrl(room.avatar_url);
-  }, [room]);
+  }, [room, globalNickname]);
 
   useEffect(() => {
     setSubView(null);
@@ -138,7 +152,7 @@ export const RoomSettingsDrawer: React.FC<RoomSettingsDrawerProps> = ({ room, on
       await ipc.updateRoom(room.id, {
         name: name.trim() || room.name,
         blackboard,
-        user_nickname: userNickname.trim(),
+        user_nickname: userNickname.trim() || globalNickname,
         auto_relay: autoRelay,
         max_hops: Math.max(0, Number(maxHops || 0)),
         pinned,
@@ -368,7 +382,11 @@ export const RoomSettingsDrawer: React.FC<RoomSettingsDrawerProps> = ({ room, on
                     <UserAvatar />
                   </div>
                   <span className="member-tile-name">
-                    {room.user_nickname.trim() || t("common:labels.meShort")}
+                    {resolveEffectiveUserNickname(
+                      room.user_nickname,
+                      globalNickname,
+                      t("common:labels.meShort")
+                    )}
                   </span>
                 </button>
                 {sortedMembers.map((m) => (
@@ -511,7 +529,13 @@ export const RoomSettingsDrawer: React.FC<RoomSettingsDrawerProps> = ({ room, on
               <input
                 type="text"
                 value={userNickname}
-                placeholder={t("chat:drawer.myNicknamePlaceholder")}
+                placeholder={
+                  globalNickname
+                    ? t("chat:memberModal.roomNickUseGlobalPlaceholder", {
+                        name: globalNickname,
+                      })
+                    : t("chat:drawer.myNicknamePlaceholder")
+                }
                 onChange={(e) => setUserNickname(e.target.value)}
               />
             </div>

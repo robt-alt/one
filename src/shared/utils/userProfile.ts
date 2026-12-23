@@ -57,3 +57,28 @@ export function saveUserProfile(profile: UserProfile): void {
     // ignore storage errors
   }
 }
+
+/**
+ * Return the per-room nickname override when it differs from the global default,
+ * or empty string when the room is inheriting the global default nickname.
+ */
+export function getCustomRoomNickname(
+  roomNickname: string | null | undefined,
+  globalNickname: string | null | undefined
+): string {
+  const roomClean = (roomNickname || "").trim();
+  const globalClean = (globalNickname || "").trim();
+  if (!roomClean || (globalClean && roomClean === globalClean)) {
+    return "";
+  }
+  return roomClean;
+}
+
+/** Resolve the effective display label for the current user inside a room. */
+export function resolveEffectiveUserNickname(
+  roomNickname: string | null | undefined,
+  globalNickname: string | null | undefined,
+  fallbackMe: string
+): string {
+  return (roomNickname || "").trim() || (globalNickname || "").trim() || fallbackMe;
+}

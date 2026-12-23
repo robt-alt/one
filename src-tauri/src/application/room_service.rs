@@ -65,6 +65,13 @@ impl RoomService {
             return Ok(existing);
         }
 
+        let fallback = default_workspace_dir();
+        let default_user_nickname = self
+            .settings_repo
+            .get(&fallback)
+            .map(|s| s.default_user_nickname)
+            .unwrap_or_default();
+
         let mut room = self.room_repo.create(&NewRoomRecord {
             name: "我的备忘录".to_string(),
             kind: "self".to_string(),
@@ -75,7 +82,7 @@ impl RoomService {
             max_hops: 0,
             pinned: true,
             blackboard: String::new(),
-            user_nickname: String::new(),
+            user_nickname: default_user_nickname,
             avatar_emoji: String::new(),
             avatar_color: String::new(),
             avatar_url: String::new(),
@@ -168,7 +175,11 @@ impl RoomService {
                 .unwrap_or(if is_group { settings.default_max_hops } else { 1 }),
             pinned: false,
             blackboard: input.blackboard.clone(),
-            user_nickname: input.user_nickname.clone(),
+            user_nickname: if input.user_nickname.trim().is_empty() {
+                settings.default_user_nickname.clone()
+            } else {
+                input.user_nickname.trim().to_string()
+            },
             avatar_emoji: input.avatar_emoji.clone(),
             avatar_color: input.avatar_color.clone(),
             avatar_url: input.avatar_url.clone(),

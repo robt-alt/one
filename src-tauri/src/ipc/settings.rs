@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use tauri::State;
 
 use crate::application::AppServices;
-use crate::domain::settings::{AppSettings, UpdateSettingsInput};
+use crate::domain::settings::{AppSettings, SyncDefaultNicknameResult, UpdateSettingsInput};
 use crate::infra::sqlite::legacy_migration::{import_from_legacy_dir, MigrationReport};
 use crate::ipc::run_blocking;
 use crate::shared::error::AppResult;
@@ -26,6 +26,15 @@ pub async fn cmd_update_settings(
 pub async fn cmd_apply_admin_to_all(services: State<'_, AppServices>) -> AppResult<usize> {
     let svc = services.settings.clone();
     run_blocking(move || svc.apply_admin_to_all()).await
+}
+
+#[tauri::command]
+pub async fn cmd_set_default_user_nickname(
+    services: State<'_, AppServices>,
+    nickname: String,
+) -> AppResult<SyncDefaultNicknameResult> {
+    let svc = services.settings.clone();
+    run_blocking(move || svc.set_default_user_nickname(&nickname)).await
 }
 
 /// Allow user to manually import a legacy `agent-wechat/data` directory (e.g. when moving to Windows).

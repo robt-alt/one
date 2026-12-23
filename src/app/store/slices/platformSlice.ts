@@ -146,6 +146,14 @@ export const createPlatformSlice: AppSliceCreator<PlatformSlice> = (set, get) =>
         if (localAvatar && localAvatar !== (data.settings.user_avatar_url || "")) {
           void ipc.updateSettings({ user_avatar_url: localAvatar }).catch(() => {});
         }
+        // Keep global default nickname aligned between SQLite settings and local profile cache.
+        const remoteNick = (data.settings.default_user_nickname || "").trim();
+        const localNick = (get().userProfile.defaultNickname || "").trim();
+        if (remoteNick && remoteNick !== localNick) {
+          get().updateUserProfile({ defaultNickname: remoteNick });
+        } else if (!remoteNick && localNick) {
+          void ipc.updateSettings({ default_user_nickname: localNick }).catch(() => {});
+        }
         // Hydrate any in-flight maintenance run if the page reloaded mid-sweep.
         void ipc
           .getMaintenanceState()

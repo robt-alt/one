@@ -64,6 +64,8 @@ pub struct AppSettings {
     pub last_cleanup_at: f64,
     #[serde(default)]
     pub user_avatar_url: String,
+    #[serde(default)]
+    pub default_user_nickname: String,
     #[serde(default = "default_work_autonomy_policy")]
     pub work_autonomy_policy: String,
 }
@@ -90,6 +92,7 @@ impl AppSettings {
             log_retention_days: default_log_retention_days(),
             last_cleanup_at: 0.0,
             user_avatar_url: String::new(),
+            default_user_nickname: String::new(),
             work_autonomy_policy: default_work_autonomy_policy(),
         }
     }
@@ -116,5 +119,13 @@ pub struct UpdateSettingsInput {
     pub log_retention_days: Option<i32>,
     pub last_cleanup_at: Option<f64>,
     pub user_avatar_url: Option<String>,
+    pub default_user_nickname: Option<String>,
     pub work_autonomy_policy: Option<String>,
+}
+
+/// Outcome returned after updating the global default user nickname and syncing eligible rooms.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SyncDefaultNicknameResult {
+    pub nickname: String,
+    pub synced_rooms: usize,
 }

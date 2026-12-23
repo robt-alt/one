@@ -9,7 +9,12 @@ import { Modal } from "@/shared/ui/Modal";
 import { readFileAsBase64 } from "@/shared/utils/media";
 import { AVATAR_COLORS } from "@/shared/utils/palette";
 import { isDocFolder } from "@/shared/utils/projectDocTree";
-import { DEFAULT_USER_PROFILE, USER_AVATAR_EMOJIS } from "@/shared/utils/userProfile";
+import {
+  DEFAULT_USER_PROFILE,
+  USER_AVATAR_EMOJIS,
+  getCustomRoomNickname,
+  resolveEffectiveUserNickname,
+} from "@/shared/utils/userProfile";
 import { resolveRootWorkspace } from "@/shared/utils/workspaceTree";
 
 interface UserProfileModalProps {
@@ -18,9 +23,11 @@ interface UserProfileModalProps {
 }
 
 /**
- * Self member detail modal structured identically to `MemberDetailModal`:
- * avatar + name + badge + bio card + equal-width action row ("发私聊/备忘录" &
- * "编辑资料") + inline "本群昵称 [保存]" + sync-all-rooms row + clean "关闭" footer.
+ * Self profile modal with two clear scopes:
+ * - Global mode (`roomId` omitted, opened from top-left rail avatar): edits global default
+ *   nickname (syncing to active chats without a custom per-room nickname), avatar, and bio.
+ * - Room mode (`roomId` explicitly provided, opened from a chat message or room drawer):
+ *   edits only this room's nickname override without mutating the global default.
  */
 export const UserProfileModal: React.FC<UserProfileModalProps> = ({ roomId, onClose }) => {
   const { t } = useTranslation(["chat", "common"]);
@@ -28,15 +35,20 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({ roomId, onCl
   const workspaces = useAppStore((s) => s.workspaces);
   const projectDocs = useAppStore((s) => s.projectDocs);
   const messages = useAppStore((s) => s.messages);
-  const activeRoomId = useAppStore((s) => s.activeRoomId);
+  const settings = useAppStore((s) => s.settings);
   const userProfile = useAppStore((s) => s.userProfile);
   const updateUserProfile = useAppStore((s) => s.updateUserProfile);
   const openOrCreateSelfMemo = useAppStore((s) => s.openOrCreateSelfMemo);
   const toast = useAppStore((s) => s.toast);
 
-  const effectiveRoomId = roomId || activeRoomId || "";
-  const room = rooms.find((r) => r.id === effectiveRoomId) || null;
+  const room = roomId ? rooms.find((r) => r.id === roomId) || null : null;
+  const isRoomScoped = Boolean(room);
   const isSelfMemoRoom = room?.kind === "self";
+  const globalNickname = (
+    settings?.default_user_nickname ||
+    userProfile.defaultNickname ||
+    ""
+  ).trim();
 
   const [editingProfile, setEditingProfile] = useState(false);
   const [avatarEmoji, setAvatarEmoji] = useState(userProfile.avatarEmoji);
@@ -44,11 +56,17 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({ roomId, onCl
   const [avatarUrl, setAvatarUrl] = useState(userProfile.avatarUrl);
   const [bio, setBio] = useState(userProfile.bio);
 
-  const [nickname, setNickname] = useState(room?.user_nickname || "");
+  const [nickname, setNickname] = useState(() =>
+    room ? getCustomRoomNickname(room.user_nickname, globalNickname) : globalNickname
+  );
   const [savingNick, setSavingNick] = useState(false);
-  const [syncingAll, setSyncingAll] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const activeRoomCount = useMemo(
+    () => rooms.filter((r) => !r.dissolved_at).length,
+    [rooms]
+  );
 
   const myRoomMsgCount = useMemo(() => {
     if (!room) return 0;
@@ -64,25 +82,37 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({ roomId, onCl
     ).length;
   }, [projectDocs, room, isSelfMemoRoom, workspaces]);
 
-  const displayName =
-    room?.user_nickname?.trim() ||
-    userProfile.defaultNickname.trim() ||
-    t("common:labels.meShort");
+  const fallbackMe = t("common:labels.meShort");
+  const displayName = room
+    ? resolveEffectiveUserNickname(room.user_nickname, globalNickname, fallbackMe)
+    : globalNickname || fallbackMe;
 
-  const saveRoomNick = async () => {
-    if (!room || savingNick) return;
+  const saveGlobalNick = async () => {
+    if (savingNick) return;
     setSavingNick(true);
     try {
       const clean = nickname.trim();
-      await ipc.updateRoom(room.id, { user_nickname: clean });
-      if (clean && !userProfile.defaultNickname) {
-        updateUserProfile({ defaultNickname: clean });
+      const res = await ipc.setDefaultUserNickname(clean);
+      updateUserProfile({ defaultNickname: res.nickname });
+      if (res.nickname) {
+        toast(
+          res.synced_rooms > 0
+            ? t("chat:userProfileModal.globalNickSavedSynced", {
+                nick: res.nickname,
+                count: res.synced_rooms,
+              })
+            : t("chat:userProfileModal.globalNickSaved", { nick: res.nickname })
+        );
+      } else {
+        toast(
+          res.synced_rooms > 0
+            ? t("chat:userProfileModal.globalNickClearedSynced", {
+                name: fallbackMe,
+                count: res.synced_rooms,
+              })
+            : t("chat:userProfileModal.globalNickCleared", { name: fallbackMe })
+        );
       }
-      toast(
-        clean
-          ? t("chat:memberModal.nickSaved", { nick: clean })
-          : t("chat:memberModal.nickCleared", { name: t("common:labels.meShort") })
-      );
       onClose();
     } catch (e) {
       toast((e as Error).message);
@@ -91,21 +121,33 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({ roomId, onCl
     }
   };
 
-  const syncNicknameToAllRooms = async () => {
-    if (syncingAll) return;
-    const clean = nickname.trim() || displayName;
-    setSyncingAll(true);
+  const saveRoomNick = async () => {
+    if (!room || savingNick) return;
+    setSavingNick(true);
     try {
-      updateUserProfile({ defaultNickname: clean });
-      const targets = rooms.filter((r) => (r.user_nickname || "").trim() !== clean);
-      for (const r of targets) {
-        await ipc.updateRoom(r.id, { user_nickname: clean });
+      const clean = nickname.trim();
+      const effectiveRoomNick = clean || globalNickname;
+      await ipc.updateRoom(room.id, { user_nickname: effectiveRoomNick });
+      if (clean) {
+        toast(t("chat:memberModal.nickSaved", { nick: clean }));
+      } else if (globalNickname) {
+        toast(t("chat:memberModal.nickRestoredGlobal", { name: globalNickname }));
+      } else {
+        toast(t("chat:memberModal.nickCleared", { name: fallbackMe }));
       }
-      toast(t("chat:userProfileModal.syncedAllRooms", { nick: clean }));
+      onClose();
     } catch (e) {
       toast((e as Error).message);
     } finally {
-      setSyncingAll(false);
+      setSavingNick(false);
+    }
+  };
+
+  const saveNickname = () => {
+    if (isRoomScoped) {
+      void saveRoomNick();
+    } else {
+      void saveGlobalNick();
     }
   };
 
@@ -127,17 +169,24 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({ roomId, onCl
       avatarUrl,
       bio: bio.trim(),
     });
+    void ipc.updateSettings({ user_avatar_url: avatarUrl }).catch(() => {});
     setEditingProfile(false);
     toast(t("chat:userProfileModal.saved"));
   };
 
   const ime = useImeInput(() => {
-    void saveRoomNick();
+    saveNickname();
   });
+
+  const nicknamePlaceholder = isRoomScoped
+    ? globalNickname
+      ? t("chat:memberModal.roomNickUseGlobalPlaceholder", { name: globalNickname })
+      : t("chat:drawer.myNicknamePlaceholder")
+    : t("chat:userProfileModal.globalNickPlaceholder", { name: fallbackMe });
 
   return (
     <Modal
-      title={t("chat:memberModal.title")}
+      title={isRoomScoped ? t("chat:memberModal.title") : t("chat:userProfileModal.title")}
       size="compact"
       onClose={onClose}
       footer={
@@ -162,7 +211,10 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({ roomId, onCl
                   msgs: myRoomMsgCount,
                   docs: rootDocCount,
                 })
-              : t("chat:userProfileModal.statsGlobal", { docs: rootDocCount })}
+              : t("chat:userProfileModal.statsGlobal", {
+                  rooms: activeRoomCount,
+                  docs: rootDocCount,
+                })}
           </div>
         </div>
       </div>
@@ -184,11 +236,11 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({ roomId, onCl
       <div
         style={{
           display: "grid",
-          gridTemplateColumns: isSelfMemoRoom ? "1fr" : "repeat(2, 1fr)",
+          gridTemplateColumns: isRoomScoped && !isSelfMemoRoom ? "repeat(2, 1fr)" : "1fr",
           gap: 8,
         }}
       >
-        {!isSelfMemoRoom && (
+        {isRoomScoped && !isSelfMemoRoom && (
           <button
             type="button"
             className="btn btn-primary"
@@ -199,7 +251,7 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({ roomId, onCl
         )}
         <button
           type="button"
-          className={`btn ${isSelfMemoRoom ? "btn-primary" : ""}`}
+          className={`btn ${!isRoomScoped || isSelfMemoRoom ? "btn-primary" : ""}`}
           onClick={() => {
             if (!editingProfile) {
               setAvatarEmoji(userProfile.avatarEmoji);
@@ -330,64 +382,40 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({ roomId, onCl
         </div>
       )}
 
-      {room && (
-        <div className="field">
-          <div className="drawer-label">
-            <span>{t("chat:memberModal.nicknameLabel")}</span>
-            <span className="drawer-label-hint">{t("chat:memberModal.nicknameHint")}</span>
-          </div>
-          <div style={{ display: "flex", gap: 8 }}>
-            <input
-              type="text"
-              style={{ flex: 1 }}
-              value={nickname}
-              placeholder={t("chat:drawer.myNicknamePlaceholder")}
-              onChange={(e) => setNickname(e.target.value)}
-              onCompositionStart={ime.onCompositionStart}
-              onCompositionEnd={ime.onCompositionEnd}
-              onKeyDown={ime.onKeyDown}
-            />
-            <button
-              type="button"
-              className="btn"
-              disabled={savingNick}
-              onClick={() => void saveRoomNick()}
-            >
-              {t("common:actions.save")}
-            </button>
-          </div>
+      <div className="field">
+        <div className="drawer-label">
+          <span>
+            {isRoomScoped
+              ? t("chat:memberModal.nicknameLabel")
+              : t("chat:userProfileModal.globalNickLabel")}
+          </span>
+          <span className="drawer-label-hint">
+            {isRoomScoped
+              ? t("chat:memberModal.nicknameHint")
+              : t("chat:userProfileModal.globalNickHintShort")}
+          </span>
         </div>
-      )}
-
-      {room && rooms.length > 1 && (
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 10,
-            paddingTop: 8,
-            borderTop: "1px solid var(--border)",
-          }}
-        >
-          <div>
-            <div style={{ fontSize: 13, fontWeight: 600 }}>
-              {t("chat:userProfileModal.globalNickSection")}
-            </div>
-            <div style={{ fontSize: 11.5, color: "var(--text-muted)", marginTop: 2 }}>
-              {t("chat:userProfileModal.globalNickHint")}
-            </div>
-          </div>
+        <div style={{ display: "flex", gap: 8 }}>
+          <input
+            type="text"
+            style={{ flex: 1 }}
+            value={nickname}
+            placeholder={nicknamePlaceholder}
+            onChange={(e) => setNickname(e.target.value)}
+            onCompositionStart={ime.onCompositionStart}
+            onCompositionEnd={ime.onCompositionEnd}
+            onKeyDown={ime.onKeyDown}
+          />
           <button
             type="button"
-            className="btn btn-sm"
-            disabled={syncingAll}
-            onClick={() => void syncNicknameToAllRooms()}
+            className="btn"
+            disabled={savingNick}
+            onClick={saveNickname}
           >
-            {t("chat:userProfileModal.syncAllBtn")}
+            {t("common:actions.save")}
           </button>
         </div>
-      )}
+      </div>
 
       <div
         style={{

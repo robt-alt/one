@@ -138,6 +138,11 @@ impl SettingsRepo {
                         settings.user_avatar_url = s.trim().to_string();
                     }
                 }
+                "default_user_nickname" => {
+                    if let Some(s) = val.as_str() {
+                        settings.default_user_nickname = s.trim().to_string();
+                    }
+                }
                 "work_autonomy_policy" => {
                     if let Some(s) = val.as_str() {
                         settings.work_autonomy_policy =
@@ -235,6 +240,9 @@ impl SettingsRepo {
             }
             if let Some(ref avatar_url) = patch.user_avatar_url {
                 upsert("user_avatar_url", Value::String(avatar_url.trim().to_string()))?;
+            }
+            if let Some(ref nick) = patch.default_user_nickname {
+                upsert("default_user_nickname", Value::String(nick.trim().to_string()))?;
             }
             if let Some(ref policy) = patch.work_autonomy_policy {
                 let normalized = ApprovalPolicy::from_str_lossy(policy).as_str().to_string();

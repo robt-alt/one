@@ -154,6 +154,7 @@ pub fn run() {
             ipc::settings::cmd_get_settings,
             ipc::settings::cmd_update_settings,
             ipc::settings::cmd_apply_admin_to_all,
+            ipc::settings::cmd_set_default_user_nickname,
             ipc::settings::cmd_import_legacy_data,
             ipc::maintenance::cmd_get_storage_report,
             ipc::maintenance::cmd_run_cleanup,

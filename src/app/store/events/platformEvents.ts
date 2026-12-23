@@ -46,6 +46,10 @@ export async function handlePlatformDomainEvent(
         settings: nextSettings,
         defaultWorkspace: nextSettings.default_workspace || get().defaultWorkspace,
       });
+      const nextNick = (nextSettings.default_user_nickname || "").trim();
+      if (nextNick !== (get().userProfile.defaultNickname || "").trim()) {
+        get().updateUserProfile({ defaultNickname: nextNick });
+      }
       get().syncDocumentTitle();
       break;
     }

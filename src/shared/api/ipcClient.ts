@@ -35,6 +35,7 @@ import type {
   RuntimeInteractionResponse,
   Skill,
   StorageReport,
+  SyncDefaultNicknameResult,
   TopicIndexItem,
   WorkArtifact,
   WorkDeliveryResult,
@@ -218,6 +219,8 @@ export const ipc = {
   getSettings: () => call<AppSettings>("cmd_get_settings"),
   updateSettings: (patch: Partial<AppSettings>) => call<AppSettings>("cmd_update_settings", { patch }),
   applyAdminToAll: () => call<number>("cmd_apply_admin_to_all"),
+  setDefaultUserNickname: (nickname: string) =>
+    call<SyncDefaultNicknameResult>("cmd_set_default_user_nickname", { nickname }),
   importLegacyData: (sourceDir: string) =>
     call<{ migrated: boolean; source_dir: string; copied_files: number }>("cmd_import_legacy_data", {
       sourceDir,
