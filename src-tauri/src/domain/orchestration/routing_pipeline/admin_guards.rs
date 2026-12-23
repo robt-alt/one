@@ -385,6 +385,52 @@ pub(super) fn match_members_in_text<'a>(members: &'a [RoomMember], text: &str) -
         .collect()
 }
 
+/// Resolve an LLM-extracted grammatical `subject` (e.g. `"开发老王"`, `"老王"`, `"开发专家和审查官"`)
+/// against eligible room members:
+/// 1. First matches any full member name/alias appearing inside `subj` (`match_members_in_text`).
+/// 2. If empty and `subj` is a concrete 2+ char token literally present in `root_text`
+///    (and not a collective/generic token like `"全体"` / `"其他人"` / `"无"`), resolves a
+///    **unique** substring nickname match (e.g. `"老王"` -> `"开发老王"`). Ambiguous substrings
+///    matching 2+ members (e.g. `"开发"` matching both `"开发专家"` and `"开发老王"`) return empty.
+pub(super) fn match_members_by_subject<'a>(
+    members: &'a [RoomMember],
+    subj: &str,
+    root_text: &str,
+) -> Vec<&'a RoomMember> {
+    let direct = match_members_in_text(members, subj);
+    if !direct.is_empty() {
+        return direct;
+    }
+    let clean = subj.trim().trim_start_matches('@').trim();
+    if clean.chars().count() < 2
+        || is_all_subject_token(clean)
+        || is_others_subject_token(clean)
+        || matches!(
+            clean.to_ascii_lowercase().as_str(),
+            "无" | "没有" | "用户" | "系统" | "none" | "user" | "nobody"
+        )
+    {
+        return Vec::new();
+    }
+    let clean_lower = clean.to_lowercase();
+    if !root_text.to_lowercase().contains(&clean_lower) {
+        return Vec::new();
+    }
+    let unique_hits: Vec<&RoomMember> = members
+        .iter()
+        .filter(|m| {
+            member_short_aliases(m)
+                .iter()
+                .any(|alias| alias.to_lowercase().contains(&clean_lower))
+        })
+        .collect();
+    if unique_hits.len() == 1 {
+        unique_hits
+    } else {
+        Vec::new()
+    }
+}
+
 pub(super) fn is_others_subject_token(subj: &str) -> bool {
     matches!(
         subj.trim().to_ascii_lowercase().as_str(),
@@ -515,7 +561,8 @@ impl AdminPostRule for RouteAlignmentGuardRule {
             } else if is_all_subject_token(subj) {
                 route = "all".to_string();
             } else {
-                let subj_matches = match_members_in_text(input.all_eligible, subj);
+                let subj_matches =
+                    match_members_by_subject(input.all_eligible, subj, input.round_root_text);
                 let target_matches: Vec<&RoomMember> = if !subj_matches.is_empty() {
                     subj_matches
                 } else {
@@ -575,21 +622,13 @@ impl AdminPostRule for RouteAlignmentGuardRule {
         }
 
         if route == "others" {
-            // If the LLM explicitly extracted an exact single member name/alias as `subject`
+            // If the LLM explicitly extracted a concrete single member name/nickname as `subject`
             // (e.g. "老李聊聊这个方案你怎么看" -> subject="老李", verb_role="others"),
             // honor that concrete acting subject rather than excluding them as "others".
-            let exact_subj: Vec<&RoomMember> = if subj.is_empty() {
+            let exact_subj = if subj.is_empty() || is_others_subject_token(subj) {
                 Vec::new()
             } else {
-                input
-                    .all_eligible
-                    .iter()
-                    .filter(|m| {
-                        member_short_aliases(m)
-                            .iter()
-                            .any(|alias| alias.eq_ignore_ascii_case(subj))
-                    })
-                    .collect()
+                match_members_by_subject(input.all_eligible, subj, input.round_root_text)
             };
             if exact_subj.len() == 1 {
                 let target = exact_subj[0];
@@ -646,7 +685,8 @@ impl AdminPostRule for RouteAlignmentGuardRule {
             return None;
         }
 
-        let subj_matches = match_members_in_text(input.all_eligible, subj);
+        let subj_matches =
+            match_members_by_subject(input.all_eligible, subj, input.round_root_text);
 
         if route == "by_subject" || route == "direct_name" {
             let alias_matches = if !subj_matches.is_empty() {
@@ -707,14 +747,30 @@ impl AdminPostRule for RouteAlignmentGuardRule {
             if role_matches.is_empty() {
                 return None;
             }
-            // If the LLM extracted a single concrete acting subject AND chose that same
-            // member in `agents`, respect the 2-of-3 consensus (`subject` + `agents`)
-            // rather than hijacking a direct request (e.g. "老李聊聊方案" -> subject=老李, agents=[老李]).
-            if subj_matches.len() == 1
-                && decision.next_ids.len() == 1
-                && decision.next_ids[0] == subj_matches[0].agent.id
-            {
-                return None;
+            // If the LLM extracted a single concrete acting subject that uniquely resolves to a
+            // member (full name or unique short nickname like "老王" -> "开发老王") AND either
+            // the user literally wrote that subject in `round_root_text` or `agents` agrees with it,
+            // honor that directly addressed colleague over a guessed topic `verb_role`.
+            if subj_matches.len() == 1 {
+                let target = subj_matches[0];
+                let clean_subj = subj.trim().trim_start_matches('@').trim().to_lowercase();
+                let named_in_user_msg = !clean_subj.is_empty()
+                    && input.round_root_text.to_lowercase().contains(&clean_subj);
+                let consensus_with_agents =
+                    decision.next_ids.len() == 1 && decision.next_ids[0] == target.agent.id;
+                if named_in_user_msg || consensus_with_agents {
+                    if decision.next_ids.len() == 1 && decision.next_ids[0] == target.agent.id {
+                        return None;
+                    }
+                    let prev = decision.next_ids.join(",");
+                    decision.next_ids = vec![target.agent.id.clone()];
+                    decision.next_names = vec![target.effective_name().to_string()];
+                    decision.done = false;
+                    return Some(format!(
+                        "explicit_subject={subj}, [{prev}] -> [{}]",
+                        target.agent.id
+                    ));
+                }
             }
             let role_id_set: HashSet<&str> =
                 role_matches.iter().map(|m| m.agent.id.as_str()).collect();
@@ -951,5 +1007,122 @@ pub fn run_admin_post_pipeline(
     }
     decision.matched_rule = trace.matched_rule.clone();
     decision.trace_steps = trace.steps.clone();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn mk_member(id: &str, name: &str, title: &str) -> RoomMember {
+        serde_json::from_value(json!({
+            "id": id,
+            "name": name,
+            "title": title,
+            "personality": "",
+            "avatar_emoji": "🤖",
+            "avatar_color": "#1456f0",
+            "provider": "codex",
+            "model": "",
+            "reasoning_effort": "",
+            "role_prompt": "",
+            "default_cwd": "",
+            "sandbox_mode": "readonly",
+            "enabled_skills": [],
+            "created_at": 0.0,
+            "updated_at": 0.0,
+            "room_nickname": "",
+            "display_name": name,
+            "last_seen_msg_id": 0,
+            "session": {
+                "provider_session_id": "",
+                "fork_from_session_id": "",
+                "turn_count": 0,
+                "status": "idle",
+                "last_error": ""
+            }
+        }))
+        .unwrap()
+    }
+
+    fn mk_room(members: &[RoomMember]) -> Room {
+        serde_json::from_value(json!({
+            "id": "r1",
+            "name": "测试群",
+            "kind": "group",
+            "cwd": "",
+            "auto_relay": true,
+            "max_hops": 6,
+            "blackboard": "",
+            "user_nickname": "",
+            "avatar_emoji": "",
+            "avatar_color": "",
+            "avatar_url": "",
+            "admin_enabled": true,
+            "admin_agent_id": "ag_1",
+            "admin_agent": null,
+            "admin_provider": "builtin",
+            "admin_model": "",
+            "admin_effort": "",
+            "source_kind": "",
+            "source_session_id": "",
+            "workspace_id": "ws_default",
+            "pinned": false,
+            "paused": false,
+            "last_read_msg_id": 0,
+            "unread_count": 0,
+            "dissolved_at": null,
+            "created_at": 0.0,
+            "updated_at": 0.0,
+            "members": members,
+            "message_count": 0,
+            "last_message": null
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn unique_short_nickname_subject_overrides_mismatched_verb_role_without_hardcoding() {
+        let members = vec![
+            mk_member("ag_2", "方案专家", "planning"),
+            mk_member("ag_3", "审核专家", "review"),
+            mk_member("ag_4", "开发专家", "execution"),
+            mk_member("ag_5", "开发老王", "execution"),
+        ];
+        let room = mk_room(&members);
+
+        // Real regression case: user wrote "老王对方有没有给我接口档案", 1.5B extracted subject="老王",
+        // verb_role="planning", agents=["ag_4"] -> must resolve unique nickname "老王" to ag_5 ("开发老王").
+        let mut decision = AdminDecision {
+            next_ids: vec!["ag_4".to_string()],
+            next_names: vec!["开发专家".to_string()],
+            declared_route: "planning".to_string(),
+            declared_subject: "老王".to_string(),
+            ..Default::default()
+        };
+        let input = AdminPostInput {
+            room: &room,
+            round_root_text: "老王对方有没有给我接口档案",
+            last_speakers: &[],
+            prev_convo_partner: "",
+            wave_hints: &[],
+            reroute_hints: &[],
+            required_ids: &[],
+            all_eligible: &members,
+            hop: 1,
+            last_handoff_status: "",
+            trace_nodes: &[],
+            locale: PromptLocale::ZhCn,
+        };
+        let mut trace = RoutingTrace::default();
+        run_admin_post_pipeline(&input, &mut decision, &mut trace);
+        assert_eq!(decision.next_ids, vec!["ag_5".to_string()]);
+        assert_eq!(decision.next_names, vec!["开发老王".to_string()]);
+
+        // Ambiguous substring ("开发" matches BOTH 开发专家 and 开发老王) must NOT force a random pick.
+        assert!(match_members_by_subject(&members, "开发", "开发看看接口").is_empty());
+        // Hallucinated subject not present in user's message must NOT match via substring.
+        assert!(match_members_by_subject(&members, "老王", "对方有没有给我接口档案").is_empty());
+    }
 }
 

@@ -7,7 +7,7 @@ use crate::domain::room::RoomMember;
 use crate::shared::text::take_chars;
 
 use super::admin_guards::{
-    is_all_subject_token, is_others_subject_token, match_members_in_text,
+    is_all_subject_token, is_others_subject_token, match_members_by_subject, match_members_in_text,
 };
 use super::TWO_STAGE_CANDIDATE_THRESHOLD;
 
@@ -221,7 +221,8 @@ pub fn apply_coarse_role_decision(
         } else if is_all_subject_token(declared_subject) {
             route = "all".to_string();
         } else {
-            let subj_matches = match_members_in_text(candidates, declared_subject);
+            let subj_matches =
+                match_members_by_subject(candidates, declared_subject, round_root_text);
             let target: Vec<&RoomMember> = if !subj_matches.is_empty() {
                 subj_matches
             } else {
@@ -295,7 +296,8 @@ pub fn apply_coarse_role_decision(
             }
         }
         "by_subject" | "direct_name" => {
-            let subj_matches = match_members_in_text(candidates, declared_subject);
+            let subj_matches =
+                match_members_by_subject(candidates, declared_subject, round_root_text);
             let matched: Vec<RoomMember> = if !subj_matches.is_empty() {
                 subj_matches.into_iter().cloned().collect()
             } else {
@@ -330,8 +332,16 @@ pub fn apply_coarse_role_decision(
             }
         }
         rk if is_canonical_worker_role(rk) => {
-            let subj_matches = match_members_in_text(candidates, declared_subject);
-            if subj_matches.len() >= 2 {
+            let subj_matches =
+                match_members_by_subject(candidates, declared_subject, round_root_text);
+            let clean_subj = declared_subject
+                .trim()
+                .trim_start_matches('@')
+                .trim()
+                .to_lowercase();
+            let named_in_user_msg = !clean_subj.is_empty()
+                && round_root_text.to_lowercase().contains(&clean_subj);
+            if subj_matches.len() >= 2 || (subj_matches.len() == 1 && named_in_user_msg) {
                 let refs: Vec<&RoomMember> = subj_matches.iter().copied().collect();
                 let ids: Vec<String> = refs.iter().map(|m| m.agent.id.clone()).collect();
                 return CoarseRoleOutcome::Handled(
@@ -340,7 +350,7 @@ pub fn apply_coarse_role_decision(
                         format!("按主语「{declared_subject}」直接派单"),
                         session_id,
                     ),
-                    format!("multi_subject={declared_subject} -> [{}]", ids.join(",")),
+                    format!("explicit_subject={declared_subject} -> [{}]", ids.join(",")),
                 );
             }
             let matched: Vec<RoomMember> = candidates
