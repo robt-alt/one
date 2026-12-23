@@ -50,6 +50,8 @@
     "avatarCollapse": "Hide Avatar Options",
     "promptLabel": "Identity & Role Prompt",
     "promptPlaceholder": "Defines expertise, review criteria, and collaboration style…",
+    "promptUseDefault": "Use Role Template",
+    "promptDefaultHint": "Default template filled · feel free to edit",
     "skillsLabel": "Bound Universal Skills",
     "skillsHint": "Leave unchecked to inherit all enabled skills",
     "submitCreate": "Create Agent",

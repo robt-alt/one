@@ -39,3 +39,19 @@ export function getAgentRoleOptions(t: AnyTFunction): SelectOption[] {
     description: t(`common:roles.${key}.desc`),
   }));
 }
+
+export function getAgentRoleDefaultPrompt(
+  raw: string | null | undefined,
+  t: AnyTFunction
+): string {
+  const key = normalizeAgentRoleKey(raw);
+  return t(`common:roles.${key}.defaultPrompt`, { defaultValue: "" }).trim();
+}
+
+export function isBuiltInRolePrompt(text: string, t: AnyTFunction): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  return AGENT_ROLE_KEYS.some(
+    (key) => t(`common:roles.${key}.defaultPrompt`, { defaultValue: "" }).trim() === trimmed
+  );
+}

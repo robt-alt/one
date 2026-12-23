@@ -50,6 +50,8 @@
     "avatarCollapse": "收起头像设置",
     "promptLabel": "身份与职责提示词",
     "promptPlaceholder": "决定 Ta 的专业视角、审查标准与协作方式…",
+    "promptUseDefault": "填入默认提示词",
+    "promptDefaultHint": "已填入默认模板，可直接修改",
     "skillsLabel": "绑定通用技能",
     "skillsHint": "不勾选则默认继承全部已启用技能",
     "submitCreate": "添加好友",

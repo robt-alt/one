@@ -10,7 +10,12 @@ import { AvatarPicker } from "@/shared/ui/AvatarPicker";
 import { Modal } from "@/shared/ui/Modal";
 import { ModelEffortSelect } from "@/shared/ui/ModelEffortSelect";
 import { Select } from "@/shared/ui/Select";
-import { getAgentRoleOptions, normalizeAgentRoleKey } from "@/shared/utils/agentRoles";
+import {
+  getAgentRoleDefaultPrompt,
+  getAgentRoleOptions,
+  isBuiltInRolePrompt,
+  normalizeAgentRoleKey,
+} from "@/shared/utils/agentRoles";
 
 interface AgentModalProps {
   existing: Agent | null;
@@ -49,10 +54,25 @@ export const AgentModal: React.FC<AgentModalProps> = ({ existing, onClose }) => 
   const [effort, setEffort] = useState(existing?.reasoning_effort || "");
   const [emoji, setEmoji] = useState(existing?.avatar_emoji || "🤖");
   const [color, setColor] = useState(existing?.avatar_color || "#1456f0");
-  const [rolePrompt, setRolePrompt] = useState(existing?.role_prompt || "");
+  const [rolePrompt, setRolePrompt] = useState(() =>
+    existing ? existing.role_prompt || "" : getAgentRoleDefaultPrompt(title, t)
+  );
   const [enabledSkills, setEnabledSkills] = useState<string[]>(existing?.enabled_skills || []);
   const [showAvatarPanel, setShowAvatarPanel] = useState(false);
   const [saving, setSaving] = useState(false);
+
+  const currentRoleDefaultPrompt = getAgentRoleDefaultPrompt(title, t);
+  const isUsingDefaultPrompt =
+    Boolean(currentRoleDefaultPrompt) && rolePrompt.trim() === currentRoleDefaultPrompt;
+
+  const handleTitleChange = (rawRole: string) => {
+    const nextRole = normalizeAgentRoleKey(rawRole);
+    setTitle(nextRole);
+    const nextDefault = getAgentRoleDefaultPrompt(nextRole, t);
+    if (nextDefault && (!rolePrompt.trim() || isBuiltInRolePrompt(rolePrompt, t))) {
+      setRolePrompt(nextDefault);
+    }
+  };
 
   const presets = t("contacts:modal.personalityPresets", { returnObjects: true }) as string[];
 
@@ -139,7 +159,7 @@ export const AgentModal: React.FC<AgentModalProps> = ({ existing, onClose }) => 
               <label className="field-label-text">{t("contacts:modal.titleLabel")}</label>
               <Select
                 value={title}
-                onChange={(v) => setTitle(normalizeAgentRoleKey(v))}
+                onChange={handleTitleChange}
                 placeholder={t("contacts:modal.titlePlaceholder")}
                 options={getAgentRoleOptions(t)}
               />
@@ -233,9 +253,26 @@ export const AgentModal: React.FC<AgentModalProps> = ({ existing, onClose }) => 
       />
 
       <div className="field">
-        <label className="field-label-text">{t("contacts:modal.promptLabel")}</label>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+          <label className="field-label-text">{t("contacts:modal.promptLabel")}</label>
+          {currentRoleDefaultPrompt &&
+            (isUsingDefaultPrompt ? (
+              <span style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                {t("contacts:modal.promptDefaultHint")}
+              </span>
+            ) : (
+              <button
+                type="button"
+                className="ws-add-btn"
+                style={{ padding: 0, fontSize: 12 }}
+                onClick={() => setRolePrompt(currentRoleDefaultPrompt)}
+              >
+                {t("contacts:modal.promptUseDefault")}
+              </button>
+            ))}
+        </div>
         <textarea
-          rows={4}
+          rows={5}
           value={rolePrompt}
           placeholder={t("contacts:modal.promptPlaceholder")}
           onChange={(e) => setRolePrompt(e.target.value)}
