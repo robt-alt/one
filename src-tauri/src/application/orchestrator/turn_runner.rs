@@ -16,13 +16,14 @@ use crate::domain::agent::{normalize_role_key, role_label_zh};
 use crate::domain::message::attach_sys_msg;
 use crate::domain::work::ReworkWorkOrderInput;
 use crate::domain::reference::{extract_message_references, MessageReference};
+use crate::domain::orchestration::context_delta::{compute_context_delta, ContextFingerprints};
 use crate::domain::orchestration::directives::{
     extract_cite_doc_ids, extract_fetch_topic_ids, extract_read_doc_ids, sanitize_stream_preview,
 };
 use crate::domain::orchestration::loop_detector::{extract_trace_nodes, TurnTraceNode};
 use crate::domain::orchestration::prompt_builder::{
     build_cloned_dm_prompt, build_fetched_docs_prompt, build_fetched_topics_prompt,
-    build_turn_prompt,
+    build_turn_prompt_with_memory, compute_static_context_fingerprints,
 };
 use crate::domain::orchestration::prompt_templates::{render_template, PromptId};
 use crate::domain::orchestration::routing_pipeline::{
@@ -30,6 +31,9 @@ use crate::domain::orchestration::routing_pipeline::{
 };
 use crate::domain::orchestration::routing_rules::RerouteHint;
 use crate::domain::orchestration::topic_summarizer::build_topic_summary;
+use crate::domain::orchestration::unread_minutes::{
+    build_unread_context_plan, extract_trigger_query,
+};
 use crate::infra::mcp::McpTurnScope;
 use crate::infra::providers::output_parser::has_explicit_write_denial;
 use crate::infra::providers::process_runner::{run_provider_turn, DEFAULT_TIMEOUT_SECS};
@@ -46,6 +50,7 @@ use crate::infra::sqlite::{
 use crate::shared::events::DomainEvent;
 use crate::shared::id::uid;
 use crate::shared::text::take_chars;
+use crate::shared::time::now_epoch;
 
 impl OrchestratorService {
     /// Execute a single agent's turn: build prompt, stream live progress, run up to 2 on-demand
@@ -132,9 +137,32 @@ impl OrchestratorService {
         });
 
         let started = Instant::now();
-        let new_messages = topic_repo
-            .list_current_topic_messages(&room_id, trace_id, if is_resume { last_seen } else { 0 })
-            .unwrap_or_default();
+        let new_messages = if is_cloned_dm {
+            topic_repo
+                .list_current_topic_messages(&room_id, trace_id, if is_resume { last_seen } else { 0 })
+                .unwrap_or_default()
+        } else if is_resume && last_seen > 0 {
+            let unread = msg_repo
+                .list_unread_visible_for_member(&room_id, last_seen, Some(&agent_id), 60)
+                .unwrap_or_default();
+            if !unread.is_empty() {
+                unread
+            } else {
+                topic_repo
+                    .list_current_topic_messages(&room_id, trace_id, last_seen)
+                    .unwrap_or_default()
+            }
+        } else {
+            let recent = msg_repo.list_recent_visible(&room_id, 12).unwrap_or_default();
+            if !recent.is_empty() {
+                recent
+            } else {
+                topic_repo
+                    .list_current_topic_messages(&room_id, trace_id, 0)
+                    .unwrap_or_default()
+            }
+        };
+        let read_through_msg_id = new_messages.last().map(|m| m.id).unwrap_or(last_seen);
 
         let (root_ws_id, root_ws_name) = ws_repo
             .resolve_root_workspace(&room.workspace_id)
@@ -217,6 +245,7 @@ impl OrchestratorService {
         };
         let active_work_order_id = active_room_work.as_ref().map(|(oid, _)| oid.clone());
 
+        let mut next_context_fingerprints: Option<ContextFingerprints> = None;
         let mut prompt = if is_cloned_dm {
             let is_native_cont = is_resume || !fork_from_session_id.is_empty();
             let imported_hist = if is_native_cont {
@@ -233,9 +262,19 @@ impl OrchestratorService {
                 prompt_locale,
             )
         } else {
-            let topic_index = topic_repo
-                .list_room_topics(&room_id, trace_id, last_seen, 16)
-                .unwrap_or_default();
+            let earliest_in_window = new_messages.first().map(|m| m.id).unwrap_or(i64::MAX);
+            let topic_index = if is_resume {
+                // On resumed sessions, unread messages are already covered by Meeting Minutes;
+                // only surface older topic references if they predate the current unread window.
+                Vec::new()
+            } else {
+                topic_repo
+                    .list_room_topics(&room_id, trace_id, last_seen, 12)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|t| t.max_msg_id < earliest_in_window)
+                    .collect()
+            };
             let memories = vault_repo
                 .list_applicable_memories(&agent_id)
                 .unwrap_or_default();
@@ -246,7 +285,41 @@ impl OrchestratorService {
                 && crate::infra::providers::registry::adapter_capabilities(&agent.provider)
                     .map(|c| c.supports_platform_mcp)
                     .unwrap_or(false);
-            build_turn_prompt(
+            let trigger_query = extract_trigger_query(&new_messages, trace_id, parent_msg_id);
+            let bm25_ranks = if trigger_query.is_empty() {
+                std::collections::HashMap::new()
+            } else {
+                msg_repo
+                    .search_bm25_ranks(&room_id, &trigger_query, 24)
+                    .unwrap_or_default()
+            };
+            let unread_plan = build_unread_context_plan(
+                &new_messages,
+                trace_id,
+                parent_msg_id,
+                is_resume,
+                has_platform_mcp,
+                &bm25_ranks,
+                now_epoch(),
+                prompt_locale,
+            );
+            tracing::info!(
+                "{}",
+                unread_plan.trace.format_log(&room_id, &agent_id, 0)
+            );
+            let prev_fp = room_repo
+                .get_context_fingerprints(&room_id, &agent_id)
+                .unwrap_or_default();
+            let curr_fp = compute_static_context_fingerprints(
+                &room.blackboard,
+                &project_docs,
+                &memories,
+                &skills,
+                prompt_locale,
+            );
+            let delta_flags = compute_context_delta(&prev_fp, &curr_fp, is_resume);
+            next_context_fingerprints = Some(curr_fp);
+            build_turn_prompt_with_memory(
                 &agent,
                 &room,
                 &new_messages,
@@ -261,6 +334,8 @@ impl OrchestratorService {
                 room.max_hops,
                 has_platform_mcp,
                 prompt_locale,
+                Some(&unread_plan),
+                delta_flags,
             )
         };
         if let Some((_, ref work_ctx_block)) = active_room_work {
@@ -875,6 +950,19 @@ impl OrchestratorService {
             return;
         };
 
+        // Concurrency-safe watermark update: if a teammate posted a visible message between
+        // `read_through_msg_id` and `out_msg.id` while we were thinking, keep `last_seen_msg_id`
+        // at `read_through_msg_id` so the next turn automatically catches that teammate's message
+        // (while excluding our own `out_msg`).
+        let has_concurrent_intervening = msg_repo
+            .has_intervening_visible_messages(&room_id, read_through_msg_id, out_msg.id, &agent_id)
+            .unwrap_or(false);
+        let next_last_seen = if has_concurrent_intervening {
+            read_through_msg_id
+        } else {
+            out_msg.id.max(read_through_msg_id)
+        };
+
         let _ = room_repo.update_session(
             &room_id,
             &agent_id,
@@ -888,10 +976,13 @@ impl OrchestratorService {
                 increment_turn: true,
                 status: Some("idle".to_string()),
                 last_error: Some(String::new()),
-                last_seen_msg_id: Some(out_msg.id),
+                last_seen_msg_id: Some(next_last_seen),
                 ..Default::default()
             },
         );
+        if let Some(ref fp) = next_context_fingerprints {
+            let _ = room_repo.save_context_fingerprints(&room_id, &agent_id, fp);
+        }
 
         // Zero-cost topic summary refresh
         if let Some(tid) = trace_id {

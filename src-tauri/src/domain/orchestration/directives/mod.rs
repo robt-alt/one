@@ -302,7 +302,7 @@ pub fn extract_reply_summary(text: &str) -> String {
         .filter_map(|c| {
             c.get(1).map(|m| {
                 let s = m.as_str().trim().trim_matches(['"', '\'', '「', '」']);
-                take_chars(s, 64)
+                take_chars(s, 100)
             })
         })
         .last()

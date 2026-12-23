@@ -1,5 +1,6 @@
 use rusqlite::{params, OptionalExtension};
 use serde_json::{Map, Value};
+use std::collections::{HashMap, HashSet};
 
 use crate::domain::message::{Attachment, Message};
 use crate::infra::sqlite::db::Database;
@@ -193,5 +194,351 @@ impl MessageRepo {
             .query_map(params![room_id, limit], Database::decode_message)?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
+    }
+
+    /// Fetch cross-topic unread visible messages strictly after `after_id` (chronological order),
+    /// excluding internal admin-routing traces and optionally skipping messages already authored
+    /// by `exclude_sender_id` (used when catching up after a concurrent parallel wave).
+    pub fn list_unread_visible_for_member(
+        &self,
+        room_id: &str,
+        after_id: i64,
+        exclude_sender_id: Option<&str>,
+        limit: i64,
+    ) -> AppResult<Vec<Message>> {
+        let conn = self.db.lock();
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT * FROM (
+                SELECT * FROM messages
+                WHERE room_id = ?1
+                  AND id > ?2
+                  AND sender_type != 'system'
+                  AND (?3 = '' OR sender_id != ?3)
+                ORDER BY id DESC LIMIT ?4
+            ) ORDER BY id ASC
+            "#,
+        )?;
+        let ex = exclude_sender_id.unwrap_or("");
+        let rows = stmt
+            .query_map(params![room_id, after_id, ex, limit.clamp(1, 200)], Database::decode_message)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Fetch the latest `limit` visible non-system messages in chronological order
+    /// (used for brand-new members or freshly reset sessions).
+    pub fn list_recent_visible(&self, room_id: &str, limit: i64) -> AppResult<Vec<Message>> {
+        self.list_imported_recent(room_id, limit.clamp(1, 100))
+    }
+
+    /// Check whether another participant inserted any visible message in `(after_id, before_id)`
+    /// while `self_agent_id` was thinking (prevents concurrent parallel waves from skipping teammate messages).
+    pub fn has_intervening_visible_messages(
+        &self,
+        room_id: &str,
+        after_id: i64,
+        before_id: i64,
+        self_agent_id: &str,
+    ) -> AppResult<bool> {
+        if before_id <= after_id + 1 {
+            return Ok(false);
+        }
+        let conn = self.db.lock();
+        let count: i64 = conn.query_row(
+            r#"
+            SELECT COUNT(*) FROM messages
+            WHERE room_id = ?1
+              AND id > ?2
+              AND id < ?3
+              AND sender_type != 'system'
+              AND sender_id != ?4
+            "#,
+            params![room_id, after_id, before_id, self_agent_id],
+            |r| r.get(0),
+        )?;
+        Ok(count > 0)
+    }
+
+    /// Fetch visible messages in `[start_msg_id, end_msg_id]` strictly locked to `room_id`.
+    pub fn list_range(
+        &self,
+        room_id: &str,
+        start_msg_id: i64,
+        end_msg_id: i64,
+        max_items: i64,
+    ) -> AppResult<Vec<Message>> {
+        let (lo, hi) = if start_msg_id <= end_msg_id {
+            (start_msg_id.max(1), end_msg_id.max(1))
+        } else {
+            (end_msg_id.max(1), start_msg_id.max(1))
+        };
+        let conn = self.db.lock();
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT * FROM messages
+            WHERE room_id = ?1
+              AND id >= ?2
+              AND id <= ?3
+              AND sender_type != 'system'
+            ORDER BY id ASC
+            LIMIT ?4
+            "#,
+        )?;
+        let rows = stmt
+            .query_map(params![room_id, lo, hi, max_items.clamp(1, 80)], Database::decode_message)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Search a room's full history via SQLite FTS5 (`trigram` + native Okapi `bm25()`),
+    /// with automatic escaped `LIKE` fallback for short queries (`< 3` chars, e.g. 2-char Chinese words).
+    pub fn search_room_history(
+        &self,
+        room_id: &str,
+        query: &str,
+        limit: usize,
+    ) -> AppResult<Vec<Message>> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let limit = limit.clamp(1, 30);
+        let terms = split_search_terms(trimmed);
+        if terms.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let long_terms: Vec<&str> = terms
+            .iter()
+            .map(String::as_str)
+            .filter(|t| t.chars().count() >= 3)
+            .collect();
+
+        let conn = self.db.lock();
+        let mut results: Vec<Message> = Vec::new();
+        let mut seen_ids: HashSet<i64> = HashSet::new();
+
+        let mut fts_errored = false;
+        if !long_terms.is_empty() {
+            let fts_expr = long_terms
+                .iter()
+                .take(8)
+                .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
+                .collect::<Vec<_>>()
+                .join(" OR ");
+            match conn.prepare(
+                r#"
+                SELECT m.*
+                FROM messages_fts
+                JOIN messages m ON m.id = messages_fts.rowid
+                WHERE messages_fts MATCH ?1
+                  AND messages_fts.room_id = ?2
+                  AND m.sender_type != 'system'
+                ORDER BY bm25(messages_fts) ASC, m.id DESC
+                LIMIT ?3
+                "#,
+            ) {
+                Ok(mut stmt) => {
+                    match stmt.query_map(
+                        params![fts_expr, room_id, limit as i64],
+                        Database::decode_message,
+                    ) {
+                        Ok(iter) => {
+                            for msg in iter.flatten() {
+                                if seen_ids.insert(msg.id) {
+                                    results.push(msg);
+                                }
+                            }
+                        }
+                        Err(_) => fts_errored = true,
+                    }
+                }
+                Err(_) => fts_errored = true,
+            }
+        }
+
+        // Short-term (<3 chars) or error-fallback LIKE match strictly scoped to `room_id`.
+        if results.len() < limit {
+            let fallback_terms: Vec<&str> = if long_terms.is_empty() || fts_errored {
+                terms.iter().map(String::as_str).take(6).collect()
+            } else {
+                terms
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|t| t.chars().count() < 3)
+                    .take(4)
+                    .collect()
+            };
+            for term in fallback_terms {
+                if results.len() >= limit {
+                    break;
+                }
+                let pat = format!("%{}%", escape_like(term));
+                let rem = (limit - results.len()) as i64;
+                let mut stmt = conn.prepare(
+                    r#"
+                    SELECT * FROM messages
+                    WHERE room_id = ?1
+                      AND sender_type != 'system'
+                      AND (content LIKE ?2 ESCAPE '\' OR sender_name LIKE ?2 ESCAPE '\')
+                    ORDER BY id DESC
+                    LIMIT ?3
+                    "#,
+                )?;
+                let rows = stmt
+                    .query_map(params![room_id, pat, rem], Database::decode_message)?
+                    .collect::<Result<Vec<_>, _>>()?;
+                for msg in rows {
+                    if seen_ids.insert(msg.id) {
+                        results.push(msg);
+                    }
+                }
+            }
+        }
+
+        Ok(results)
+    }
+
+    /// Return 1-based FTS5 BM25 ranks (`msg_id -> rank`) for a room query, consumed by `memory_scorer`.
+    pub fn search_bm25_ranks(
+        &self,
+        room_id: &str,
+        query: &str,
+        limit: usize,
+    ) -> AppResult<HashMap<i64, usize>> {
+        let hits = self.search_room_history(room_id, query, limit)?;
+        let mut ranks = HashMap::with_capacity(hits.len());
+        for (idx, msg) in hits.into_iter().enumerate() {
+            ranks.insert(msg.id, idx + 1);
+        }
+        Ok(ranks)
+    }
+}
+
+fn split_search_terms(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for part in raw.split(|c: char| c.is_whitespace() || ",，。！？!?；;、()（）[]【】\"'`".contains(c)) {
+        let clean = part.trim();
+        if clean.chars().count() >= 2 {
+            let key = clean.to_ascii_lowercase();
+            if seen.insert(key) {
+                out.push(clean.to_string());
+            }
+        }
+    }
+    if out.is_empty() && !raw.trim().is_empty() {
+        out.push(raw.trim().to_string());
+    }
+    out
+}
+
+fn escape_like(term: &str) -> String {
+    term.replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::infra::sqlite::room_repo::{NewRoomRecord, RoomRepo};
+
+    fn setup_room_with_db() -> (Database, String, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("one-msg-fts-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Database::open(&dir.join("test.sqlite3")).unwrap();
+        let room_repo = RoomRepo::new(db.clone());
+        let room = room_repo
+            .create(&NewRoomRecord {
+                name: "FTS Test Room".to_string(),
+                kind: "group".to_string(),
+                workspace_id: "ws_default".to_string(),
+                ..Default::default()
+            })
+            .unwrap();
+        (db, room.id, dir)
+    }
+
+    #[test]
+    fn fts5_trigram_bm25_and_short_query_and_range_and_concurrency_work() {
+        let (db, room_id, dir) = setup_room_with_db();
+        let repo = MessageRepo::new(db.clone());
+        let room_repo = RoomRepo::new(db);
+        let other_room = room_repo
+            .create(&NewRoomRecord {
+                name: "Other Room".to_string(),
+                kind: "group".to_string(),
+                workspace_id: "ws_default".to_string(),
+                ..Default::default()
+            })
+            .unwrap();
+
+        let m1 = repo
+            .add(&room_id, "user", "user", "老大", "请设计 token-meter 流式代理超时重试", &[], &[], &Map::new(), None)
+            .unwrap();
+        let m2 = repo
+            .add(&room_id, "agent", "arch", "架构师", "已确认启用本地缓存并支持 SSE 透传", &[], &[], &Map::new(), None)
+            .unwrap();
+        let m3 = repo
+            .add(&room_id, "agent", "rev", "审查官", "注意检查空指针边界", &[], &[], &Map::new(), None)
+            .unwrap();
+        // Insert matching text into another room to prove strict room isolation
+        repo.add(&other_room.id, "user", "user", "老大", "token-meter 隔离校验", &[], &[], &Map::new(), None)
+            .unwrap();
+
+        // 1. FTS5 >=3 char search (English code identifier + Chinese phrase) strictly locked to room_id
+        {
+            let conn = repo.db.lock();
+            let fts_count: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM messages_fts WHERE messages_fts MATCH '\"token-meter\"' AND room_id = ?1",
+                    params![&room_id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(fts_count, 1, "FTS5 trigram MATCH must hit directly without LIKE fallback");
+        }
+        let hits = repo.search_room_history(&room_id, "token-meter 超时重试", 10).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, m1.id);
+
+        // 2. Short 2-char Chinese query falls back cleanly to LIKE
+        let short_hits = repo.search_room_history(&room_id, "缓存", 10).unwrap();
+        assert_eq!(short_hits.len(), 1);
+        assert_eq!(short_hits[0].id, m2.id);
+
+        // 3. Message range fetch strictly locked to room_id
+        let range = repo.list_range(&room_id, m1.id, m3.id, 20).unwrap();
+        assert_eq!(range.len(), 3);
+        assert!(repo.list_range(&other_room.id, m1.id, m3.id, 20).unwrap().is_empty());
+
+        // 4. Concurrent wave intervening message check
+        assert!(repo.has_intervening_visible_messages(&room_id, m1.id, m3.id, "rev").unwrap());
+        assert!(!repo.has_intervening_visible_messages(&room_id, m1.id, m3.id, "arch").unwrap());
+
+        // 5. Unread catch-up excluding self-authored message `m3` still sees `m2`
+        let unread_for_rev = repo
+            .list_unread_visible_for_member(&room_id, m1.id, Some("rev"), 20)
+            .unwrap();
+        assert_eq!(unread_for_rev.len(), 1);
+        assert_eq!(unread_for_rev[0].id, m2.id);
+
+        // 6. Deleting a room cleans up its FTS5 index rows via trg_rooms_fts_delete (no orphans on cascade)
+        assert!(room_repo.delete(&other_room.id).unwrap());
+        {
+            let conn = repo.db.lock();
+            let orphan_count: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM messages_fts WHERE room_id = ?1",
+                    params![&other_room.id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(orphan_count, 0, "room delete must remove FTS5 rows cleanly");
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -117,6 +117,7 @@ impl Database {
                 turn_count INTEGER NOT NULL DEFAULT 0,
                 status TEXT NOT NULL DEFAULT 'idle',
                 last_error TEXT NOT NULL DEFAULT '',
+                context_fingerprints_json TEXT NOT NULL DEFAULT '{}',
                 updated_at REAL NOT NULL,
                 PRIMARY KEY (room_id, agent_id),
                 FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE,
@@ -138,6 +139,33 @@ impl Database {
             );
 
             CREATE INDEX IF NOT EXISTS idx_messages_room_id ON messages(room_id, id);
+
+            CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+                content,
+                sender_name,
+                room_id UNINDEXED,
+                tokenize = 'trigram'
+            );
+
+            CREATE TRIGGER IF NOT EXISTS trg_messages_fts_insert
+            AFTER INSERT ON messages
+            WHEN NEW.sender_type != 'system'
+            BEGIN
+                INSERT INTO messages_fts(rowid, content, sender_name, room_id)
+                VALUES (NEW.id, NEW.content, NEW.sender_name, NEW.room_id);
+            END;
+
+            CREATE TRIGGER IF NOT EXISTS trg_messages_fts_delete
+            AFTER DELETE ON messages
+            BEGIN
+                DELETE FROM messages_fts WHERE rowid = OLD.id;
+            END;
+
+            CREATE TRIGGER IF NOT EXISTS trg_rooms_fts_delete
+            AFTER DELETE ON rooms
+            BEGIN
+                DELETE FROM messages_fts WHERE room_id = OLD.id;
+            END;
 
             CREATE TABLE IF NOT EXISTS memories (
                 id TEXT PRIMARY KEY,
@@ -396,6 +424,12 @@ impl Database {
         if !sess_cols.contains("fork_from_session_id") {
             conn.execute(
                 "ALTER TABLE room_sessions ADD COLUMN fork_from_session_id TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
+        if !sess_cols.contains("context_fingerprints_json") {
+            conn.execute(
+                "ALTER TABLE room_sessions ADD COLUMN context_fingerprints_json TEXT NOT NULL DEFAULT '{}'",
                 [],
             )?;
         }

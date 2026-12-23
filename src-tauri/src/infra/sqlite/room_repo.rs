@@ -2,6 +2,7 @@ use rusqlite::{params, Connection, OptionalExtension, Row};
 use std::collections::HashSet;
 
 use crate::domain::agent::Agent;
+use crate::domain::orchestration::context_delta::ContextFingerprints;
 use crate::domain::room::{Room, RoomMember, RoomSession, UpdateRoomInput};
 use crate::infra::sqlite::db::Database;
 use crate::shared::error::AppResult;
@@ -459,6 +460,7 @@ impl RoomRepo {
                     fork_from_session_id = '',
                     status = 'idle',
                     last_error = '',
+                    context_fingerprints_json = '{}',
                     updated_at = ?1
                 WHERE room_id = ?2
                 "#,
@@ -682,7 +684,51 @@ impl RoomRepo {
                 last_seen_msg_id: Some(0),
                 ..Default::default()
             },
-        )
+        )?;
+        self.save_context_fingerprints(room_id, agent_id, &ContextFingerprints::default())
+    }
+
+    pub fn get_context_fingerprints(
+        &self,
+        room_id: &str,
+        agent_id: &str,
+    ) -> AppResult<ContextFingerprints> {
+        let conn = self.db.lock();
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT context_fingerprints_json FROM room_sessions WHERE room_id = ?1 AND agent_id = ?2",
+                params![room_id, agent_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(raw
+            .as_deref()
+            .map(ContextFingerprints::from_json_lossy)
+            .unwrap_or_default())
+    }
+
+    pub fn save_context_fingerprints(
+        &self,
+        room_id: &str,
+        agent_id: &str,
+        fp: &ContextFingerprints,
+    ) -> AppResult<()> {
+        let ts = now_epoch();
+        let json = fp.to_json();
+        let conn = self.db.lock();
+        conn.execute(
+            r#"
+            INSERT INTO room_sessions (
+                room_id, agent_id, provider_session_id, fork_from_session_id,
+                turn_count, status, last_error, context_fingerprints_json, updated_at
+            ) VALUES (?1, ?2, '', '', 0, 'idle', '', ?3, ?4)
+            ON CONFLICT(room_id, agent_id) DO UPDATE SET
+                context_fingerprints_json = excluded.context_fingerprints_json,
+                updated_at = excluded.updated_at
+            "#,
+            params![room_id, agent_id, json, ts],
+        )?;
+        Ok(())
     }
 
     pub fn find_dm_room(&self, agent_id: &str, workspace_id: &str) -> AppResult<Option<Room>> {

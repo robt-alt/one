@@ -1,0 +1,166 @@
+//! Deterministic static-context fingerprinting (`Delta Injection`) for resumed CLI sessions.
+//!
+//! Computes lightweight FNV-1a 64-bit hashes for static prompt sections (blackboard, Project Space
+//! doc index, shared memories, shared skills) so resumed sessions skip unchanged blocks and only
+//! re-inject sections that actually changed since the agent's last turn.
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ContextFingerprints {
+    #[serde(default)]
+    pub blackboard: String,
+    #[serde(default)]
+    pub docs_toc: String,
+    #[serde(default)]
+    pub memories: String,
+    #[serde(default)]
+    pub skills: String,
+}
+
+impl ContextFingerprints {
+    pub fn from_json_lossy(raw: &str) -> Self {
+        if raw.trim().is_empty() {
+            return Self::default();
+        }
+        serde_json::from_str(raw).unwrap_or_default()
+    }
+
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).unwrap_or_else(|_| "{}".to_string())
+    }
+}
+
+/// Per-section inclusion and "updated" flags consumed by `build_turn_prompt`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContextDeltaFlags {
+    pub include_blackboard: bool,
+    pub updated_blackboard: bool,
+    pub include_docs_toc: bool,
+    pub updated_docs_toc: bool,
+    pub include_memories: bool,
+    pub updated_memories: bool,
+    pub include_skills: bool,
+    pub updated_skills: bool,
+}
+
+impl Default for ContextDeltaFlags {
+    fn default() -> Self {
+        Self::include_all()
+    }
+}
+
+impl ContextDeltaFlags {
+    pub fn include_all() -> Self {
+        Self {
+            include_blackboard: true,
+            updated_blackboard: false,
+            include_docs_toc: true,
+            updated_docs_toc: false,
+            include_memories: true,
+            updated_memories: false,
+            include_skills: true,
+            updated_skills: false,
+        }
+    }
+}
+
+/// Deterministic 64-bit FNV-1a hex digest for a text payload (empty string -> empty digest).
+pub fn fingerprint_text(text: &str) -> String {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in trimmed.as_bytes() {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{hash:016x}")
+}
+
+/// Compute which static sections should be included in the current turn prompt.
+/// - On fresh sessions (`!is_resume`), all non-empty sections are included without `[Updated]` tags.
+/// - On resumed sessions (`is_resume`), unchanged sections are skipped; changed non-empty sections
+///   are included with `updated_* = true`.
+pub fn compute_context_delta(
+    prev: &ContextFingerprints,
+    curr: &ContextFingerprints,
+    is_resume: bool,
+) -> ContextDeltaFlags {
+    if !is_resume {
+        return ContextDeltaFlags {
+            include_blackboard: !curr.blackboard.is_empty(),
+            updated_blackboard: false,
+            include_docs_toc: !curr.docs_toc.is_empty(),
+            updated_docs_toc: false,
+            include_memories: !curr.memories.is_empty(),
+            updated_memories: false,
+            include_skills: !curr.skills.is_empty(),
+            updated_skills: false,
+        };
+    }
+
+    let check = |old: &str, new: &str| -> (bool, bool) {
+        if new.is_empty() || old == new {
+            (false, false)
+        } else {
+            (true, !old.is_empty())
+        }
+    };
+
+    let (include_blackboard, updated_blackboard) = check(&prev.blackboard, &curr.blackboard);
+    let (include_docs_toc, updated_docs_toc) = check(&prev.docs_toc, &curr.docs_toc);
+    let (include_memories, updated_memories) = check(&prev.memories, &curr.memories);
+    let (include_skills, updated_skills) = check(&prev.skills, &curr.skills);
+
+    ContextDeltaFlags {
+        include_blackboard,
+        updated_blackboard,
+        include_docs_toc,
+        updated_docs_toc,
+        include_memories,
+        updated_memories,
+        include_skills,
+        updated_skills,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delta_skips_unchanged_sections_on_resume_and_reinjects_only_changes() {
+        let v1 = ContextFingerprints {
+            blackboard: fingerprint_text("规则 A"),
+            docs_toc: fingerprint_text("Doc #1 v1"),
+            memories: fingerprint_text("经验 1"),
+            skills: String::new(),
+        };
+
+        // Fresh turn includes all non-empty sections without "updated" markers
+        let fresh = compute_context_delta(&ContextFingerprints::default(), &v1, false);
+        assert!(fresh.include_blackboard && !fresh.updated_blackboard);
+        assert!(fresh.include_docs_toc && !fresh.updated_docs_toc);
+        assert!(fresh.include_memories && !fresh.updated_memories);
+        assert!(!fresh.include_skills);
+
+        // Resumed turn with identical content skips every static section
+        let same = compute_context_delta(&v1, &v1, true);
+        assert!(!same.include_blackboard);
+        assert!(!same.include_docs_toc);
+        assert!(!same.include_memories);
+        assert!(!same.include_skills);
+
+        // Resumed turn where only docs_toc changed includes ONLY docs_toc with updated=true
+        let v2 = ContextFingerprints {
+            docs_toc: fingerprint_text("Doc #1 v2\nDoc #2 v1"),
+            ..v1.clone()
+        };
+        let changed = compute_context_delta(&v1, &v2, true);
+        assert!(!changed.include_blackboard);
+        assert!(changed.include_docs_toc && changed.updated_docs_toc);
+        assert!(!changed.include_memories);
+    }
+}

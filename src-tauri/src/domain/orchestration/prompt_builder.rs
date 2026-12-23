@@ -1,12 +1,17 @@
 use crate::domain::agent::{normalize_role_key, role_label, Agent};
 use crate::domain::message::{Attachment, Message, TopicIndexItem};
+use crate::domain::orchestration::context_delta::{
+    fingerprint_text, ContextDeltaFlags, ContextFingerprints,
+};
 use crate::domain::orchestration::prompt_templates::{render_template, PromptId, PromptLocale};
 use crate::domain::orchestration::routing_pipeline::TWO_STAGE_CANDIDATE_THRESHOLD;
+use crate::domain::orchestration::unread_minutes::{format_message_header, UnreadContextPlan};
 use crate::domain::project_doc::{doc_category_label_en, doc_category_label_zh, ProjectDoc};
 use crate::domain::reference::ResolvedReferenceBlock;
 use crate::domain::room::{Room, RoomMember};
 use crate::domain::vault::{Memory, Skill};
 use crate::shared::text::take_chars;
+use crate::shared::time::format_prompt_timestamp;
 
 const CANONICAL_ROLE_DISPLAY_ORDER: &[&str] = &[
     "planning",
@@ -239,6 +244,34 @@ fn format_attachments(attachments: &[Attachment], locale: PromptLocale) -> Strin
         .join(" ")
 }
 
+/// Compute deterministic fingerprints for all static prompt sections so resumed CLI sessions
+/// can skip unchanged blocks via `compute_context_delta`.
+pub fn compute_static_context_fingerprints(
+    blackboard: &str,
+    project_docs: &[ProjectDoc],
+    memories: &[Memory],
+    skills: &[Skill],
+    locale: PromptLocale,
+) -> ContextFingerprints {
+    let doc_toc = build_project_doc_toc_lines(project_docs, locale).join("\n");
+    let mem_blob = memories
+        .iter()
+        .map(|m| format!("{}:{}:{}", m.scope, m.title, m.content))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let skill_blob = skills
+        .iter()
+        .map(|s| format!("{}:{}:{}", s.name, s.description, s.instructions))
+        .collect::<Vec<_>>()
+        .join("\n");
+    ContextFingerprints {
+        blackboard: fingerprint_text(blackboard),
+        docs_toc: fingerprint_text(&doc_toc),
+        memories: fingerprint_text(&mem_blob),
+        skills: fingerprint_text(&skill_blob),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn build_turn_prompt(
     agent: &Agent,
@@ -255,6 +288,45 @@ pub fn build_turn_prompt(
     max_hops: i32,
     has_platform_mcp: bool,
     locale: PromptLocale,
+) -> String {
+    build_turn_prompt_with_memory(
+        agent,
+        room,
+        new_messages,
+        topic_index,
+        root_project_name,
+        project_docs,
+        resolved_refs,
+        memories,
+        skills,
+        is_resume,
+        hop,
+        max_hops,
+        has_platform_mcp,
+        locale,
+        None,
+        ContextDeltaFlags::include_all(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_turn_prompt_with_memory(
+    agent: &Agent,
+    room: &Room,
+    new_messages: &[Message],
+    topic_index: &[TopicIndexItem],
+    root_project_name: &str,
+    project_docs: &[ProjectDoc],
+    resolved_refs: &[ResolvedReferenceBlock],
+    memories: &[Memory],
+    skills: &[Skill],
+    is_resume: bool,
+    hop: i32,
+    max_hops: i32,
+    has_platform_mcp: bool,
+    locale: PromptLocale,
+    unread_plan: Option<&UnreadContextPlan>,
+    delta: ContextDeltaFlags,
 ) -> String {
     let my_name = room
         .members
@@ -445,7 +517,7 @@ pub fn build_turn_prompt(
         ));
     }
 
-    if !memories.is_empty() {
+    if delta.include_memories && !memories.is_empty() {
         let mem_lines: Vec<String> = memories
             .iter()
             .map(|m| {
@@ -458,14 +530,16 @@ pub fn build_turn_prompt(
                 format!("- [{scope_tag}] {}：{}", m.title, m.content)
             })
             .collect();
-        let header = match locale {
-            PromptLocale::ZhCn => "【通用沉淀经验（跨对话复用）】",
-            PromptLocale::EnUs => "[Shared Memories (Cross-Conversation)]",
+        let header = match (locale, delta.updated_memories) {
+            (PromptLocale::ZhCn, true) => "【通用沉淀经验（已更新）】",
+            (PromptLocale::ZhCn, false) => "【通用沉淀经验（跨对话复用）】",
+            (PromptLocale::EnUs, true) => "[Shared Memories (Updated)]",
+            (PromptLocale::EnUs, false) => "[Shared Memories (Cross-Conversation)]",
         };
         sections.push(format!("{header}\n{}", mem_lines.join("\n")));
     }
 
-    if !skills.is_empty() {
+    if delta.include_skills && !skills.is_empty() {
         let skill_lines: Vec<String> = skills
             .iter()
             .map(|s| {
@@ -473,22 +547,30 @@ pub fn build_turn_prompt(
                 format!("- **{}**：{}", s.name, body.trim())
             })
             .collect();
-        let header = match locale {
-            PromptLocale::ZhCn => "【通用技能（跨对话复用）】",
-            PromptLocale::EnUs => "[Shared Skills (Cross-Conversation)]",
+        let header = match (locale, delta.updated_skills) {
+            (PromptLocale::ZhCn, true) => "【通用技能（已更新）】",
+            (PromptLocale::ZhCn, false) => "【通用技能（跨对话复用）】",
+            (PromptLocale::EnUs, true) => "[Shared Skills (Updated)]",
+            (PromptLocale::EnUs, false) => "[Shared Skills (Cross-Conversation)]",
         };
         sections.push(format!("{header}\n{}", skill_lines.join("\n")));
     }
 
-    if !room.blackboard.trim().is_empty() {
-        let header = match locale {
-            PromptLocale::ZhCn => "【本群共享黑板（仅本群可见）】",
-            PromptLocale::EnUs => "[Group Shared Blackboard (Room-Scoped)]",
+    if delta.include_blackboard && !room.blackboard.trim().is_empty() {
+        let header = match (locale, delta.updated_blackboard) {
+            (PromptLocale::ZhCn, true) => "【本群共享黑板（已更新｜仅本群可见）】",
+            (PromptLocale::ZhCn, false) => "【本群共享黑板（仅本群可见）】",
+            (PromptLocale::EnUs, true) => "[Group Shared Blackboard (Updated)]",
+            (PromptLocale::EnUs, false) => "[Group Shared Blackboard (Room-Scoped)]",
         };
         sections.push(format!("{header}\n{}", room.blackboard.trim()));
     }
 
-    let doc_lines = build_project_doc_toc_lines(project_docs, locale);
+    let doc_lines = if delta.include_docs_toc {
+        build_project_doc_toc_lines(project_docs, locale)
+    } else {
+        Vec::new()
+    };
     if !doc_lines.is_empty() {
         let proj_label = if root_project_name.trim().is_empty() {
             match locale {
@@ -498,26 +580,28 @@ pub fn build_turn_prompt(
         } else {
             root_project_name.trim()
         };
+        let upd_zh = if delta.updated_docs_toc { "｜已更新" } else { "" };
+        let upd_en = if delta.updated_docs_toc { " | Updated" } else { "" };
         match (locale, has_platform_mcp) {
             (PromptLocale::ZhCn, true) => sections.push(format!(
-                "【本项目空间文档目录（根项目：{proj_label}）】\n{}\n\
+                "【本项目空间文档目录（根项目：{proj_label}{upd_zh}）】\n{}\n\
                 如需文档正文请直接调用 `read_project_doc` 工具；若正式回复依据了其中文档，末尾另起行附 `[CITE_DOC: #文档编号]`。",
                 doc_lines.join("\n")
             )),
             (PromptLocale::EnUs, true) => sections.push(format!(
-                "[Project Space Document Index (Root Project: {proj_label})]\n{}\n\
+                "[Project Space Document Index (Root Project: {proj_label}{upd_en})]\n{}\n\
                 Call `read_project_doc` for full text when needed; append `[CITE_DOC: #ID]` on a final line if your reply relies on any listed doc.",
                 doc_lines.join("\n")
             )),
             (PromptLocale::ZhCn, false) => sections.push(format!(
-                "【本项目空间文档目录（根项目：{proj_label}，跨群共享、按需调阅）】\n{}\n\
+                "【本项目空间文档目录（根项目：{proj_label}{upd_zh}，跨群共享、按需调阅）】\n{}\n\
                 说明：以上是同一根项目下沉淀的设计文档、接口契约与项目经验目录（为保持上下文整洁，默认不灌入全文）。\
                 若本轮分析/设计需要查阅某篇文档的完整正文（或发现目录中的版本号已更新），请**仅输出一行** `[READ_DOC: #文档编号]`（可一次查多篇，如 `[READ_DOC: #1, #2]`），不要盲猜文档细节；\
                 平台会立刻把对应全文发给你，再由你正式回复。此外，只要你本轮正式回复实际依据或讨论了上述任一文档（含之前已读过的内容），请在回复最末尾另起一行附带 `[CITE_DOC: #文档编号]`（平台会自动隐藏并用于同步活跃引用状态；若本轮回复与这些文档无关则不要输出）。",
                 doc_lines.join("\n")
             )),
             (PromptLocale::EnUs, false) => sections.push(format!(
-                "[Project Space Document Index (Root Project: {proj_label}, Shared & On-Demand)]\n{}\n\
+                "[Project Space Document Index (Root Project: {proj_label}{upd_en}, Shared & On-Demand)]\n{}\n\
                 Note: full contents are omitted to keep context lean. If you need the full text of any document above (or notice its version increased), \
                 output **only one line** `[READ_DOC: #ID]` (e.g. `[READ_DOC: #1, #2]`) instead of guessing; \
                 the full content will be supplied immediately before your final reply. Additionally, whenever your final reply relies on or discusses any document above (even if read earlier), append `[CITE_DOC: #ID]` on a separate final line (auto-hidden by the platform to track active citations; omit if unrelated).",
@@ -592,17 +676,20 @@ pub fn build_turn_prompt(
         sections.push(ref_section);
     }
 
-    if !new_messages.is_empty() {
+    if let Some(plan) = unread_plan {
+        if let Some(ref minutes) = plan.minutes_section {
+            sections.push(minutes.clone());
+        }
+        if let Some(ref trigger) = plan.trigger_section {
+            sections.push(trigger.clone());
+        }
+    } else if !new_messages.is_empty() {
         let mut msg_lines = Vec::new();
         for m in new_messages {
             if m.sender_type == "system" {
                 continue;
             }
-            let speaker = if m.sender_type == "user" {
-                m.sender_name.clone()
-            } else {
-                format!("@{}", m.sender_name)
-            };
+            let prefix = format_message_header(m, false, locale);
             let att_text = format_attachments(&m.attachments, locale);
             let body = m.content.trim();
             let combined = if att_text.is_empty() {
@@ -612,7 +699,7 @@ pub fn build_turn_prompt(
             } else {
                 format!("{body}\n  {att_text}")
             };
-            msg_lines.push(format!("{speaker}: {combined}"));
+            msg_lines.push(format!("{prefix}: {combined}"));
         }
         if !msg_lines.is_empty() {
             let header = match locale {
@@ -697,11 +784,7 @@ pub fn build_fetched_topics_prompt(
         };
         let mut lines = vec![header];
         for m in msgs {
-            let speaker = if m.sender_type == "user" {
-                m.sender_name.clone()
-            } else {
-                format!("@{}", m.sender_name)
-            };
+            let prefix = format_message_header(m, true, locale);
             let att_text = format_attachments(&m.attachments, locale);
             let body = m.content.trim();
             let combined = if att_text.is_empty() {
@@ -711,7 +794,7 @@ pub fn build_fetched_topics_prompt(
             } else {
                 format!("{body}\n  {att_text}")
             };
-            lines.push(format!("{speaker}: {combined}"));
+            lines.push(format!("{prefix}: {combined}"));
         }
         topic_blocks.push(lines.join("\n"));
     }
@@ -900,9 +983,14 @@ pub fn build_cloned_dm_prompt(
             (PromptLocale::EnUs, "user") => "User",
             (PromptLocale::EnUs, _) => "Assistant",
         };
+        let ts = format_prompt_timestamp(m.created_at);
         let body = take_chars(m.content.trim(), 1200);
         if !body.is_empty() {
-            lines.push(format!("{role}: {body}"));
+            if ts.is_empty() {
+                lines.push(format!("{role}: {body}"));
+            } else {
+                lines.push(format!("[{ts}] {role}: {body}"));
+            }
         }
     }
 

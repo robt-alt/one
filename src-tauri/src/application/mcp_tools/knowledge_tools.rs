@@ -1,9 +1,14 @@
 use serde_json::{json, Map, Value};
 
+use crate::domain::message::Message;
+use crate::domain::orchestration::prompt_templates::PromptLocale;
+use crate::domain::orchestration::unread_minutes::format_message_header;
 use crate::infra::mcp::{
     McpToolAnnotations, McpToolSpec, McpTurnEffects, McpTurnScope, PlatformToolGroup,
 };
-use crate::infra::sqlite::{project_doc_repo::ProjectDocRepo, topic_repo::TopicRepo, Database};
+use crate::infra::sqlite::{
+    message_repo::MessageRepo, project_doc_repo::ProjectDocRepo, topic_repo::TopicRepo, Database,
+};
 use crate::shared::text::take_chars;
 
 const MAX_READ_DOCS_PER_CALL: usize = 5;
@@ -137,19 +142,8 @@ impl KnowledgeToolGroup {
             match repo.get_topic_messages(&scope.room_id, tid) {
                 Ok(msgs) if !msgs.is_empty() => {
                     effects.push_fetched_topic(tid);
-                    let lines: Vec<String> = msgs
-                        .iter()
-                        .filter(|m| m.sender_type != "system")
-                        .map(|m| {
-                            let speaker = if m.sender_type == "user" {
-                                m.sender_name.clone()
-                            } else {
-                                format!("@{}", m.sender_name)
-                            };
-                            format!("{speaker}: {}", take_chars(m.content.trim(), MAX_TOPIC_MSG_CHARS))
-                        })
-                        .collect();
-                    blocks.push(format!("=== Room Topic #{tid} ===\n{}", lines.join("\n\n")));
+                    let body = format_mcp_message_lines(&msgs, MAX_TOPIC_MSG_CHARS);
+                    blocks.push(format!("=== Room Topic #{tid} ===\n{body}"));
                 }
                 _ => {
                     blocks.push(format!(
@@ -159,6 +153,71 @@ impl KnowledgeToolGroup {
             }
         }
         Ok(blocks.join("\n\n"))
+    }
+
+    fn handle_search_room_history(
+        &self,
+        args: &Map<String, Value>,
+        scope: &McpTurnScope,
+    ) -> Result<String, String> {
+        let query = args
+            .get("query")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        if query.is_empty() {
+            return Err("Provide a non-empty `query` string to search this room's history.".to_string());
+        }
+        let limit = args
+            .get("limit")
+            .and_then(|v| v.as_u64())
+            .map(|n| (n as usize).clamp(1, 20))
+            .unwrap_or(8);
+        let repo = MessageRepo::new(self.db.clone());
+        let hits = repo
+            .search_room_history(&scope.room_id, query, limit)
+            .map_err(|e| format!("Failed to search room history: {}", e.detail))?;
+        if hits.is_empty() {
+            return Ok(format!(
+                "No messages matched `{query}` in the current room."
+            ));
+        }
+        let body = format_mcp_message_lines(&hits, 900);
+        Ok(format!(
+            "=== Room History Search (`{query}`, {} hit(s)) ===\n{body}",
+            hits.len()
+        ))
+    }
+
+    fn handle_fetch_message_range(
+        &self,
+        args: &Map<String, Value>,
+        scope: &McpTurnScope,
+    ) -> Result<String, String> {
+        let start_id = args
+            .get("start_msg_id")
+            .and_then(|v| v.as_i64())
+            .filter(|&n| n > 0)
+            .ok_or_else(|| "Provide positive integer `start_msg_id`.".to_string())?;
+        let end_id = args
+            .get("end_msg_id")
+            .and_then(|v| v.as_i64())
+            .filter(|&n| n > 0)
+            .unwrap_or(start_id);
+        let repo = MessageRepo::new(self.db.clone());
+        let msgs = repo
+            .list_range(&scope.room_id, start_id, end_id, 40)
+            .map_err(|e| format!("Failed to fetch message range: {}", e.detail))?;
+        if msgs.is_empty() {
+            return Ok(format!(
+                "No visible messages found in range #{start_id}..#{end_id} for the current room."
+            ));
+        }
+        let body = format_mcp_message_lines(&msgs, MAX_TOPIC_MSG_CHARS);
+        Ok(format!(
+            "=== Room Messages #{start_id}..#{end_id} ({} msg(s)) ===\n{body}",
+            msgs.len()
+        ))
     }
 }
 
@@ -235,6 +294,44 @@ impl PlatformToolGroup for KnowledgeToolGroup {
                 }),
                 annotations: McpToolAnnotations::READ_ONLY,
             });
+            tools.push(McpToolSpec {
+                name: "search_room_history",
+                description: "Search this chat room's full historical messages by keywords or identifiers using SQLite FTS5 BM25 (strictly isolated to the current room).",
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "query": {
+                            "type": "string",
+                            "description": "Keywords, feature names, error codes, or filenames to search for."
+                        },
+                        "limit": {
+                            "type": "integer",
+                            "description": "Optional max matches to return (1-20, default 8)."
+                        }
+                    },
+                    "required": ["query"]
+                }),
+                annotations: McpToolAnnotations::READ_ONLY,
+            });
+            tools.push(McpToolSpec {
+                name: "fetch_message_range",
+                description: "Fetch verbatim messages in an inclusive ID range [start_msg_id..end_msg_id] strictly inside the current room (e.g. to inspect full text behind a meeting minute or report anchor).",
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "start_msg_id": {
+                            "type": "integer",
+                            "description": "Inclusive starting message ID (positive integer)."
+                        },
+                        "end_msg_id": {
+                            "type": "integer",
+                            "description": "Optional inclusive ending message ID (defaults to start_msg_id; capped at 40 messages)."
+                        }
+                    },
+                    "required": ["start_msg_id"]
+                }),
+                annotations: McpToolAnnotations::READ_ONLY,
+            });
         }
         tools
     }
@@ -251,9 +348,22 @@ impl PlatformToolGroup for KnowledgeToolGroup {
             "list_project_docs" => Some(self.handle_list_project_docs(args, scope)),
             "read_project_doc" => Some(self.handle_read_project_doc(args, scope, effects)),
             "fetch_room_topic" => Some(self.handle_fetch_room_topic(args, scope, effects)),
+            "search_room_history" => Some(self.handle_search_room_history(args, scope)),
+            "fetch_message_range" => Some(self.handle_fetch_message_range(args, scope)),
             _ => None,
         }
     }
+}
+
+fn format_mcp_message_lines(msgs: &[Message], max_chars: usize) -> String {
+    msgs.iter()
+        .filter(|m| m.sender_type != "system")
+        .map(|m| {
+            let head = format_message_header(m, true, PromptLocale::EnUs);
+            format!("{head}: {}", take_chars(m.content.trim(), max_chars))
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }
 
 fn extract_positive_ids(
@@ -285,4 +395,78 @@ fn extract_positive_ids(
         }
     }
     ids
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::infra::sqlite::room_repo::{NewRoomRecord, RoomRepo};
+
+    #[test]
+    fn mcp_search_room_history_and_fetch_message_range_are_room_isolated() {
+        let dir = std::env::temp_dir().join(format!("one-mcp-hist-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Database::open(&dir.join("test.sqlite3")).unwrap();
+        let room_repo = RoomRepo::new(db.clone());
+        let msg_repo = MessageRepo::new(db.clone());
+
+        let r1 = room_repo
+            .create(&NewRoomRecord {
+                name: "Room 1".to_string(),
+                kind: "group".to_string(),
+                workspace_id: "ws_default".to_string(),
+                ..Default::default()
+            })
+            .unwrap();
+        let r2 = room_repo
+            .create(&NewRoomRecord {
+                name: "Room 2".to_string(),
+                kind: "group".to_string(),
+                workspace_id: "ws_default".to_string(),
+                ..Default::default()
+            })
+            .unwrap();
+
+        let m1 = msg_repo
+            .add(&r1.id, "user", "user", "老大", "确认采用 FSRS 遗忘衰减模型", &[], &[], &Map::new(), None)
+            .unwrap();
+        let m2 = msg_repo
+            .add(&r1.id, "agent", "arch", "架构师", "收到，配合 RRF 融合和 MMR 去重", &[], &[], &Map::new(), None)
+            .unwrap();
+        let m_other = msg_repo
+            .add(&r2.id, "user", "user", "老大", "绝密：FSRS 跨群隔离校验", &[], &[], &Map::new(), None)
+            .unwrap();
+
+        let group = KnowledgeToolGroup::new(db);
+        let scope = McpTurnScope {
+            room_id: r1.id.clone(),
+            allow_room_topics: true,
+            ..Default::default()
+        };
+        let mut effects = McpTurnEffects::default();
+
+        // 1. Search hits only Room 1, never leaks Room 2
+        let mut search_args = Map::new();
+        search_args.insert("query".to_string(), json!("FSRS"));
+        let search_out = group
+            .call_tool("search_room_history", &search_args, &scope, &mut effects)
+            .expect("tool exists")
+            .expect("search succeeds");
+        assert!(search_out.contains(&format!("#{}", m1.id)));
+        assert!(!search_out.contains("绝密"));
+
+        // 2. Range fetch returns Room 1 messages cleanly and blocks Room 2 IDs
+        let mut range_args = Map::new();
+        range_args.insert("start_msg_id".to_string(), json!(m1.id));
+        range_args.insert("end_msg_id".to_string(), json!(m_other.id));
+        let range_out = group
+            .call_tool("fetch_message_range", &range_args, &scope, &mut effects)
+            .expect("tool exists")
+            .expect("range succeeds");
+        assert!(range_out.contains(&format!("#{}", m1.id)));
+        assert!(range_out.contains(&format!("#{}", m2.id)));
+        assert!(!range_out.contains("绝密"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
