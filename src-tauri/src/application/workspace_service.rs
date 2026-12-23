@@ -105,6 +105,7 @@ impl WorkspaceService {
         self.events.emit(DomainEvent::ProjectDocsChanged {
             docs: self.doc_repo.list_all()?,
         });
+        self.events.emit(DomainEvent::MemoriesChanged {});
         Ok(())
     }
 }

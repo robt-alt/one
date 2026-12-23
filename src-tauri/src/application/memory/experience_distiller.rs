@@ -227,6 +227,13 @@ impl ExperienceDistiller {
         if critique_notes.is_empty() {
             return;
         }
+        if self
+            .vault_repo
+            .has_evidence_for_work_order(&order.id)
+            .unwrap_or(false)
+        {
+            return;
+        }
         {
             let mut seen = self
                 .distilled_orders
@@ -646,11 +653,17 @@ mod tests {
         let distiller = ExperienceDistiller::new(db.clone(), sidecar, bus);
         assert_eq!(distiller.distill_rework_rule_only(&reworked_order, &critiques), 1);
 
-        let list = VaultRepo::new(db).list_memories(None, None, false).unwrap();
+        let list = VaultRepo::new(db.clone()).list_memories(None, None, false).unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].status, "pending");
         assert_eq!(list[0].source_kind, "critique");
         assert_eq!(list[0].root_workspace_id, "ws_default");
+        assert!(
+            VaultRepo::new(db)
+                .has_evidence_for_work_order("wo_rework")
+                .unwrap(),
+            "DB idempotency guard must detect previously distilled work order after restart"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

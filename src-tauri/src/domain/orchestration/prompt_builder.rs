@@ -535,19 +535,24 @@ pub fn build_turn_prompt_with_memory(
             .iter()
             .map(|m| {
                 let scope_tag = match (locale, m.scope.as_str()) {
-                    (PromptLocale::ZhCn, "global") => "全员通用",
-                    (PromptLocale::ZhCn, _) => "个人经验",
+                    (PromptLocale::ZhCn, "project") => "本项目",
+                    (PromptLocale::ZhCn, "global") => "全项目通用",
+                    (PromptLocale::ZhCn, _) => "个人专属",
+                    (PromptLocale::EnUs, "project") => "Project",
                     (PromptLocale::EnUs, "global") => "Global",
                     (PromptLocale::EnUs, _) => "Personal",
                 };
-                format!("- [{scope_tag}] {}：{}", m.title, m.content)
+                match locale {
+                    PromptLocale::ZhCn => format!("- [{scope_tag}] {}：{}", m.title, m.content),
+                    PromptLocale::EnUs => format!("- [{scope_tag}] {}: {}", m.title, m.content),
+                }
             })
             .collect();
         let header = match (locale, delta.updated_memories) {
-            (PromptLocale::ZhCn, true) => "【通用沉淀经验（已更新）】",
-            (PromptLocale::ZhCn, false) => "【通用沉淀经验（跨对话复用）】",
-            (PromptLocale::EnUs, true) => "[Shared Memories (Updated)]",
-            (PromptLocale::EnUs, false) => "[Shared Memories (Cross-Conversation)]",
+            (PromptLocale::ZhCn, true) => "【生效经验与避坑规范（已更新）】",
+            (PromptLocale::ZhCn, false) => "【生效经验与避坑规范（本项目 + 全项目通用）】",
+            (PromptLocale::EnUs, true) => "[Active Experiences & Guidelines (Updated)]",
+            (PromptLocale::EnUs, false) => "[Active Experiences & Guidelines (Project + Global)]",
         };
         sections.push(format!("{header}\n{}", mem_lines.join("\n")));
     }

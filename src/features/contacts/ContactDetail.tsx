@@ -35,7 +35,9 @@ export const ContactDetail: React.FC = () => {
   const prov = providers.find((p) => p.id === agent.provider);
   const isDefaultAdmin = agent.id === defaultAdminId;
   const myRooms = rooms.filter((r) => r.members.some((m) => m.id === agent.id));
-  const myMemories = memories.filter((m) => m.scope === "agent" && m.agent_id === agent.id);
+  const myMemories = memories.filter(
+    (m) => m.scope === "agent" && m.agent_id === agent.id && m.status === "approved"
+  );
   const activeSkills = skills.filter(
     (s) => s.enabled && (agent.enabled_skills.length === 0 || agent.enabled_skills.includes(s.id))
   );

@@ -713,7 +713,16 @@ export const MessageRow: React.FC<MessageRowProps> = memo(
                     const itemTitle = item.title.trim();
                     const itemContent = item.content.trim();
                     const matchedMem = savedMemoriesForMsg.find(
-                      (mem) => mem.title.trim() === itemTitle || mem.content.trim() === itemContent
+                      (mem) =>
+                        mem.title.trim() === itemTitle ||
+                        mem.content.trim() === itemContent ||
+                        mem.evidence_refs?.some(
+                          (ref) =>
+                            ref.msg_id === m.id &&
+                            ref.snippet.trim().length > 0 &&
+                            (itemTitle.startsWith(ref.snippet.trim()) ||
+                              ref.snippet.trim().startsWith(itemTitle))
+                        )
                     );
                     if (matchedMem?.status === "approved") {
                       return (

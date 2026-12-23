@@ -325,6 +325,10 @@ impl WorkspaceRepo {
             "UPDATE project_docs SET root_workspace_id = ?1, updated_at = ?2 WHERE root_workspace_id = ?3",
             params![fallback_room_ws, ts, workspace_id],
         )?;
+        conn.execute(
+            "UPDATE memories SET root_workspace_id = ?1, updated_at = ?2 WHERE root_workspace_id = ?3",
+            params![fallback_room_ws, ts, workspace_id],
+        )?;
         let deleted = conn.execute("DELETE FROM workspaces WHERE id = ?1", params![workspace_id])?;
         Ok(deleted > 0)
     }

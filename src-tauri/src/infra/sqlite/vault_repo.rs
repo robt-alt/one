@@ -163,6 +163,25 @@ impl VaultRepo {
         Ok(rows)
     }
 
+    /// Check whether any memory (`pending`, `approved`, or `dismissed`) already references
+    /// `work_order_id` in `evidence_refs_json` — provides restart-safe idempotency for rework distillation.
+    pub fn has_evidence_for_work_order(&self, work_order_id: &str) -> AppResult<bool> {
+        let clean = work_order_id.trim();
+        if clean.is_empty() {
+            return Ok(false);
+        }
+        let needle = format!("\"work_order_id\":\"{clean}\"");
+        let conn = self.db.lock();
+        let found: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM memories WHERE instr(evidence_refs_json, ?1) > 0 LIMIT 1",
+                params![needle],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(found.is_some())
+    }
+
     pub fn get_memory(&self, mem_id: &str) -> AppResult<Option<Memory>> {
         let conn = self.db.lock();
         let row = conn
@@ -632,6 +651,40 @@ mod tests {
         assert!(repo.list_applicable_memories("ag_1", "ws_proj_a").unwrap().is_empty());
         assert!(repo.list_memories(None, None, false).unwrap().is_empty());
         assert_eq!(repo.list_dedup_pool("ws_proj_a").unwrap().len(), 1);
+
+        // Deleting a root workspace migrates its project memories to fallback default workspace (zero orphans)
+        let ws_repo = crate::infra::sqlite::workspace_repo::WorkspaceRepo::new(repo.db.clone());
+        let def_ws = ws_repo.ensure_default("").unwrap();
+        let custom_ws = ws_repo
+            .create(
+                &crate::domain::workspace::CreateWorkspaceInput {
+                    name: "Temp Project".to_string(),
+                    cwd: String::new(),
+                    description: String::new(),
+                    parent_id: String::new(),
+                    setup_cmd: String::new(),
+                    verify_cmd: String::new(),
+                },
+                "",
+            )
+            .unwrap();
+        let proj_mem = repo
+            .create_memory(&CreateMemoryInput {
+                title: "项目规范".to_string(),
+                content: "保持单向依赖".to_string(),
+                scope: "project".to_string(),
+                agent_id: None,
+                root_workspace_id: custom_ws.id.clone(),
+                status: Some("approved".to_string()),
+                source_kind: Some("manual".to_string()),
+                source_room_id: None,
+                source_msg_id: None,
+                tags: vec![],
+            })
+            .unwrap();
+        assert!(ws_repo.delete(&custom_ws.id, &def_ws.id).unwrap());
+        let migrated = repo.get_memory(&proj_mem.id).unwrap().unwrap();
+        assert_eq!(migrated.root_workspace_id, def_ws.id);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

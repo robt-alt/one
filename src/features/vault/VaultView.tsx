@@ -230,7 +230,7 @@ export const VaultView: React.FC = () => {
     if (activeProject) {
       return m.scope === "project" && m.root_workspace_id === activeProject.id;
     }
-    return m.scope === "global" || m.scope === "agent" || !rootById.has(m.root_workspace_id);
+    return m.scope === "global" || m.scope === "agent";
   });
 
   return (

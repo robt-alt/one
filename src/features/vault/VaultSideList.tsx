@@ -10,43 +10,79 @@ export const VaultSideList: React.FC = () => {
   const setVaultSelection = useAppStore((s) => s.setVaultSelection);
   const workspaces = useAppStore((s) => s.workspaces);
   const memories = useAppStore((s) => s.memories);
-  const skillsCount = useAppStore((s) => s.skills.length);
+  const skills = useAppStore((s) => s.skills);
+  const searchQuery = useAppStore((s) => s.searchQuery);
+
+  const q = searchQuery.trim().toLowerCase();
 
   const rootProjects = useMemo(
     () => workspaces.filter((w) => !w.parent_id),
     [workspaces]
   );
 
-  const { globalApprovedCount, globalPendingCount, projectStats } = useMemo(() => {
-    const rootIdSet = new Set(rootProjects.map((w) => w.id));
-    let gApproved = 0;
-    let gPending = 0;
-    const stats: Record<string, { approved: number; pending: number }> = {};
-    for (const rp of rootProjects) {
-      stats[rp.id] = { approved: 0, pending: 0 };
-    }
-    for (const m of memories) {
-      if (m.status === "dismissed") continue;
-      if (m.status === "pending") {
-        if (m.root_workspace_id && rootIdSet.has(m.root_workspace_id)) {
-          stats[m.root_workspace_id].pending += 1;
-        } else {
-          gPending += 1;
+  const { globalApprovedCount, globalPendingCount, projectStats, matchingSkillsCount } =
+    useMemo(() => {
+      const rootIdSet = new Set(rootProjects.map((w) => w.id));
+      let gApproved = 0;
+      let gPending = 0;
+      const stats: Record<string, { approved: number; pending: number }> = {};
+      for (const rp of rootProjects) {
+        stats[rp.id] = { approved: 0, pending: 0 };
+      }
+      for (const m of memories) {
+        if (m.status === "dismissed") continue;
+        if (
+          q &&
+          !m.title.toLowerCase().includes(q) &&
+          !m.content.toLowerCase().includes(q) &&
+          !m.tags.some((tag) => tag.toLowerCase().includes(q))
+        ) {
+          continue;
         }
-        continue;
+        if (m.status === "pending") {
+          if (m.root_workspace_id && rootIdSet.has(m.root_workspace_id)) {
+            stats[m.root_workspace_id].pending += 1;
+          } else {
+            gPending += 1;
+          }
+          continue;
+        }
+        if (m.scope === "project" && m.root_workspace_id && rootIdSet.has(m.root_workspace_id)) {
+          stats[m.root_workspace_id].approved += 1;
+        } else if (m.scope === "global" || m.scope === "agent") {
+          gApproved += 1;
+        }
       }
-      if (m.scope === "project" && m.root_workspace_id && rootIdSet.has(m.root_workspace_id)) {
-        stats[m.root_workspace_id].approved += 1;
-      } else {
-        gApproved += 1;
-      }
-    }
-    return {
-      globalApprovedCount: gApproved,
-      globalPendingCount: gPending,
-      projectStats: stats,
-    };
-  }, [memories, rootProjects]);
+      const matchedSkills = q
+        ? skills.filter(
+            (s) =>
+              s.name.toLowerCase().includes(q) ||
+              s.description.toLowerCase().includes(q) ||
+              s.instructions.toLowerCase().includes(q)
+          ).length
+        : skills.length;
+      return {
+        globalApprovedCount: gApproved,
+        globalPendingCount: gPending,
+        projectStats: stats,
+        matchingSkillsCount: matchedSkills,
+      };
+    }, [memories, q, rootProjects, skills]);
+
+  const visibleProjects = useMemo(() => {
+    if (!q) return rootProjects;
+    return rootProjects.filter((ws) => {
+      const st = projectStats[ws.id] || { approved: 0, pending: 0 };
+      const isSelected =
+        vaultSelection.kind === "project" && vaultSelection.rootWorkspaceId === ws.id;
+      return (
+        isSelected ||
+        ws.name.toLowerCase().includes(q) ||
+        st.approved > 0 ||
+        st.pending > 0
+      );
+    });
+  }, [projectStats, q, rootProjects, vaultSelection]);
 
   return (
     <div className="vault-side-list">
@@ -74,7 +110,7 @@ export const VaultSideList: React.FC = () => {
         </div>
       </button>
 
-      {rootProjects.map((ws) => {
+      {visibleProjects.map((ws) => {
         const st = projectStats[ws.id] || { approved: 0, pending: 0 };
         const isActive =
           vaultSelection.kind === "project" && vaultSelection.rootWorkspaceId === ws.id;
@@ -124,7 +160,7 @@ export const VaultSideList: React.FC = () => {
         <div className="list-item-body">
           <div className="list-item-top">
             <span className="list-item-name">{t("tabs.skills")}</span>
-            <span className="badge">{skillsCount}</span>
+            <span className="badge">{matchingSkillsCount}</span>
           </div>
           <div className="list-item-sub">{t("tabs.skillsDesc")}</div>
         </div>

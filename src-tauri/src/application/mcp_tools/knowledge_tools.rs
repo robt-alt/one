@@ -53,7 +53,7 @@ impl KnowledgeToolGroup {
         }
         effects.push_learning(title.clone(), content);
         Ok(format!(
-            "Proposed learning `{title}` for user confirmation. A suggestion card will be attached to your reply (not auto-saved until the user approves)."
+            "Proposed learning `{title}` for user review. It will be deduplicated into this project's pending experiences queue (never auto-activated until the user approves)."
         ))
     }
 

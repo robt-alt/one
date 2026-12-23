@@ -51,11 +51,23 @@ export const MessageList: React.FC<MessageListProps> = memo(({ room }) => {
 
   const memoriesBySourceMsg = useMemo(() => {
     const map = new Map<number, Memory[]>();
+    const addLink = (msgId: number, mem: Memory) => {
+      const list = map.get(msgId) || [];
+      if (!list.some((existing) => existing.id === mem.id)) {
+        list.push(mem);
+        map.set(msgId, list);
+      }
+    };
     for (const mem of memories) {
       if (typeof mem.source_msg_id === "number" && mem.source_msg_id > 0) {
-        const list = map.get(mem.source_msg_id) || [];
-        list.push(mem);
-        map.set(mem.source_msg_id, list);
+        addLink(mem.source_msg_id, mem);
+      }
+      if (Array.isArray(mem.evidence_refs)) {
+        for (const ref of mem.evidence_refs) {
+          if (typeof ref.msg_id === "number" && ref.msg_id > 0) {
+            addLink(ref.msg_id, mem);
+          }
+        }
       }
     }
     return map;

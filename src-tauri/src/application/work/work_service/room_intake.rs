@@ -691,6 +691,9 @@ impl WorkService {
             let updated = self.get_order(&order.id)?;
             self.emit_order_update(&updated);
             self.emit_orders_list();
+            if let Some(distiller) = self.experience_distiller.get() {
+                distiller.spawn_distill_from_verified_rework(updated.clone());
+            }
             if updated.approval_policy == ApprovalPolicy::FullAuto {
                 self.spawn_auto_deliver(updated.id.clone());
                 return Ok(ChatReviewVerdictOutcome::AutoDelivering { order_id: updated.id });
