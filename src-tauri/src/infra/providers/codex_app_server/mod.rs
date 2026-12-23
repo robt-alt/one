@@ -310,6 +310,11 @@ async fn wait_for_rpc_response(
     )))
 }
 
+fn is_active_writer_conflict(err: &str) -> bool {
+    err.to_ascii_lowercase()
+        .contains("already has an active writer")
+}
+
 /// Execute one complete Codex turn over `codex app-server --listen stdio://`, yielding
 /// real-time token-by-token text deltas, live reasoning summaries, structured `ExecutionStep`
 /// updates, and clean turn completion without waiting on CLI shutdown.
@@ -476,12 +481,12 @@ pub async fn run_codex_app_server_turn(cfg: CodexAppServerTurnConfig<'_>) -> Pro
             "jsonrpc": "2.0",
             "id": 2,
             "method": thread_method,
-            "params": Value::Object(thread_params)
+            "params": Value::Object(thread_params.clone())
         });
         write_json_line(&mut stdin, &thread_req)
             .await
             .map_err(StdioReadErr::Io)?;
-        let thread_res = wait_for_rpc_response(
+        let thread_res = match wait_for_rpc_response(
             &mut stream,
             &mut budget,
             &mut stdin,
@@ -494,7 +499,75 @@ pub async fn run_codex_app_server_turn(cfg: CodexAppServerTurnConfig<'_>) -> Pro
             &mut buf,
             &cfg.on_stream,
         )
-        .await?;
+        .await
+        {
+            Ok(res) => res,
+            Err(StdioReadErr::Io(err))
+                if thread_method == "thread/resume" && is_active_writer_conflict(&err) =>
+            {
+                // Transient writer-lock race (e.g. sibling process finishing shutdown): wait briefly and retry once.
+                tokio::time::sleep(Duration::from_millis(450)).await;
+                let retry_req = json!({
+                    "jsonrpc": "2.0",
+                    "id": 21,
+                    "method": "thread/resume",
+                    "params": Value::Object(thread_params.clone())
+                });
+                write_json_line(&mut stdin, &retry_req)
+                    .await
+                    .map_err(StdioReadErr::Io)?;
+                match wait_for_rpc_response(
+                    &mut stream,
+                    &mut budget,
+                    &mut stdin,
+                    21,
+                    cfg.sandbox_mode,
+                    cfg.platform_mcp,
+                    cfg.interaction_handler,
+                    cfg.interaction_ctx,
+                    &mut raw_stdout,
+                    &mut buf,
+                    &cfg.on_stream,
+                )
+                .await
+                {
+                    Ok(res) => res,
+                    Err(StdioReadErr::Io(retry_err)) if is_active_writer_conflict(&retry_err) => {
+                        // Orphaned stale lock or external Codex client holds the writer lock:
+                        // seamlessly fork from the locked thread to preserve 100% history on a fresh unlocked thread.
+                        tracing::warn!(
+                            "Codex thread {} still has an active writer after retry; auto-forking to preserve history",
+                            cfg.session_id
+                        );
+                        let fork_req = json!({
+                            "jsonrpc": "2.0",
+                            "id": 22,
+                            "method": "thread/fork",
+                            "params": Value::Object(thread_params)
+                        });
+                        write_json_line(&mut stdin, &fork_req)
+                            .await
+                            .map_err(StdioReadErr::Io)?;
+                        wait_for_rpc_response(
+                            &mut stream,
+                            &mut budget,
+                            &mut stdin,
+                            22,
+                            cfg.sandbox_mode,
+                            cfg.platform_mcp,
+                            cfg.interaction_handler,
+                            cfg.interaction_ctx,
+                            &mut raw_stdout,
+                            &mut buf,
+                            &cfg.on_stream,
+                        )
+                        .await?
+                    }
+                    Err(other) => return Err(other),
+                }
+            }
+            Err(other) => return Err(other),
+        };
 
         if let Some(tid) = thread_res
             .get("thread")
@@ -589,6 +662,33 @@ pub async fn run_codex_app_server_turn(cfg: CodexAppServerTurnConfig<'_>) -> Pro
             .map_err(StdioReadErr::Io)?;
         }
 
+        // 5. Explicitly unsubscribe the thread so Codex releases its exclusive writer lock
+        // cleanly before stdin EOF (prevents stale `already has an active writer` locks).
+        if !buf.thread_id.is_empty() && !stream.eof {
+            let unsub_req = json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "thread/unsubscribe",
+                "params": { "threadId": buf.thread_id }
+            });
+            if write_json_line(&mut stdin, &unsub_req).await.is_ok() {
+                let unsub_wait = async {
+                    while let Ok(Some(line)) = stream.lines.next_line().await {
+                        let trimmed = line.trim();
+                        if trimmed.is_empty() || !trimmed.starts_with('{') {
+                            continue;
+                        }
+                        if let Ok(msg) = serde_json::from_str::<Value>(trimmed) {
+                            if msg.get("id").and_then(|v| v.as_u64()) == Some(4) {
+                                break;
+                            }
+                        }
+                    }
+                };
+                let _ = tokio::time::timeout(Duration::from_millis(400), unsub_wait).await;
+            }
+        }
+
         let _ = stdin.shutdown().await;
         drop(stdin);
         Ok::<(), StdioReadErr>(())
@@ -649,8 +749,9 @@ pub async fn run_codex_app_server_turn(cfg: CodexAppServerTurnConfig<'_>) -> Pro
             }
         }
         Ok(()) => {
-            // Give `codex app-server` a short window to flush rollout state and exit after stdin EOF.
-            let wait_res = tokio::time::timeout(Duration::from_millis(600), child.wait()).await;
+            // Give `codex app-server` enough time to flush rollout state, release writer locks,
+            // and exit cleanly after stdin EOF before resorting to SIGKILL.
+            let wait_res = tokio::time::timeout(Duration::from_millis(2000), child.wait()).await;
             let exit_code = match wait_res {
                 Ok(Ok(st)) => st.code().unwrap_or(0),
                 _ => {
