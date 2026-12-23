@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
 import { ipc } from "@/shared/api/ipcClient";
 import type { AgentJournal, Room } from "@/shared/types/domain";
+import { ChevronRightIcon } from "@/shared/ui/Icons";
 import { Select } from "@/shared/ui/Select";
 import { formatTimestamp } from "@/shared/utils/formatters";
 
@@ -33,12 +34,17 @@ export const RoomJournalsTab: React.FC<RoomJournalsTabProps> = ({
     () => room.members.filter((m) => m.id !== room.admin_agent_id),
     [room.members, room.admin_agent_id]
   );
+  const memberById = useMemo(
+    () => new Map(room.members.map((m) => [m.id, m])),
+    [room.members]
+  );
 
   const [kindFilter, setKindFilter] = useState<KindFilter>("all");
   const [agentFilter, setAgentFilter] = useState<string>("all");
   const [targetAgentId, setTargetAgentId] = useState<string>(workMembers[0]?.id || "");
   const [busyGenerate, setBusyGenerate] = useState(false);
   const [busyWeekly, setBusyWeekly] = useState(false);
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
 
   const effectiveTargetId =
     workMembers.some((m) => m.id === targetAgentId) ? targetAgentId : workMembers[0]?.id || "";
@@ -62,11 +68,43 @@ export const RoomJournalsTab: React.FC<RoomJournalsTabProps> = ({
     [journals, kindFilter, agentFilter]
   );
 
+  // Group timeline entries by period_key (YYYY-MM-DD for stage reports, YYYY-Www for weekly)
+  // while preserving newest-first chronological ordering.
+  const timelineGroups = useMemo(() => {
+    const groups: Array<{ period: string; items: AgentJournal[] }> = [];
+    const byPeriod = new Map<string, AgentJournal[]>();
+    for (const j of filtered) {
+      const key = j.period_key || formatTimestamp(j.updated_at);
+      let bucket = byPeriod.get(key);
+      if (!bucket) {
+        bucket = [];
+        byPeriod.set(key, bucket);
+        groups.push({ period: key, items: bucket });
+      }
+      bucket.push(j);
+    }
+    return groups;
+  }, [filtered]);
+
+  const toggleExpand = (id: string) => {
+    setExpandedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
   const handleGenerateNow = async () => {
     if (busyGenerate || !effectiveTargetId || isDissolved) return;
     setBusyGenerate(true);
     try {
       const created = await ipc.generateMemberStageReport(room.id, effectiveTargetId);
+      setExpandedIds((prev) => {
+        const next = new Set(prev);
+        next.add(created.id);
+        return next;
+      });
       toast(
         t("chat:memoryDrawer.journals.generatedToast", {
           name: created.agent_name,
@@ -91,6 +129,11 @@ export const RoomJournalsTab: React.FC<RoomJournalsTabProps> = ({
       if (list.length === 0) {
         toast(t("chat:memoryDrawer.journals.weeklyEmptyToast"));
       } else {
+        setExpandedIds((prev) => {
+          const next = new Set(prev);
+          next.add(list[0].id);
+          return next;
+        });
         toast(t("chat:memoryDrawer.journals.weeklyDoneToast", { count: list.length }));
       }
       await onRefresh();
@@ -113,6 +156,12 @@ export const RoomJournalsTab: React.FC<RoomJournalsTabProps> = ({
       confirmLabel: t("common:actions.delete"),
       onConfirm: async () => {
         await ipc.deleteRoomJournal(j.id);
+        setExpandedIds((prev) => {
+          if (!prev.has(j.id)) return prev;
+          const next = new Set(prev);
+          next.delete(j.id);
+          return next;
+        });
         toast(t("chat:memoryDrawer.journals.deletedToast"));
         await onRefresh();
       },
@@ -225,105 +274,163 @@ export const RoomJournalsTab: React.FC<RoomJournalsTabProps> = ({
           </div>
         </div>
       ) : (
-        <div className="milestone-list">
-          {filtered.map((j) => {
-            const isWeekly = j.kind === "weekly";
-            const rangeLabel =
-              j.start_msg_id > 0 && j.end_msg_id >= j.start_msg_id
-                ? `#${j.start_msg_id} ~ #${j.end_msg_id}`
-                : j.end_msg_id > 0
-                  ? `#${j.end_msg_id}`
-                  : "";
-            const jumpId = j.start_msg_id > 0 ? j.start_msg_id : j.end_msg_id;
-
-            return (
-              <div key={j.id} className="milestone-card">
-                <div className="milestone-card-head">
-                  <div className="milestone-card-title-row">
-                    <span
-                      className={`milestone-seq-badge ${isWeekly ? "is-weekly" : ""}`}
-                    >
-                      {isWeekly
-                        ? t("chat:memoryDrawer.journals.kindWeekly")
-                        : t("chat:memoryDrawer.journals.kindStage")}
-                    </span>
-                    <span className="milestone-card-title">{j.agent_name}</span>
-                    {j.milestone_seq > 0 && (
-                      <span className="journal-ms-tag">M{j.milestone_seq}</span>
-                    )}
-                    {renderAuthorBadge(j)}
-                  </div>
-                  <div className="milestone-card-meta">
-                    <span>{j.period_key}</span>
-                  </div>
-                </div>
-
-                <div className="milestone-card-summary">{j.summary}</div>
-
-                {j.responsibilities.trim() && (
-                  <div className="journal-detail-line">
-                    <span className="journal-detail-label">
-                      {t("chat:memoryDrawer.journals.respLabel")}
-                    </span>
-                    <span>{j.responsibilities}</span>
-                  </div>
-                )}
-
-                {j.open_items.trim() && (
-                  <div className="journal-detail-line">
-                    <span className="journal-detail-label">
-                      {t("chat:memoryDrawer.journals.openLabel")}
-                    </span>
-                    <span>{j.open_items}</span>
-                  </div>
-                )}
-
-                {j.deliverables.length > 0 && (
-                  <div className="milestone-deliverables">
-                    {j.deliverables.map((item, idx) => (
-                      <span key={`${j.id}-deliv-${idx}`} className="milestone-deliv-tag">
-                        {item}
-                      </span>
-                    ))}
-                  </div>
-                )}
-
-                <div className="milestone-card-footer">
-                  <div className="journal-footer-left">
-                    {rangeLabel && jumpId > 0 && (
-                      <button
-                        type="button"
-                        className="milestone-range-btn"
-                        title={t("chat:memoryDrawer.journals.locateRangeTip")}
-                        onClick={() => onJumpToRange(jumpId)}
-                      >
-                        {t("chat:memoryDrawer.milestones.rangeChip", { range: rangeLabel })}
-                      </button>
-                    )}
-                    {isWeekly && j.source_stage_ids.length > 0 && (
-                      <span className="journal-source-count">
-                        {t("chat:memoryDrawer.journals.sourceStages", {
-                          count: j.source_stage_ids.length,
-                        })}
-                      </span>
-                    )}
-                  </div>
-                  <div className="milestone-card-actions">
-                    <span className="journal-updated-time">{formatTimestamp(j.updated_at)}</span>
-                    {!isDissolved && (
-                      <button
-                        type="button"
-                        className="drawer-text-action is-danger"
-                        onClick={() => handleDelete(j)}
-                      >
-                        {t("common:actions.delete")}
-                      </button>
-                    )}
-                  </div>
-                </div>
+        <div className="journal-timeline">
+          {timelineGroups.map((group) => (
+            <div key={group.period} className="journal-timeline-group">
+              <div className="journal-timeline-date-row">
+                <span className="journal-timeline-date-pill">{group.period}</span>
+                <span className="journal-timeline-date-line" />
               </div>
-            );
-          })}
+
+              <div className="journal-timeline-items">
+                {group.items.map((j) => {
+                  const isWeekly = j.kind === "weekly";
+                  const isExpanded = expandedIds.has(j.id);
+                  const member = memberById.get(j.agent_id);
+                  const rangeLabel =
+                    j.start_msg_id > 0 && j.end_msg_id >= j.start_msg_id
+                      ? `#${j.start_msg_id} ~ #${j.end_msg_id}`
+                      : j.end_msg_id > 0
+                        ? `#${j.end_msg_id}`
+                        : "";
+                  const jumpId = j.start_msg_id > 0 ? j.start_msg_id : j.end_msg_id;
+
+                  return (
+                    <div
+                      key={j.id}
+                      className={`journal-timeline-node ${isExpanded ? "is-expanded" : ""} ${isWeekly ? "is-weekly" : ""}`}
+                    >
+                      <span className="journal-timeline-dot" aria-hidden="true" />
+                      <div className={`journal-tl-card ${isExpanded ? "is-expanded" : ""}`}>
+                        <button
+                          type="button"
+                          className="journal-tl-trigger"
+                          aria-expanded={isExpanded}
+                          onClick={() => toggleExpand(j.id)}
+                        >
+                          <div className="journal-tl-head">
+                            <div className="journal-tl-head-left">
+                              {member && (
+                                <span
+                                  className="journal-tl-avatar"
+                                  style={{ backgroundColor: member.avatar_color || "#1456f0" }}
+                                  aria-hidden="true"
+                                >
+                                  {member.avatar_emoji || "🤖"}
+                                </span>
+                              )}
+                              <span className="journal-tl-name">{j.agent_name}</span>
+                              <span
+                                className={`milestone-seq-badge ${isWeekly ? "is-weekly" : ""}`}
+                              >
+                                {isWeekly
+                                  ? t("chat:memoryDrawer.journals.kindWeekly")
+                                  : t("chat:memoryDrawer.journals.kindStage")}
+                              </span>
+                              {j.milestone_seq > 0 && (
+                                <span className="journal-ms-tag">M{j.milestone_seq}</span>
+                              )}
+                            </div>
+                            <div className="journal-tl-head-right">
+                              <span className="journal-tl-time">
+                                {formatTimestamp(j.updated_at)}
+                              </span>
+                              <span
+                                className={`journal-tl-chevron ${isExpanded ? "is-open" : ""}`}
+                                aria-hidden="true"
+                              >
+                                <ChevronRightIcon size={12} />
+                              </span>
+                            </div>
+                          </div>
+
+                          {!isExpanded && j.summary.trim() && (
+                            <div className="journal-tl-preview">{j.summary}</div>
+                          )}
+                        </button>
+
+                        {isExpanded && (
+                          <div className="journal-tl-body">
+                            {renderAuthorBadge(j) && (
+                              <div className="journal-tl-badges">{renderAuthorBadge(j)}</div>
+                            )}
+
+                            <div className="milestone-card-summary">{j.summary}</div>
+
+                            {j.responsibilities.trim() && (
+                              <div className="journal-detail-line">
+                                <span className="journal-detail-label">
+                                  {t("chat:memoryDrawer.journals.respLabel")}
+                                </span>
+                                <span>{j.responsibilities}</span>
+                              </div>
+                            )}
+
+                            {j.open_items.trim() && (
+                              <div className="journal-detail-line">
+                                <span className="journal-detail-label">
+                                  {t("chat:memoryDrawer.journals.openLabel")}
+                                </span>
+                                <span>{j.open_items}</span>
+                              </div>
+                            )}
+
+                            {j.deliverables.length > 0 && (
+                              <div className="milestone-deliverables">
+                                {j.deliverables.map((item, idx) => (
+                                  <span
+                                    key={`${j.id}-deliv-${idx}`}
+                                    className="milestone-deliv-tag"
+                                  >
+                                    {item}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+
+                            <div className="milestone-card-footer">
+                              <div className="journal-footer-left">
+                                {rangeLabel && jumpId > 0 && (
+                                  <button
+                                    type="button"
+                                    className="milestone-range-btn"
+                                    title={t("chat:memoryDrawer.journals.locateRangeTip")}
+                                    onClick={() => onJumpToRange(jumpId)}
+                                  >
+                                    {t("chat:memoryDrawer.milestones.rangeChip", {
+                                      range: rangeLabel,
+                                    })}
+                                  </button>
+                                )}
+                                {isWeekly && j.source_stage_ids.length > 0 && (
+                                  <span className="journal-source-count">
+                                    {t("chat:memoryDrawer.journals.sourceStages", {
+                                      count: j.source_stage_ids.length,
+                                    })}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="milestone-card-actions">
+                                {!isDissolved && (
+                                  <button
+                                    type="button"
+                                    className="drawer-text-action is-danger"
+                                    onClick={() => handleDelete(j)}
+                                  >
+                                    {t("common:actions.delete")}
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
         </div>
       )}
     </div>

@@ -1464,6 +1464,222 @@
   color: var(--text-muted);
 }
 
+/* Collapsible vertical timeline for Stage Reports & Weekly Rollups */
+.journal-timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.journal-timeline-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.journal-timeline-date-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.journal-timeline-date-pill {
+  flex-shrink: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-sub);
+  background: var(--bg-subtle);
+  padding: 2px 9px;
+  border-radius: 999px;
+  letter-spacing: 0.01em;
+}
+
+.journal-timeline-date-line {
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+
+.journal-timeline-items {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-left: 20px;
+}
+
+.journal-timeline-node {
+  position: relative;
+}
+
+.journal-timeline-node:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  left: -14px;
+  top: 20px;
+  bottom: -28px;
+  width: 2px;
+  background: #e2e8f0;
+  border-radius: 999px;
+}
+
+.journal-timeline-dot {
+  position: absolute;
+  left: -18px;
+  top: 15px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #fff;
+  border: 2px solid var(--primary);
+  box-shadow: 0 0 0 2px #fff;
+  z-index: 1;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+}
+
+.journal-timeline-node.is-weekly .journal-timeline-dot {
+  border-color: #047857;
+}
+
+.journal-timeline-node.is-expanded .journal-timeline-dot {
+  background: var(--primary);
+  transform: scale(1.08);
+}
+
+.journal-timeline-node.is-weekly.is-expanded .journal-timeline-dot {
+  background: #047857;
+}
+
+.journal-tl-card {
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: #fff;
+  overflow: hidden;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.journal-tl-card:hover {
+  border-color: var(--border-strong);
+}
+
+.journal-tl-card.is-expanded {
+  border-color: rgba(20, 86, 240, 0.26);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
+}
+
+.journal-timeline-node.is-weekly .journal-tl-card.is-expanded {
+  border-color: rgba(4, 120, 87, 0.28);
+}
+
+.journal-tl-trigger {
+  width: 100%;
+  border: none;
+  background: transparent;
+  padding: 10px 12px;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  transition: background 0.14s ease;
+}
+
+.journal-tl-trigger:hover {
+  background: rgba(248, 250, 252, 0.9);
+}
+
+.journal-tl-card.is-expanded .journal-tl-trigger {
+  background: rgba(248, 250, 252, 0.72);
+  border-bottom: 1px solid #f0f2f5;
+}
+
+.journal-tl-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 20px;
+}
+
+.journal-tl-head-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.journal-tl-avatar {
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11.5px;
+  flex-shrink: 0;
+  line-height: 1;
+}
+
+.journal-tl-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-main);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.journal-tl-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.journal-tl-time {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.journal-tl-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  transition: transform 0.16s ease, color 0.15s ease;
+}
+
+.journal-tl-chevron.is-open {
+  transform: rotate(90deg);
+  color: var(--primary);
+}
+
+.journal-tl-preview {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-sub);
+  display: -webkit-box;
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.journal-tl-body {
+  padding: 10px 12px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.journal-tl-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
 /* Room Memory Drawer - Experiences tab */
 .memory-tab-count.is-pending {
   background: #fff4e5;
