@@ -542,7 +542,7 @@ fn build_hop1_role_rules(
                 );
             }
             role_rules.push_str(
-                "   - \"all\"：全员点名/报到\n\
+                "   - \"all\"：全员点名/报到/向各位或大家问候打招呼\n\
                  \x20  - \"others\"：问其他专业成员意见/排除某人后问大家\n",
             );
         }
@@ -556,7 +556,7 @@ fn build_hop1_role_rules(
                 );
             }
             role_rules.push_str(
-                "   - \"all\": group roll-call / everyone check in\n\
+                "   - \"all\": group roll-call / greeting everyone (e.g. hi all, hello everyone)\n\
                  \x20  - \"others\": ask other specialist members / exclude someone (excluding companion)\n",
             );
         }

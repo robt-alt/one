@@ -395,7 +395,7 @@ pub(super) fn is_others_subject_token(subj: &str) -> bool {
 pub(super) fn is_all_subject_token(subj: &str) -> bool {
     matches!(
         subj.trim().to_ascii_lowercase().as_str(),
-        "全体" | "全员" | "所有人" | "all" | "everyone"
+        "全体" | "全员" | "所有人" | "各位" | "大家" | "各位大家" | "all" | "everyone" | "everybody" | "all members"
     )
 }
 
@@ -514,6 +514,18 @@ impl AdminPostRule for RouteAlignmentGuardRule {
                 route = "others".to_string();
             } else if is_all_subject_token(subj) {
                 route = "all".to_string();
+            } else if input.all_eligible.len() > 1
+                && !decision.done
+                && input
+                    .all_eligible
+                    .iter()
+                    .all(|m| decision.next_ids.contains(&m.agent.id))
+                && match_members_in_text(input.all_eligible, input.round_root_text).is_empty()
+            {
+                // Preserve an explicit unanimous all-member pick (e.g., group greeting "各位大家好")
+                // when small models carry over `verb_role="follow_up"` from a prior speaker,
+                // as long as the user's message did not name a specific member.
+                return None;
             } else {
                 let subj_matches = match_members_in_text(input.all_eligible, subj);
                 let target_matches: Vec<&RoomMember> = if !subj_matches.is_empty() {
