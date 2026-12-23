@@ -246,7 +246,15 @@ impl JournalService {
 
         let authored_ids: Vec<i64> = window_msgs
             .iter()
-            .filter(|m| m.sender_type == "agent" && m.sender_id == agent_id)
+            .filter(|m| {
+                m.sender_type == "agent"
+                    && m.sender_id == agent_id
+                    && !m
+                        .meta
+                        .get("is_error")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false)
+            })
             .map(|m| m.id)
             .collect();
         if authored_ids.is_empty() {

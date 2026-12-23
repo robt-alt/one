@@ -20,6 +20,7 @@ use std::sync::{
 use std::time::Duration;
 
 use crate::application::memory::journal_service::JournalService;
+use crate::application::memory::spawn_memory_task;
 use crate::infra::sqlite::room_repo::RoomRepo;
 use crate::shared::time::now_epoch;
 
@@ -184,12 +185,15 @@ impl JournalScheduler {
         if self.started.swap(true, Ordering::SeqCst) {
             return;
         }
-        let Ok(handle) = tokio::runtime::Handle::try_current() else {
-            return;
-        };
 
         let sched = self.clone();
-        handle.spawn(async move {
+        tracing::info!(
+            "[journal:scheduler] started (idle={}s, startup_catchup={}s, scan={}s)",
+            AGENT_IDLE_SECS as u64,
+            STARTUP_CATCHUP_DELAY_SECS,
+            SCAN_INTERVAL_SECS
+        );
+        spawn_memory_task(async move {
             // Delayed startup catch-up scan for any unsettled >=30m quiet windows from prior run
             tokio::time::sleep(Duration::from_secs(STARTUP_CATCHUP_DELAY_SECS)).await;
             sched.scan_and_enqueue_idle();
@@ -212,8 +216,15 @@ impl JournalScheduler {
     pub fn scan_and_enqueue_idle(&self) -> usize {
         let cutoff = now_epoch() - AGENT_IDLE_SECS;
         let room_repo = RoomRepo::new(self.service.db().clone());
-        let Ok(candidates) = room_repo.list_idle_journal_candidates(cutoff) else {
-            return 0;
+        let candidates = match room_repo.list_idle_journal_candidates(cutoff) {
+            Ok(list) => list,
+            Err(err) => {
+                tracing::warn!(
+                    "[journal:scheduler] failed to scan idle candidates: {}",
+                    err.detail
+                );
+                return 0;
+            }
         };
         let mut added = 0usize;
         if let Ok(mut q) = self.state.lock() {
@@ -226,6 +237,12 @@ impl JournalScheduler {
                     added += 1;
                 }
             }
+        }
+        if added > 0 {
+            tracing::info!(
+                "[journal:scheduler] enqueued {} idle member(s) for Stage Report generation",
+                added
+            );
         }
         added
     }
@@ -257,7 +274,7 @@ impl JournalScheduler {
 
             let svc = self.service.clone();
             let state = self.state.clone();
-            tokio::spawn(async move {
+            spawn_memory_task(async move {
                 let _bg_guard = bg_guard;
                 let cancel_token = _bg_guard.cancel_token();
                 let outcome = svc
@@ -338,5 +355,20 @@ mod tests {
         q.mark_completed("codex", 116.5, false);
         let j4 = q.pick_next_runnable(116.5, |_| false).unwrap();
         assert_eq!(j4.agent_id, "a2");
+    }
+
+    #[test]
+    fn spawn_memory_task_runs_even_outside_tokio_runtime() {
+        // Mirrors Tauri's `.setup(|app| ...)` main OS thread where `Handle::try_current()` is `Err`.
+        assert!(tokio::runtime::Handle::try_current().is_err());
+        let (tx, rx) = std::sync::mpsc::channel();
+        spawn_memory_task(async move {
+            let _ = tx.send(42);
+        });
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(3))
+                .expect("spawn_memory_task must fall back to tauri::async_runtime::spawn"),
+            42
+        );
     }
 }

@@ -10,11 +10,25 @@ pub use journal_service::{ensure_rollover_handover_snapshot, JournalService};
 pub use milestone_service::MilestoneService;
 pub use provider_activity::{BackgroundCancelToken, ProviderActivityHub};
 
+use std::future::Future;
 use std::path::Path;
 
 use crate::domain::settings::AppSettings;
 use crate::infra::providers::adapter::ProbeContext;
 use crate::infra::providers::registry::find_adapter;
+
+/// Spawn a background memory task safely whether called inside an active Tokio worker
+/// OR from a synchronous OS thread (such as Tauri's `.setup()` hook on the main thread).
+pub(crate) fn spawn_memory_task<F>(fut: F)
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.spawn(fut);
+    } else {
+        tauri::async_runtime::spawn(fut);
+    }
+}
 
 /// Best-effort cleanup of a disposable external CLI session spawned by background memory jobs
 /// (e.g. `self_fork`, Tier-2/3 delegate Stage Reports, or Milestone closing summary refinement).

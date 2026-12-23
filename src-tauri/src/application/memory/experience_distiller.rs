@@ -12,7 +12,7 @@
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
-use crate::application::memory::cleanup_disposable_cli_session;
+use crate::application::memory::{cleanup_disposable_cli_session, spawn_memory_task};
 use crate::domain::journal::PiggybackLesson;
 use crate::domain::orchestration::prompt_templates::{render_template, PromptId, PromptLocale};
 use crate::domain::settings::AppSettings;
@@ -244,13 +244,8 @@ impl ExperienceDistiller {
             }
         }
 
-        let Ok(handle) = tokio::runtime::Handle::try_current() else {
-            let _ = self.distill_rework_rule_only(&order, &critique_notes);
-            return;
-        };
-
         let distiller = self.clone();
-        handle.spawn(async move {
+        spawn_memory_task(async move {
             distiller.run_rework_distillation(order, critique_notes).await;
         });
     }

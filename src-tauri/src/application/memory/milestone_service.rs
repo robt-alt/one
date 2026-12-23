@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Map};
 
-use crate::application::memory::cleanup_disposable_cli_session;
+use crate::application::memory::{cleanup_disposable_cli_session, spawn_memory_task};
 use crate::domain::agent::Agent;
 use crate::domain::message::attach_sys_msg;
 use crate::domain::milestone::{
@@ -254,15 +254,12 @@ impl MilestoneService {
         range_msgs: Vec<crate::domain::message::Message>,
         locale: PromptLocale,
     ) {
-        let Ok(handle) = tokio::runtime::Handle::try_current() else {
-            return;
-        };
         let db = self.db.clone();
         let sidecar = self.sidecar.clone();
         let events = self.events.clone();
         let initial_summary = milestone.summary.clone();
 
-        handle.spawn(async move {
+        spawn_memory_task(async move {
             let settings = SettingsRepo::new(db.clone())
                 .get(&default_workspace_dir())
                 .unwrap_or_else(|_| AppSettings::with_defaults(&default_workspace_dir()));
