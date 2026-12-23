@@ -1,0 +1,63 @@
+{
+  "sectionTitle": "All Agents ({{count}}) · Multiple Personas Per Engine",
+  "noTitle": "No role set",
+  "emptySelect": "Select an agent to view details",
+  "defaultAdminTag": "Default Admin",
+  "stats": {
+    "roomsCount": "Chats (Isolated)",
+    "memoriesCount": "Personal Memories",
+    "skillsCount": "Active Skills"
+  },
+  "actions": {
+    "startDm": "Message",
+    "edit": "Edit Profile",
+    "newGroup": "New Group",
+    "delete": "Delete Agent"
+  },
+  "sections": {
+    "rolePrompt": "Identity & Role Prompt",
+    "noPrompt": "No role prompt configured",
+    "personalMemories": "Personal Universal Memories",
+    "noMemories": "No personal memories yet",
+    "rooms": "Chats & Isolated Sessions ({{count}})",
+    "noRooms": "Not in any chats yet",
+    "roomsFilterPlaceholder": "Filter chats, projects, or sessions…",
+    "roomsNoMatch": "No matching chats or sessions",
+    "roomsExpand": "Show {{count}} more chats",
+    "roomsCollapse": "Show fewer",
+    "roomKindGroup": "Group",
+    "roomKindDm": "DM",
+    "skills": "Active Skills ({{count}})",
+    "noSkills": "No active skills",
+    "sessionTurns": "Session {{sid}} · {{turns}} turns",
+    "sessionEmpty": "Not started"
+  },
+  "modal": {
+    "createTitle": "Add Agent",
+    "editTitle": "Edit Agent Profile",
+    "nameLabel": "Agent Name",
+    "namePlaceholder": "e.g., Architect, Code Reviewer",
+    "titleLabel": "Role Category",
+    "titlePlaceholder": "Select a role category",
+    "personalityLabel": "Personality",
+    "personalityPlaceholder": "e.g., Calm, Enthusiastic, Rigorous…",
+    "personalityPresets": ["Calm", "Enthusiastic", "Rigorous", "Pragmatic", "Witty", "Patient"],
+    "providerLabel": "CLI Engine",
+    "noAvailableProvider": "No available engine — install or authenticate one in Settings",
+    "providerCurrentUnavailable": "Currently unavailable — switch to a ready engine or configure in Settings",
+    "sandboxLabel": "Permissions",
+    "avatarCustomize": "Change Avatar & Color",
+    "avatarCollapse": "Hide Avatar Options",
+    "promptLabel": "Identity & Role Prompt",
+    "promptPlaceholder": "Defines expertise, review criteria, and collaboration style…",
+    "skillsLabel": "Bound Universal Skills",
+    "skillsHint": "Leave unchecked to inherit all enabled skills",
+    "submitCreate": "Create Agent",
+    "submitSave": "Save Changes",
+    "nameRequired": "Please enter an agent name",
+    "created": "Agent \"{{name}}\" created",
+    "updated": "Agent \"{{name}}\" updated",
+    "deleted": "Agent \"{{name}}\" deleted",
+    "deleteConfirm": "Delete agent \"{{name}}\"?"
+  }
+}

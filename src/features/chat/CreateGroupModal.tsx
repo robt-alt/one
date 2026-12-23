@@ -1,0 +1,279 @@
+import { useMemo, useRef, useState } from "react";
+import type React from "react";
+import { useTranslation } from "react-i18next";
+import { useAppStore } from "@/app/store";
+import { ipc } from "@/shared/api/ipcClient";
+import { AgentAvatar, RoomAvatar } from "@/shared/ui/Avatar";
+import { DualPanePicker, type PickerOption } from "@/shared/ui/DualPanePicker";
+import { Modal } from "@/shared/ui/Modal";
+import { Select } from "@/shared/ui/Select";
+import { getAgentRoleLabel } from "@/shared/utils/agentRoles";
+import { readFileAsBase64 } from "@/shared/utils/media";
+import { buildWorkspaceSelectOptions } from "@/shared/utils/workspaceTree";
+
+interface CreateGroupModalProps {
+  initialWorkspaceId?: string;
+  onClose: () => void;
+}
+
+export const CreateGroupModal: React.FC<CreateGroupModalProps> = ({
+  initialWorkspaceId,
+  onClose,
+}) => {
+  const { t } = useTranslation(["chat", "common"]);
+  const agents = useAppStore((s) => s.agents);
+  const workspaces = useAppStore((s) => s.workspaces);
+  const rooms = useAppStore((s) => s.rooms);
+  const activeRoomId = useAppStore((s) => s.activeRoomId);
+  const settings = useAppStore((s) => s.settings);
+  const selectRoom = useAppStore((s) => s.selectRoom);
+  const setTab = useAppStore((s) => s.setTab);
+  const toast = useAppStore((s) => s.toast);
+
+  const defaultAdminId = settings.default_admin_agent_id;
+  const activeWsId = rooms.find((r) => r.id === activeRoomId)?.workspace_id;
+  const initialWs =
+    workspaces.find((w) => w.id === initialWorkspaceId)?.id ||
+    workspaces.find((w) => w.id === activeWsId)?.id ||
+    workspaces.find((w) => w.is_default)?.id ||
+    workspaces[0]?.id ||
+    "";
+
+  const [name, setName] = useState("");
+  const [workspaceId, setWorkspaceId] = useState(initialWs);
+  const [autoRelay, setAutoRelay] = useState(settings.default_auto_relay);
+  const [maxHops, setMaxHops] = useState(
+    settings.default_max_hops > 0 ? String(settings.default_max_hops) : ""
+  );
+  const [selectedIds, setSelectedIds] = useState<string[]>(
+    defaultAdminId && agents.some((a) => a.id === defaultAdminId) ? [defaultAdminId] : []
+  );
+  const [avatarUrl, setAvatarUrl] = useState("");
+  const [creating, setCreating] = useState(false);
+  const avatarFileRef = useRef<HTMLInputElement>(null);
+
+  const workspaceOptions = useMemo(() => buildWorkspaceSelectOptions(workspaces), [workspaces]);
+
+  const handleUploadAvatar = async (file: File) => {
+    try {
+      const b64 = await readFileAsBase64(file);
+      const att = await ipc.uploadFileBytes(file.name, b64, file.type);
+      setAvatarUrl(att.url);
+    } catch (e) {
+      toast((e as Error).message);
+    }
+  };
+
+  const options: PickerOption[] = useMemo(() => {
+    const sorted = [...agents].sort(
+      (a, b) => Number(b.id === defaultAdminId) - Number(a.id === defaultAdminId)
+    );
+    return sorted.map((a) => {
+      const isDefAdmin = a.id === defaultAdminId;
+      const roleLabel = getAgentRoleLabel(a.title, t);
+      return {
+        id: a.id,
+        name: a.name,
+        subtitle: [roleLabel, a.personality, a.provider].filter(Boolean).join(" · "),
+        category: a.provider,
+        badge: isDefAdmin ? t("chat:createGroup.defaultAdminTag") : undefined,
+        locked: isDefAdmin,
+        avatar: <AgentAvatar emoji={a.avatar_emoji} color={a.avatar_color} size="sm" />,
+        searchText: `${a.name} ${roleLabel} ${a.title} ${a.personality} ${a.provider}`,
+      };
+    });
+  }, [agents, defaultAdminId, t]);
+
+  const previewMembers = useMemo(
+    () =>
+      selectedIds
+        .map((id) => agents.find((a) => a.id === id))
+        .filter(Boolean)
+        .map((a) => ({
+          ...a!,
+          room_nickname: "",
+          display_name: a!.name,
+          last_seen_msg_id: 0,
+          session: {
+            provider_session_id: "",
+            fork_from_session_id: "",
+            turn_count: 0,
+            status: "idle",
+            last_error: "",
+          },
+        })),
+    [selectedIds, agents]
+  );
+
+  const submit = async () => {
+    if (!selectedIds.length) return;
+    setCreating(true);
+    try {
+      const autoName = previewMembers
+        .filter((m) => m.id !== defaultAdminId)
+        .slice(0, 3)
+        .map((m) => m.name)
+        .join(" · ");
+      const finalName =
+        name.trim() || autoName || previewMembers[0]?.name || t("common:labels.defaultGroup");
+      const room = await ipc.createRoom({
+        name: finalName,
+        kind: "group",
+        workspace_id: workspaceId,
+        member_ids: selectedIds,
+        auto_relay: autoRelay,
+        max_hops: Math.max(0, Number(maxHops || 0)),
+        avatar_url: avatarUrl,
+        admin_enabled: true,
+        admin_agent_id: defaultAdminId || selectedIds[0],
+      });
+      toast(t("chat:createGroup.created", { name: room.name }));
+      onClose();
+      setTab("messages");
+      await selectRoom(room.id);
+    } catch (e) {
+      toast((e as Error).message);
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  return (
+    <Modal
+      title={t("chat:createGroup.title")}
+      size="wide"
+      flushBody
+      onClose={onClose}
+      footer={
+        <>
+          <button type="button" className="btn" onClick={onClose}>
+            {t("common:actions.cancel")}
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={selectedIds.length === 0 || creating}
+            onClick={() => void submit()}
+          >
+            {t("chat:createGroup.submit", { count: selectedIds.length })}
+          </button>
+        </>
+      }
+    >
+      <div
+        style={{
+          padding: "14px 18px",
+          borderBottom: "1px solid var(--border)",
+          display: "flex",
+          flexDirection: "column",
+          gap: 10,
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+          <div
+            style={{ cursor: "pointer" }}
+            title={t("chat:drawer.uploadAvatar")}
+            onClick={() => avatarFileRef.current?.click()}
+          >
+            <RoomAvatar
+              room={{
+                kind: "group",
+                avatar_url: avatarUrl,
+                avatar_emoji: "",
+                avatar_color: "",
+                members: previewMembers,
+              }}
+              size="lg"
+            />
+          </div>
+          <input
+            ref={avatarFileRef}
+            type="file"
+            accept="image/*"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) void handleUploadAvatar(f);
+              e.target.value = "";
+            }}
+          />
+          <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 8 }}>
+            <div className="field">
+              <input
+                type="text"
+                value={name}
+                placeholder={t("chat:createGroup.namePlaceholder")}
+                onChange={(e) => setName(e.target.value)}
+              />
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap", fontSize: 12.5 }}>
+              <label className="inline-check">
+                <input
+                  type="checkbox"
+                  checked={autoRelay}
+                  onChange={(e) => setAutoRelay(e.target.checked)}
+                />
+                <span>{t("chat:createGroup.autoRelay")}</span>
+              </label>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 5, color: "var(--text-sub)" }}>
+                <span>{t("chat:createGroup.maxHops")}</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={50}
+                  value={maxHops}
+                  placeholder={t("chat:drawer.unlimited")}
+                  style={{
+                    width: 64,
+                    height: 26,
+                    border: "1px solid var(--border)",
+                    borderRadius: 6,
+                    padding: "0 8px",
+                  }}
+                  onChange={(e) => setMaxHops(e.target.value)}
+                />
+              </span>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 5, color: "var(--text-sub)" }}>
+                <span>{t("chat:createGroup.workspaceLabel")}</span>
+                <Select
+                  size="sm"
+                  value={workspaceId}
+                  onChange={setWorkspaceId}
+                  style={{ width: 148 }}
+                  options={workspaceOptions}
+                />
+              </span>
+              <div style={{ marginLeft: "auto", display: "inline-flex", alignItems: "center", gap: 6 }}>
+                <button
+                  type="button"
+                  className="ws-add-btn"
+                  onClick={() => avatarFileRef.current?.click()}
+                >
+                  {t("chat:drawer.uploadAvatar")}
+                </button>
+                {avatarUrl && (
+                  <button
+                    type="button"
+                    className="ws-add-btn"
+                    style={{ color: "var(--text-muted)" }}
+                    onClick={() => setAvatarUrl("")}
+                  >
+                    {t("chat:drawer.clearAvatar")}
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <DualPanePicker
+        options={options}
+        selectedIds={selectedIds}
+        onChange={setSelectedIds}
+        searchPlaceholder={t("chat:createGroup.searchPlaceholder")}
+        selectedHeading={(c) => t("chat:createGroup.selectedTitle", { count: c })}
+      />
+    </Modal>
+  );
+};

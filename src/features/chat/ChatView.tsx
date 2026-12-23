@@ -1,0 +1,174 @@
+import type React from "react";
+import { useTranslation } from "react-i18next";
+import { useAppStore } from "@/app/store";
+import { ipc } from "@/shared/api/ipcClient";
+import { Composer } from "@/features/chat/Composer";
+import { MessageList } from "@/features/chat/MessageList";
+import { RoomSettingsDrawer } from "@/features/chat/RoomSettingsDrawer";
+import { RoomAvatar } from "@/shared/ui/Avatar";
+import { BrandWatermarkIcon, FolderIcon } from "@/shared/ui/Icons";
+import { RuntimeInteractionBanner } from "@/shared/ui/RuntimeInteractionBanner";
+import { folderBaseName, normalizePath } from "@/shared/utils/media";
+import { buildWorkspacePathMap } from "@/shared/utils/workspaceTree";
+
+interface ChatViewProps {
+  renderFloatingWorkBar?: (roomId: string) => React.ReactNode;
+}
+
+export const ChatView: React.FC<ChatViewProps> = ({ renderFloatingWorkBar }) => {
+  const { t } = useTranslation(["chat", "common"]);
+  const rooms = useAppStore((s) => s.rooms);
+  const pendingInteractions = useAppStore((s) => s.pendingInteractions);
+  const activeRoomId = useAppStore((s) => s.activeRoomId);
+  const workspaces = useAppStore((s) => s.workspaces);
+  const defaultWorkspace = useAppStore((s) => s.settings.default_workspace || s.defaultWorkspace);
+  const settingsDrawerOpen = useAppStore((s) => s.settingsDrawerOpen);
+  const setSettingsDrawerOpen = useAppStore((s) => s.setSettingsDrawerOpen);
+  const openModal = useAppStore((s) => s.openModal);
+  const toast = useAppStore((s) => s.toast);
+
+  const room = rooms.find((r) => r.id === activeRoomId) || null;
+  if (!room) {
+    return (
+      <div className="chat-empty-view">
+        <div className="chat-empty-mark">
+          <BrandWatermarkIcon />
+        </div>
+        <div className="chat-empty-hint">{t("chat:empty.hint")}</div>
+      </div>
+    );
+  }
+
+  const isSelfMemo = room.kind === "self";
+  const isDissolved = Boolean(room.dissolved_at);
+  const ws = !isSelfMemo ? workspaces.find((w) => w.id === room.workspace_id) : undefined;
+  const wsPath = ws ? buildWorkspacePathMap(workspaces).get(ws.id) || ws.name : "";
+  const normRoomCwd = normalizePath(room.cwd);
+  const normDefaultCwd = normalizePath(defaultWorkspace);
+  const showRoomCwdBadge =
+    !isSelfMemo &&
+    Boolean(normRoomCwd) &&
+    !(ws?.is_default && normRoomCwd === normDefaultCwd);
+
+  return (
+    <div className="chat-view">
+      <header className="chat-header">
+        <div className="chat-header-left">
+          <button
+            type="button"
+            className="chat-header-avatar-btn"
+            title={t("chat:header.settingsTip")}
+            onClick={() => setSettingsDrawerOpen(true)}
+          >
+            <RoomAvatar room={room} />
+          </button>
+          <div className="chat-header-title-row">
+            <h1>{room.name}</h1>
+            {isSelfMemo ? (
+              <>
+                <span className="badge primary">{t("chat:selfMemo.badge")}</span>
+                {room.members.length > 0 && (
+                  <span className="badge">
+                    {t("chat:selfMemo.assistantsCount", { count: room.members.length })}
+                  </span>
+                )}
+                <span className="badge">
+                  {room.members.length > 0
+                    ? t("chat:selfMemo.mentionOnlyBadge")
+                    : t("chat:selfMemo.standaloneHint")}
+                </span>
+              </>
+            ) : (
+              <>
+                {room.kind === "group" && (
+                  <span className="badge">
+                    {t("chat:header.membersCount", { count: room.members.length })}
+                  </span>
+                )}
+                {room.source_kind && (
+                  <span className="badge primary">
+                    {t("chat:header.dmBranchBadge", { source: room.source_kind })}
+                  </span>
+                )}
+                {wsPath && <span className="badge">{wsPath}</span>}
+                {showRoomCwdBadge && (
+                  <button
+                    type="button"
+                    className="badge room-cwd-badge"
+                    title={t("chat:header.cwdTip", { path: normRoomCwd })}
+                    onClick={() => {
+                      if (ws) openModal({ type: "workspace", existing: ws });
+                    }}
+                  >
+                    <FolderIcon size={12} />
+                    <span>{folderBaseName(normRoomCwd)}</span>
+                  </button>
+                )}
+                {isDissolved ? (
+                  <span className="badge">{t("chat:header.dissolvedBadge")}</span>
+                ) : (
+                  <span className="badge ok">{t("chat:header.isolatedBadge")}</span>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+
+        <div className="chat-header-right">
+          {!isDissolved && room.kind === "group" && (
+            <label className="inline-check">
+              <input
+                type="checkbox"
+                checked={room.auto_relay}
+                onChange={async (e) => {
+                  try {
+                    await ipc.updateRoom(room.id, { auto_relay: e.target.checked });
+                  } catch (err) {
+                    toast((err as Error).message);
+                  }
+                }}
+              />
+              <span>{t("chat:header.autoRelay")}</span>
+            </label>
+          )}
+          {!isDissolved && (!isSelfMemo || room.members.length > 0) && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={async () => {
+                try {
+                  const cancelled = await ipc.stopRoom(room.id);
+                  toast(t("chat:drawer.stopped", { count: cancelled }));
+                } catch (err) {
+                  toast((err as Error).message);
+                }
+              }}
+            >
+              {room.paused ? t("chat:header.paused") : t("chat:header.pause")}
+            </button>
+          )}
+        </div>
+      </header>
+
+      <div className="chat-stage-body">
+        {renderFloatingWorkBar?.(room.id)}
+        <MessageList room={room} />
+      </div>
+      {!isDissolved && (
+        <RuntimeInteractionBanner
+          items={pendingInteractions.filter((i) => i.room_id === room.id && !i.order_id)}
+          variant="chat"
+        />
+      )}
+      {isDissolved ? (
+        <div className="chat-dissolved-bar">{t("chat:composer.dissolvedReadOnlyBar")}</div>
+      ) : (
+        <Composer room={room} />
+      )}
+
+      {settingsDrawerOpen && (
+        <RoomSettingsDrawer room={room} onClose={() => setSettingsDrawerOpen(false)} />
+      )}
+    </div>
+  );
+};

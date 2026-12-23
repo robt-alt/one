@@ -1,0 +1,63 @@
+{
+  "title": "配置群管理员",
+  "subtitle": "群管理员负责决定每条消息由谁发言、何时制止扯皮与动工前提醒，建议使用轻量快速的本地小模型。",
+  "hardwareBadgeGpu": "{{gpu}} · GPU 加速",
+  "hardwareBadgeCpu": "{{gpu}} · CPU 模式",
+  "variantLabel": "当前运行模式：{{variant}}",
+  "modes": {
+    "builtin": {
+      "title": "一键下载内置极速小模型",
+      "badge": "推荐",
+      "desc": "无需安装任何第三方软件，自动下载轻量推理引擎与中文小模型，毫秒级离线调度且不消耗 CLI 额度。"
+    },
+    "ollama": {
+      "title": "连接本机 Ollama",
+      "desc": "复用你已安装的 Ollama 本地模型服务，支持直接选择已有模型或一键拉取推荐小模型。"
+    },
+    "custom": {
+      "title": "使用已有 CLI 自己配置",
+      "desc": "继续使用本机已登录的 Antigravity / Codex / Qoder 作为群管理员，随时可在通讯录中修改。"
+    }
+  },
+  "builtin": {
+    "modelRecommended": "平衡推荐",
+    "modelAccurate": "高准确度",
+    "modelLight": "极致轻快",
+    "installedTag": "已下载",
+    "downloadAndEnable": "一键下载并启用",
+    "enableInstalled": "立即启用",
+    "hideToBackground": "后台下载，先去聊天",
+    "cancelDownload": "取消下载",
+    "readyToast": "内置极速小模型已就绪，群管理员已自动切换"
+  },
+  "ollama": {
+    "urlLabel": "Ollama 服务地址",
+    "testBtn": "检测连接",
+    "connected": "已连接 · {{count}} 个模型",
+    "notRunning": "未检测到运行中的 Ollama 服务",
+    "selectModelLabel": "选择已有模型",
+    "noModelsPlaceholder": "本机暂无已拉取模型",
+    "pullLabel": "或在 Ollama 中拉取新模型",
+    "pullPlaceholder": "例如 qwen2.5:1.5b",
+    "pullBtn": "拉取并启用",
+    "useSelectedBtn": "保存并启用"
+  },
+  "custom": {
+    "providerLabel": "模型底座",
+    "saveBtn": "保存并启用"
+  },
+  "progress": {
+    "preparing": "准备下载任务…",
+    "downloading_engine": "正在下载本地推理引擎（{{msg}}）…",
+    "extracting_engine": "正在解压配置推理引擎…",
+    "downloading_model": "正在下载模型 {{msg}}…",
+    "pulling": "正在通过 Ollama 拉取模型（{{msg}}）…",
+    "ready": "配置完成！",
+    "cancelled": "下载已取消",
+    "error": "下载失败：{{error}}"
+  },
+  "actions": {
+    "skipForNow": "稍后再说",
+    "savedToast": "群管理员已配置为「{{provider}}」"
+  }
+}

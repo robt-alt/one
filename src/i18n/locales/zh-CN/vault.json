@@ -1,0 +1,48 @@
+{
+  "tabs": {
+    "memories": "通用经验",
+    "memoriesDesc": "跨群聊、跨私聊全员或个人复用",
+    "skills": "通用技能",
+    "skillsDesc": "可随时启停并绑定给指定好友"
+  },
+  "memories": {
+    "heading": "通用沉淀经验（跨对话通用）",
+    "subtitle": "经过提炼的通用经验与避坑规范会自动注入对应会话；各群原始聊天记录保持严格隔离。",
+    "addBtn": "新增经验",
+    "globalTag": "全员通用",
+    "agentTag": "专属：{{name}}",
+    "empty": "还没有沉淀经验，可在任意回复下方点「沉淀经验」或直接新增。",
+    "enable": "启用",
+    "disable": "停用",
+    "modalCreate": "新增通用经验",
+    "modalEdit": "编辑经验",
+    "titleLabel": "标题",
+    "titlePlaceholder": "如：Windows 子进程避免黑框",
+    "scopeLabel": "生效范围",
+    "scopeGlobal": "全员通用（所有好友生效）",
+    "scopeAgent": "指定好友专属",
+    "ownerLabel": "归属好友",
+    "contentLabel": "经验内容",
+    "contentPlaceholder": "一句话或简短要点，提炼可跨项目复用的规律…",
+    "deleteConfirm": "确定删除经验「{{title}}」？",
+    "saved": "经验已保存",
+    "deleted": "经验已删除"
+  },
+  "skills": {
+    "heading": "通用技能（跨对话复用）",
+    "subtitle": "将团队工程规范或固定工作流沉淀为技能，未单独勾选绑定的好友默认继承全部已启用技能。",
+    "addBtn": "新增技能",
+    "empty": "暂无通用技能。",
+    "modalCreate": "新增通用技能",
+    "modalEdit": "编辑技能",
+    "nameLabel": "技能名称",
+    "namePlaceholder": "如：单一职责拆分",
+    "descLabel": "简短描述",
+    "descPlaceholder": "一句话说明适用场景",
+    "instructionsLabel": "执行细则",
+    "instructionsPlaceholder": "写给智能体的具体执行规范…",
+    "deleteConfirm": "确定删除技能「{{name}}」？",
+    "saved": "技能已保存",
+    "deleted": "技能已删除"
+  }
+}

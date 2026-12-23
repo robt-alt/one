@@ -1,0 +1,1 @@
+ If clearly outside "{{my_role_label}}" and owned by {{reroute_roles_desc}} (not directly addressed), output only `[REROUTE: 建议职责={{reroute_enum_pipe}} | 原因=brief reason]`.

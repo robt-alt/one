@@ -1,0 +1,172 @@
+import type { ExecutionStep } from "@/shared/types/domain/work";
+
+export type NavTab = "messages" | "contacts" | "vault" | "projectSpace" | "work" | "settings";
+export type VaultSubTab = "memories" | "skills";
+
+export interface Agent {
+  id: string;
+  name: string;
+  title: string;
+  personality: string;
+  avatar_emoji: string;
+  avatar_color: string;
+  provider: string;
+  model: string;
+  reasoning_effort: string;
+  role_prompt: string;
+  default_cwd: string;
+  sandbox_mode: string;
+  enabled_skills: string[];
+  created_at: number;
+  updated_at: number;
+}
+
+export interface RoomSession {
+  provider_session_id: string;
+  fork_from_session_id: string;
+  turn_count: number;
+  status: string;
+  last_error: string;
+}
+
+export interface RoomMember extends Agent {
+  room_nickname: string;
+  display_name: string;
+  last_seen_msg_id: number;
+  session: RoomSession;
+}
+
+export interface Attachment {
+  name: string;
+  path: string;
+  url: string;
+  mime: string;
+  size: number;
+}
+
+/**
+ * Open-ended structured `@` reference attached to a chat message.
+ * Mirrors Rust `domain::reference::MessageReference` so new reference kinds
+ * (e.g. "mcp", "file", "memory") work end-to-end without editing core code.
+ */
+export interface MessageReference {
+  kind: string;
+  id: string;
+  label: string;
+  subtitle?: string;
+  meta?: Record<string, unknown>;
+}
+
+export interface Message {
+  id: number;
+  room_id: string;
+  sender_type: "user" | "agent" | "system";
+  sender_id: string;
+  sender_name: string;
+  content: string;
+  attachments: Attachment[];
+  mentions: string[];
+  meta: Record<string, unknown>;
+  created_at: number;
+}
+
+export interface Room {
+  id: string;
+  name: string;
+  kind: "group" | "dm" | "self";
+  cwd: string;
+  auto_relay: boolean;
+  max_hops: number;
+  blackboard: string;
+  user_nickname: string;
+  avatar_emoji: string;
+  avatar_color: string;
+  avatar_url: string;
+  admin_enabled: boolean;
+  admin_agent_id: string;
+  admin_agent: Agent | null;
+  admin_provider: string;
+  admin_model: string;
+  admin_effort: string;
+  source_kind: string;
+  source_session_id: string;
+  workspace_id: string;
+  pinned: boolean;
+  paused: boolean;
+  last_read_msg_id: number;
+  unread_count: number;
+  dissolved_at?: number | null;
+  created_at: number;
+  updated_at: number;
+  members: RoomMember[];
+  message_count: number;
+  last_message: Message | null;
+}
+
+export interface DissolveRoomResult {
+  room: Room;
+  cleaned_sessions: number;
+  cancelled_tasks: number;
+}
+
+export interface TopicIndexItem {
+  topic_id: number;
+  unread: boolean;
+  msg_count: number;
+  participants: string[];
+  status: string;
+  summary: string;
+  max_msg_id: number;
+  created_at: number;
+}
+
+export interface Memory {
+  id: string;
+  scope: "global" | "agent";
+  agent_id: string | null;
+  title: string;
+  content: string;
+  source_room_id: string | null;
+  source_msg_id: number | null;
+  tags: string[];
+  enabled: boolean;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface Skill {
+  id: string;
+  name: string;
+  description: string;
+  instructions: string;
+  enabled: boolean;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface LiveThinkingEntry {
+  room_id: string;
+  agent_id: string;
+  agent_name: string;
+  avatar_emoji: string;
+  avatar_color: string;
+  hop: number;
+  parent_msg_id?: number;
+  triggered_by_name: string;
+  status_code?: string;
+  status_params?: Record<string, unknown>;
+  stream_text?: string;
+  thinking_text?: string;
+  activity?: string;
+  started_at?: number;
+  steps?: ExecutionStep[];
+}
+
+export interface LiveAdminRoutingEntry {
+  room_id: string;
+  trace_id: number;
+  hop: number;
+  agent_name: string;
+  avatar_emoji: string;
+  avatar_color: string;
+}

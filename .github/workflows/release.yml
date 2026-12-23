@@ -1,0 +1,216 @@
+name: Desktop Release (macOS arm64/x64, Windows x64, Linux x64)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+jobs:
+  verify:
+    name: Verify Frontend & Rust Core (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-22.04]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux Tauri system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Typecheck & build frontend
+        run: npm run build
+
+      - name: Run Rust unit & integration tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+  build-installers:
+    name: Build ${{ matrix.label }}
+    needs: verify
+    permissions:
+      contents: write
+    runs-on: ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: macOS Apple Silicon (arm64)
+            platform: macos-latest
+            variant: macos-arm64
+            rust_target: aarch64-apple-darwin
+          - label: macOS Intel (x86_64)
+            platform: macos-latest
+            variant: macos-x64
+            rust_target: x86_64-apple-darwin
+          - label: Windows x64
+            platform: windows-latest
+            variant: win-x64
+            rust_target: ""
+          - label: Linux x64 (AppImage & deb)
+            platform: ubuntu-22.04
+            variant: linux-x64
+            rust_target: ""
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux Tauri bundler dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Prepare optional macOS signing & notarization environment
+        if: runner.os == 'macOS'
+        env:
+          SECRET_APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          SECRET_APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          SECRET_APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          SECRET_APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          SECRET_APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          SECRET_APPLE_API_KEY_CONTENT: ${{ secrets.APPLE_API_KEY_CONTENT }}
+          SECRET_APPLE_ID: ${{ secrets.APPLE_ID }}
+          SECRET_APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          SECRET_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -n "${SECRET_APPLE_CERTIFICATE}" ]; then
+            CLEAN_CERT="$(printf '%s' "${SECRET_APPLE_CERTIFICATE}" | tr -d '\r\n')"
+            echo "APPLE_CERTIFICATE=${CLEAN_CERT}" >> "$GITHUB_ENV"
+          fi
+          if [ -n "${SECRET_APPLE_CERTIFICATE_PASSWORD}" ]; then
+            {
+              echo "APPLE_CERTIFICATE_PASSWORD<<EOF_CERT_PASS"
+              printf '%s\n' "${SECRET_APPLE_CERTIFICATE_PASSWORD}"
+              echo "EOF_CERT_PASS"
+            } >> "$GITHUB_ENV"
+          fi
+          if [ -n "${SECRET_APPLE_SIGNING_IDENTITY}" ]; then
+            echo "APPLE_SIGNING_IDENTITY=${SECRET_APPLE_SIGNING_IDENTITY}" >> "$GITHUB_ENV"
+          fi
+          if [ -n "${SECRET_APPLE_API_KEY}" ] && [ -n "${SECRET_APPLE_API_ISSUER}" ] && [ -n "${SECRET_APPLE_API_KEY_CONTENT}" ]; then
+            KEY_FILE="${RUNNER_TEMP}/AuthKey_${SECRET_APPLE_API_KEY}.p8"
+            if printf '%s' "${SECRET_APPLE_API_KEY_CONTENT}" | grep -q "BEGIN PRIVATE KEY"; then
+              printf '%s\n' "${SECRET_APPLE_API_KEY_CONTENT}" > "${KEY_FILE}"
+            else
+              printf '%s' "${SECRET_APPLE_API_KEY_CONTENT}" | tr -d '\r\n' | base64 --decode > "${KEY_FILE}"
+            fi
+            chmod 600 "${KEY_FILE}"
+            echo "APPLE_API_KEY=${SECRET_APPLE_API_KEY}" >> "$GITHUB_ENV"
+            echo "APPLE_API_ISSUER=${SECRET_APPLE_API_ISSUER}" >> "$GITHUB_ENV"
+            echo "APPLE_API_KEY_PATH=${KEY_FILE}" >> "$GITHUB_ENV"
+            echo "macOS App Store Connect .p8 notarization enabled."
+          elif [ -n "${SECRET_APPLE_ID}" ] && [ -n "${SECRET_APPLE_PASSWORD}" ] && [ -n "${SECRET_APPLE_TEAM_ID}" ]; then
+            echo "APPLE_ID=${SECRET_APPLE_ID}" >> "$GITHUB_ENV"
+            {
+              echo "APPLE_PASSWORD<<EOF_APPLE_PASS"
+              printf '%s\n' "${SECRET_APPLE_PASSWORD}"
+              echo "EOF_APPLE_PASS"
+            } >> "$GITHUB_ENV"
+            echo "APPLE_TEAM_ID=${SECRET_APPLE_TEAM_ID}" >> "$GITHUB_ENV"
+            echo "macOS Apple ID notarization enabled."
+          else
+            echo "macOS notarization secrets not set; continuing without notarization."
+          fi
+
+      - name: Build installer & signed updater artifacts
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: node scripts/build-variant.mjs --variant ${{ matrix.variant }} --ci
+
+      - name: Clean up temporary macOS notarization key
+        if: always() && runner.os == 'macOS'
+        run: rm -f "${RUNNER_TEMP}"/AuthKey_*.p8
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: One-${{ matrix.variant }}
+          path: release-artifacts/*
+
+  publish-release:
+    name: Publish GitHub Release & Updater Manifest
+    needs: build-installers
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
+
+      - name: Generate unified latest.json updater manifest
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+          REPO_SLUG: ${{ github.repository }}
+        run: |
+          if ls release-artifacts/updater-fragment-*.json 1>/dev/null 2>&1; then
+            TAG_NOTES="$(git tag -l --format='%(contents)' "${TAG_NAME}" | tr -d '\r')"
+            node scripts/generate-latest-json.mjs \
+              --dir release-artifacts \
+              --version "${TAG_NAME}" \
+              --base-url "https://github.com/${REPO_SLUG}/releases/download/${TAG_NAME}" \
+              --notes "${TAG_NOTES}" \
+              --out release-artifacts/latest.json
+          else
+            echo "::warning::No updater-fragment-*.json found (TAURI_SIGNING_PRIVATE_KEY secret not set). Skipping latest.json generation."
+          fi
+
+      - name: Remove internal updater fragment files before publishing
+        run: rm -f release-artifacts/updater-fragment-*.json
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          if gh release view "${TAG_NAME}" >/dev/null 2>&1; then
+            gh release upload "${TAG_NAME}" release-artifacts/* --clobber
+          else
+            gh release create "${TAG_NAME}" release-artifacts/* \
+              --title "One ${TAG_NAME}" \
+              --generate-notes
+          fi

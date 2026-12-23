@@ -1,0 +1,9 @@
+pub mod desktop;
+pub mod files;
+pub mod importer;
+pub mod local_runtime;
+pub mod maintenance;
+pub mod mcp;
+pub mod providers;
+pub mod sqlite;
+pub mod work;

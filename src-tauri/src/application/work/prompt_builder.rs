@@ -1,0 +1,547 @@
+use crate::domain::agent::{role_label, Agent};
+use crate::domain::orchestration::directives::sanitize_work_brief;
+use crate::domain::orchestration::prompt_templates::{render_template, PromptId, PromptLocale};
+use crate::domain::project_doc::ProjectDoc;
+use crate::domain::work::{IsolationMode, WorkOrder, WorkStage, WorkUnit};
+
+fn format_optional_section(zh_heading: &str, en_heading: &str, locale: PromptLocale, body: &str) -> String {
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let heading = match locale {
+        PromptLocale::ZhCn => zh_heading,
+        PromptLocale::EnUs => en_heading,
+    };
+    format!("\n\n## {heading}\n{trimmed}")
+}
+
+fn format_docs_section(docs: &[ProjectDoc], locale: PromptLocale, max_chars_each: usize) -> String {
+    if docs.is_empty() {
+        return String::new();
+    }
+    let mut buf = String::new();
+    for doc in docs {
+        let content: String = doc.content.chars().take(max_chars_each).collect();
+        buf.push_str(&format!("### [#{}: {}]\n{}\n\n", doc.id, doc.title, content.trim()));
+    }
+    format_optional_section(
+        "关联项目空间规格文档",
+        "Linked Project Space Documents",
+        locale,
+        &buf,
+    )
+}
+
+/// Build a focused, bilingual execution prompt for a Produce `WorkUnit` using centralized templates.
+#[allow(clippy::too_many_arguments)]
+pub fn build_produce_prompt(
+    order: &WorkOrder,
+    stage: &WorkStage,
+    unit: &WorkUnit,
+    agent: &Agent,
+    linked_docs: &[ProjectDoc],
+    prior_join_summary: &str,
+    rework_feedback: Option<&str>,
+    verify_failure_tail: Option<&str>,
+    locale: PromptLocale,
+) -> String {
+    if let Some(err_log) = verify_failure_tail {
+        return render_template(
+            PromptId::WorkVerifyFix,
+            locale,
+            &[("error_log", err_log.trim())],
+        );
+    }
+
+    let is_readonly_knowledge = unit.driver_id.eq_ignore_ascii_case("knowledge_doc");
+    let is_resume = !unit.provider_session_id.trim().is_empty();
+    if is_resume {
+        if let Some(fb) = rework_feedback {
+            let rework_id = if is_readonly_knowledge {
+                PromptId::WorkReworkReadonly
+            } else {
+                PromptId::WorkRework
+            };
+            return render_template(rework_id, locale, &[("feedback", fb.trim())]);
+        }
+    }
+
+    let is_blank_sandbox = unit
+        .sandbox_meta
+        .get("blank_sandbox")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let isolation_desc = if is_readonly_knowledge {
+        match locale {
+            PromptLocale::ZhCn => "只读分析与报告模式（严禁修改、新建或删除任何本地文件）",
+            PromptLocale::EnUs => "Read-only analysis & reporting (do NOT modify, create, or delete any local files)",
+        }
+    } else if is_blank_sandbox {
+        match locale {
+            PromptLocale::ZhCn => {
+                "空白独立沙箱（父目录为聚合多项目工作区，未复制其他项目文件；请直接在当前空目录内从零创建并验证本项目文件，交付时将落盘到指定新子目录）"
+            }
+            PromptLocale::EnUs => {
+                "Clean blank isolated sandbox (parent folder is an aggregate multi-project workspace so sibling repos were not copied; create and verify all files directly inside this empty working directory—delivery will place them into a new subfolder)"
+            }
+        }
+    } else {
+        match (locale, &order.isolation_mode) {
+            (PromptLocale::ZhCn, IsolationMode::Sandbox) => "隔离沙箱（可安全修改与试验，不会污染主目录）",
+            (PromptLocale::ZhCn, IsolationMode::InPlace) => "当前目录直改（请格外谨慎，仅改必要文件）",
+            (PromptLocale::EnUs, IsolationMode::Sandbox) => "Isolated sandbox (safe to edit without touching main directory)",
+            (PromptLocale::EnUs, IsolationMode::InPlace) => "In-place target directory (edit carefully; only change required files)",
+        }
+    };
+
+    let sandbox_line = if unit.sandbox_path.trim().is_empty() {
+        String::new()
+    } else if is_readonly_knowledge {
+        match locale {
+            PromptLocale::ZhCn => format!("\n- 只读参考目录：`{}`", unit.sandbox_path.trim()),
+            PromptLocale::EnUs => format!("\n- Read-only reference directory: `{}`", unit.sandbox_path.trim()),
+        }
+    } else {
+        match locale {
+            PromptLocale::ZhCn => format!("\n- 当前工作目录：`{}`", unit.sandbox_path.trim()),
+            PromptLocale::EnUs => format!("\n- Working directory: `{}`", unit.sandbox_path.trim()),
+        }
+    };
+
+    let role_section = format_optional_section("角色规范", "Role Instructions", locale, &agent.role_prompt);
+    let clean_brief = sanitize_work_brief(&order.brief);
+    let brief_section = format_optional_section("总目标与验收标准", "Goal & Acceptance Criteria", locale, &clean_brief);
+    let unit_brief_section = format_optional_section("本子任务专属要求", "Unit-Specific Scope", locale, &unit.brief_override);
+    let docs_section = format_docs_section(linked_docs, locale, 6000);
+    let prior_section = format_optional_section("上一职责阶段汇合结果", "Aggregated Prior Stage Outputs", locale, prior_join_summary);
+    let rework_section = rework_feedback
+        .map(|fb| format_optional_section("本轮打回修改意见", "Revision Feedback", locale, fb))
+        .unwrap_or_default();
+
+    let role_display = format!("{} ({})", stage.role_key.trim(), role_label(stage.role_key.trim(), locale));
+    let prompt_id = if is_readonly_knowledge {
+        PromptId::WorkProduceReadonly
+    } else {
+        PromptId::WorkProduce
+    };
+    render_template(
+        prompt_id,
+        locale,
+        &[
+            ("order_title", order.title.trim()),
+            ("agent_name", agent.name.trim()),
+            ("role_key", &role_display),
+            ("unit_title", unit.title.trim()),
+            ("isolation_desc", isolation_desc),
+            ("sandbox_line", &sandbox_line),
+            ("role_section", &role_section),
+            ("brief_section", &brief_section),
+            ("unit_brief_section", &unit_brief_section),
+            ("docs_section", &docs_section),
+            ("prior_section", &prior_section),
+            ("rework_section", &rework_section),
+        ],
+    )
+}
+
+/// Build a Review & QA prompt providing ONLY sandbox directory paths, compact artifact manifests,
+/// developer summaries, and host verification status — never dumping raw source code or diffs so
+/// the underlying CLI harness inspects files and executes real tests directly inside the sandbox.
+pub fn build_review_prompt(
+    order: &WorkOrder,
+    stage: &WorkStage,
+    agent: &Agent,
+    linked_docs: &[ProjectDoc],
+    prior_stage: &WorkStage,
+    has_review_mcp: bool,
+    locale: PromptLocale,
+) -> String {
+    let role_section =
+        format_optional_section("角色规范", "Role Instructions", locale, &agent.role_prompt);
+    let brief_section = format_optional_section(
+        "原始目标与验收标准",
+        "Original Goal & Criteria",
+        locale,
+        &order.brief,
+    );
+    let docs_section = format_docs_section(linked_docs, locale, 4000);
+
+    let has_sandbox_dir = order.isolation_mode == IsolationMode::Sandbox
+        && prior_stage.units.iter().any(|u| {
+            !u.driver_id.eq_ignore_ascii_case("knowledge_doc") && !u.sandbox_path.trim().is_empty()
+        });
+    let is_knowledge_only = prior_stage
+        .units
+        .iter()
+        .all(|u| u.driver_id.eq_ignore_ascii_case("knowledge_doc"));
+
+    let mode_desc = if has_sandbox_dir {
+        match locale {
+            PromptLocale::ZhCn => "隔离沙箱实测模式（当前工作目录即独立沙箱，可直接读文件并运行单测/构建/验证命令；你的审查不应以修改代码替代返工，审查结束后宿主机将自动还原沙箱至实施快照，临时测试文件不会污染正式交付）",
+            PromptLocale::EnUs => "Isolated Sandbox QA mode (your cwd IS the isolated sandbox; inspect files and run real test/build/probe commands freely; do not ship fixes yourself — the host automatically restores the sandbox to the implementation checkpoint after review so temporary test artifacts never pollute delivery)",
+        }
+    } else if is_knowledge_only {
+        match locale {
+            PromptLocale::ZhCn => "只读报告评审模式（不修改本地文件，请直接评审报告内容与结论质量）",
+            PromptLocale::EnUs => "Read-only report review (no local file edits; review the report content & conclusions directly)",
+        }
+    } else {
+        match locale {
+            PromptLocale::ZhCn => "只读目录审查模式（原地工作区，严禁修改文件）",
+            PromptLocale::EnUs => "Read-only directory inspection (in-place workspace; do not modify files)",
+        }
+    };
+
+    let mut units_summary = String::new();
+    for u in &prior_stage.units {
+        if u.driver_id.eq_ignore_ascii_case("knowledge_doc") {
+            let mode_note = match locale {
+                PromptLocale::ZhCn => "只读报告产物（本阶段不预期本地文件改动，请直接评审报告内容与结论质量）",
+                PromptLocale::EnUs => "read-only knowledge report (no local file edits expected; review the report content & conclusions directly)",
+            };
+            units_summary.push_str(&format!(
+                "- `unit_id={}` | {} | {}\n",
+                u.id, u.title, mode_note
+            ));
+            if !u.summary.trim().is_empty() {
+                units_summary.push_str(&format!("  report:\n{}\n", u.summary.trim()));
+            }
+            continue;
+        }
+        let verify_part = u
+            .latest_verification
+            .as_ref()
+            .map(|v| {
+                if v.passed {
+                    match locale {
+                        PromptLocale::ZhCn => " | 宿主机验收=通过",
+                        PromptLocale::EnUs => " | host_verify=PASSED",
+                    }
+                } else {
+                    match locale {
+                        PromptLocale::ZhCn => " | 宿主机验收=失败",
+                        PromptLocale::EnUs => " | host_verify=FAILED",
+                    }
+                }
+            })
+            .unwrap_or("");
+        let sb_part = if !u.sandbox_path.trim().is_empty() {
+            format!(" | sandbox=`{}`", u.sandbox_path.trim())
+        } else if !u.target_cwd.trim().is_empty() {
+            format!(" | dir=`{}`", u.target_cwd.trim())
+        } else {
+            String::new()
+        };
+        units_summary.push_str(&format!(
+            "- `unit_id={}` | {} | driver={} | artifacts={}{}{}\n",
+            u.id,
+            u.title,
+            u.driver_id,
+            u.latest_artifacts.len(),
+            sb_part,
+            verify_part
+        ));
+        if !u.summary.trim().is_empty() {
+            units_summary.push_str(&format!("  summary: {}\n", u.summary.trim()));
+        }
+        for art in u.latest_artifacts.iter().take(50) {
+            units_summary.push_str(&format!(
+                "  - [{}] {} ({}, {} B)\n",
+                art.change_kind, art.relative_path, art.artifact_kind, art.size_bytes
+            ));
+        }
+        if u.latest_artifacts.len() > 50 {
+            units_summary.push_str(&format!(
+                "  - ... (+{} more files inside sandbox)\n",
+                u.latest_artifacts.len() - 50
+            ));
+        }
+    }
+
+    let verdict_instruction = match (locale, has_review_mcp) {
+        (PromptLocale::ZhCn, true) => {
+            "请调用 One 平台 MCP 工具 `submit_review_verdict` 提交结构化结论（`verdict` 选 `approved` 或 `changes_requested`，`summary` 写清实测项与具体问题，需返工时在 `target_unit_ids` 填写对应 `unit_id`，在 `checks_run` 列出执行的验证命令）；提交后简短回复即可，无需手写文本标签。"
+        }
+        (PromptLocale::EnUs, true) => {
+            "Call the One platform MCP tool `submit_review_verdict` to record your structured verdict (`verdict`: `approved` or `changes_requested`, `summary` with checks and findings, optional `target_unit_ids` for rework, and `checks_run` listing commands executed); then finish with a brief reply without text verdict tags."
+        }
+        (PromptLocale::ZhCn, false) => {
+            "并在回复最后一行附带如下结构化结论标记之一：\n- 若实测与审查通过、可交付：`[VERDICT: APPROVED]`\n- 若发现缺陷需返回讨论对齐并返工：`[VERDICT: CHANGES_REQUESTED | TARGETS: <需返工的 unit_id，多个用逗号分隔>]`"
+        }
+        (PromptLocale::EnUs, false) => {
+            "End your reply with one structured verdict line:\n- If tests and review pass for delivery: `[VERDICT: APPROVED]`\n- If defects require alignment and rework: `[VERDICT: CHANGES_REQUESTED | TARGETS: <comma-separated unit_id list>]`"
+        }
+    };
+
+    let role_display = format!(
+        "{} ({})",
+        stage.role_key.trim(),
+        role_label(stage.role_key.trim(), locale)
+    );
+    render_template(
+        PromptId::WorkReview,
+        locale,
+        &[
+            ("order_title", order.title.trim()),
+            ("agent_name", agent.name.trim()),
+            ("role_key", &role_display),
+            ("mode_desc", mode_desc),
+            ("role_section", &role_section),
+            ("brief_section", &brief_section),
+            ("docs_section", &docs_section),
+            ("units_summary", units_summary.trim_end()),
+            ("verdict_instruction", verdict_instruction),
+        ],
+    )
+}
+
+/// Build a read-only Parent Synthesis prompt so the initiating Parent Agent digests all
+/// private background sub-agent reports into ONE crisp group-chat report (body + `[SUMMARY: ...]`).
+pub fn build_parent_synthesize_prompt(
+    order: &WorkOrder,
+    stage: &WorkStage,
+    parent_agent: &Agent,
+    linked_docs: &[ProjectDoc],
+    locale: PromptLocale,
+) -> String {
+    let role_section = format_optional_section(
+        "角色规范",
+        "Role Instructions",
+        locale,
+        &parent_agent.role_prompt,
+    );
+    let brief_section = format_optional_section(
+        "原始任务目标",
+        "Original Task Goal",
+        locale,
+        &order.brief,
+    );
+    let docs_section = format_docs_section(linked_docs, locale, 4000);
+
+    let mut children = String::new();
+    for (idx, u) in stage.units.iter().enumerate() {
+        let mode_tag = if u.driver_id.eq_ignore_ascii_case("knowledge_doc") {
+            match locale {
+                PromptLocale::ZhCn => "只读子任务",
+                PromptLocale::EnUs => "read-only sub-unit",
+            }
+        } else {
+            u.driver_id.as_str()
+        };
+        children.push_str(&format!(
+            "### {}. {} (`unit_id={}`, {})\n",
+            idx + 1,
+            u.title.trim(),
+            u.id,
+            mode_tag
+        ));
+        if !u.brief_override.trim().is_empty() {
+            children.push_str(&format!("Scope: {}\n", u.brief_override.trim()));
+        }
+        if !u.sandbox_path.trim().is_empty() && !u.driver_id.eq_ignore_ascii_case("knowledge_doc") {
+            children.push_str(&format!("Sandbox: `{}`\n", u.sandbox_path.trim()));
+        }
+        if let Some(ref v) = u.latest_verification {
+            children.push_str(&format!(
+                "Host Verify: {} (`{}`)\n",
+                if v.passed { "PASSED" } else { "FAILED" },
+                v.command_label
+            ));
+        }
+        if !u.latest_artifacts.is_empty() {
+            let files: Vec<String> = u
+                .latest_artifacts
+                .iter()
+                .take(15)
+                .map(|a| format!("[{}] {}", a.change_kind, a.relative_path))
+                .collect();
+            children.push_str(&format!("Artifacts ({}): {}\n", u.latest_artifacts.len(), files.join(", ")));
+        }
+        let body = if u.summary.trim().is_empty() {
+            "(empty output)"
+        } else {
+            u.summary.trim()
+        };
+        children.push_str(&format!("\n{}\n\n", body));
+    }
+
+    let handoff_note = if !order.next_role.trim().is_empty() {
+        let next_lbl = role_label(order.next_role.trim(), locale);
+        match locale {
+            PromptLocale::ZhCn => format!(
+                "\n5. 本步汇报发回群聊后将交由群管理员指定「{next_lbl}」职责承接下一步，请在汇报中突出供该职责重点关注或审查的要点。"
+            ),
+            PromptLocale::EnUs => format!(
+                "\n5. After posting to chat, the Group Admin will hand off to the \"{next_lbl}\" role; highlight key points for that next step."
+            ),
+        }
+    } else if !order.target_order_id.trim().is_empty() {
+        match locale {
+            PromptLocale::ZhCn => "\n5. 你正在汇总对沙箱工单的并行审查结论：若整体通过请单独一行输出 `【结论: APPROVED】`，若存在必须修复的问题请单独一行输出 `【结论: BLOCK】` 并逐条列出需修改点。".to_string(),
+            PromptLocale::EnUs => "\n5. You are synthesizing a parallel review of a sandbox work order: end with standalone `【结论: APPROVED】` if ready to merge, or `【结论: BLOCK】` with concrete required fixes.".to_string(),
+        }
+    } else {
+        String::new()
+    };
+
+    let role_display = format!(
+        "{} ({})",
+        stage.role_key.trim(),
+        role_label(stage.role_key.trim(), locale)
+    );
+    let count_str = stage.units.len().to_string();
+    render_template(
+        PromptId::WorkParentSynthesize,
+        locale,
+        &[
+            ("order_title", order.title.trim()),
+            ("agent_name", parent_agent.name.trim()),
+            ("role_key", &role_display),
+            ("subtask_count", &count_str),
+            ("role_section", &role_section),
+            ("brief_section", &brief_section),
+            ("docs_section", &docs_section),
+            ("children_reports", children.trim_end()),
+            ("handoff_note", &handoff_note),
+        ],
+    )
+}
+
+/// Build an injected context block for a chat Reviewer inspecting an `AwaitingReview` sandbox
+/// WorkOrder (passes ONLY sandbox paths and compact artifact manifests — never raw diff dumps).
+pub fn build_chat_sandbox_review_context(order: &WorkOrder, locale: PromptLocale) -> String {
+    let mut units_buf = String::new();
+    for st in &order.stages {
+        if st.stage_kind != crate::domain::work::WorkStageKind::Produce {
+            continue;
+        }
+        for u in &st.units {
+            let verify = u
+                .latest_verification
+                .as_ref()
+                .map(|v| {
+                    if v.passed {
+                        format!(" | host_verify=PASSED (`{}`)", v.command_label)
+                    } else {
+                        format!(" | host_verify=FAILED (`{}`)", v.command_label)
+                    }
+                })
+                .unwrap_or_default();
+            let sb = if u.sandbox_path.trim().is_empty() {
+                String::new()
+            } else {
+                format!(" | sandbox=`{}`", u.sandbox_path.trim())
+            };
+            units_buf.push_str(&format!(
+                "- `{}` | {} | driver={} | artifacts={}{}{}\n",
+                u.id,
+                u.title.trim(),
+                u.driver_id,
+                u.latest_artifacts.len(),
+                sb,
+                verify
+            ));
+            for art in u.latest_artifacts.iter().take(40) {
+                units_buf.push_str(&format!(
+                    "  - [{}] {} ({}, {} B)\n",
+                    art.change_kind, art.relative_path, art.artifact_kind, art.size_bytes
+                ));
+            }
+        }
+    }
+
+    match locale {
+        PromptLocale::ZhCn => format!(
+            "【待审查隔离沙箱工单（路径与清单）】\n\
+            - 工单 ID：`{}`｜标题：{}\n\
+            - 返工轮次：{}/{}\n\
+            - 沙箱单元与产物清单：\n{}\n\
+            - **审查规则**：当前工单改动仍在隔离沙箱内，**尚未合入主目录**。请按上述沙箱路径自主查阅文件并给出审查意见；\n\
+            - 若审查通过可交付合并，请单独一行输出 `【结论: APPROVED】`；\n\
+            - 若发现必须修复的问题，请逐条列出问题与修改要求，并单独一行输出 `【结论: BLOCK】`（并附 `[NEXT: 审查未通过，请原负责人在原沙箱继续修复]`）。\n\
+            - 若你需要拆分多个并发只读子审，也可附 `[WORK_ORDER: {{\"title\":\"...\",\"role\":\"review\",\"target_order_id\":\"{}\",\"subtasks\":[...]}}]`。",
+            order.id,
+            order.title.trim(),
+            order.rework_count,
+            order.max_rework_rounds,
+            units_buf.trim_end(),
+            order.id
+        ),
+        PromptLocale::EnUs => format!(
+            "[Pending Sandbox WorkOrder for Review (Paths & Manifest)]\n\
+            - Order ID: `{}` | Title: {}\n\
+            - Rework round: {}/{}\n\
+            - Sandbox units & artifact manifest:\n{}\n\
+            - **Review Rules**: Changes live inside the isolated sandbox and are **NOT merged yet**. Inspect files via the sandbox path above and give your verdict:\n\
+            - Output standalone `【结论: APPROVED】` if ready to deliver/merge;\n\
+            - Output standalone `【结论: BLOCK】` with concrete fixes if rework is required (plus `[NEXT: review blocked, developer please fix in sandbox]`).\n\
+            - To run parallel read-only sub-reviews, you may emit `[WORK_ORDER: {{\"title\":\"...\",\"role\":\"review\",\"target_order_id\":\"{}\",\"subtasks\":[...]}}]`.",
+            order.id,
+            order.title.trim(),
+            order.rework_count,
+            order.max_rework_rounds,
+            units_buf.trim_end(),
+            order.id
+        ),
+    }
+}
+
+/// Build an injected context block for the responsible Produce agent when a sandbox WorkOrder
+/// failed review/QA (`AwaitingRework`) and returned to group chat for alignment & rework.
+pub fn build_chat_sandbox_rework_context(order: &WorkOrder, locale: PromptLocale) -> String {
+    let latest_review = order
+        .stages
+        .iter()
+        .flat_map(|s| s.reviews.iter())
+        .max_by(|a, b| a.created_at.partial_cmp(&b.created_at).unwrap_or(std::cmp::Ordering::Equal));
+    let review_note = latest_review
+        .map(|r| format!("{}：{}", r.reviewer_name, r.summary.trim()))
+        .unwrap_or_default();
+    let unit_ids: Vec<String> = order
+        .stages
+        .iter()
+        .filter(|s| s.stage_kind == crate::domain::work::WorkStageKind::Produce)
+        .flat_map(|s| s.units.iter())
+        .map(|u| format!("`{}` ({})", u.id, u.title.trim()))
+        .collect();
+
+    match locale {
+        PromptLocale::ZhCn => format!(
+            "【待原沙箱返工工单】\n\
+            - 工单 ID：`{}`｜标题：{}\n\
+            - 即将进入返工轮次：{}/{}\n\
+            - 现有沙箱单元：{}\n\
+            - 最近审查/测试打回意见：{}\n\
+            - **协作与返工规则**：\n\
+              1. 若缺陷定位清晰且与既有方案无冲突，请调用 `rework_work_order` 工具（参数 `order_id=\"{}\"`、`feedback` 写清本次修复要点；若无 MCP 工具则在回复末尾单独一行输出 `[WORK_REWORK: {{\"order_id\":\"{}\",\"feedback\":\"本次针对审查意见的修复要点\"}}]`）。系统将在原沙箱内直接返工并在修复后自动复审，不会重复新建工单。\n\
+              2. 若对审查结论或修复方案存在分歧，请直接在群内与审查/相关成员讨论对齐；仅当需要用户拍板业务取舍时输出 `【结论: NEED_HUMAN】`。",
+            order.id,
+            order.title.trim(),
+            order.rework_count + 1,
+            order.max_rework_rounds,
+            unit_ids.join("、"),
+            if review_note.is_empty() { "见上文审查意见" } else { &review_note },
+            order.id,
+            order.id
+        ),
+        PromptLocale::EnUs => format!(
+            "[Sandbox WorkOrder Awaiting Rework]\n\
+            - Order ID: `{}` | Title: {}\n\
+            - Next rework round: {}/{}\n\
+            - Existing sandbox units: {}\n\
+            - Latest review/QA feedback: {}\n\
+            - **Alignment & Rework Rules**:\n\
+              1. If the findings are clear and actionable, call `rework_work_order` (`order_id=\"{}\"` with concise `feedback`; or without MCP emit standalone `[WORK_REWORK: {{\"order_id\":\"{}\",\"feedback\":\"Concise fixes to apply\"}}]`). One will resume inside the existing sandbox and re-run review automatically.\n\
+              2. If the findings need technical discussion with the reviewer/architect first, align in chat before reworking; only emit `【结论: NEED_HUMAN】` when user trade-off approval is required.",
+            order.id,
+            order.title.trim(),
+            order.rework_count + 1,
+            order.max_rework_rounds,
+            unit_ids.join(", "),
+            if review_note.is_empty() { "See reviewer message above" } else { &review_note },
+            order.id,
+            order.id
+        ),
+    }
+}

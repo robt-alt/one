@@ -1,0 +1,168 @@
+use serde_json::{Map, Value};
+
+use crate::domain::work::WritePermissionRequest;
+
+/// Canonical MCP server name mounted into downstream CLI / ACP harnesses.
+pub const ONE_MCP_SERVER_NAME: &str = "one";
+
+/// Standard MCP 2025-03-26 `ToolAnnotations` hints emitted in `tools/list`.
+/// Lets downstream CLI/ACP harnesses distinguish strictly read-only platform lookups
+/// from non-destructive One-internal control-plane actions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct McpToolAnnotations {
+    pub read_only_hint: bool,
+    pub destructive_hint: bool,
+    pub idempotent_hint: bool,
+    pub open_world_hint: bool,
+}
+
+impl McpToolAnnotations {
+    /// Strictly read-only platform lookup (`list_project_docs`, `read_project_doc`, `fetch_room_topic`).
+    pub const READ_ONLY: Self = Self {
+        read_only_hint: true,
+        destructive_hint: false,
+        idempotent_hint: true,
+        open_world_hint: false,
+    };
+
+    /// Non-destructive One-internal platform action gated server-side by `McpTurnScope`
+    /// and One's own permission flow (`launch_work_order`, `rework_work_order`, etc.).
+    pub const PLATFORM_ACTION: Self = Self {
+        read_only_hint: false,
+        destructive_hint: false,
+        idempotent_hint: false,
+        open_world_hint: false,
+    };
+}
+
+/// Typed MCP tool definition emitted by `tools/list`.
+#[derive(Debug, Clone)]
+pub struct McpToolSpec {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub input_schema: Value,
+    pub annotations: McpToolAnnotations,
+}
+
+impl McpToolSpec {
+    pub fn to_json(&self) -> Value {
+        serde_json::json!({
+            "name": self.name,
+            "description": self.description,
+            "inputSchema": self.input_schema,
+            "annotations": {
+                "readOnlyHint": self.annotations.read_only_hint,
+                "destructiveHint": self.annotations.destructive_hint,
+                "idempotentHint": self.annotations.idempotent_hint,
+                "openWorldHint": self.annotations.open_world_hint,
+            },
+        })
+    }
+}
+
+/// Server-side capability scope bound to a single agent turn.
+/// Controls BOTH which tools appear in `tools/list` AND which tools `tools/call` accepts,
+/// enforcing room/agent/project isolation in Rust rather than relying on prompt compliance.
+#[derive(Debug, Clone, Default)]
+pub struct McpTurnScope {
+    pub turn_key: String,
+    pub room_id: String,
+    pub agent_id: String,
+    pub root_workspace_id: String,
+    pub is_group_chat: bool,
+    pub allow_workbench: bool,
+    pub allow_profile: bool,
+    pub allow_room_nickname: bool,
+    pub allow_learnings: bool,
+    pub allow_project_docs: bool,
+    pub allow_room_topics: bool,
+    pub allow_review_verdict: bool,
+    pub review_valid_unit_ids: Vec<String>,
+}
+
+/// User-confirmable memory suggestion proposed via `propose_learning` (never auto-persisted).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpLearningSuggestion {
+    pub title: String,
+    pub content: String,
+}
+
+/// Structured review verdict submitted by a Workbench Review/QA agent via `submit_review_verdict`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpReviewVerdict {
+    pub verdict: String,
+    pub summary: String,
+    pub target_unit_ids: Vec<String>,
+    pub checks_run: Vec<String>,
+}
+
+/// Structured side-effect ledger recorded during a single turn's MCP tool calls,
+/// merged back into message metadata and orchestrator control flow when the turn completes.
+#[derive(Debug, Clone, Default)]
+pub struct McpTurnEffects {
+    pub launched_work_order_id: Option<String>,
+    pub write_permission_request: Option<WritePermissionRequest>,
+    pub review_verdict: Option<McpReviewVerdict>,
+    pub self_updates: Vec<String>,
+    pub profile_changed: bool,
+    pub room_nick_changed: bool,
+    pub suggested_learnings: Vec<McpLearningSuggestion>,
+    pub fetched_docs: Vec<(i64, String, i64)>,
+    pub fetched_topics: Vec<i64>,
+}
+
+impl McpTurnEffects {
+    pub fn push_self_update(&mut self, label: impl Into<String>) {
+        let label = label.into();
+        if !label.is_empty() && !self.self_updates.contains(&label) {
+            self.self_updates.push(label);
+        }
+    }
+
+    pub fn push_learning(&mut self, title: String, content: String) {
+        let exists = self
+            .suggested_learnings
+            .iter()
+            .any(|item| item.title == title && item.content == content);
+        if !exists {
+            self.suggested_learnings
+                .push(McpLearningSuggestion { title, content });
+        }
+    }
+
+    pub fn push_fetched_doc(&mut self, id: i64, title: String, version: i64) {
+        if !self.fetched_docs.iter().any(|(existing, _, _)| *existing == id) {
+            self.fetched_docs.push((id, title, version));
+        }
+    }
+
+    pub fn push_fetched_topic(&mut self, topic_id: i64) {
+        if !self.fetched_topics.contains(&topic_id) {
+            self.fetched_topics.push(topic_id);
+        }
+    }
+}
+
+/// Adapter-facing mount descriptor injected into `LocalProviderContext` for one turn.
+#[derive(Debug, Clone)]
+pub struct PlatformMcpMount {
+    pub server_name: String,
+    pub url: String,
+    pub allowed_tools: Vec<String>,
+}
+
+/// Extensible SRP tool module registered on [`super::OnePlatformMcpServer`].
+/// Adding a new One platform capability only requires implementing this trait and registering it.
+pub trait PlatformToolGroup: Send + Sync {
+    /// Return tools permitted for `scope` (emitted verbatim in `tools/list` and enforced on call).
+    fn list_tools(&self, scope: &McpTurnScope) -> Vec<McpToolSpec>;
+
+    /// Handle `tool_name` if owned by this group; return `None` to pass to the next group.
+    fn call_tool(
+        &self,
+        tool_name: &str,
+        args: &Map<String, Value>,
+        scope: &McpTurnScope,
+        effects: &mut McpTurnEffects,
+    ) -> Option<Result<String, String>>;
+}

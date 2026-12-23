@@ -1,0 +1,243 @@
+use serde_json::Value;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedReviewVerdict {
+    /// `Some("approved")` | `Some("changes_requested")` | `None` (uncertain -> fail-safe human gate)
+    pub verdict: Option<String>,
+    pub target_unit_ids: Vec<String>,
+    pub summary: String,
+}
+
+fn normalize_verdict_token(raw: &str) -> Option<&'static str> {
+    let lower = raw.trim().to_ascii_lowercase();
+    match lower.as_str() {
+        "approved" | "approve" | "pass" | "passed" | "lgtm" | "通过" => Some("approved"),
+        "changes_requested" | "change_requested" | "reject" | "rejected" | "rework" | "打回"
+        | "需修改" | "驳回" => Some("changes_requested"),
+        _ => None,
+    }
+}
+
+fn filter_valid_targets(raw: Vec<String>, valid_unit_ids: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for item in raw {
+        let trimmed = item.trim();
+        if valid_unit_ids.iter().any(|v| v == trimmed) && !out.iter().any(|x| x == trimmed) {
+            out.push(trimmed.to_string());
+        }
+    }
+    out
+}
+
+fn extract_fenced_json_block(text: &str) -> Option<Value> {
+    for marker in ["```one-verdict", "```json"] {
+        if let Some(start) = text.rfind(marker) {
+            let after = &text[start + marker.len()..];
+            if let Some(end) = after.find("```") {
+                let body = after[..end].trim();
+                if let Ok(val) = serde_json::from_str::<Value>(body) {
+                    if val.is_object() {
+                        return Some(val);
+                    }
+                }
+            }
+        }
+    }
+    // Also try pure JSON response directly (e.g. from native `--json-schema` / GBNF).
+    let trimmed = text.trim();
+    if trimmed.starts_with('{') && trimmed.ends_with('}') {
+        if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+            if val.is_object() {
+                return Some(val);
+            }
+        }
+    }
+    None
+}
+
+/// Zero-dependency Level-2 deterministic verdict parser.
+/// Extracts structured review verdict from native JSON, fenced blocks, or `[VERDICT: ...]` markers.
+/// Returns `verdict: None` on ambiguity so the FSM safely pauses at a human gate (fail-safe).
+pub fn parse_review_verdict(raw_reply: &str, valid_unit_ids: &[String]) -> ParsedReviewVerdict {
+    if let Some(obj) = extract_fenced_json_block(raw_reply) {
+        let verdict = obj
+            .get("verdict")
+            .or_else(|| obj.get("status"))
+            .and_then(|v| v.as_str())
+            .and_then(normalize_verdict_token)
+            .map(str::to_string);
+        let targets = obj
+            .get("target_unit_ids")
+            .or_else(|| obj.get("targets"))
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let summary = obj
+            .get("summary")
+            .or_else(|| obj.get("reason"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| fallback_summary(raw_reply));
+        if verdict.is_some() {
+            return ParsedReviewVerdict {
+                verdict,
+                target_unit_ids: filter_valid_targets(targets, valid_unit_ids),
+                summary,
+            };
+        }
+    }
+
+    // Parse explicit directive tags such as `[VERDICT: APPROVED]` or
+    // `[VERDICT: CHANGES_REQUESTED | TARGETS: wu_1, wu_2]` or `【结论: APPROVED】`.
+    for line in raw_reply.lines().rev() {
+        let trimmed = line.trim();
+        let inner = trimmed
+            .strip_prefix("[VERDICT:")
+            .and_then(|s| s.strip_suffix(']'))
+            .or_else(|| {
+                trimmed
+                    .strip_prefix("【结论:")
+                    .or_else(|| trimmed.strip_prefix("【结论："))
+                    .and_then(|s| s.strip_suffix('】'))
+            });
+        if let Some(body) = inner {
+            let mut parts = body.split('|');
+            let first = parts.next().unwrap_or("").trim();
+            if let Some(v) = normalize_verdict_token(first) {
+                let mut targets = Vec::new();
+                for extra in parts {
+                    let e = extra.trim();
+                    if let Some(rest) = e
+                        .strip_prefix("TARGETS:")
+                        .or_else(|| e.strip_prefix("targets:"))
+                        .or_else(|| e.strip_prefix("目标:"))
+                        .or_else(|| e.strip_prefix("目标："))
+                    {
+                        targets.extend(rest.split([',', '，', ' ']).map(|s| s.trim().to_string()));
+                    }
+                }
+                return ParsedReviewVerdict {
+                    verdict: Some(v.to_string()),
+                    target_unit_ids: filter_valid_targets(targets, valid_unit_ids),
+                    summary: fallback_summary(raw_reply),
+                };
+            }
+        }
+    }
+
+    ParsedReviewVerdict {
+        verdict: None,
+        target_unit_ids: Vec::new(),
+        summary: fallback_summary(raw_reply),
+    }
+}
+
+/// Aggregate parallel reviewer verdicts using fail-safe veto semantics:
+/// - Any `changes_requested` vetoes the stage and merges all requested target unit IDs;
+/// - Otherwise any uncertain (`None`) verdict pauses at a human gate;
+/// - Only unanimous `approved` advances automatically.
+pub fn aggregate_review_verdicts(
+    per_reviewer: &[(String, ParsedReviewVerdict)],
+) -> ParsedReviewVerdict {
+    if per_reviewer.is_empty() {
+        return ParsedReviewVerdict {
+            verdict: None,
+            target_unit_ids: Vec::new(),
+            summary: String::new(),
+        };
+    }
+    if per_reviewer.len() == 1 {
+        return per_reviewer[0].1.clone();
+    }
+
+    let mut any_rejected = false;
+    let mut any_uncertain = false;
+    let mut merged_targets: Vec<String> = Vec::new();
+    let mut rejected_notes: Vec<String> = Vec::new();
+    let mut other_notes: Vec<String> = Vec::new();
+
+    for (name, item) in per_reviewer {
+        let label = if name.trim().is_empty() { "Reviewer" } else { name.trim() };
+        let note = if item.summary.trim().is_empty() {
+            format!("[{label}] {}", item.verdict.as_deref().unwrap_or("uncertain"))
+        } else {
+            format!("[{label}] {}", item.summary.trim())
+        };
+        match item.verdict.as_deref() {
+            Some("changes_requested") => {
+                any_rejected = true;
+                for tid in &item.target_unit_ids {
+                    if !merged_targets.contains(tid) {
+                        merged_targets.push(tid.clone());
+                    }
+                }
+                rejected_notes.push(note);
+            }
+            Some("approved") => {
+                other_notes.push(note);
+            }
+            _ => {
+                any_uncertain = true;
+                other_notes.push(note);
+            }
+        }
+    }
+
+    let verdict = if any_rejected {
+        Some("changes_requested".to_string())
+    } else if any_uncertain {
+        None
+    } else {
+        Some("approved".to_string())
+    };
+    rejected_notes.extend(other_notes);
+
+    ParsedReviewVerdict {
+        verdict,
+        target_unit_ids: if any_rejected { merged_targets } else { Vec::new() },
+        summary: rejected_notes.join("\n"),
+    }
+}
+
+fn fallback_summary(raw: &str) -> String {
+    // Preserve multi-line Markdown review feedback (up to 2,400 chars) so downstream rework
+    // agents receive listed defects intact. When oversized, prefer the tail (where conclusions
+    // live) snapped to a clean line boundary rather than keeping early narration at the head.
+    let cleaned: String = raw
+        .lines()
+        .map(str::trim_end)
+        .filter(|l| {
+            let t = l.trim();
+            !t.starts_with("[VERDICT:")
+                && !t.starts_with("【结论:")
+                && !t.starts_with("【结论：")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string();
+    let total = cleaned.chars().count();
+    if total <= 2400 {
+        cleaned
+    } else {
+        let skip = total - 2398;
+        let tail_start = cleaned
+            .char_indices()
+            .nth(skip)
+            .map(|(i, _)| i)
+            .unwrap_or(0);
+        let tail = &cleaned[tail_start..];
+        let aligned = tail
+            .find('\n')
+            .filter(|&nl| nl < 200)
+            .map(|nl| tail[nl + 1..].trim_start())
+            .unwrap_or(tail.trim_start());
+        format!("…\n{aligned}")
+    }
+}

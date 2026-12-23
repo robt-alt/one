@@ -1,0 +1,387 @@
+use std::path::PathBuf;
+
+use crate::application::work::unit_runner::sandbox_handle_from_unit;
+use crate::domain::work::decider::can_deliver;
+use crate::domain::work::{
+    ArtifactPreview, DeliverWorkOrderInput, WorkDeliveryResult, WorkOrder, WorkOrderStatus,
+    WorkStageKind, WorkUnitStatus,
+};
+use crate::infra::desktop::opener::open_path_externally;
+use crate::infra::work::driver::{sanitize_relative_path, DeliveryOptions};
+use crate::infra::work::drivers::file_asset::suggest_one_output_subdir;
+use crate::infra::work::registry::find_driver;
+use crate::shared::error::{AppError, AppResult};
+
+use super::WorkService;
+
+impl WorkService {
+    pub(super) async fn run_auto_deliver_async(&self, order_id: &str) {
+        let svc = self.clone();
+        let oid = order_id.to_string();
+        let res = tokio::task::spawn_blocking(move || {
+            let mode = svc
+                .get_order(&oid)
+                .ok()
+                .map(|o| {
+                    let has_git = o.stages.iter().any(|s| {
+                        s.stage_kind == WorkStageKind::Produce
+                            && s.units.iter().any(|u| u.driver_id == "git_worktree")
+                    });
+                    if has_git {
+                        "squash".to_string()
+                    } else {
+                        "one_outputs".to_string()
+                    }
+                })
+                .unwrap_or_else(|| "squash".to_string());
+            svc.deliver_order(
+                &oid,
+                &DeliverWorkOrderInput {
+                    mode,
+                    commit_message: String::new(),
+                    apply_deletes: false,
+                    cleanup_sandboxes: true,
+                    target_subdir: String::new(),
+                },
+            )
+        })
+        .await;
+        match res {
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => {
+                // If another manual/auto delivery is already in progress or already delivered, exit cleanly.
+                if e.code == "work.busy" || e.code == "work.invalid_transition" {
+                    return;
+                }
+                let detail = if !e.detail.is_empty() { e.detail } else { e.code };
+                if let Ok(o) = self.get_order(order_id) {
+                    self.emit_order_update(&o);
+                    self.post_room_milestone(&o, "ready_to_deliver", &detail);
+                }
+            }
+            Err(e) => {
+                if let Ok(o) = self.get_order(order_id) {
+                    self.emit_order_update(&o);
+                    self.post_room_milestone(&o, "ready_to_deliver", &e.to_string());
+                }
+            }
+        }
+    }
+
+    pub(super) fn spawn_auto_deliver(&self, order_id: String) {
+        let svc = self.clone();
+        let fut = async move {
+            svc.run_auto_deliver_async(&order_id).await;
+        };
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(fut);
+        } else {
+            tauri::async_runtime::spawn(fut);
+        }
+    }
+
+    pub fn read_artifact_preview(
+        &self,
+        order_id: &str,
+        unit_id: &str,
+        relative_path: &str,
+        checkpoint_id: Option<&str>,
+    ) -> AppResult<ArtifactPreview> {
+        let order = self.get_order(order_id)?;
+        let unit = order
+            .stages
+            .iter()
+            .flat_map(|s| s.units.iter())
+            .find(|u| u.id == unit_id)
+            .ok_or_else(|| AppError::not_found("work.unit_not_found"))?;
+        if unit.driver_id.eq_ignore_ascii_case("knowledge_doc") {
+            return Err(AppError::invalid("work.checkpoint_unsupported"));
+        }
+        let driver = find_driver(&unit.driver_id)
+            .ok_or_else(|| AppError::invalid("work.driver_not_found"))?;
+        let handle = sandbox_handle_from_unit(unit, &order);
+        let to_ref = checkpoint_id
+            .and_then(|cid| unit.checkpoints.iter().find(|c| c.id == cid))
+            .or_else(|| unit.checkpoints.last())
+            .map(|c| c.ref_token.as_str())
+            .unwrap_or("");
+        driver.read_artifact_preview(&handle, relative_path, "", to_ref)
+    }
+
+    pub fn list_checkpoint_artifacts(
+        &self,
+        checkpoint_id: &str,
+    ) -> AppResult<Vec<crate::domain::work::WorkArtifact>> {
+        self.work_repo.list_checkpoint_artifacts(checkpoint_id)
+    }
+
+    pub fn restore_checkpoint(
+        &self,
+        order_id: &str,
+        unit_id: &str,
+        checkpoint_id: &str,
+    ) -> AppResult<WorkOrder> {
+        let order = self.get_order(order_id)?;
+        self.ensure_order_room_active(&order)?;
+        if order.status == WorkOrderStatus::Running {
+            return Err(AppError::invalid("work.busy"));
+        }
+        let unit = order
+            .stages
+            .iter()
+            .flat_map(|s| s.units.iter())
+            .find(|u| u.id == unit_id)
+            .ok_or_else(|| AppError::not_found("work.unit_not_found"))?;
+        if unit.driver_id.eq_ignore_ascii_case("knowledge_doc") {
+            return Err(AppError::invalid("work.checkpoint_unsupported"));
+        }
+        let cp = unit
+            .checkpoints
+            .iter()
+            .find(|c| c.id == checkpoint_id)
+            .ok_or_else(|| AppError::not_found("work.checkpoint_missing"))?;
+        let driver = find_driver(&unit.driver_id)
+            .ok_or_else(|| AppError::invalid("work.driver_not_found"))?;
+        let handle = sandbox_handle_from_unit(unit, &order);
+
+        driver.restore_checkpoint(&handle, &cp.ref_token)?;
+        let next_round = unit.current_round + 1;
+        let cap = driver.capture_checkpoint(&handle, next_round)?;
+        self.work_repo.record_checkpoint(
+            &unit.id,
+            next_round,
+            &cap.ref_token,
+            &format!("Restored to Round {}", cp.round),
+            &cap.artifacts,
+        )?;
+        self.work_repo.update_unit_state(
+            &unit.id,
+            &unit.status,
+            Some(next_round),
+            None,
+            None,
+            None,
+            None,
+        )?;
+
+        let updated = self.get_order(order_id)?;
+        self.emit_order_update(&updated);
+        Ok(updated)
+    }
+
+    pub fn deliver_order(
+        &self,
+        order_id: &str,
+        input: &DeliverWorkOrderInput,
+    ) -> AppResult<WorkDeliveryResult> {
+        let _delivery_guard = self.acquire_order_mutation_guard(order_id)?;
+
+        let order = self.get_order(order_id)?;
+        self.ensure_order_room_active(&order)?;
+        if !can_deliver(&order.status) {
+            return Err(AppError::with_detail(
+                "work.invalid_transition",
+                format!("Order status '{}' is not ready for delivery", order.status.as_str()),
+            ));
+        }
+
+        let commit_msg = if input.commit_message.trim().is_empty() {
+            format!("feat(work): {}", order.title.trim())
+        } else {
+            input.commit_message.trim().to_string()
+        };
+        let opts = DeliveryOptions {
+            mode: input.mode.clone(),
+            commit_message: commit_msg,
+            apply_deletes: input.apply_deletes,
+            cleanup_sandbox: input.cleanup_sandboxes,
+            target_subdir: input.target_subdir.clone(),
+        };
+
+        let total_disk_artifacts: usize = order
+            .stages
+            .iter()
+            .filter(|st| st.stage_kind == WorkStageKind::Produce)
+            .flat_map(|st| st.units.iter())
+            .map(|u| u.latest_artifacts.len())
+            .sum();
+        let is_knowledge_delivery = order.is_knowledge_only() || total_disk_artifacts == 0;
+
+        let mut summaries = Vec::new();
+        let mut delivered_file_units = 0usize;
+        for st in &order.stages {
+            if st.stage_kind != WorkStageKind::Produce {
+                continue;
+            }
+            for u in &st.units {
+                // Skip units already delivered in an earlier partial attempt so retrying delivery
+                // (e.g. switching to `keep_branch` after a sibling conflict) never fails with ENOENT.
+                if u.status == WorkUnitStatus::Delivered {
+                    continue;
+                }
+                if u.driver_id.eq_ignore_ascii_case("knowledge_doc") {
+                    self.work_repo.update_unit_state(
+                        &u.id,
+                        &WorkUnitStatus::Delivered,
+                        None,
+                        None,
+                        None,
+                        None,
+                        Some(""),
+                    )?;
+                    summaries.push(format!("{}: knowledge report ready", u.title));
+                    continue;
+                }
+                if u.sandbox_path.trim().is_empty() {
+                    continue;
+                }
+                let driver = find_driver(&u.driver_id)
+                    .ok_or_else(|| AppError::invalid("work.driver_not_found"))?;
+                let handle = sandbox_handle_from_unit(u, &order);
+
+                let mut unit_opts = opts.clone();
+                if u.driver_id.eq_ignore_ascii_case("file_asset") {
+                    let is_blank = u
+                        .sandbox_meta
+                        .get("blank_sandbox")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    if unit_opts.target_subdir.trim().is_empty()
+                        && (is_blank || unit_opts.mode.eq_ignore_ascii_case("one_outputs"))
+                    {
+                        let art_paths: Vec<&str> = u
+                            .latest_artifacts
+                            .iter()
+                            .map(|a| a.relative_path.as_str())
+                            .collect();
+                        unit_opts.target_subdir = suggest_one_output_subdir(
+                            &order.title,
+                            &order.id,
+                            order.created_at,
+                            &art_paths,
+                        );
+                    }
+                    if !unit_opts.target_subdir.trim().is_empty() && delivered_file_units > 0 {
+                        unit_opts.target_subdir = format!(
+                            "{}-{}",
+                            unit_opts.target_subdir.trim_end_matches(['/', '\\']),
+                            delivered_file_units + 1
+                        );
+                    }
+                    delivered_file_units += 1;
+                }
+
+                // Upstream analysis/research/planning units may produce rich text handoffs with 0 disk edits:
+                // skip empty merge/commit so multi-produce pipelines never fail on an empty diff.
+                let msg = if u.latest_artifacts.is_empty() && !u.checkpoints.is_empty() {
+                    if unit_opts.cleanup_sandbox {
+                        let _ = driver.cleanup_sandbox(&handle);
+                    }
+                    "no file changes (skipped merge)".to_string()
+                } else {
+                    match driver.deliver(&handle, &unit_opts) {
+                        Ok(m) => m,
+                        Err(e) => {
+                            if !summaries.is_empty() {
+                                if let Ok(partial) = self.get_order(order_id) {
+                                    self.emit_order_update(&partial);
+                                }
+                            }
+                            return Err(e);
+                        }
+                    }
+                };
+                if opts.cleanup_sandbox || opts.mode.eq_ignore_ascii_case("keep_branch") {
+                    let _ = self.work_repo.clear_unit_sandbox_path(&u.id);
+                }
+                self.work_repo.update_unit_state(
+                    &u.id,
+                    &WorkUnitStatus::Delivered,
+                    None,
+                    None,
+                    None,
+                    None,
+                    Some(""),
+                )?;
+                summaries.push(format!("{}: {}", u.title, msg));
+            }
+        }
+
+        let joined = summaries.join(" · ");
+        self.work_repo.update_order_state(
+            order_id,
+            &WorkOrderStatus::Delivered,
+            order.current_stage_index,
+            order.rework_count,
+            Some(&joined),
+        )?;
+        let updated = self.get_order(order_id)?;
+        if let Some(hub) = self.interactions.get() {
+            hub.clear_order_grants(order_id);
+        }
+        self.emit_order_update(&updated);
+        self.emit_orders_list();
+        if is_knowledge_delivery {
+            if updated.parent_summary.trim().is_empty() {
+                let conclusion_md = self.build_order_conclusion_markdown(&updated);
+                self.post_room_conclusion(&updated, &conclusion_md);
+            } else {
+                self.post_room_milestone(&updated, "delivered", &joined);
+            }
+        } else {
+            self.post_room_milestone(&updated, "delivered", &joined);
+        }
+
+        Ok(WorkDeliveryResult {
+            order: updated,
+            unit_summaries: summaries,
+        })
+    }
+
+    pub fn open_unit_externally(
+        &self,
+        order_id: &str,
+        unit_id: &str,
+        relative_path: Option<&str>,
+        app_target: &str,
+    ) -> AppResult<()> {
+        let order = self.get_order(order_id)?;
+        let unit = order
+            .stages
+            .iter()
+            .flat_map(|s| s.units.iter())
+            .find(|u| u.id == unit_id)
+            .ok_or_else(|| AppError::not_found("work.unit_not_found"))?;
+        if unit.driver_id.eq_ignore_ascii_case("knowledge_doc") {
+            return Err(AppError::invalid("work.checkpoint_unsupported"));
+        }
+        let base = if !unit.sandbox_path.trim().is_empty() && PathBuf::from(&unit.sandbox_path).exists() {
+            PathBuf::from(&unit.sandbox_path)
+        } else {
+            PathBuf::from(&unit.target_cwd)
+        };
+        let target = match relative_path.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(rel) => {
+                let clean_rel = sanitize_relative_path(rel)?;
+                base.join(clean_rel)
+            }
+            None => base,
+        };
+        open_path_externally(&target, app_target)
+    }
+
+    pub(super) fn cleanup_order_sandboxes(&self, order: &WorkOrder) {
+        for st in &order.stages {
+            for u in &st.units {
+                if u.sandbox_path.trim().is_empty() {
+                    continue;
+                }
+                if let Some(driver) = find_driver(&u.driver_id) {
+                    let handle = sandbox_handle_from_unit(u, order);
+                    let _ = driver.cleanup_sandbox(&handle);
+                    let _ = self.work_repo.clear_unit_sandbox_path(&u.id);
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,14 @@
+pub mod agent_repo;
+pub mod db;
+pub mod legacy_migration;
+pub mod message_repo;
+pub mod project_doc_repo;
+pub mod room_repo;
+pub mod seed;
+pub mod settings_repo;
+pub mod topic_repo;
+pub mod vault_repo;
+pub mod work_repo;
+pub mod workspace_repo;
+
+pub use db::Database;

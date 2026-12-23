@@ -1,0 +1,499 @@
+use serde_json::{json, Map, Value};
+
+use crate::application::work::{AgentWorkRequestOutcome, WorkService};
+use crate::domain::agent::{normalize_role_key, parse_role_enum};
+use crate::domain::orchestration::directives::{WorkOrderDirective, WorkSubtaskSpec};
+use crate::domain::work::{ReworkWorkOrderInput, WorkOrderStatus, WorkStageKind};
+use crate::infra::mcp::{
+    McpReviewVerdict, McpToolAnnotations, McpToolSpec, McpTurnEffects, McpTurnScope,
+    PlatformToolGroup,
+};
+
+/// Upper-layer Workbench orchestration tools (`launch_work_order`, `rework_work_order`)
+/// exposed strictly on active group-chat turns (`scope.allow_workbench`).
+pub struct WorkbenchToolGroup {
+    work: WorkService,
+}
+
+impl WorkbenchToolGroup {
+    pub fn new(work: WorkService) -> Self {
+        Self { work }
+    }
+
+    fn handle_launch_work_order(
+        &self,
+        args: &Map<String, Value>,
+        scope: &McpTurnScope,
+        effects: &mut McpTurnEffects,
+    ) -> Result<String, String> {
+        let title = args
+            .get("title")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string();
+        let brief = args
+            .get("brief")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string();
+        if title.is_empty() && brief.is_empty() {
+            return Err("Provide at least `title` and `brief`.".to_string());
+        }
+
+        let role = args
+            .get("role")
+            .and_then(|v| v.as_str())
+            .and_then(parse_role_enum)
+            .unwrap_or("")
+            .to_string();
+        let access_mode = args
+            .get("access_mode")
+            .or_else(|| args.get("mode"))
+            .and_then(|v| v.as_str())
+            .map(|s| match s.trim().to_ascii_lowercase().as_str() {
+                "read" | "readonly" | "read_only" => "read".to_string(),
+                "write" | "mutating" | "sandbox" => "write".to_string(),
+                _ => String::new(),
+            })
+            .unwrap_or_default();
+        let next_role = args
+            .get("next_role")
+            .and_then(|v| v.as_str())
+            .and_then(parse_role_enum)
+            .unwrap_or("")
+            .to_string();
+        let mut target_order_id = args
+            .get("target_order_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string();
+        let doc_ids: Vec<i64> = args
+            .get("doc_ids")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_i64())
+                    .filter(|&id| id > 0)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let subtasks: Vec<WorkSubtaskSpec> = args
+            .get("subtasks")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|item| {
+                        let m = item.as_object()?;
+                        let st_title = m.get("title").and_then(|v| v.as_str()).unwrap_or("").trim();
+                        let st_brief = m.get("brief").and_then(|v| v.as_str()).unwrap_or("").trim();
+                        if st_title.is_empty() && st_brief.is_empty() {
+                            return None;
+                        }
+                        Some(WorkSubtaskSpec {
+                            title: if st_title.is_empty() {
+                                st_brief.chars().take(28).collect()
+                            } else {
+                                st_title.to_string()
+                            },
+                            brief: if st_brief.is_empty() {
+                                st_title.to_string()
+                            } else {
+                                st_brief.to_string()
+                            },
+                        })
+                    })
+                    .take(8)
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        // Auto-bind `target_order_id` if a reviewer spawns a parallel read-only review order while
+        // an active `AwaitingReview` sandbox order exists in the room.
+        if target_order_id.is_empty() && access_mode != "write" {
+            let is_review_role = role == "review"
+                || (role.is_empty()
+                    && self
+                        .work
+                        .agent_repo
+                        .get(&scope.agent_id)
+                        .ok()
+                        .flatten()
+                        .map(|a| normalize_role_key(&a.title) == "review")
+                        .unwrap_or(false));
+            if is_review_role {
+                if let Ok(orders) = self.work.work_repo.list_orders() {
+                    if let Some(target) = orders.into_iter().find(|o| {
+                        o.source_room_id == scope.room_id
+                            && o.status == WorkOrderStatus::AwaitingReview
+                    }) {
+                        target_order_id = target.id;
+                    }
+                }
+            }
+        }
+
+        let dir = WorkOrderDirective {
+            title,
+            role,
+            access_mode,
+            brief,
+            next_role,
+            target_order_id,
+            doc_ids,
+            subtasks,
+        };
+
+        let outcome = self
+            .work
+            .evaluate_agent_work_request(
+                &scope.room_id,
+                &scope.agent_id,
+                None,
+                &dir,
+                &dir.brief,
+            )
+            .map_err(|e| format!("Failed to evaluate Workbench request ({}): {}", e.code, e.detail))?;
+
+        match outcome {
+            AgentWorkRequestOutcome::Launched(order) => {
+                effects.launched_work_order_id = Some(order.id.clone());
+                tracing::info!(
+                    "[mcp:launch_work_order] launched room={} parent={} order={} status={} units={}",
+                    scope.room_id,
+                    scope.agent_id,
+                    order.id,
+                    order.status.as_str(),
+                    order.stages.first().map(|s| s.units.len()).unwrap_or(0),
+                );
+                Ok(format!(
+                    "WorkOrder `{}` started in One Workbench (status={}). Briefly inform the group and finish your turn without attempting local edits.",
+                    order.id,
+                    order.status.as_str()
+                ))
+            }
+            AgentWorkRequestOutcome::AwaitingUserPermission(req) => {
+                let target_cwd = req.target_cwd.clone();
+                let driver_id = req.driver_id.clone();
+                effects.write_permission_request = Some(req);
+                tracing::info!(
+                    "[mcp:launch_work_order] write_permission_requested room={} applicant={} cwd={} driver={}",
+                    scope.room_id,
+                    scope.agent_id,
+                    target_cwd,
+                    driver_id,
+                );
+                Ok(format!(
+                    "Write permission request verified and queued for user authorization (sandbox_dir=`{target_cwd}`, driver=`{driver_id}`). Do NOT edit local files in this read-only chat; summarize your confirmed implementation plan briefly so the user can click to authorize and launch the sandbox."
+                ))
+            }
+        }
+    }
+
+    fn handle_rework_work_order(
+        &self,
+        args: &Map<String, Value>,
+        scope: &McpTurnScope,
+        effects: &mut McpTurnEffects,
+    ) -> Result<String, String> {
+        let order_id = args
+            .get("order_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string();
+        let feedback = args
+            .get("feedback")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string();
+        let target_unit_ids: Vec<String> = args
+            .get("target_unit_ids")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let target_oid = if !order_id.is_empty() {
+            order_id
+        } else {
+            self.work
+                .work_repo
+                .list_orders()
+                .ok()
+                .and_then(|orders| {
+                    orders
+                        .into_iter()
+                        .find(|o| {
+                            o.source_room_id == scope.room_id
+                                && o.status == WorkOrderStatus::AwaitingRework
+                                && (o.parent_agent_id.is_empty()
+                                    || o.parent_agent_id == scope.agent_id
+                                    || o.stages.iter().any(|st| {
+                                        st.stage_kind == WorkStageKind::Produce
+                                            && st.units.iter().any(|u| u.agent_id == scope.agent_id)
+                                    }))
+                        })
+                        .map(|o| o.id)
+                })
+                .ok_or_else(|| "No active AwaitingRework WorkOrder found in this room".to_string())?
+        };
+
+        let order = self
+            .work
+            .request_rework(
+                &target_oid,
+                &ReworkWorkOrderInput {
+                    feedback,
+                    target_unit_ids,
+                },
+            )
+            .map_err(|e| format!("Failed to start rework ({}): {}", e.code, e.detail))?;
+
+        effects.launched_work_order_id = Some(order.id.clone());
+
+        tracing::info!(
+            "[mcp:rework_work_order] room={} parent={} order={} round={}",
+            scope.room_id,
+            scope.agent_id,
+            order.id,
+            order.rework_count,
+        );
+
+        Ok(format!(
+            "WorkOrder `{}` rework started in the existing Workbench sandbox (round={}). Briefly inform the group and end your turn.",
+            order.id, order.rework_count
+        ))
+    }
+
+    fn handle_submit_review_verdict(
+        &self,
+        args: &Map<String, Value>,
+        scope: &McpTurnScope,
+        effects: &mut McpTurnEffects,
+    ) -> Result<String, String> {
+        let verdict = match args
+            .get("verdict")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("approved") => "approved".to_string(),
+            Some("changes_requested") => "changes_requested".to_string(),
+            _ => {
+                return Err(
+                    "Invalid `verdict`: must be strictly \"approved\" or \"changes_requested\"."
+                        .to_string(),
+                )
+            }
+        };
+        let summary = args
+            .get("summary")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string();
+        if summary.is_empty() {
+            return Err(
+                "Provide a non-empty `summary` describing checks run and review findings."
+                    .to_string(),
+            );
+        }
+
+        let raw_targets: Vec<String> = args
+            .get("target_unit_ids")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let target_unit_ids: Vec<String> = if scope.review_valid_unit_ids.is_empty() {
+            raw_targets
+        } else {
+            let mut filtered = Vec::new();
+            for tid in raw_targets {
+                if scope.review_valid_unit_ids.contains(&tid) && !filtered.contains(&tid) {
+                    filtered.push(tid);
+                }
+            }
+            filtered
+        };
+
+        let checks_run: Vec<String> = args
+            .get("checks_run")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
+                    .filter(|s| !s.is_empty())
+                    .take(12)
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        effects.review_verdict = Some(McpReviewVerdict {
+            verdict: verdict.clone(),
+            summary,
+            target_unit_ids: target_unit_ids.clone(),
+            checks_run,
+        });
+
+        tracing::info!(
+            "[mcp:submit_review_verdict] agent={} verdict={} targets={}",
+            scope.agent_id,
+            verdict,
+            target_unit_ids.len(),
+        );
+
+        Ok(format!(
+            "Review verdict `{verdict}` recorded cleanly by One Workbench. Finish your turn with a concise summary."
+        ))
+    }
+}
+
+impl PlatformToolGroup for WorkbenchToolGroup {
+    fn list_tools(&self, scope: &McpTurnScope) -> Vec<McpToolSpec> {
+        let mut tools = Vec::new();
+        if scope.allow_workbench {
+            tools.push(McpToolSpec {
+                name: "launch_work_order",
+                description: "Request One Workbench execution through the platform permission gate: (1) `access_mode=\"read\"` launches zero-copy read-only parallel sub-agents immediately with NO user sign-off (use for complex multi-facet research, planning exploration, or parallel review; skip for simple Q&A); (2) `access_mode=\"write\"` applies for isolated sandbox write permission (any file creation/modification, coding, or running tests — group chat turns are strictly read-only). One's server validates the bound local directory and room state, then either launches (under auto policy) or presents a single approval button to the user.",
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "access_mode": {
+                            "type": "string",
+                            "enum": ["read", "write"],
+                            "description": "Explicit capability level: `read` for zero-copy read-only parallel investigation/review (immediate, no confirmation), or `write` to request isolated sandbox write permission on the bound local folder."
+                        },
+                        "title": {
+                            "type": "string",
+                            "description": "Concise task title (<= 48 chars)."
+                        },
+                        "role": {
+                            "type": "string",
+                            "enum": ["execution", "planning", "review", "research", "creative", "general"],
+                            "description": "Optional workflow role hint for this step (defaults to caller role)."
+                        },
+                        "brief": {
+                            "type": "string",
+                            "description": "Complete self-contained goal, design constraints, file layout, and acceptance criteria. Sub-agents do NOT read group chat history."
+                        },
+                        "doc_ids": {
+                            "type": "array",
+                            "items": { "type": "integer" },
+                            "description": "Optional Project Space document IDs to attach as authoritative input."
+                        },
+                        "next_role": {
+                            "type": "string",
+                            "enum": ["", "planning", "execution", "review", "research", "creative"],
+                            "description": "Optional single next role after this step finishes (e.g. 'review'). Never hardcode a concrete person."
+                        },
+                        "target_order_id": {
+                            "type": "string",
+                            "description": "Optional existing WorkOrder ID when spawning a parallel review order for an active sandbox."
+                        },
+                        "subtasks": {
+                            "type": "array",
+                            "description": "Optional parallel sub-agent slices (dynamically provide 2-4 complementary facets for complex multi-angle research/analysis/review; omit for simple single-agent execution).",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "title": { "type": "string" },
+                                    "brief": { "type": "string" }
+                                },
+                                "required": ["title", "brief"]
+                            }
+                        }
+                    },
+                    "required": ["title", "brief"]
+                }),
+                annotations: McpToolAnnotations::PLATFORM_ACTION,
+            });
+            tools.push(McpToolSpec {
+                name: "rework_work_order",
+                description: "Continue fixing an existing blocked Workbench sandbox WorkOrder in place after review feedback.",
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "order_id": {
+                            "type": "string",
+                            "description": "Existing WorkOrder ID (e.g. 'wo_...'). Optional if there is a single active rework order in this room."
+                        },
+                        "feedback": {
+                            "type": "string",
+                            "description": "Concrete review issues and fixes to apply inside the existing sandbox."
+                        },
+                        "target_unit_ids": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "description": "Optional specific unit IDs to rework."
+                        }
+                    },
+                    "required": ["feedback"]
+                }),
+                annotations: McpToolAnnotations::PLATFORM_ACTION,
+            });
+        }
+        if scope.allow_review_verdict {
+            tools.push(McpToolSpec {
+                name: "submit_review_verdict",
+                description: "Submit your structured sandbox Review/QA verdict directly to One Workbench after inspecting files and running real tests inside the sandbox.",
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "verdict": {
+                            "type": "string",
+                            "enum": ["approved", "changes_requested"],
+                            "description": "`approved` when tests and code review pass for delivery; `changes_requested` when defects require alignment and rework."
+                        },
+                        "summary": {
+                            "type": "string",
+                            "description": "Concise executive markdown summary (3-6 bullets: verdict, key checks passed/failed, concrete blocking defects; no step-by-step troubleshooting narration)."
+                        },
+                        "target_unit_ids": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "description": "Optional specific prior-stage `unit_id` values requiring rework when verdict is `changes_requested`."
+                        },
+                        "checks_run": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "description": "Optional list of concrete test, build, or probe commands you executed inside the sandbox."
+                        }
+                    },
+                    "required": ["verdict", "summary"]
+                }),
+                annotations: McpToolAnnotations::PLATFORM_ACTION,
+            });
+        }
+        tools
+    }
+
+    fn call_tool(
+        &self,
+        tool_name: &str,
+        args: &Map<String, Value>,
+        scope: &McpTurnScope,
+        effects: &mut McpTurnEffects,
+    ) -> Option<Result<String, String>> {
+        match tool_name {
+            "launch_work_order" => Some(self.handle_launch_work_order(args, scope, effects)),
+            "rework_work_order" => Some(self.handle_rework_work_order(args, scope, effects)),
+            "submit_review_verdict" => {
+                Some(self.handle_submit_review_verdict(args, scope, effects))
+            }
+            _ => None,
+        }
+    }
+}

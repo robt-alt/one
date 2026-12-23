@@ -1,0 +1,1 @@
+{"default":{"identifier":"default","description":"Default desktop capabilities for Agent Chat Desktop","local":true,"windows":["main"],"permissions":["core:default","core:window:allow-set-title","core:window:allow-set-badge-count","core:window:allow-set-badge-label","dialog:default","notification:default"]}}

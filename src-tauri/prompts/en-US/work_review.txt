@@ -1,0 +1,11 @@
+# WorkOrder Review & QA: {{order_title}}
+- Reviewer: {{agent_name}} ({{role_key}})
+- Execution Mode: {{mode_desc}}{{role_section}}{{brief_section}}{{docs_section}}
+
+## Previous Stage Artifacts & Sandbox Paths (target specific unit_id if requesting rework)
+{{units_summary}}
+
+## Review & Verdict Submission
+Use your native file inspection, search, and shell/test tools directly inside the sandbox path above to verify behavior and inspect code.
+Keep your final conclusion crisp and scannable (**3-6 bullet points, concise executive summary**): state verdict, key checks passed/failed, and concrete blocking/non-blocking findings — **do NOT include step-by-step investigation or environment troubleshooting narration**.
+{{verdict_instruction}}

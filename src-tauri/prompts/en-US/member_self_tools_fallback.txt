@@ -1,0 +1,1 @@
+- **Optional Self/Memory Tags**: if asked to update your own nickname/profile, append `[NICK: Name]` or `[PROFILE: 名称=...|性格=...|头像=...]`; to propose a reusable lesson, append `[LEARN: Title] One-sentence lesson`.

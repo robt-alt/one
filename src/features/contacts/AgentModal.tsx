@@ -1,0 +1,273 @@
+import { useEffect, useMemo, useState } from "react";
+import type React from "react";
+import { useTranslation } from "react-i18next";
+import { useAppStore } from "@/app/store";
+import { ipc } from "@/shared/api/ipcClient";
+import { FEATURE_FLAGS } from "@/shared/config/features";
+import type { Agent } from "@/shared/types/domain";
+import { AgentAvatar } from "@/shared/ui/Avatar";
+import { AvatarPicker } from "@/shared/ui/AvatarPicker";
+import { Modal } from "@/shared/ui/Modal";
+import { ModelEffortSelect } from "@/shared/ui/ModelEffortSelect";
+import { Select } from "@/shared/ui/Select";
+import { getAgentRoleOptions, normalizeAgentRoleKey } from "@/shared/utils/agentRoles";
+
+interface AgentModalProps {
+  existing: Agent | null;
+  onClose: () => void;
+}
+
+export const AgentModal: React.FC<AgentModalProps> = ({ existing, onClose }) => {
+  const { t } = useTranslation(["contacts", "common"]);
+  const providers = useAppStore((s) => s.providers);
+  const skills = useAppStore((s) => s.skills);
+  const toast = useAppStore((s) => s.toast);
+
+  const selectableProviders = useMemo(() => {
+    const ready = providers.filter((p) => p.available);
+    if (existing?.provider && !ready.some((p) => p.id === existing.provider)) {
+      const current = providers.find((p) => p.id === existing.provider);
+      if (current) return [current, ...ready];
+    }
+    return ready;
+  }, [providers, existing?.provider]);
+
+  const [name, setName] = useState(existing?.name || "");
+  const [title, setTitle] = useState(() => normalizeAgentRoleKey(existing?.title));
+  const [personality, setPersonality] = useState(existing?.personality || "");
+  const [provider, setProvider] = useState(
+    () => existing?.provider || providers.find((p) => p.available)?.id || ""
+  );
+
+  useEffect(() => {
+    if (!existing && selectableProviders.length > 0 && !selectableProviders.some((p) => p.id === provider)) {
+      setProvider(selectableProviders[0].id);
+    }
+  }, [existing, selectableProviders, provider]);
+  const [sandboxMode, setSandboxMode] = useState(existing?.sandbox_mode || "safe");
+  const [model, setModel] = useState(existing?.model || "");
+  const [effort, setEffort] = useState(existing?.reasoning_effort || "");
+  const [emoji, setEmoji] = useState(existing?.avatar_emoji || "🤖");
+  const [color, setColor] = useState(existing?.avatar_color || "#1456f0");
+  const [rolePrompt, setRolePrompt] = useState(existing?.role_prompt || "");
+  const [enabledSkills, setEnabledSkills] = useState<string[]>(existing?.enabled_skills || []);
+  const [showAvatarPanel, setShowAvatarPanel] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  const presets = t("contacts:modal.personalityPresets", { returnObjects: true }) as string[];
+
+  const toggleSkill = (id: string) => {
+    setEnabledSkills((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const submit = async () => {
+    const cleanName = name.trim();
+    if (!cleanName) {
+      toast(t("contacts:modal.nameRequired"));
+      return;
+    }
+    if (!provider) {
+      toast(t("contacts:modal.noAvailableProvider"));
+      return;
+    }
+    setSaving(true);
+    try {
+      const payload = {
+        name: cleanName,
+        title: title.trim(),
+        personality: personality.trim(),
+        provider,
+        sandbox_mode: sandboxMode,
+        model,
+        reasoning_effort: effort,
+        avatar_emoji: emoji,
+        avatar_color: color,
+        role_prompt: rolePrompt.trim(),
+        enabled_skills: enabledSkills,
+      };
+      if (existing) {
+        await ipc.updateAgent(existing.id, payload);
+        toast(t("contacts:modal.updated", { name: cleanName }));
+      } else {
+        await ipc.createAgent(payload);
+        toast(t("contacts:modal.created", { name: cleanName }));
+      }
+      onClose();
+    } catch (e) {
+      toast((e as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal
+      title={existing ? t("contacts:modal.editTitle") : t("contacts:modal.createTitle")}
+      onClose={onClose}
+      footer={
+        <>
+          <button type="button" className="btn" onClick={onClose}>
+            {t("common:actions.cancel")}
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={saving || !provider}
+            onClick={() => void submit()}
+          >
+            {existing ? t("contacts:modal.submitSave") : t("contacts:modal.submitCreate")}
+          </button>
+        </>
+      }
+    >
+      <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+        <div style={{ cursor: "pointer" }} onClick={() => setShowAvatarPanel((v) => !v)}>
+          <AgentAvatar emoji={emoji} color={color} size="lg" />
+        </div>
+        <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 6 }}>
+          <div className="field-row">
+            <div className="field">
+              <label className="field-label-text">{t("contacts:modal.nameLabel")}</label>
+              <input
+                type="text"
+                value={name}
+                placeholder={t("contacts:modal.namePlaceholder")}
+                onChange={(e) => setName(e.target.value)}
+              />
+            </div>
+            <div className="field">
+              <label className="field-label-text">{t("contacts:modal.titleLabel")}</label>
+              <Select
+                value={title}
+                onChange={(v) => setTitle(normalizeAgentRoleKey(v))}
+                placeholder={t("contacts:modal.titlePlaceholder")}
+                options={getAgentRoleOptions(t)}
+              />
+            </div>
+          </div>
+          <button
+            type="button"
+            className="ws-add-btn"
+            style={{ alignSelf: "flex-start", paddingLeft: 0 }}
+            onClick={() => setShowAvatarPanel((v) => !v)}
+          >
+            {showAvatarPanel ? t("contacts:modal.avatarCollapse") : t("contacts:modal.avatarCustomize")}
+          </button>
+        </div>
+      </div>
+
+      {showAvatarPanel && (
+        <div style={{ padding: 12, background: "var(--bg-side)", borderRadius: 10 }}>
+          <AvatarPicker
+            emoji={emoji}
+            color={color}
+            onEmojiChange={setEmoji}
+            onColorChange={setColor}
+          />
+        </div>
+      )}
+
+      <div className="field">
+        <label className="field-label-text">{t("contacts:modal.personalityLabel")}</label>
+        <input
+          type="text"
+          value={personality}
+          placeholder={t("contacts:modal.personalityPlaceholder")}
+          onChange={(e) => setPersonality(e.target.value)}
+        />
+        <div className="preset-chips">
+          {presets.map((p) => (
+            <button
+              key={p}
+              type="button"
+              className={`preset-chip ${personality === p ? "active" : ""}`}
+              onClick={() => setPersonality(p)}
+            >
+              {p}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="field-row">
+        <div className="field">
+          <label className="field-label-text">{t("contacts:modal.providerLabel")}</label>
+          <Select
+            value={provider}
+            disabled={selectableProviders.length === 0}
+            placeholder={t("contacts:modal.noAvailableProvider")}
+            onChange={(next) => {
+              setProvider(next);
+              setModel("");
+              setEffort("");
+            }}
+            options={selectableProviders.map((p) => ({
+              value: p.id,
+              label: p.label,
+              description: !p.available
+                ? t("contacts:modal.providerCurrentUnavailable")
+                : p.description || undefined,
+            }))}
+          />
+        </div>
+        <div className="field">
+          <label className="field-label-text">{t("contacts:modal.sandboxLabel")}</label>
+          <Select
+            value={sandboxMode}
+            onChange={setSandboxMode}
+            options={[
+              { value: "readonly", label: t("common:sandbox.readonly") },
+              { value: "safe", label: t("common:sandbox.safe") },
+              { value: "auto", label: t("common:sandbox.auto") },
+            ]}
+          />
+        </div>
+      </div>
+
+      <ModelEffortSelect
+        provider={provider}
+        model={model}
+        effort={effort}
+        onModelChange={setModel}
+        onEffortChange={setEffort}
+      />
+
+      <div className="field">
+        <label className="field-label-text">{t("contacts:modal.promptLabel")}</label>
+        <textarea
+          rows={4}
+          value={rolePrompt}
+          placeholder={t("contacts:modal.promptPlaceholder")}
+          onChange={(e) => setRolePrompt(e.target.value)}
+        />
+      </div>
+
+      {FEATURE_FLAGS.VAULT_ENABLED && skills.length > 0 && (
+        <div className="field">
+          <label className="field-label-text">
+            {t("contacts:modal.skillsLabel")}
+            <span style={{ fontWeight: 400, marginLeft: 8, color: "var(--text-muted)", fontSize: 11.5 }}>
+              {t("contacts:modal.skillsHint")}
+            </span>
+          </label>
+          <div className="preset-chips">
+            {skills.map((sk) => {
+              const active = enabledSkills.includes(sk.id);
+              return (
+                <button
+                  key={sk.id}
+                  type="button"
+                  className={`preset-chip ${active ? "active" : ""}`}
+                  onClick={() => toggleSkill(sk.id)}
+                >
+                  {active ? "✓ " : ""}
+                  {sk.name}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </Modal>
+  );
+};

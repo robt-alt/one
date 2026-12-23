@@ -1,0 +1,8 @@
+【本群可接力职责摘要（只能填下列职责 key）】
+{{role_summary}}
+
+【本轮用户问题】{{root_text}}
+{{extra_blocks}}【刚刚发言】
+{{just_spoke}}
+【推进建议】{{hints}}
+输出 JSON：

@@ -1,0 +1,193 @@
+use std::sync::Arc;
+
+use crate::domain::agent::{normalize_role_key, Agent, CreateAgentInput, UpdateAgentInput};
+use crate::domain::room::Room;
+use crate::infra::providers::registry::is_valid_provider;
+use crate::infra::sqlite::{
+    agent_repo::AgentRepo,
+    room_repo::{NewRoomRecord, RoomRepo},
+    settings_repo::SettingsRepo,
+    workspace_repo::WorkspaceRepo,
+    Database,
+};
+use crate::shared::error::{AppError, AppResult};
+use crate::shared::events::{DomainEvent, EventBus};
+use crate::shared::paths::default_workspace_dir;
+
+#[derive(Clone)]
+pub struct AgentService {
+    agent_repo: AgentRepo,
+    room_repo: RoomRepo,
+    ws_repo: WorkspaceRepo,
+    settings_repo: SettingsRepo,
+    events: Arc<dyn EventBus>,
+}
+
+impl AgentService {
+    pub fn new(db: Database, events: Arc<dyn EventBus>) -> Self {
+        Self {
+            agent_repo: AgentRepo::new(db.clone()),
+            room_repo: RoomRepo::new(db.clone()),
+            ws_repo: WorkspaceRepo::new(db.clone()),
+            settings_repo: SettingsRepo::new(db),
+            events,
+        }
+    }
+
+    pub fn list(&self) -> AppResult<Vec<Agent>> {
+        self.agent_repo.list()
+    }
+
+    pub fn create(&self, input: &CreateAgentInput) -> AppResult<Agent> {
+        let name = input.name.trim();
+        if name.is_empty() {
+            return Err(AppError::invalid("agent.name_required"));
+        }
+        if !is_valid_provider(&input.provider) {
+            return Err(
+                AppError::invalid("provider.unsupported").with_param("provider", input.provider.clone())
+            );
+        }
+        if self.agent_repo.get_by_name(name)?.is_some() {
+            return Err(AppError::conflict("agent.name_duplicate").with_param("name", name));
+        }
+        let mut normalized = input.clone();
+        normalized.title = normalize_role_key(&input.title).to_string();
+        let agent = self.agent_repo.create(&normalized)?;
+        self.events.emit(DomainEvent::AgentsChanged {
+            agents: self.agent_repo.list()?,
+        });
+        Ok(agent)
+    }
+
+    pub fn update(&self, agent_id: &str, patch: &UpdateAgentInput) -> AppResult<Agent> {
+        if self.agent_repo.get(agent_id)?.is_none() {
+            return Err(AppError::not_found("agent.not_found"));
+        }
+        if let Some(ref prov) = patch.provider {
+            if !is_valid_provider(prov) {
+                return Err(
+                    AppError::invalid("provider.unsupported").with_param("provider", prov.clone())
+                );
+            }
+        }
+        if let Some(ref raw_name) = patch.name {
+            let trimmed = raw_name.trim();
+            if !trimmed.is_empty() {
+                if let Some(other) = self.agent_repo.get_by_name(trimmed)? {
+                    if other.id != agent_id {
+                        return Err(
+                            AppError::conflict("agent.name_duplicate").with_param("name", trimmed)
+                        );
+                    }
+                }
+            }
+        }
+        let mut normalized_patch = patch.clone();
+        if let Some(ref raw_title) = patch.title {
+            normalized_patch.title = Some(normalize_role_key(raw_title).to_string());
+        }
+        let updated = self
+            .agent_repo
+            .update(agent_id, &normalized_patch)?
+            .ok_or_else(|| AppError::not_found("agent.not_found"))?;
+        self.events.emit(DomainEvent::AgentsChanged {
+            agents: self.agent_repo.list()?,
+        });
+        self.events.emit(DomainEvent::RoomsChanged {
+            rooms: self.room_repo.list()?,
+        });
+        Ok(updated)
+    }
+
+    pub fn delete(&self, agent_id: &str) -> AppResult<()> {
+        let fallback = default_workspace_dir();
+        let settings = self.settings_repo.get(&fallback)?;
+        if !settings.default_admin_agent_id.is_empty() && settings.default_admin_agent_id == agent_id {
+            return Err(AppError::forbidden("agent.default_admin_protected"));
+        }
+        if !self.agent_repo.delete(agent_id)? {
+            return Err(AppError::not_found("agent.not_found"));
+        }
+        self.events.emit(DomainEvent::AgentsChanged {
+            agents: self.agent_repo.list()?,
+        });
+        self.events.emit(DomainEvent::RoomsChanged {
+            rooms: self.room_repo.list()?,
+        });
+        Ok(())
+    }
+
+    pub fn open_or_create_dm(&self, agent_id: &str, workspace_id: &str) -> AppResult<Room> {
+        let agent = self
+            .agent_repo
+            .get(agent_id)?
+            .ok_or_else(|| AppError::not_found("agent.not_found"))?;
+        let fallback = default_workspace_dir();
+        let settings = self.settings_repo.get(&fallback)?;
+        let default_cwd = if settings.default_workspace.trim().is_empty() {
+            fallback.clone()
+        } else {
+            settings.default_workspace.clone()
+        };
+        let default_ws = self.ws_repo.ensure_default(&default_cwd)?;
+        let requested_ws = if !workspace_id.trim().is_empty() {
+            self.ws_repo.get(workspace_id.trim())?
+        } else {
+            None
+        };
+
+        let (target_ws, dm_cwd) = if let Some(ws) = requested_ws {
+            if let Some(existing) = self.room_repo.find_dm_room(agent_id, &ws.id)? {
+                return Ok(existing);
+            }
+            let cwd = if !ws.cwd.trim().is_empty() {
+                ws.cwd.clone()
+            } else if !agent.default_cwd.trim().is_empty() {
+                agent.default_cwd.clone()
+            } else {
+                fallback
+            };
+            (ws, cwd)
+        } else {
+            if let Some(existing) = self.room_repo.find_dm_room(agent_id, "")? {
+                return Ok(existing);
+            }
+            let cwd = if !agent.default_cwd.trim().is_empty() {
+                agent.default_cwd.clone()
+            } else if !default_ws.cwd.trim().is_empty() {
+                default_ws.cwd.clone()
+            } else {
+                fallback
+            };
+            (default_ws, cwd)
+        };
+
+        let room = self.room_repo.create(&NewRoomRecord {
+            name: agent.name,
+            kind: "dm".to_string(),
+            cwd: dm_cwd,
+            workspace_id: target_ws.id,
+            member_ids: vec![agent_id.to_string()],
+            auto_relay: false,
+            max_hops: 1,
+            pinned: false,
+            blackboard: String::new(),
+            user_nickname: String::new(),
+            avatar_emoji: String::new(),
+            avatar_color: String::new(),
+            avatar_url: String::new(),
+            admin_enabled: false,
+            admin_agent_id: String::new(),
+            admin_provider: "agy".to_string(),
+            admin_model: String::new(),
+            admin_effort: String::new(),
+            source_kind: String::new(),
+            source_session_id: String::new(),
+        })?;
+        self.events.emit(DomainEvent::RoomsChanged {
+            rooms: self.room_repo.list()?,
+        });
+        Ok(room)
+    }
+}

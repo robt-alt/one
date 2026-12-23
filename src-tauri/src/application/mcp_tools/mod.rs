@@ -1,0 +1,30 @@
+pub mod knowledge_tools;
+pub mod profile_tools;
+pub mod workbench_tools;
+
+use std::sync::Arc;
+
+use crate::application::mcp_tools::{
+    knowledge_tools::KnowledgeToolGroup,
+    profile_tools::ProfileToolGroup,
+    workbench_tools::WorkbenchToolGroup,
+};
+use crate::application::work::WorkService;
+use crate::infra::mcp::PlatformToolGroup;
+use crate::infra::sqlite::Database;
+use crate::shared::events::EventBus;
+
+/// Assemble One's default upper-layer Platform MCP tool groups.
+/// To expose a new One capability to downstream CLIs, implement `PlatformToolGroup`
+/// in its own SRP module and register it here.
+pub fn build_default_platform_tool_groups(
+    db: Database,
+    events: Arc<dyn EventBus>,
+    work: WorkService,
+) -> Vec<Arc<dyn PlatformToolGroup>> {
+    vec![
+        Arc::new(ProfileToolGroup::new(db.clone(), events)),
+        Arc::new(KnowledgeToolGroup::new(db)),
+        Arc::new(WorkbenchToolGroup::new(work)),
+    ]
+}

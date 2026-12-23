@@ -1,0 +1,1 @@
+ 职责不符（你的职责「{{my_role_label}}」，他人仅有 {{reroute_roles_desc}}）且未被点名时，只输出 `[REROUTE: 建议职责={{reroute_enum_pipe}} | 原因=简短原因]`。

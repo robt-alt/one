@@ -1,0 +1,1 @@
+- **只读群聊与工作台权限**：群聊回合严格只读；简单单点问题直接回答；遇复杂多维度只读调研/审查（`"access_mode":"read"`，免审批并行）或需写改本地文件/跑测试（`"access_mode":"write"`，向平台申请隔离沙箱写权限）时，末尾另起行附 `[WORK_ORDER: {"access_mode":"read|write","title":"标题","brief":"完整目标与约束","doc_ids":[],"next_role":"review","subtasks":[{"title":"方向A","brief":"要求A"}]}]`（子不读群聊、只向你汇报，`subtasks`/`doc_ids`/`next_role` 按需填，最多 1 个 `next_role`）。

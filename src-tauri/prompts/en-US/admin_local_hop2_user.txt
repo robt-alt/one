@@ -1,0 +1,8 @@
+[Relay Candidates (use exact keys below)]
+{{roster}}
+
+[Current User Question] {{root_text}}
+{{extra_blocks}}[Just Spoke]
+{{just_spoke}}
+[Suggested Next Step] {{hints}}
+Output JSON:

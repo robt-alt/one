@@ -1,0 +1,38 @@
+:root {
+  --bg-app: #f5f6f8;
+  --bg-rail: #f0f2f5;
+  --bg-side: #f7f8fa;
+  --bg-canvas: #ffffff;
+  --bg-detail: #f5f6f8;
+  --bg-hover: #eff0f1;
+  --bg-active: #e8f1ff;
+  --bg-subtle: #f2f3f5;
+
+  --border: #e5e6eb;
+  --border-strong: #d0d3d6;
+
+  --text-main: #1f2329;
+  --text-sub: #646a73;
+  --text-muted: #8f959e;
+
+  --primary: #1456f0;
+  --primary-hover: #0f47c8;
+  --success: #0f9d58;
+  --success-bg: #e8f8ef;
+  --danger: #d83931;
+  --danger-bg: #feeceb;
+  --unread: #f54a45;
+  --warning: #b76e00;
+  --warning-bg: #fff5e5;
+
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+
+  --shadow-sm: 0 1px 3px rgba(31, 35, 41, 0.06);
+  --shadow-md: 0 6px 20px rgba(31, 35, 41, 0.08);
+  --shadow-lg: 0 12px 36px rgba(31, 35, 41, 0.14);
+
+  --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}

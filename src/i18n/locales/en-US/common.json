@@ -1,0 +1,279 @@
+{
+  "appName": "One",
+  "appSubtitle": "Multi-Agent Desktop Workspace",
+  "nav": {
+    "messages": "Chats",
+    "contacts": "Contacts",
+    "vault": "Knowledge",
+    "projectSpace": "Spaces",
+    "work": "Work",
+    "settings": "Settings",
+    "settingsUpdateAvailable": "Settings (Update {{version}} available)"
+  },
+  "actions": {
+    "confirm": "Confirm",
+    "cancel": "Cancel",
+    "save": "Save",
+    "close": "Close",
+    "create": "Create",
+    "edit": "Edit",
+    "delete": "Delete",
+    "clear": "Clear",
+    "selectAll": "Select All",
+    "refresh": "Refresh",
+    "retry": "Retry",
+    "send": "Send",
+    "import": "Import",
+    "addFriend": "Agent",
+    "newGroup": "Group",
+    "choose": "Choose",
+    "copy": "Copy",
+    "copied": "Copied"
+  },
+  "search": {
+    "sidePlaceholder": "Search chats or agents…",
+    "emptyMatch": "No matching items"
+  },
+  "sandbox": {
+    "readonly": "Read-only Review",
+    "safe": "Workspace Write",
+    "auto": "Full Auto"
+  },
+  "roles": {
+    "planning": {
+      "label": "Planning & Strategy",
+      "desc": "Goal breakdown, architecture & solution design"
+    },
+    "execution": {
+      "label": "Execution & Build",
+      "desc": "Implementation, coding, tooling & troubleshooting"
+    },
+    "review": {
+      "label": "Review & QA",
+      "desc": "Critique, quality audit, testing & risk checks"
+    },
+    "research": {
+      "label": "Research & Analysis",
+      "desc": "Information lookup, data analysis & synthesis"
+    },
+    "creative": {
+      "label": "Content & Design",
+      "desc": "Copywriting, visual design, ideation & creative"
+    },
+    "coordination": {
+      "label": "Coordination & Admin",
+      "desc": "Group routing, pacing, intervention & reporting"
+    },
+    "companion": {
+      "label": "Companion & Vibe",
+      "desc": "Casual chat, icebreaking, banter & morale"
+    },
+    "general": {
+      "label": "General Assistant",
+      "desc": "All-purpose Q&A & versatile collaboration"
+    }
+  },
+  "effort": {
+    "default": "Default",
+    "none": "Off",
+    "low": "Low",
+    "medium": "Medium",
+    "high": "High",
+    "xhigh": "XHigh",
+    "max": "Max",
+    "ultra": "Ultra"
+  },
+  "colors": {
+    "#1456f0": "Feishu Blue",
+    "#10a37f": "Emerald",
+    "#7c5cff": "Aurora Purple",
+    "#f59e0b": "Amber",
+    "#ef4444": "Coral Red",
+    "#0f766e": "Teal",
+    "#db2777": "Rose",
+    "#334155": "Slate",
+    "#d97706": "Warm Gold"
+  },
+  "status": {
+    "available": "Installed",
+    "unavailable": "CLI Not Found",
+    "online": "Local Core Ready",
+    "thinking": "Thinking…",
+    "idle": "Idle",
+    "error": "Error",
+    "loading": "Loading…"
+  },
+  "model": {
+    "followDefault": "Follow Default",
+    "followDefaultWith": "Default ({{name}})",
+    "notFound": "No models discovered",
+    "modelLabel": "Model",
+    "effortLabel": "Reasoning Effort",
+    "refreshTitle": "Refresh local model list",
+    "refreshed": "Model list refreshed",
+    "goDownload": "Download",
+    "notDownloaded": "Not downloaded"
+  },
+  "time": {
+    "justNow": "Just now",
+    "yesterday": "Yesterday"
+  },
+  "labels": {
+    "all": "All",
+    "meShort": "Me",
+    "defaultGroup": "New Group",
+    "defaultWorkspace": "Default Space"
+  },
+  "tasks": {
+    "title": "Task Center",
+    "navTooltip": "Task Center",
+    "runningSummary": "{{count}} running",
+    "clearFinished": "Clear Finished",
+    "filterAll": "All",
+    "filterRunning": "Running",
+    "filterChat": "Chats",
+    "filterInstall": "Downloads",
+    "statusRunning": "Running",
+    "statusDone": "Done",
+    "statusError": "Failed",
+    "statusCancelled": "Cancelled",
+    "elapsed": "{{seconds}}s elapsed",
+    "emptyTitle": "No active background tasks",
+    "agentThinking": "{{name}} is thinking…",
+    "agentStreaming": "{{name}} is replying…",
+    "adminRouting": "Admin \"{{name}}\" is routing…",
+    "openChat": "Open Chat",
+    "stopChat": "Stop",
+    "installTitle": "Install CLI · {{name}}",
+    "installingCli": "Installing packages…",
+    "installComplete": "Installed — click to inspect or sign in",
+    "installFailed": "Install failed — click to view logs",
+    "uninstallTitle": "Uninstall CLI · {{name}}",
+    "uninstallingCli": "Removing managed files…",
+    "uninstallComplete": "Managed CLI files removed",
+    "uninstallFailed": "Uninstall failed — click for details",
+    "viewDetails": "View",
+    "modelDownloadTitle": "Download Model · {{name}}",
+    "ollamaPullTitle": "Pull Ollama Model · {{name}}",
+    "openSettings": "Settings",
+    "dismiss": "Dismiss",
+    "stoppedToast": "Stopped {{count}} active task(s) in chat",
+    "downloadCancelledToast": "Download cancelled",
+    "maintenanceManualTitle": "Storage Cleanup",
+    "maintenanceScheduledTitle": "Scheduled Maintenance",
+    "maintenanceRunning": "Scanning & pruning unused data…",
+    "maintenanceRunningRule": "Cleaning \"{{rule}}\" ({{done}}/{{total}})",
+    "maintenanceDoneFreed": "Freed {{size}} · {{count}} item(s)",
+    "maintenanceDoneClean": "Already spotless",
+    "maintenanceFailed": "Cleanup failed",
+    "workOrderTitle": "WorkOrder · {{title}}",
+    "workOrderRunning": "{{stage}} · {{done}}/{{total}} unit(s) done",
+    "workOrderReviewing": "Sandbox finished — under group chat review",
+    "workOrderReworking": "Review requested changes — round {{round}} rework",
+    "workOrderReady": "Ready for review & delivery",
+    "workOrderPending": "Awaiting start approval",
+    "workOrderGate": "Stage done — awaiting gate approval",
+    "workOrderFailed": "Execution interrupted or failed — click to inspect",
+    "openWork": "Inspect",
+    "appUpdateTitle": "App Update · {{version}}",
+    "appUpdateTitleGeneric": "App Update",
+    "appUpdateDownloading": "Downloading update package…",
+    "appUpdateDownloadingBytes": "Downloaded {{done}} / {{total}} ({{percent}}%)",
+    "appUpdateInstalling": "Signature verified — installing and restarting…"
+  },
+  "errorBoundary": {
+    "title": "Render Error",
+    "desc": "The interface encountered an unexpected error. Click below to reload.",
+    "reloadBtn": "Reload"
+  },
+  "launch": {
+    "subtitle": "Multi-Agent Collaboration & Execution Workbench",
+    "connecting": "Connecting to local runtime…",
+    "loadingData": "Loading workspaces, chats & workbench…",
+    "loadingRoom": "Preparing recent conversation…",
+    "errorTitle": "Startup Initialization Failed",
+    "retryBtn": "Retry"
+  },
+  "fileDock": {
+    "loading": "Loading file preview…",
+    "back": "Back to previous file",
+    "collapse": "Collapse",
+    "modePreview": "Preview",
+    "modeSource": "Source",
+    "reveal": "Reveal",
+    "revealTip": "Reveal in Finder / Explorer",
+    "openExternal": "Open",
+    "openExternalTip": "Open with system default app",
+    "copyPathTip": "Click to copy full path",
+    "pathCopied": "Copied file path",
+    "truncatedHint": "Large file — showing first 512 KB",
+    "binaryTitle": "Binary file preview is not supported inline",
+    "emptyDir": "This directory is empty",
+    "dirTruncated": "Showing first 200 directory entries",
+    "dirBadge": "DIR"
+  },
+  "timeline": {
+    "workingFor": "Working {{time}}",
+    "workedFor": "Worked for {{time}}",
+    "stepsCount": "{{count}} steps",
+    "catExplored": "Explored files",
+    "catSearched": "Searched code",
+    "catEdited": "Edited files",
+    "catCommands": "Ran commands",
+    "catMcp": "Used platform tools",
+    "catWeb": "Browsed web",
+    "catTools": "Used tools",
+    "verbPhaseRunning": "Preparing",
+    "verbPhaseDone": "Completed",
+    "verbReadRunning": "Analyzing",
+    "verbReadDone": "Analyzed",
+    "verbSearchRunning": "Searching",
+    "verbSearchDone": "Searched",
+    "verbEditRunning": "Editing",
+    "verbEditDone": "Edited",
+    "verbCommandRunning": "Running",
+    "verbCommandDone": "Ran",
+    "verbMcpRunning": "Calling",
+    "verbMcpDone": "Called",
+    "verbWebRunning": "Browsing",
+    "verbWebDone": "Browsed",
+    "verbToolRunning": "Running",
+    "verbToolDone": "Ran",
+    "exitCode": "Exited with code {{code}}",
+    "commandLabel": "Command",
+    "outputLabel": "Output",
+    "detailLabel": "Details",
+    "thinkingLabel": "Thinking",
+    "phasePreparingSandbox": "Prepare isolated sandbox",
+    "mcpTools": {
+      "update_my_profile": "Update profile",
+      "set_my_room_nickname": "Update group nickname",
+      "propose_learning": "Record learning",
+      "read_project_doc": "Read Project Space doc",
+      "list_project_docs": "List Project Space docs",
+      "fetch_room_topic": "Fetch room topic history",
+      "launch_work_order": "Request Workbench execution",
+      "rework_work_order": "Request Workbench rework"
+    }
+  },
+  "interaction": {
+    "badgeApproval": "Needs Approval",
+    "badgeUserInput": "Input Needed",
+    "catCommand": "Command Approval",
+    "catFileChange": "File Change Approval",
+    "catPermissions": "Permission Request",
+    "catMcp": "MCP Tool Approval",
+    "catOther": "Action Approval",
+    "allowOnce": "Allow Once",
+    "allowSession": "Allow for Session",
+    "deny": "Deny",
+    "submit": "Submit",
+    "skip": "Skip",
+    "inputPlaceholder": "Type your answer…",
+    "otherPlaceholder": "Or enter a custom response…",
+    "moreFiles": "+{{count}} more file(s)",
+    "waitingHeadline": "Waiting for your confirmation on CLI action…",
+    "floatingBadge": "Approval",
+    "floatingBadgeCount": "Approval ({{count}})"
+  }
+}

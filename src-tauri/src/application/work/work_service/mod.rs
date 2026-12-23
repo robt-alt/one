@@ -1,0 +1,757 @@
+mod delivery;
+mod pipeline;
+mod room_intake;
+mod room_reporting;
+
+use serde_json::{json, Map};
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex, OnceLock};
+use tokio::task::AbortHandle;
+
+use crate::application::runtime_interaction_hub::RuntimeInteractionHub;
+use crate::application::work::handoff::ChatHandoffSink;
+use crate::domain::orchestration::prompt_templates::PromptLocale;
+use crate::domain::work::decider::{
+    can_approve_or_resume, can_rework, decide_after_stage_complete,
+    initial_order_status_for_order, resolve_rework_produce_stage_index, validate_create_input,
+    StageAdvanceDecision,
+};
+use crate::domain::work::{
+    CreateWorkOrderInput, DriverDetectionInfo, IsolationMode, ReworkWorkOrderInput, WorkOrder,
+    WorkOrderStatus, WorkStageKind, WorkStageStatus, WorkUnitStatus, WritePermissionRequest,
+};
+use crate::infra::local_runtime::sidecar::BuiltinSidecarManager;
+use crate::infra::mcp::OnePlatformMcpServer;
+use crate::infra::sqlite::{
+    agent_repo::AgentRepo, message_repo::MessageRepo, project_doc_repo::ProjectDocRepo,
+    room_repo::RoomRepo, settings_repo::SettingsRepo,
+    work_repo::{NewWorkOrderRecord, NewWorkStageRecord, NewWorkUnitRecord, WorkRepo},
+    workspace_repo::WorkspaceRepo,
+    Database,
+};
+use crate::infra::work::registry::detect_best_driver;
+use crate::shared::error::{AppError, AppResult};
+use crate::shared::events::{DomainEvent, EventBus};
+use crate::shared::paths::{default_workspace_dir, AppPaths};
+
+/// Active pipeline handle pairing Tokio task abortion with cooperative blocking-I/O cancellation.
+struct RunningPipelineHandle {
+    abort: AbortHandle,
+    cancel: Arc<AtomicBool>,
+}
+
+/// RAII lock guarding per-order state transitions (`deliver_order`, `assign_review_agents`)
+/// against concurrent double-click / auto-deliver races.
+struct OrderMutationGuard {
+    in_flight: Arc<Mutex<HashSet<String>>>,
+    order_id: String,
+}
+
+impl Drop for OrderMutationGuard {
+    fn drop(&mut self) {
+        if let Ok(mut set) = self.in_flight.lock() {
+            set.remove(&self.order_id);
+        }
+    }
+}
+
+/// Outcome returned when an agent requests Workbench execution via One Platform MCP (or fallback
+/// directive) and passes through One's backend capability & write-permission engineering gate.
+#[derive(Debug, Clone)]
+pub enum AgentWorkRequestOutcome {
+    /// Immediately started in Workbench (zero-copy read-only parallel work, or write work under
+    /// `FullAuto` / `SandboxAuto` policy).
+    Launched(WorkOrder),
+    /// Engineering checks passed (active room, real local directory), awaiting explicit user
+    /// authorization via the chat message action button (zero zombie drafts in Workbench).
+    AwaitingUserPermission(WritePermissionRequest),
+}
+
+/// Outcome returned when a chat Reviewer issues `APPROVED` or `BLOCK` against an active
+/// `AwaitingReview` sandbox WorkOrder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChatReviewVerdictOutcome {
+    AutoDelivering {
+        order_id: String,
+    },
+    ReadyToDeliver {
+        order_id: String,
+    },
+    NeedsRework {
+        order_id: String,
+        parent_agent_id: String,
+        parent_name: String,
+        round_next: i32,
+    },
+    MaxReworkReached {
+        order_id: String,
+    },
+}
+
+/// Domain-neutral Work Execution orchestration service.
+/// Coordinates scoped Parent-Agent single-step execution (with private sub-agent fan-out & parent
+/// synthesis back to group chat) as well as manual multi-stage Workbench pipelines.
+#[derive(Clone)]
+pub struct WorkService {
+    paths: AppPaths,
+    db: Database,
+    events: Arc<dyn EventBus>,
+    sidecar: BuiltinSidecarManager,
+    pub(crate) work_repo: WorkRepo,
+    ws_repo: WorkspaceRepo,
+    doc_repo: ProjectDocRepo,
+    room_repo: RoomRepo,
+    msg_repo: MessageRepo,
+    pub(crate) agent_repo: AgentRepo,
+    settings_repo: SettingsRepo,
+    running_orders: Arc<Mutex<HashMap<String, RunningPipelineHandle>>>,
+    delivering_orders: Arc<Mutex<HashSet<String>>>,
+    handoff_sink: Arc<OnceLock<Arc<dyn ChatHandoffSink>>>,
+    platform_mcp: Arc<OnceLock<Arc<OnePlatformMcpServer>>>,
+    interactions: Arc<OnceLock<Arc<RuntimeInteractionHub>>>,
+}
+
+impl WorkService {
+    pub fn new(
+        paths: AppPaths,
+        db: Database,
+        events: Arc<dyn EventBus>,
+        sidecar: BuiltinSidecarManager,
+    ) -> Self {
+        Self {
+            paths,
+            work_repo: WorkRepo::new(db.clone()),
+            ws_repo: WorkspaceRepo::new(db.clone()),
+            doc_repo: ProjectDocRepo::new(db.clone()),
+            room_repo: RoomRepo::new(db.clone()),
+            msg_repo: MessageRepo::new(db.clone()),
+            agent_repo: AgentRepo::new(db.clone()),
+            settings_repo: SettingsRepo::new(db.clone()),
+            db,
+            events,
+            sidecar,
+            running_orders: Arc::new(Mutex::new(HashMap::new())),
+            delivering_orders: Arc::new(Mutex::new(HashSet::new())),
+            handoff_sink: Arc::new(OnceLock::new()),
+            platform_mcp: Arc::new(OnceLock::new()),
+            interactions: Arc::new(OnceLock::new()),
+        }
+    }
+
+    pub fn set_handoff_sink(&self, sink: Arc<dyn ChatHandoffSink>) {
+        let _ = self.handoff_sink.set(sink);
+    }
+
+    pub fn set_platform_mcp(&self, mcp: Arc<OnePlatformMcpServer>) {
+        let _ = self.platform_mcp.set(mcp);
+    }
+
+    pub fn set_interactions(&self, hub: Arc<RuntimeInteractionHub>) {
+        let _ = self.interactions.set(hub);
+    }
+
+    fn acquire_order_mutation_guard(&self, order_id: &str) -> AppResult<OrderMutationGuard> {
+        let mut in_flight = self
+            .delivering_orders
+            .lock()
+            .map_err(|_| AppError::internal("order mutation lock poisoned"))?;
+        if !in_flight.insert(order_id.to_string()) {
+            return Err(AppError::invalid("work.busy"));
+        }
+        Ok(OrderMutationGuard {
+            in_flight: self.delivering_orders.clone(),
+            order_id: order_id.to_string(),
+        })
+    }
+
+    pub fn detect_driver(&self, cwd: &str) -> DriverDetectionInfo {
+        detect_best_driver(&PathBuf::from(cwd.trim()))
+    }
+
+    pub fn list_orders(&self) -> AppResult<Vec<WorkOrder>> {
+        self.work_repo.list_orders()
+    }
+
+    pub fn get_order(&self, order_id: &str) -> AppResult<WorkOrder> {
+        self.work_repo
+            .get_order(order_id)?
+            .ok_or_else(|| AppError::not_found("work.not_found").with_param("order_id", order_id))
+    }
+
+    fn emit_order_update(&self, order: &WorkOrder) {
+        self.events.emit(DomainEvent::WorkOrderUpdated {
+            order: order.clone(),
+        });
+    }
+
+    fn emit_orders_list(&self) {
+        if let Ok(orders) = self.work_repo.list_orders() {
+            self.events.emit(DomainEvent::WorkOrdersChanged { orders });
+        }
+    }
+
+    fn is_source_room_dissolved(&self, room_id: &str) -> bool {
+        let rid = room_id.trim();
+        if rid.is_empty() {
+            return false;
+        }
+        self.room_repo
+            .get(rid)
+            .ok()
+            .flatten()
+            .map(|r| r.is_dissolved())
+            .unwrap_or(false)
+    }
+
+    fn ensure_order_room_active(&self, order: &WorkOrder) -> AppResult<()> {
+        if self.is_source_room_dissolved(&order.source_room_id) {
+            return Err(AppError::forbidden("room.dissolved"));
+        }
+        Ok(())
+    }
+
+    fn is_source_room_writable(&self, room_id: &str) -> bool {
+        let rid = room_id.trim();
+        if rid.is_empty() {
+            return false;
+        }
+        self.room_repo
+            .get(rid)
+            .ok()
+            .flatten()
+            .map(|r| !r.is_dissolved())
+            .unwrap_or(false)
+    }
+
+
+    pub fn create_order(&self, input: &CreateWorkOrderInput) -> AppResult<WorkOrder> {
+        self.create_order_with_launch_flag(input, false)
+    }
+
+    pub fn create_order_with_launch_flag(
+        &self,
+        input: &CreateWorkOrderInput,
+        explicit_launch: bool,
+    ) -> AppResult<WorkOrder> {
+        validate_create_input(input)
+            .map_err(|(code, detail)| AppError::with_detail(code, detail))?;
+        if !input.source_room_id.trim().is_empty() {
+            if let Some(room) = self.room_repo.get(input.source_room_id.trim())? {
+                if room.is_dissolved() {
+                    return Err(AppError::forbidden("room.dissolved"));
+                }
+            }
+        }
+
+        let mut stages = Vec::with_capacity(input.stages.len());
+        let mut has_mutating = false;
+
+        for (idx, st) in input.stages.iter().enumerate() {
+            let mut units = Vec::with_capacity(st.units.len());
+            for u in &st.units {
+                let resolved_cwd = if !u.target_cwd.trim().is_empty() {
+                    u.target_cwd.trim().to_string()
+                } else if !u.workspace_id.trim().is_empty() {
+                    self.ws_repo.resolve_effective_cwd(&u.workspace_id)?
+                } else if !input.root_workspace_id.trim().is_empty() {
+                    self.ws_repo.resolve_effective_cwd(&input.root_workspace_id)?
+                } else {
+                    String::new()
+                };
+
+                let driver_id = if !u.driver_id.trim().is_empty() {
+                    u.driver_id.trim().to_string()
+                } else if st.stage_kind == WorkStageKind::Review {
+                    "knowledge_doc".to_string()
+                } else if !resolved_cwd.is_empty() {
+                    detect_best_driver(&PathBuf::from(&resolved_cwd)).driver_id
+                } else {
+                    "knowledge_doc".to_string()
+                };
+
+                if st.stage_kind == WorkStageKind::Produce && driver_id != "knowledge_doc" {
+                    has_mutating = true;
+                }
+
+                units.push(NewWorkUnitRecord {
+                    title: if u.title.trim().is_empty() {
+                        format!("{} #{}", input.title.trim(), units.len() + 1)
+                    } else {
+                        u.title.trim().to_string()
+                    },
+                    brief_override: u.brief_override.clone(),
+                    workspace_id: if !u.workspace_id.trim().is_empty() {
+                        u.workspace_id.clone()
+                    } else {
+                        input.root_workspace_id.clone()
+                    },
+                    target_cwd: resolved_cwd,
+                    driver_id,
+                    agent_id: u.agent_id.clone(),
+                });
+            }
+            let default_role = if st.stage_kind == WorkStageKind::Review {
+                "review"
+            } else {
+                "execution"
+            };
+            stages.push(NewWorkStageRecord {
+                title: if st.title.trim().is_empty() {
+                    format!("Stage {}", idx + 1)
+                } else {
+                    st.title.trim().to_string()
+                },
+                role_key: if st.role_key.trim().is_empty() {
+                    default_role.to_string()
+                } else {
+                    st.role_key.trim().to_string()
+                },
+                stage_kind: st.stage_kind.clone(),
+                units,
+            });
+        }
+
+        let init_status = initial_order_status_for_order(
+            &input.approval_policy,
+            has_mutating,
+            explicit_launch,
+        );
+
+        let rec = NewWorkOrderRecord {
+            title: input.title.clone(),
+            brief: input.brief.clone(),
+            root_workspace_id: input.root_workspace_id.clone(),
+            source_room_id: input.source_room_id.clone(),
+            source_msg_id: input.source_msg_id,
+            source_doc_ids: input.source_doc_ids.clone(),
+            isolation_mode: input.isolation_mode.clone(),
+            approval_policy: input.approval_policy.clone(),
+            status: init_status.clone(),
+            max_rework_rounds: input.max_rework_rounds.unwrap_or(2),
+            parent_agent_id: input.parent_agent_id.clone(),
+            next_role: input.next_role.clone(),
+            target_order_id: input.target_order_id.clone(),
+            stages,
+        };
+
+        let mut order = self.work_repo.create_order(&rec)?;
+
+        // Legacy inline anchor message only for non-scoped manual launches (scoped parent-agent
+        // orders appear cleanly in the top floating progress bar without extra system noise).
+        if self.is_source_room_writable(&order.source_room_id) && !order.is_scoped_parent_order() {
+            let mut meta = Map::new();
+            meta.insert("is_work_order_card".to_string(), json!(true));
+            meta.insert("work_order_id".to_string(), json!(order.id));
+            if let Ok(msg) = self.msg_repo.add(
+                &order.source_room_id,
+                "system",
+                "work",
+                "WorkOrder",
+                &order.title,
+                &[],
+                &[],
+                &meta,
+                None,
+            ) {
+                let _ = self.work_repo.set_card_msg_id(&order.id, msg.id);
+                order.card_msg_id = Some(msg.id);
+                self.events.emit(DomainEvent::MessageCreated { message: msg });
+                if let Ok(Some(room)) = self.room_repo.get(&order.source_room_id) {
+                    self.events.emit(DomainEvent::RoomUpdated { room });
+                }
+            }
+        }
+
+        self.emit_order_update(&order);
+        self.emit_orders_list();
+
+        if init_status == WorkOrderStatus::Running {
+            self.spawn_pipeline(order.id.clone(), None);
+        }
+
+        Ok(order)
+    }
+
+    pub fn approve_or_resume(&self, order_id: &str) -> AppResult<WorkOrder> {
+        let order = self.get_order(order_id)?;
+        self.ensure_order_room_active(&order)?;
+        if !can_approve_or_resume(&order.status) {
+            return Err(AppError::with_detail(
+                "work.invalid_transition",
+                format!("Cannot start/resume order in status '{}'", order.status.as_str()),
+            ));
+        }
+
+        // Handle human override on a paused Review/Stage gate: when the current stage itself
+        // already finished and paused in `AwaitingGate`, approving means overriding that gate and
+        // advancing to the next stage (or directly to `ReadyToDeliver`) instead of re-running an
+        // already-completed stage with zero pending units.
+        let stage_idx =
+            (order.current_stage_index.max(0) as usize).min(order.stages.len().saturating_sub(1));
+        if order.status == WorkOrderStatus::AwaitingStageGate {
+            if let Some(st) = order.stages.get(stage_idx) {
+                if st.status == WorkStageStatus::AwaitingGate {
+                    self.work_repo
+                        .update_stage_state(&st.id, &WorkStageStatus::Completed, None)?;
+                    let adv = decide_after_stage_complete(&order, stage_idx);
+                    let is_auto_deliver = adv == StageAdvanceDecision::AutoDeliver;
+                    let should_run = self.apply_stage_advance(order_id, &order, adv);
+                    let updated = self.get_order(order_id)?;
+                    if should_run {
+                        self.spawn_pipeline(order_id.to_string(), None);
+                    } else if is_auto_deliver {
+                        self.spawn_auto_deliver(order_id.to_string());
+                    }
+                    return Ok(updated);
+                }
+            }
+        }
+
+        // Reset units in the active stage back to Pending so they re-run cleanly.
+        // For a failed Review stage, reset ALL co-reviewers because early exit on `any_failed`
+        // skipped persisting completed reviewers' verdicts to `work_reviews`.
+        if let Some(st) = order.stages.get(stage_idx) {
+            let is_failed_review =
+                st.status == WorkStageStatus::Failed && st.stage_kind == WorkStageKind::Review;
+            if st.status == WorkStageStatus::Failed {
+                let _ = self
+                    .work_repo
+                    .update_stage_state(&st.id, &WorkStageStatus::Pending, None);
+            }
+            for u in &st.units {
+                if is_failed_review
+                    || u.status == WorkUnitStatus::Failed
+                    || u.status == WorkUnitStatus::Cancelled
+                {
+                    let _ = self.work_repo.update_unit_state(
+                        &u.id,
+                        &WorkUnitStatus::Pending,
+                        None,
+                        Some(0),
+                        None,
+                        None,
+                        Some(""),
+                    );
+                }
+            }
+        }
+
+        self.work_repo.update_order_state(
+            order_id,
+            &WorkOrderStatus::Running,
+            stage_idx as i32,
+            order.rework_count,
+            None,
+        )?;
+        let updated = self.get_order(order_id)?;
+        self.emit_order_update(&updated);
+        self.spawn_pipeline(order_id.to_string(), None);
+        Ok(updated)
+    }
+
+    pub fn request_rework(&self, order_id: &str, input: &ReworkWorkOrderInput) -> AppResult<WorkOrder> {
+        let feedback = input.feedback.trim();
+        if feedback.is_empty() {
+            return Err(AppError::invalid("work.feedback_required"));
+        }
+        let order = self.get_order(order_id)?;
+        self.ensure_order_room_active(&order)?;
+        if !can_rework(&order.status) {
+            return Err(AppError::with_detail(
+                "work.invalid_transition",
+                format!("Cannot request rework in status '{}'", order.status.as_str()),
+            ));
+        }
+
+        // Locate the intended Produce stage (by explicit target units or <= current stage).
+        let prod_idx = resolve_rework_produce_stage_index(
+            &order.stages,
+            order.current_stage_index,
+            &input.target_unit_ids,
+        )
+        .ok_or_else(|| AppError::invalid("work.no_produce_stage"))?;
+        let prod_stage = &order.stages[prod_idx];
+        let matched_targets: HashSet<String> = prod_stage
+            .units
+            .iter()
+            .filter(|u| input.target_unit_ids.iter().any(|tid| tid == &u.id))
+            .map(|u| u.id.clone())
+            .collect();
+        let target_set: HashSet<String> = if matched_targets.is_empty() {
+            prod_stage.units.iter().map(|u| u.id.clone()).collect()
+        } else {
+            matched_targets
+        };
+
+        for u in &prod_stage.units {
+            if target_set.contains(&u.id) {
+                self.work_repo.update_unit_state(
+                    &u.id,
+                    &WorkUnitStatus::ChangesRequested,
+                    None,
+                    Some(0),
+                    None,
+                    None,
+                    Some(""),
+                )?;
+            }
+        }
+        // Reset target stage and all downstream stages (plus downstream units such as Review)
+        // back to Pending so downstream review actually re-executes after manual rework.
+        for (offset, st) in order.stages.iter().skip(prod_idx).enumerate() {
+            self.work_repo
+                .update_stage_state(&st.id, &WorkStageStatus::Pending, None)?;
+            if offset > 0 {
+                for u in &st.units {
+                    self.work_repo.update_unit_state(
+                        &u.id,
+                        &WorkUnitStatus::Pending,
+                        None,
+                        Some(0),
+                        None,
+                        None,
+                        Some(""),
+                    )?;
+                }
+            }
+        }
+        self.work_repo.update_order_state(
+            order_id,
+            &WorkOrderStatus::Running,
+            prod_idx as i32,
+            order.rework_count + 1,
+            None,
+        )?;
+
+        let updated = self.get_order(order_id)?;
+        self.emit_order_update(&updated);
+        self.spawn_pipeline(order_id.to_string(), Some(feedback.to_string()));
+        Ok(updated)
+    }
+
+    /// Explicitly assign one or more agents (from the current room OR Contacts, of ANY role) to
+    /// run a real sandbox Review & QA stage against an existing WorkOrder's intact sandbox.
+    pub fn assign_review_agents(
+        &self,
+        order_id: &str,
+        agent_ids: &[String],
+    ) -> AppResult<WorkOrder> {
+        let _mutation_guard = self.acquire_order_mutation_guard(order_id)?;
+        if self
+            .running_orders
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(order_id)
+        {
+            return Err(AppError::invalid("work.busy"));
+        }
+        let order = self.get_order(order_id)?;
+        self.ensure_order_room_active(&order)?;
+        if matches!(
+            order.status,
+            WorkOrderStatus::Running
+                | WorkOrderStatus::Delivered
+                | WorkOrderStatus::Cancelled
+                | WorkOrderStatus::PendingApproval
+        ) {
+            return Err(AppError::with_detail(
+                "work.invalid_transition",
+                format!(
+                    "Cannot start sandbox review while order status is '{}'",
+                    order.status.as_str()
+                ),
+            ));
+        }
+
+        let mut deduped_ids: Vec<String> = Vec::new();
+        for raw in agent_ids {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() && !deduped_ids.iter().any(|x| x == trimmed) {
+                deduped_ids.push(trimmed.to_string());
+            }
+        }
+        if deduped_ids.is_empty() {
+            return Err(AppError::with_detail(
+                "work.unit_agent_required",
+                "Select at least one agent for sandbox review & testing",
+            ));
+        }
+
+        let prod_stage = order
+            .stages
+            .iter()
+            .rev()
+            .find(|s| s.stage_kind == WorkStageKind::Produce)
+            .ok_or_else(|| AppError::invalid("work.no_produce_stage"))?;
+
+        let is_knowledge = prod_stage
+            .units
+            .iter()
+            .all(|u| u.driver_id.eq_ignore_ascii_case("knowledge_doc"));
+        if !is_knowledge {
+            let has_intact_dir = prod_stage.units.iter().any(|u| {
+                !u.driver_id.eq_ignore_ascii_case("knowledge_doc")
+                    && ((!u.sandbox_path.trim().is_empty()
+                        && std::path::Path::new(u.sandbox_path.trim()).is_dir())
+                        || (order.isolation_mode == IsolationMode::InPlace
+                            && !u.target_cwd.trim().is_empty()
+                            && std::path::Path::new(u.target_cwd.trim()).is_dir()))
+            });
+            if !has_intact_dir {
+                return Err(AppError::with_detail(
+                    "work.sandbox_missing",
+                    "The isolated sandbox directory is no longer available on disk.",
+                ));
+            }
+        }
+
+        let room_opt = if !order.source_room_id.trim().is_empty() {
+            self.room_repo.get(order.source_room_id.trim()).ok().flatten()
+        } else {
+            None
+        };
+
+        let (ws_id, target_cwd) = prod_stage
+            .units
+            .iter()
+            .find(|u| !u.driver_id.eq_ignore_ascii_case("knowledge_doc"))
+            .or_else(|| prod_stage.units.first())
+            .map(|u| (u.workspace_id.clone(), u.target_cwd.clone()))
+            .unwrap_or_else(|| (order.root_workspace_id.clone(), String::new()));
+
+        let mut units: Vec<NewWorkUnitRecord> = Vec::with_capacity(deduped_ids.len());
+        for aid in &deduped_ids {
+            let agent = self
+                .agent_repo
+                .get(aid)?
+                .ok_or_else(|| AppError::not_found("agent.not_found"))?;
+            let title = room_opt
+                .as_ref()
+                .and_then(|r| {
+                    r.members
+                        .iter()
+                        .find(|m| m.agent.id == agent.id)
+                        .map(|m| m.effective_name().trim().to_string())
+                })
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| agent.name.clone());
+            units.push(NewWorkUnitRecord {
+                title,
+                brief_override: String::new(),
+                workspace_id: ws_id.clone(),
+                target_cwd: target_cwd.clone(),
+                driver_id: String::new(),
+                agent_id: agent.id,
+            });
+        }
+
+        let fallback_ws = default_workspace_dir();
+        let locale = self
+            .settings_repo
+            .get(&fallback_ws)
+            .map(|s| PromptLocale::from_code(&s.locale))
+            .unwrap_or(PromptLocale::ZhCn);
+        let stage_title = match locale {
+            PromptLocale::ZhCn => "审查与测试".to_string(),
+            PromptLocale::EnUs => "Review & QA".to_string(),
+        };
+
+        let new_stage_idx = self.work_repo.append_stage(
+            order_id,
+            &NewWorkStageRecord {
+                title: stage_title,
+                role_key: "review".to_string(),
+                stage_kind: WorkStageKind::Review,
+                units,
+            },
+        )?;
+
+        self.work_repo.update_order_state(
+            order_id,
+            &WorkOrderStatus::Running,
+            new_stage_idx,
+            order.rework_count,
+            None,
+        )?;
+        let updated = self.get_order(order_id)?;
+        self.emit_order_update(&updated);
+        self.emit_orders_list();
+        self.spawn_pipeline(order_id.to_string(), None);
+        Ok(updated)
+    }
+
+    /// Cancel all undelivered, non-cancelled WorkOrders belonging to `room_id` and immediately
+    /// clean up their isolation sandboxes/worktrees (used right before dissolving a room so no
+    /// undelivered sandbox can ever be stranded on disk; already-`Delivered` orders stay intact
+    /// as read-only archived history).
+    pub fn cancel_undelivered_orders_for_room(&self, room_id: &str) -> usize {
+        let Ok(orders) = self.work_repo.list_orders() else {
+            return 0;
+        };
+        let mut count = 0usize;
+        for ord in orders {
+            if ord.source_room_id == room_id
+                && !matches!(
+                    ord.status,
+                    WorkOrderStatus::Delivered | WorkOrderStatus::Cancelled
+                )
+                && self.cancel_order(&ord.id, true).is_ok()
+            {
+                count += 1;
+            }
+        }
+        count
+    }
+
+    pub fn cancel_order(&self, order_id: &str, cleanup_sandboxes: bool) -> AppResult<WorkOrder> {
+        let order = self.get_order(order_id)?;
+        self.ensure_order_room_active(&order)?;
+        self.abort_running_pipeline(order_id);
+        if cleanup_sandboxes {
+            self.cleanup_order_sandboxes(&order);
+        }
+        for st in &order.stages {
+            for u in &st.units {
+                if !matches!(u.status, WorkUnitStatus::Delivered) {
+                    let _ = self.work_repo.update_unit_state(
+                        &u.id,
+                        &WorkUnitStatus::Cancelled,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                    );
+                }
+            }
+        }
+        self.work_repo.update_order_state(
+            order_id,
+            &WorkOrderStatus::Cancelled,
+            order.current_stage_index,
+            order.rework_count,
+            None,
+        )?;
+        let updated = self.get_order(order_id)?;
+        self.emit_order_update(&updated);
+        self.emit_orders_list();
+        Ok(updated)
+    }
+
+    pub fn delete_order(&self, order_id: &str) -> AppResult<bool> {
+        if let Ok(order) = self.get_order(order_id) {
+            self.ensure_order_room_active(&order)?;
+            self.abort_running_pipeline(order_id);
+            self.cleanup_order_sandboxes(&order);
+        } else {
+            self.abort_running_pipeline(order_id);
+        }
+        let deleted = self.work_repo.delete_order(order_id)?;
+        if deleted {
+            self.emit_orders_list();
+        }
+        Ok(deleted)
+    }
+}

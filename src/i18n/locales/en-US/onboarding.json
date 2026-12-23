@@ -1,0 +1,63 @@
+{
+  "title": "Set Up Group Admin",
+  "subtitle": "The Group Admin decides who speaks next, halts loops, and pauses before code edits. A fast lightweight local model is recommended.",
+  "hardwareBadgeGpu": "{{gpu}} · GPU Accelerated",
+  "hardwareBadgeCpu": "{{gpu}} · CPU Mode",
+  "variantLabel": "Runtime profile: {{variant}}",
+  "modes": {
+    "builtin": {
+      "title": "Download Built-in Fast Small Model",
+      "badge": "Recommended",
+      "desc": "Zero external dependencies. Automatically downloads the lightweight local engine and a compact router model for instant offline routing."
+    },
+    "ollama": {
+      "title": "Connect Local Ollama",
+      "desc": "Use your existing local Ollama service, pick any installed model, or pull a recommended small model directly."
+    },
+    "custom": {
+      "title": "Configure Manually with CLI",
+      "desc": "Use an already signed-in Antigravity, Codex, or Qoder CLI as your Group Admin. Editable anytime in Contacts."
+    }
+  },
+  "builtin": {
+    "modelRecommended": "Recommended",
+    "modelAccurate": "High Accuracy",
+    "modelLight": "Ultra Light",
+    "installedTag": "Installed",
+    "downloadAndEnable": "Download & Enable",
+    "enableInstalled": "Enable Now",
+    "hideToBackground": "Download in Background",
+    "cancelDownload": "Cancel",
+    "readyToast": "Built-in small model is ready and set as Group Admin"
+  },
+  "ollama": {
+    "urlLabel": "Ollama Server URL",
+    "testBtn": "Test Connection",
+    "connected": "Connected · {{count}} model(s)",
+    "notRunning": "Ollama service not reachable",
+    "selectModelLabel": "Installed Model",
+    "noModelsPlaceholder": "No local models pulled yet",
+    "pullLabel": "Or pull a model via Ollama",
+    "pullPlaceholder": "e.g. qwen2.5:1.5b",
+    "pullBtn": "Pull & Enable",
+    "useSelectedBtn": "Save & Enable"
+  },
+  "custom": {
+    "providerLabel": "Engine",
+    "saveBtn": "Save & Enable"
+  },
+  "progress": {
+    "preparing": "Preparing download…",
+    "downloading_engine": "Downloading local inference engine ({{msg}})…",
+    "extracting_engine": "Extracting inference engine…",
+    "downloading_model": "Downloading model {{msg}}…",
+    "pulling": "Pulling via Ollama ({{msg}})…",
+    "ready": "Ready!",
+    "cancelled": "Download cancelled",
+    "error": "Download failed: {{error}}"
+  },
+  "actions": {
+    "skipForNow": "Skip for now",
+    "savedToast": "Group Admin configured to {{provider}}"
+  }
+}

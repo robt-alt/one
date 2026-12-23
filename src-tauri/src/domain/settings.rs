@@ -1,0 +1,120 @@
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+/// User-configured external CLI agent speaking the Agent Client Protocol (ACP) over stdio.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AcpAgentConfig {
+    pub id: String,
+    pub label: String,
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+}
+
+/// Per-provider user overrides (explicit executable path & scoped runtime environment variables).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProviderUserConfig {
+    #[serde(default)]
+    pub binary_path: String,
+    #[serde(default)]
+    pub env: HashMap<String, String>,
+}
+
+fn default_doc_citation_ttl_minutes() -> i32 {
+    30
+}
+
+fn default_auto_cleanup_enabled() -> bool {
+    true
+}
+
+fn default_log_retention_days() -> i32 {
+    7
+}
+
+fn default_work_autonomy_policy() -> String {
+    "gate_start_and_deliver".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppSettings {
+    pub locale: String,
+    pub default_workspace: String,
+    pub default_auto_relay: bool,
+    pub default_max_hops: i32,
+    pub default_admin_enabled: bool,
+    pub default_admin_agent_id: String,
+    pub default_admin_provider: String,
+    pub default_admin_model: String,
+    pub default_admin_effort: String,
+    pub ollama_base_url: String,
+    pub builtin_model_id: String,
+    pub admin_onboarding_completed: bool,
+    #[serde(default = "default_doc_citation_ttl_minutes")]
+    pub doc_citation_ttl_minutes: i32,
+    #[serde(default)]
+    pub acp_agents: Vec<AcpAgentConfig>,
+    #[serde(default)]
+    pub provider_configs: HashMap<String, ProviderUserConfig>,
+    #[serde(default = "default_auto_cleanup_enabled")]
+    pub auto_cleanup_enabled: bool,
+    #[serde(default = "default_log_retention_days")]
+    pub log_retention_days: i32,
+    #[serde(default)]
+    pub last_cleanup_at: f64,
+    #[serde(default)]
+    pub user_avatar_url: String,
+    #[serde(default = "default_work_autonomy_policy")]
+    pub work_autonomy_policy: String,
+}
+
+impl AppSettings {
+    pub fn with_defaults(default_workspace: &str) -> Self {
+        Self {
+            locale: "zh-CN".to_string(),
+            default_workspace: default_workspace.to_string(),
+            default_auto_relay: true,
+            default_max_hops: 0,
+            default_admin_enabled: true,
+            default_admin_agent_id: String::new(),
+            default_admin_provider: "agy".to_string(),
+            default_admin_model: String::new(),
+            default_admin_effort: String::new(),
+            ollama_base_url: "http://127.0.0.1:11434".to_string(),
+            builtin_model_id: "qwen2.5-1.5b".to_string(),
+            admin_onboarding_completed: false,
+            doc_citation_ttl_minutes: default_doc_citation_ttl_minutes(),
+            acp_agents: Vec::new(),
+            provider_configs: HashMap::new(),
+            auto_cleanup_enabled: default_auto_cleanup_enabled(),
+            log_retention_days: default_log_retention_days(),
+            last_cleanup_at: 0.0,
+            user_avatar_url: String::new(),
+            work_autonomy_policy: default_work_autonomy_policy(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct UpdateSettingsInput {
+    pub locale: Option<String>,
+    pub default_workspace: Option<String>,
+    pub default_auto_relay: Option<bool>,
+    pub default_max_hops: Option<i32>,
+    pub default_admin_enabled: Option<bool>,
+    pub default_admin_agent_id: Option<String>,
+    pub default_admin_provider: Option<String>,
+    pub default_admin_model: Option<String>,
+    pub default_admin_effort: Option<String>,
+    pub ollama_base_url: Option<String>,
+    pub builtin_model_id: Option<String>,
+    pub admin_onboarding_completed: Option<bool>,
+    pub doc_citation_ttl_minutes: Option<i32>,
+    pub acp_agents: Option<Vec<AcpAgentConfig>>,
+    pub provider_configs: Option<HashMap<String, ProviderUserConfig>>,
+    pub auto_cleanup_enabled: Option<bool>,
+    pub log_retention_days: Option<i32>,
+    pub last_cleanup_at: Option<f64>,
+    pub user_avatar_url: Option<String>,
+    pub work_autonomy_policy: Option<String>,
+}

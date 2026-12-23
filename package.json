@@ -1,0 +1,50 @@
+{
+  "name": "agent-chat-desktop",
+  "private": true,
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit",
+    "preview": "vite preview",
+    "tauri": "tauri",
+    "version:bump": "node scripts/bump-version.mjs",
+    "build:macos": "node scripts/build-variant.mjs --variant macos-arm64",
+    "build:macos-x64": "node scripts/build-variant.mjs --variant macos-x64",
+    "build:win": "node scripts/build-variant.mjs --variant win-x64",
+    "build:linux": "node scripts/build-variant.mjs --variant linux-x64",
+    "build:win-gpu": "node scripts/build-variant.mjs --variant win-x64-gpu",
+    "build:win-cpu": "node scripts/build-variant.mjs --variant win-x64-cpu"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.5.0",
+    "@tauri-apps/plugin-dialog": "^2.2.1",
+    "@tauri-apps/plugin-notification": "^2.2.2",
+    "@tiptap/extension-link": "^3.35.3",
+    "@tiptap/extension-placeholder": "^3.35.3",
+    "@tiptap/extension-task-item": "^3.35.3",
+    "@tiptap/extension-task-list": "^3.35.3",
+    "@tiptap/pm": "^3.35.3",
+    "@tiptap/react": "^3.35.3",
+    "@tiptap/starter-kit": "^3.35.3",
+    "dompurify": "^3.2.5",
+    "highlight.js": "^11.13.0",
+    "i18next": "^25.0.0",
+    "marked": "^15.0.7",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "react-i18next": "^15.4.1",
+    "zustand": "^5.0.3"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.5.0",
+    "@types/dompurify": "^3.2.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@vitejs/plugin-react": "^4.4.1",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5"
+  }
+}

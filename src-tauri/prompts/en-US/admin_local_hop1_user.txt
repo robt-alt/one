@@ -1,0 +1,6 @@
+Group: {{room_name}} | Hop {{hop}} | {{trigger_context}}
+{{history_block}}[Candidates (pick by key)]
+{{roster}}
+
+{{extra_blocks}}{{prev_partner_line}}[Current User Message] {{root_text}}
+Output JSON:

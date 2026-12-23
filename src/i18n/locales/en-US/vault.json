@@ -1,0 +1,48 @@
+{
+  "tabs": {
+    "memories": "Universal Memories",
+    "memoriesDesc": "Shared across chats globally or per agent",
+    "skills": "Universal Skills",
+    "skillsDesc": "Reusable rules toggleable & bindable per agent"
+  },
+  "memories": {
+    "heading": "Universal Distilled Memories",
+    "subtitle": "Distilled lessons and rules are injected across conversations while raw chat histories remain strictly isolated.",
+    "addBtn": "Add Memory",
+    "globalTag": "Global",
+    "agentTag": "Agent: {{name}}",
+    "empty": "No memories yet. Save one from any chat reply or add one directly.",
+    "enable": "Enable",
+    "disable": "Disable",
+    "modalCreate": "New Memory",
+    "modalEdit": "Edit Memory",
+    "titleLabel": "Title",
+    "titlePlaceholder": "e.g., Avoid Windows console flash",
+    "scopeLabel": "Scope",
+    "scopeGlobal": "Global (all agents)",
+    "scopeAgent": "Specific agent",
+    "ownerLabel": "Owner Agent",
+    "contentLabel": "Content",
+    "contentPlaceholder": "Concise reusable lesson or guideline…",
+    "deleteConfirm": "Delete memory \"{{title}}\"?",
+    "saved": "Memory saved",
+    "deleted": "Memory deleted"
+  },
+  "skills": {
+    "heading": "Universal Skills",
+    "subtitle": "Reusable engineering standards and workflows. Agents without explicit bindings inherit all enabled skills.",
+    "addBtn": "Add Skill",
+    "empty": "No universal skills yet.",
+    "modalCreate": "New Skill",
+    "modalEdit": "Edit Skill",
+    "nameLabel": "Skill Name",
+    "namePlaceholder": "e.g., Single Responsibility Principle",
+    "descLabel": "Description",
+    "descPlaceholder": "One-line summary of when to apply",
+    "instructionsLabel": "Instructions",
+    "instructionsPlaceholder": "Concrete instructions injected into agent prompts…",
+    "deleteConfirm": "Delete skill \"{{name}}\"?",
+    "saved": "Skill saved",
+    "deleted": "Skill deleted"
+  }
+}

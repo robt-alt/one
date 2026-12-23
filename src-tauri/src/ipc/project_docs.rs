@@ -1,0 +1,47 @@
+use tauri::State;
+
+use crate::application::AppServices;
+use crate::domain::project_doc::{CreateProjectDocInput, ProjectDoc, UpdateProjectDocInput};
+use crate::ipc::run_blocking;
+use crate::shared::error::AppResult;
+
+#[tauri::command]
+pub async fn cmd_list_project_docs(
+    services: State<'_, AppServices>,
+    workspace_id: Option<String>,
+) -> AppResult<Vec<ProjectDoc>> {
+    let svc = services.project_docs.clone();
+    run_blocking(move || match workspace_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(wid) => svc.list_by_workspace(wid),
+        None => svc.list_all(),
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn cmd_create_project_doc(
+    services: State<'_, AppServices>,
+    input: CreateProjectDocInput,
+) -> AppResult<ProjectDoc> {
+    let svc = services.project_docs.clone();
+    run_blocking(move || svc.create(&input)).await
+}
+
+#[tauri::command]
+pub async fn cmd_update_project_doc(
+    services: State<'_, AppServices>,
+    doc_id: i64,
+    patch: UpdateProjectDocInput,
+) -> AppResult<ProjectDoc> {
+    let svc = services.project_docs.clone();
+    run_blocking(move || svc.update(doc_id, &patch)).await
+}
+
+#[tauri::command]
+pub async fn cmd_delete_project_doc(
+    services: State<'_, AppServices>,
+    doc_id: i64,
+) -> AppResult<bool> {
+    let svc = services.project_docs.clone();
+    run_blocking(move || svc.delete(doc_id)).await
+}

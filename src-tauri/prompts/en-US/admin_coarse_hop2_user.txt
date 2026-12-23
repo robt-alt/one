@@ -1,0 +1,8 @@
+[Relay Role Summary (pick only from these role keys)]
+{{role_summary}}
+
+[Original User Request] {{root_text}}
+{{extra_blocks}}[Just Spoke]
+{{just_spoke}}
+[Suggested Next Step] {{hints}}
+Output JSON:

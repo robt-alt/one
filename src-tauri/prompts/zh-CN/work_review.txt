@@ -1,0 +1,11 @@
+# 实施工单审查与测试：{{order_title}}
+- 审查成员：{{agent_name}}（{{role_key}}）
+- 运行模式：{{mode_desc}}{{role_section}}{{brief_section}}{{docs_section}}
+
+## 待审查产物清单与沙箱路径（可定向打回具体 unit_id）
+{{units_summary}}
+
+## 审查与结论提交
+请依据上述路径直接调用你的原生读取、检索与测试命令工具完成实测与代码审查。
+最终结论请保持高度精炼（**3~6 条要点，总字数控制在 300 字以内**）：只写「结论判定 + 关键实测结果 + 阻塞/非阻塞问题清单」，**严禁把排查与环境折腾过程流水账写进最终回复或 summary**。
+{{verdict_instruction}}

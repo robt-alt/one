@@ -1,0 +1,1 @@
+ Append `[WORK_ORDER: {"access_mode":"read|write",...}]` for parallel read-only work or to request sandbox write permission.

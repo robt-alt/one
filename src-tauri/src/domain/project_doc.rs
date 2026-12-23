@@ -1,0 +1,119 @@
+use serde::{Deserialize, Deserializer, Serialize};
+
+pub const DOC_CATEGORIES: &[&str] = &["design", "contract", "decision", "experience", "note"];
+
+pub fn normalize_doc_node_type(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "folder" | "group" | "dir" | "directory" | "目录" | "分组" => "folder",
+        _ => "doc",
+    }
+}
+
+pub fn normalize_doc_category(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "design" | "设计" | "设计文档" => "design",
+        "contract" | "api" | "契约" | "接口契约" | "接口" => "contract",
+        "decision" | "adr" | "决议" | "架构决议" => "decision",
+        "experience" | "exp" | "经验" | "项目经验" => "experience",
+        "note" | "笔记" | "其他" => "note",
+        _ => "design",
+    }
+}
+
+pub fn doc_category_label_zh(cat: &str) -> &'static str {
+    match normalize_doc_category(cat) {
+        "design" => "设计文档",
+        "contract" => "接口契约",
+        "decision" => "架构决议",
+        "experience" => "项目经验",
+        _ => "其他笔记",
+    }
+}
+
+pub fn doc_category_label_en(cat: &str) -> &'static str {
+    match normalize_doc_category(cat) {
+        "design" => "Design",
+        "contract" => "Contract",
+        "decision" => "Decision",
+        "experience" => "Experience",
+        _ => "Note",
+    }
+}
+
+fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Deserialize::deserialize(deserializer).map(Some)
+}
+
+/// Shared knowledge document or directory folder inside a Root Project's Project Space.
+/// Supports Yuque-style multi-level nesting (both folders and documents can have child nodes).
+/// Visible to all chats/agents under the same root workspace via on-demand `[READ_DOC: #id]`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectDoc {
+    pub id: i64,
+    pub root_workspace_id: String,
+    pub parent_id: Option<i64>,
+    pub node_type: String,
+    pub sort_order: i64,
+    pub title: String,
+    pub category: String,
+    pub summary: String,
+    pub content: String,
+    pub source_workspace_id: String,
+    pub source_workspace_name: String,
+    pub source_room_id: String,
+    pub source_room_name: String,
+    pub source_msg_id: Option<i64>,
+    pub author_name: String,
+    pub version: i64,
+    pub created_at: f64,
+    pub updated_at: f64,
+}
+
+impl ProjectDoc {
+    pub fn is_folder(&self) -> bool {
+        normalize_doc_node_type(&self.node_type) == "folder"
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CreateProjectDocInput {
+    /// Any workspace id in the hierarchy; backend automatically resolves its root project id.
+    pub workspace_id: String,
+    #[serde(default)]
+    pub parent_id: Option<i64>,
+    #[serde(default)]
+    pub node_type: String,
+    pub title: String,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub content: String,
+    #[serde(default)]
+    pub source_room_id: String,
+    #[serde(default)]
+    pub source_room_name: String,
+    pub source_msg_id: Option<i64>,
+    #[serde(default)]
+    pub author_name: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct UpdateProjectDocInput {
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub parent_id: Option<Option<i64>>,
+    pub sort_order: Option<i64>,
+    pub title: Option<String>,
+    pub category: Option<String>,
+    pub summary: Option<String>,
+    pub content: Option<String>,
+    pub source_room_id: Option<String>,
+    pub source_room_name: Option<String>,
+    pub source_msg_id: Option<i64>,
+    pub author_name: Option<String>,
+}

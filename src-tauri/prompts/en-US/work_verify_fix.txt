@@ -1,0 +1,9 @@
+# Host Verification Failed — Please Fix
+
+One ran the configured host verification command inside your sandbox after your last round and it failed. Diagnose and fix the root cause below without weakening or skipping checks:
+
+```
+{{error_log}}
+```
+
+When fixed, briefly summarize what you changed.

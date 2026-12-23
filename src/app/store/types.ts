@@ -1,0 +1,266 @@
+import type { StateCreator } from "zustand";
+import type { DocCollaboratorPresence } from "@/features/projectSpace/docPresence";
+import type { UserProfile } from "@/shared/utils/userProfile";
+import type {
+  Agent,
+  AppSettings,
+  AppUpdateState,
+  DomainEventPayload,
+  DownloadTaskState,
+  LiveAdminRoutingEntry,
+  LiveThinkingEntry,
+  LiveWorkUnitState,
+  LocalFileDockTarget,
+  LocalRuntimeStatus,
+  MaintenanceRunState,
+  Memory,
+  Message,
+  MessageReference,
+  NavTab,
+  ProjectDoc,
+  ProjectDocCategory,
+  ProjectDocNodeType,
+  ProviderInfo,
+  ProviderInstallState,
+  Room,
+  RuntimeInteractionRequest,
+  RuntimeInteractionResponse,
+  Skill,
+  VaultSubTab,
+  WorkOrder,
+  Workspace,
+} from "@/shared/types/domain";
+
+export interface ToastItem {
+  id: number;
+  text: string;
+}
+
+export interface CreateWorkOrderPrefill {
+  title?: string;
+  brief?: string;
+  rootWorkspaceId?: string;
+  roomId?: string;
+  sourceMsgId?: number;
+  sourceDocIds?: number[];
+  suggestedRoles?: string[];
+}
+
+export type ActiveModal =
+  | null
+  | { type: "workspace"; existing: Workspace | null; initialParentId?: string }
+  | {
+      type: "projectDoc";
+      existing: ProjectDoc | null;
+      workspaceId: string;
+      initialParentId?: number | null;
+      initialNodeType?: ProjectDocNodeType;
+      prefill?: {
+        title?: string;
+        category?: ProjectDocCategory;
+        summary?: string;
+        content?: string;
+        source_room_id?: string;
+        source_room_name?: string;
+        source_msg_id?: number;
+        author_name?: string;
+      };
+    }
+  | { type: "agent"; existing: Agent | null }
+  | { type: "createGroup"; initialWorkspaceId?: string }
+  | { type: "addMembers"; roomId: string }
+  | { type: "memberDetail"; roomId: string; agentId: string }
+  | { type: "userProfile"; roomId?: string }
+  | { type: "importHarness" }
+  | {
+      type: "memory";
+      existing: Memory | null;
+      prefill?: {
+        title?: string;
+        content?: string;
+        scope?: "global" | "agent";
+        agent_id?: string | null;
+        source_room_id?: string;
+        source_msg_id?: number;
+      };
+    }
+  | { type: "skill"; existing: Skill | null }
+  | { type: "topicDetail"; roomId: string; topicId: number }
+  | { type: "adminOnboarding" }
+  | {
+      type: "createWorkOrder";
+      prefill?: CreateWorkOrderPrefill;
+    }
+  | {
+      type: "confirm";
+      title: string;
+      message: string;
+      danger?: boolean;
+      confirmLabel?: string;
+      onConfirm: () => Promise<void> | void;
+    };
+
+export type BootstrapStage = "connecting" | "loading_data" | "loading_room";
+
+export interface UiSlice {
+  tab: NavTab;
+  vaultSubTab: VaultSubTab;
+  searchQuery: string;
+  userProfile: UserProfile;
+  activeAgentId: string | null;
+  settingsDrawerOpen: boolean;
+  collapsedWorkspaces: string[];
+  activeModal: ActiveModal;
+  setupProviderId: string | null;
+  lightboxUrl: string | null;
+  toasts: ToastItem[];
+
+  syncDocumentTitle: () => void;
+  updateUserProfile: (patch: Partial<UserProfile>) => void;
+  setTab: (tab: NavTab) => void;
+  setVaultSubTab: (sub: VaultSubTab) => void;
+  setSearchQuery: (q: string) => void;
+  setSettingsDrawerOpen: (open: boolean) => void;
+  toggleWorkspaceCollapsed: (wsId: string) => void;
+  expandWorkspaces: (wsIds: string[]) => void;
+  selectAgent: (agentId: string | null) => void;
+  openProviderSetup: (providerId: string) => void;
+  closeProviderSetup: () => void;
+  openModal: (modal: ActiveModal) => void;
+  closeModal: () => void;
+  openLightbox: (url: string | null) => void;
+  toast: (text: string) => void;
+}
+
+export interface ChatSlice {
+  rooms: Room[];
+  activeRoomId: string | null;
+  messages: Message[];
+  jumpTarget: { roomId: string; msgId: number; nonce: number } | null;
+  composerDraft: string;
+  composerRefsByRoom: Record<string, MessageReference[]>;
+  thinkingByRoom: Record<string, string[]>;
+  roomBusyStartedAt: Record<string, number>;
+  liveTraces: Record<number, Record<string, LiveThinkingEntry>>;
+  adminRoutingByTrace: Record<number, LiveAdminRoutingEntry>;
+
+  setComposerDraft: (text: string) => void;
+  appendToComposer: (text: string) => void;
+  setRoomComposerRefs: (roomId: string, refs: MessageReference[]) => void;
+  selectRoom: (roomId: string) => Promise<void>;
+  jumpToMessage: (roomId: string, msgId?: number | null) => Promise<void>;
+  clearJumpTarget: () => void;
+  clearActiveRoom: () => void;
+  markRoomRead: (roomId: string, upToMsgId?: number) => Promise<void>;
+  openDmWithAgent: (agentId: string, workspaceId?: string) => Promise<void>;
+  openOrCreateSelfMemo: () => Promise<void>;
+}
+
+export interface ProjectSpaceSlice {
+  workspaces: Workspace[];
+  projectDocs: ProjectDoc[];
+  activeProjectSpaceRootId: string | null;
+  projectSpaceDrawerOpen: boolean;
+  projectSpaceSelectedDocId: number | null;
+  localFileDockTarget: LocalFileDockTarget | null;
+  localFileDockHistory: LocalFileDockTarget[];
+  dismissedDocCitations: Record<string, number>;
+  remoteDocPresences: DocCollaboratorPresence[];
+
+  dismissDocCitation: (docId: number, roomId?: string | null) => void;
+  setRemoteDocPresences: (presences: DocCollaboratorPresence[]) => void;
+  openProjectSpace: (rootWorkspaceId: string, docId?: number | null) => void;
+  backToProjectSpaceHome: () => void;
+  closeProjectSpace: () => void;
+  openProjectSpaceDrawer: (docId?: number | null) => void;
+  closeProjectSpaceDrawer: () => void;
+  selectProjectSpaceDoc: (docId: number | null) => void;
+  openLocalFileDock: (href: string, baseCwd?: string, pushHistory?: boolean) => void;
+  goBackLocalFileDock: () => void;
+  closeLocalFileDock: () => void;
+}
+
+export interface WorkSlice {
+  workOrders: WorkOrder[];
+  pendingInteractions: RuntimeInteractionRequest[];
+  workDeliveryDrawerOpen: boolean;
+  activeWorkOrderId: string | null;
+  liveWorkProgress: Record<string, LiveWorkUnitState>;
+  workUnitLogs: Record<string, LiveWorkUnitState>;
+  workOrderStartedAt: Record<string, number>;
+
+  openWorkDeliveryDock: (orderId?: string | null) => void;
+  closeWorkDeliveryDock: () => void;
+  selectWorkOrder: (orderId: string | null) => void;
+  openWorkOrderInHub: (orderId: string) => void;
+  respondRuntimeInteraction: (
+    requestId: string,
+    response: RuntimeInteractionResponse
+  ) => Promise<boolean>;
+}
+
+export interface PlatformSlice {
+  ready: boolean;
+  bootstrapping: boolean;
+  bootstrapStage: BootstrapStage;
+  bootstrapError: string | null;
+  providers: ProviderInfo[];
+  defaultWorkspace: string;
+  uploadsDir: string;
+  settings: AppSettings;
+  agents: Agent[];
+  memories: Memory[];
+  skills: Skill[];
+  localRuntime: LocalRuntimeStatus | null;
+  downloadState: DownloadTaskState | null;
+  providerInstallStates: Record<string, ProviderInstallState>;
+  providerInstallStartedAt: Record<string, number>;
+  maintenanceState: MaintenanceRunState | null;
+  maintenanceStartedAt: number;
+  appUpdateState: AppUpdateState | null;
+  appUpdateStartedAt: number;
+
+  bootstrap: () => Promise<void>;
+  refreshLocalRuntime: (force?: boolean) => Promise<void>;
+  refreshAppUpdateState: () => Promise<void>;
+  clearDownloadState: () => void;
+  dismissProviderInstall: (providerId: string) => void;
+  dismissMaintenanceState: () => void;
+  dismissAppUpdateError: () => void;
+  refreshProviders: () => Promise<void>;
+}
+
+export type AppState = UiSlice &
+  ChatSlice &
+  ProjectSpaceSlice &
+  WorkSlice &
+  PlatformSlice & {
+    handleDomainEvent: (payload: DomainEventPayload) => Promise<void>;
+  };
+
+export type AppSliceCreator<T> = StateCreator<AppState, [], [], T>;
+export type StoreSet = Parameters<AppSliceCreator<unknown>>[0];
+export type StoreGet = Parameters<AppSliceCreator<unknown>>[1];
+
+export const INITIAL_SETTINGS: AppSettings = {
+  locale: "zh-CN",
+  default_workspace: "",
+  default_auto_relay: true,
+  default_max_hops: 0,
+  default_admin_enabled: true,
+  default_admin_agent_id: "",
+  default_admin_provider: "agy",
+  default_admin_model: "",
+  default_admin_effort: "",
+  ollama_base_url: "http://127.0.0.1:11434",
+  builtin_model_id: "qwen2.5-1.5b",
+  admin_onboarding_completed: true,
+  doc_citation_ttl_minutes: 30,
+  auto_cleanup_enabled: true,
+  log_retention_days: 7,
+  last_cleanup_at: 0,
+  user_avatar_url: "",
+  work_autonomy_policy: "gate_start_and_deliver",
+  acp_agents: [],
+  provider_configs: {},
+};

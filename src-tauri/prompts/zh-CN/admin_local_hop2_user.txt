@@ -1,0 +1,8 @@
+【可接力候选成员（只能填下列 key）】
+{{roster}}
+
+【本轮用户问题】{{root_text}}
+{{extra_blocks}}【刚刚发言】
+{{just_spoke}}
+【推进建议】{{hints}}
+输出 JSON：

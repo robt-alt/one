@@ -1,0 +1,279 @@
+{
+  "appName": "One",
+  "appSubtitle": "多智能体桌面协作空间",
+  "nav": {
+    "messages": "消息",
+    "contacts": "通讯录",
+    "vault": "经验技能",
+    "projectSpace": "项目空间",
+    "work": "工作台",
+    "settings": "设置",
+    "settingsUpdateAvailable": "设置（发现新版本 {{version}}）"
+  },
+  "actions": {
+    "confirm": "确认",
+    "cancel": "取消",
+    "save": "保存",
+    "close": "关闭",
+    "create": "创建",
+    "edit": "编辑",
+    "delete": "删除",
+    "clear": "清空",
+    "selectAll": "全选",
+    "refresh": "刷新",
+    "retry": "重试",
+    "send": "发送",
+    "import": "导入",
+    "addFriend": "好友",
+    "newGroup": "群聊",
+    "choose": "选择",
+    "copy": "复制",
+    "copied": "已复制"
+  },
+  "search": {
+    "sidePlaceholder": "搜索群聊或好友…",
+    "emptyMatch": "未找到匹配内容"
+  },
+  "sandbox": {
+    "readonly": "只读审查",
+    "safe": "工作区安全写入",
+    "auto": "全自动执行"
+  },
+  "roles": {
+    "planning": {
+      "label": "规划与方案",
+      "desc": "拆解目标、制定方案、架构与流程规划"
+    },
+    "execution": {
+      "label": "执行与实现",
+      "desc": "具体落地实施、编码、工具操作与排错"
+    },
+    "review": {
+      "label": "审查与把关",
+      "desc": "风险挑刺、质量审核、测试与合规检查"
+    },
+    "research": {
+      "label": "调研与分析",
+      "desc": "信息检索、竞品调研、数据分析与总结"
+    },
+    "creative": {
+      "label": "内容与创意",
+      "desc": "文案写作、视觉设计、策划与创意构思"
+    },
+    "coordination": {
+      "label": "调度与协调",
+      "desc": "群聊路由调度、把控节奏、止损与汇报"
+    },
+    "companion": {
+      "label": "陪伴与气氛",
+      "desc": "活跃气氛、轻松闲聊、暖场与情绪陪伴"
+    },
+    "general": {
+      "label": "通用助手",
+      "desc": "综合问答、日常协作与跨领域辅助"
+    }
+  },
+  "effort": {
+    "default": "跟随默认",
+    "none": "关闭",
+    "low": "低",
+    "medium": "中",
+    "high": "高",
+    "xhigh": "超高",
+    "max": "极高",
+    "ultra": "极致"
+  },
+  "colors": {
+    "#1456f0": "飞书蓝",
+    "#10a37f": "翡翠绿",
+    "#7c5cff": "极光紫",
+    "#f59e0b": "琥珀橙",
+    "#ef4444": "珊瑚红",
+    "#0f766e": "青黛绿",
+    "#db2777": "玫红",
+    "#334155": "石板灰",
+    "#d97706": "暖金"
+  },
+  "status": {
+    "available": "本机可用",
+    "unavailable": "未检测到 CLI",
+    "online": "本地内核已连接",
+    "thinking": "处理中…",
+    "idle": "待命",
+    "error": "异常",
+    "loading": "加载中…"
+  },
+  "model": {
+    "followDefault": "跟随默认",
+    "followDefaultWith": "跟随默认（{{name}}）",
+    "notFound": "未读取到模型列表",
+    "modelLabel": "模型",
+    "effortLabel": "推理强度",
+    "refreshTitle": "刷新本机模型列表",
+    "refreshed": "已刷新模型列表",
+    "goDownload": "去下载",
+    "notDownloaded": "未下载"
+  },
+  "time": {
+    "justNow": "刚刚",
+    "yesterday": "昨天"
+  },
+  "labels": {
+    "all": "全部",
+    "meShort": "我",
+    "defaultGroup": "新群聊",
+    "defaultWorkspace": "默认空间"
+  },
+  "tasks": {
+    "title": "任务中心",
+    "navTooltip": "任务中心",
+    "runningSummary": "{{count}} 项运行中",
+    "clearFinished": "清空已完成",
+    "filterAll": "全部",
+    "filterRunning": "运行中",
+    "filterChat": "对话",
+    "filterInstall": "安装下载",
+    "statusRunning": "运行中",
+    "statusDone": "已完成",
+    "statusError": "失败",
+    "statusCancelled": "已取消",
+    "elapsed": "已用时 {{seconds}}s",
+    "emptyTitle": "当前没有进行中的任务",
+    "agentThinking": "{{name}} 正在思考…",
+    "agentStreaming": "{{name}} 正在回复…",
+    "adminRouting": "群管「{{name}}」正在路由调度…",
+    "openChat": "进入会话",
+    "stopChat": "暂停",
+    "installTitle": "安装底座 · {{name}}",
+    "installingCli": "正在安装依赖…",
+    "installComplete": "安装已完成，可点击查看或完成认证",
+    "installFailed": "安装失败，请点击查看日志",
+    "uninstallTitle": "卸载底座 · {{name}}",
+    "uninstallingCli": "正在清理托管目录…",
+    "uninstallComplete": "托管文件已卸载清理",
+    "uninstallFailed": "卸载失败，请点击查看详情",
+    "viewDetails": "查看",
+    "modelDownloadTitle": "下载本地模型 · {{name}}",
+    "ollamaPullTitle": "拉取 Ollama 模型 · {{name}}",
+    "openSettings": "去设置",
+    "dismiss": "移除",
+    "stoppedToast": "已暂停该会话中 {{count}} 个进行中任务",
+    "downloadCancelledToast": "已取消下载",
+    "maintenanceManualTitle": "存储空间清理",
+    "maintenanceScheduledTitle": "定时维护清理",
+    "maintenanceRunning": "正在扫描与清理无用数据…",
+    "maintenanceRunningRule": "正在清理「{{rule}}」（{{done}}/{{total}}）",
+    "maintenanceDoneFreed": "已释放 {{size}} · 处理 {{count}} 项",
+    "maintenanceDoneClean": "空间已整洁，无需释放",
+    "maintenanceFailed": "清理执行失败",
+    "workOrderTitle": "实施工单 · {{title}}",
+    "workOrderRunning": "{{stage}} · {{done}}/{{total}} 单元完成",
+    "workOrderReviewing": "沙箱已完成，群聊审查官把关中",
+    "workOrderReworking": "审查打回，待原沙箱第 {{round}} 轮返工修复",
+    "workOrderReady": "已完成，等待审阅并交付",
+    "workOrderPending": "等待你批准动工",
+    "workOrderGate": "阶段已完成，等待审批继续",
+    "workOrderFailed": "执行异常中断，请点击查看并重试",
+    "openWork": "查看工单",
+    "appUpdateTitle": "应用更新 · {{version}}",
+    "appUpdateTitleGeneric": "应用更新",
+    "appUpdateDownloading": "正在下载更新包…",
+    "appUpdateDownloadingBytes": "已下载 {{done}} / {{total}}（{{percent}}%）",
+    "appUpdateInstalling": "已校验签名，正在安装并重启…"
+  },
+  "errorBoundary": {
+    "title": "页面渲染异常",
+    "desc": "界面遇到未捕获错误，点击下方按钮即可重新加载。",
+    "reloadBtn": "重新加载"
+  },
+  "launch": {
+    "subtitle": "多 Agent 协作与实施工作台",
+    "connecting": "正在连接本地服务…",
+    "loadingData": "正在加载项目空间、会话与工作台…",
+    "loadingRoom": "正在准备最近会话…",
+    "errorTitle": "启动初始化失败",
+    "retryBtn": "重新加载"
+  },
+  "fileDock": {
+    "loading": "正在读取文件内容…",
+    "back": "返回上一文件",
+    "collapse": "收起",
+    "modePreview": "预览",
+    "modeSource": "源码",
+    "reveal": "访达",
+    "revealTip": "在访达中定位该文件",
+    "openExternal": "外部打开",
+    "openExternalTip": "使用系统默认程序打开",
+    "copyPathTip": "点击复制完整路径",
+    "pathCopied": "已复制文件路径",
+    "truncatedHint": "文件较大，当前仅预览前 512 KB 内容",
+    "binaryTitle": "暂不支持直接预览此二进制文件",
+    "emptyDir": "该目录为空",
+    "dirTruncated": "目录项较多，仅展示前 200 项",
+    "dirBadge": "目录"
+  },
+  "timeline": {
+    "workingFor": "正在工作 {{time}}",
+    "workedFor": "已工作 {{time}}",
+    "stepsCount": "{{count}} 项操作",
+    "catExplored": "已探索文件",
+    "catSearched": "已检索代码",
+    "catEdited": "已编辑文件",
+    "catCommands": "已运行命令",
+    "catMcp": "已调用平台工具",
+    "catWeb": "已查阅网页",
+    "catTools": "已调用工具",
+    "verbPhaseRunning": "正在准备",
+    "verbPhaseDone": "已完成",
+    "verbReadRunning": "正在分析",
+    "verbReadDone": "已分析",
+    "verbSearchRunning": "正在搜索",
+    "verbSearchDone": "已搜索",
+    "verbEditRunning": "正在编辑",
+    "verbEditDone": "已编辑",
+    "verbCommandRunning": "正在运行",
+    "verbCommandDone": "已运行",
+    "verbMcpRunning": "正在调用",
+    "verbMcpDone": "已调用",
+    "verbWebRunning": "正在查阅",
+    "verbWebDone": "已查阅",
+    "verbToolRunning": "正在执行",
+    "verbToolDone": "已执行",
+    "exitCode": "Exited with code {{code}}",
+    "commandLabel": "命令",
+    "outputLabel": "输出",
+    "detailLabel": "详情",
+    "thinkingLabel": "思考过程",
+    "phasePreparingSandbox": "准备隔离沙箱",
+    "mcpTools": {
+      "update_my_profile": "更新个人资料",
+      "set_my_room_nickname": "修改本群昵称",
+      "propose_learning": "沉淀跨项目经验",
+      "read_project_doc": "查阅项目空间文档",
+      "list_project_docs": "查看项目空间目录",
+      "fetch_room_topic": "回溯本群历史话题",
+      "launch_work_order": "申请工作台执行",
+      "rework_work_order": "发起工作台返工"
+    }
+  },
+  "interaction": {
+    "badgeApproval": "等待审批",
+    "badgeUserInput": "等待回复",
+    "catCommand": "命令审批",
+    "catFileChange": "文件变更审批",
+    "catPermissions": "权限申请",
+    "catMcp": "MCP 工具审批",
+    "catOther": "操作审批",
+    "allowOnce": "允许一次",
+    "allowSession": "本轮会话允许",
+    "deny": "拒绝",
+    "submit": "提交回答",
+    "skip": "跳过",
+    "inputPlaceholder": "输入回答…",
+    "otherPlaceholder": "或输入其他补充说明…",
+    "moreFiles": "另有 {{count}} 个文件",
+    "waitingHeadline": "等待你确认底层 CLI 操作…",
+    "floatingBadge": "待审批",
+    "floatingBadgeCount": "待审批 ({{count}})"
+  }
+}

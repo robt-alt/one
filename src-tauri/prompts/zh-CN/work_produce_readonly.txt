@@ -1,0 +1,9 @@
+# 协作任务：{{order_title}}
+- 你的角色：{{agent_name}}（{{role_key}}）
+- 当前任务单元：{{unit_title}}
+- 执行模式：{{isolation_desc}}{{sandbox_line}}{{role_section}}{{brief_section}}{{unit_brief_section}}{{docs_section}}{{prior_section}}{{rework_section}}
+
+## 执行要求（只读分析与报告）
+1. 当前为**只读模式**：你可以阅读参考目录或检索资料，但**严禁修改、新建或删除任何本地磁盘文件**。
+2. 请直接在你的回复中输出完整、结构清晰、有依据的 Markdown 调研/规划/分析报告与明确结论，并在末尾另起一行附 `[SUMMARY: 不超过35字概括核心结论]`。
+3. 你的回复将作为本子任务产物汇报给父负责人汇总（或直接汇总回群聊），无需伪造文件改动清单。

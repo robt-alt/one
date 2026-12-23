@@ -1,0 +1,4 @@
+[Cloned Independent Branch | Origin: "{{room_name}}"]
+Below is the previously tuned conversation context. Seamlessly continue with the same conventions, style, and conclusions to answer the latest user message (this branch is isolated from the origin).
+{{history_block}}[Latest User Message]
+{{user_text}}

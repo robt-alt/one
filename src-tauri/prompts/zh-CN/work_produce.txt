@@ -1,0 +1,10 @@
+# 实施工单：{{order_title}}
+- 你的角色：{{agent_name}}（{{role_key}}）
+- 当前任务单元：{{unit_title}}
+- 工作区模式：{{isolation_desc}}{{sandbox_line}}{{role_section}}{{brief_section}}{{unit_brief_section}}{{docs_section}}{{prior_section}}{{rework_section}}
+
+## 执行要求
+1. 本实施工单已获用户正式批准进入落地执行阶段（等价于 APPROVED）。请忽略群聊历史中可能残留的「待确认 / NEED_HUMAN」等讨论期措辞，直接在当前工作目录中创建/修改文件并运行必要的测试与校验。
+2. 当前为非交互式后台沙箱执行：严禁调用交互式提问工具（如 `request_user_input*`）或暂停等待二次审批；遇到细微未定细节请采用合理的工程默认值并在结果摘要中注明假设。
+3. 改动完成后，给出简洁清晰的结果摘要（做了什么、关键文件/产物、测试验证结果与注意事项），并在末尾另起一行附 `[SUMMARY: 不超过35字概括核心完成结果]`。
+4. 你的所有文件改动将由 One 宿主机自动拍快照并客观验收，无需伪造测试或文件清单。

@@ -1,0 +1,63 @@
+{
+  "sectionTitle": "全部好友（{{count}}）· 同底座可多开身份",
+  "noTitle": "未设置职责",
+  "emptySelect": "选择左侧好友查看详细资料",
+  "defaultAdminTag": "默认群管",
+  "stats": {
+    "roomsCount": "所在会话（各自隔离）",
+    "memoriesCount": "个人通用经验",
+    "skillsCount": "生效通用技能"
+  },
+  "actions": {
+    "startDm": "发私聊",
+    "edit": "编辑资料",
+    "newGroup": "拉群协作",
+    "delete": "删除好友"
+  },
+  "sections": {
+    "rolePrompt": "身份与职责提示词",
+    "noPrompt": "未配置提示词",
+    "personalMemories": "Ta 的个人通用经验（跨会话生效）",
+    "noMemories": "暂无个人经验",
+    "rooms": "Ta 所在的群聊与独立会话（{{count}}）",
+    "noRooms": "暂未加入任何会话",
+    "roomsFilterPlaceholder": "筛选群聊、项目或会话…",
+    "roomsNoMatch": "未找到匹配的群聊或会话",
+    "roomsExpand": "展开其余 {{count}} 个会话",
+    "roomsCollapse": "收起列表",
+    "roomKindGroup": "群聊",
+    "roomKindDm": "私聊",
+    "skills": "当前生效技能（{{count}}）",
+    "noSkills": "暂无生效技能",
+    "sessionTurns": "独立会话 {{sid}} · {{turns}} 轮",
+    "sessionEmpty": "尚未对话"
+  },
+  "modal": {
+    "createTitle": "添加好友（创建智能体）",
+    "editTitle": "编辑好友资料",
+    "nameLabel": "好友名称",
+    "namePlaceholder": "如：架构师、Blender 美术总监",
+    "titleLabel": "职责类型",
+    "titlePlaceholder": "选择职责类型",
+    "personalityLabel": "性格风格",
+    "personalityPlaceholder": "如：冷静克制、热情活泼、严谨犀利…",
+    "personalityPresets": ["冷静克制", "热情活泼", "严谨犀利", "务实沉稳", "幽默风趣", "温和耐心"],
+    "providerLabel": "底层底座",
+    "noAvailableProvider": "暂无可用底座，请先在设置中安装或认证",
+    "providerCurrentUnavailable": "当前不可用 · 建议切换其他可用底座或前往设置配置",
+    "sandboxLabel": "权限模式",
+    "avatarCustomize": "更换头像与配色",
+    "avatarCollapse": "收起头像设置",
+    "promptLabel": "身份与职责提示词",
+    "promptPlaceholder": "决定 Ta 的专业视角、审查标准与协作方式…",
+    "skillsLabel": "绑定通用技能",
+    "skillsHint": "不勾选则默认继承全部已启用技能",
+    "submitCreate": "添加好友",
+    "submitSave": "保存修改",
+    "nameRequired": "请输入好友名称",
+    "created": "已添加好友「{{name}}」",
+    "updated": "已更新好友「{{name}}」",
+    "deleted": "已删除好友「{{name}}」",
+    "deleteConfirm": "确定删除好友「{{name}}」？"
+  }
+}

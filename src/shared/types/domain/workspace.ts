@@ -1,0 +1,64 @@
+export interface Workspace {
+  id: string;
+  name: string;
+  cwd: string;
+  description: string;
+  parent_id: string;
+  setup_cmd?: string;
+  verify_cmd?: string;
+  is_default: boolean;
+  sort_order: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export type ProjectDocCategory = "design" | "contract" | "decision" | "experience" | "note";
+export type ProjectDocNodeType = "doc" | "folder";
+
+export interface ProjectDoc {
+  id: number;
+  root_workspace_id: string;
+  parent_id: number | null;
+  node_type: ProjectDocNodeType | string;
+  sort_order: number;
+  title: string;
+  category: ProjectDocCategory | string;
+  summary: string;
+  content: string;
+  source_workspace_id: string;
+  source_workspace_name: string;
+  source_room_id: string;
+  source_room_name: string;
+  source_msg_id: number | null;
+  author_name: string;
+  version: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface LocalDirEntry {
+  name: string;
+  path: string;
+  is_dir: boolean;
+  size_bytes: number;
+}
+
+export interface LocalFilePreview {
+  kind: "external_url" | "markdown" | "code" | "text" | "image" | "directory" | "binary" | string;
+  resolved_path: string;
+  parent_dir: string;
+  file_name: string;
+  extension: string;
+  size_bytes: number;
+  truncated: boolean;
+  text_content: string;
+  line_start: number | null;
+  line_end: number | null;
+  entries: LocalDirEntry[];
+}
+
+export interface LocalFileDockTarget {
+  href: string;
+  baseCwd: string;
+  nonce: number;
+}

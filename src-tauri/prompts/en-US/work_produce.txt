@@ -1,0 +1,10 @@
+# WorkOrder: {{order_title}}
+- Your role: {{agent_name}} ({{role_key}})
+- Current unit: {{unit_title}}
+- Workspace mode: {{isolation_desc}}{{sandbox_line}}{{role_section}}{{brief_section}}{{unit_brief_section}}{{docs_section}}{{prior_section}}{{rework_section}}
+
+## Execution Rules
+1. This WorkOrder has been formally approved by the user for implementation (equivalent to APPROVED). Ignore any stale "pending confirmation / NEED_HUMAN" wording carried over from earlier chat discussion, and directly create/edit files and run necessary tests inside the current working directory.
+2. This is a non-interactive background sandbox run: NEVER call interactive question tools (such as `request_user_input*`) or pause waiting for extra approval; choose sensible engineering defaults for minor ambiguities and note your assumptions in the summary.
+3. When finished, provide a concise summary of what changed, key artifacts, verification results, and caveats, ending with a standalone line `[SUMMARY: ≤35 chars summarizing the outcome]`.
+4. One's host runtime automatically captures checkpoints and runs objective verification — never fabricate test results or file lists.

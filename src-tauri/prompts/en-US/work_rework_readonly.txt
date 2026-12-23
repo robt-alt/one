@@ -1,0 +1,7 @@
+# Read-Only Report Revision Requested
+
+Stay strictly in **read-only mode** (NEVER modify, create, or delete any local files on disk). Revise your previous report to address the following concrete feedback:
+
+{{feedback}}
+
+Output the **complete updated Markdown report** in this reply (do not return only a brief delta note, as this reply replaces the stage deliverable for downstream review and final summary).

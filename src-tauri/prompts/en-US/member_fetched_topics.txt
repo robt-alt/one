@@ -1,0 +1,2 @@
+[Fetched Full Topic History from Group "{{room_name}}"]
+{{topic_blocks}}{{missing_block}}{{closing_instruction}}

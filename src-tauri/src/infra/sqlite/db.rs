@@ -1,0 +1,805 @@
+use rusqlite::{params, Connection, OptionalExtension, Row};
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use crate::domain::agent::{normalize_role_key, Agent};
+use crate::domain::message::{Attachment, Message};
+use crate::domain::vault::{Memory, Skill};
+use crate::domain::workspace::Workspace;
+use crate::infra::sqlite::agent_repo::{allocate_next_agent_id, parse_short_agent_seq};
+use crate::shared::error::AppResult;
+use crate::shared::time::now_epoch;
+
+/// Thread-safe SQLite database handle with 100% schema parity with the legacy Python database.
+#[derive(Clone)]
+pub struct Database {
+    conn: Arc<Mutex<Connection>>,
+}
+
+impl Database {
+    pub fn open(db_path: &Path) -> AppResult<Self> {
+        if let Some(parent) = db_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let conn = Connection::open(db_path)?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        let db = Self {
+            conn: Arc::new(Mutex::new(conn)),
+        };
+        db.init_schema()?;
+        Ok(db)
+    }
+
+    pub fn lock(&self) -> MutexGuard<'_, Connection> {
+        self.conn.lock().expect("sqlite mutex poisoned")
+    }
+
+    fn table_columns(conn: &Connection, table: &str) -> AppResult<HashSet<String>> {
+        let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+        let mut cols = HashSet::new();
+        for col in rows {
+            cols.insert(col?);
+        }
+        Ok(cols)
+    }
+
+    fn init_schema(&self) -> AppResult<()> {
+        let conn = self.lock();
+        conn.execute_batch(
+            r#"
+            CREATE TABLE IF NOT EXISTS agents (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL UNIQUE,
+                title TEXT NOT NULL DEFAULT '',
+                personality TEXT NOT NULL DEFAULT '',
+                avatar_emoji TEXT NOT NULL DEFAULT '🤖',
+                avatar_color TEXT NOT NULL DEFAULT '#1456f0',
+                provider TEXT NOT NULL,
+                model TEXT NOT NULL DEFAULT '',
+                reasoning_effort TEXT NOT NULL DEFAULT '',
+                role_prompt TEXT NOT NULL DEFAULT '',
+                default_cwd TEXT NOT NULL DEFAULT '',
+                sandbox_mode TEXT NOT NULL DEFAULT 'safe',
+                enabled_skills_json TEXT NOT NULL DEFAULT '[]',
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS rooms (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                kind TEXT NOT NULL DEFAULT 'group',
+                cwd TEXT NOT NULL DEFAULT '',
+                auto_relay INTEGER NOT NULL DEFAULT 0,
+                max_hops INTEGER NOT NULL DEFAULT 0,
+                blackboard TEXT NOT NULL DEFAULT '',
+                user_nickname TEXT NOT NULL DEFAULT '',
+                avatar_emoji TEXT NOT NULL DEFAULT '',
+                avatar_color TEXT NOT NULL DEFAULT '',
+                avatar_url TEXT NOT NULL DEFAULT '',
+                admin_enabled INTEGER NOT NULL DEFAULT 0,
+                admin_agent_id TEXT NOT NULL DEFAULT '',
+                admin_provider TEXT NOT NULL DEFAULT 'agy',
+                admin_model TEXT NOT NULL DEFAULT '',
+                admin_effort TEXT NOT NULL DEFAULT '',
+                source_kind TEXT NOT NULL DEFAULT '',
+                source_session_id TEXT NOT NULL DEFAULT '',
+                workspace_id TEXT NOT NULL DEFAULT '',
+                pinned INTEGER NOT NULL DEFAULT 0,
+                paused INTEGER NOT NULL DEFAULT 0,
+                last_read_msg_id INTEGER NOT NULL DEFAULT 0,
+                dissolved_at REAL,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS room_members (
+                room_id TEXT NOT NULL,
+                agent_id TEXT NOT NULL,
+                nickname TEXT NOT NULL DEFAULT '',
+                last_seen_msg_id INTEGER NOT NULL DEFAULT 0,
+                joined_at REAL NOT NULL,
+                PRIMARY KEY (room_id, agent_id),
+                FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE,
+                FOREIGN KEY (agent_id) REFERENCES agents(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS room_sessions (
+                room_id TEXT NOT NULL,
+                agent_id TEXT NOT NULL,
+                provider_session_id TEXT NOT NULL DEFAULT '',
+                fork_from_session_id TEXT NOT NULL DEFAULT '',
+                turn_count INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'idle',
+                last_error TEXT NOT NULL DEFAULT '',
+                updated_at REAL NOT NULL,
+                PRIMARY KEY (room_id, agent_id),
+                FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE,
+                FOREIGN KEY (agent_id) REFERENCES agents(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                room_id TEXT NOT NULL,
+                sender_type TEXT NOT NULL,
+                sender_id TEXT NOT NULL,
+                sender_name TEXT NOT NULL,
+                content TEXT NOT NULL,
+                attachments_json TEXT NOT NULL DEFAULT '[]',
+                mentions_json TEXT NOT NULL DEFAULT '[]',
+                meta_json TEXT NOT NULL DEFAULT '{}',
+                created_at REAL NOT NULL,
+                FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_messages_room_id ON messages(room_id, id);
+
+            CREATE TABLE IF NOT EXISTS memories (
+                id TEXT PRIMARY KEY,
+                scope TEXT NOT NULL DEFAULT 'global',
+                agent_id TEXT,
+                title TEXT NOT NULL,
+                content TEXT NOT NULL,
+                source_room_id TEXT,
+                source_msg_id INTEGER,
+                tags_json TEXT NOT NULL DEFAULT '[]',
+                enabled INTEGER NOT NULL DEFAULT 1,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL,
+                FOREIGN KEY (agent_id) REFERENCES agents(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS skills (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL UNIQUE,
+                description TEXT NOT NULL DEFAULT '',
+                instructions TEXT NOT NULL DEFAULT '',
+                enabled INTEGER NOT NULL DEFAULT 1,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value_json TEXT NOT NULL,
+                updated_at REAL NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS workspaces (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                cwd TEXT NOT NULL DEFAULT '',
+                description TEXT NOT NULL DEFAULT '',
+                parent_id TEXT NOT NULL DEFAULT '',
+                setup_cmd TEXT NOT NULL DEFAULT '',
+                verify_cmd TEXT NOT NULL DEFAULT '',
+                is_default INTEGER NOT NULL DEFAULT 0,
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS room_topics (
+                room_id TEXT NOT NULL,
+                topic_id INTEGER NOT NULL,
+                summary TEXT NOT NULL DEFAULT '',
+                updated_at REAL NOT NULL,
+                PRIMARY KEY (room_id, topic_id),
+                FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS project_docs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                root_workspace_id TEXT NOT NULL,
+                parent_id INTEGER,
+                node_type TEXT NOT NULL DEFAULT 'doc',
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                title TEXT NOT NULL,
+                category TEXT NOT NULL DEFAULT 'design',
+                summary TEXT NOT NULL DEFAULT '',
+                content TEXT NOT NULL DEFAULT '',
+                source_workspace_id TEXT NOT NULL DEFAULT '',
+                source_workspace_name TEXT NOT NULL DEFAULT '',
+                source_room_id TEXT NOT NULL DEFAULT '',
+                source_room_name TEXT NOT NULL DEFAULT '',
+                source_msg_id INTEGER,
+                author_name TEXT NOT NULL DEFAULT '',
+                version INTEGER NOT NULL DEFAULT 1,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_project_docs_root
+                ON project_docs(root_workspace_id, updated_at DESC);
+
+            CREATE TABLE IF NOT EXISTS work_orders (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                brief TEXT NOT NULL DEFAULT '',
+                root_workspace_id TEXT NOT NULL DEFAULT '',
+                source_room_id TEXT NOT NULL DEFAULT '',
+                source_msg_id INTEGER,
+                card_msg_id INTEGER,
+                source_doc_ids_json TEXT NOT NULL DEFAULT '[]',
+                isolation_mode TEXT NOT NULL DEFAULT 'sandbox',
+                approval_policy TEXT NOT NULL DEFAULT 'gate_start_and_deliver',
+                status TEXT NOT NULL DEFAULT 'pending_approval',
+                current_stage_index INTEGER NOT NULL DEFAULT 0,
+                max_rework_rounds INTEGER NOT NULL DEFAULT 2,
+                rework_count INTEGER NOT NULL DEFAULT 0,
+                delivery_summary TEXT NOT NULL DEFAULT '',
+                parent_agent_id TEXT NOT NULL DEFAULT '',
+                next_role TEXT NOT NULL DEFAULT '',
+                parent_summary TEXT NOT NULL DEFAULT '',
+                target_order_id TEXT NOT NULL DEFAULT '',
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_work_orders_room
+                ON work_orders(source_room_id, updated_at DESC);
+
+            CREATE TABLE IF NOT EXISTS work_stages (
+                id TEXT PRIMARY KEY,
+                order_id TEXT NOT NULL,
+                stage_index INTEGER NOT NULL,
+                title TEXT NOT NULL DEFAULT '',
+                role_key TEXT NOT NULL DEFAULT 'execution',
+                stage_kind TEXT NOT NULL DEFAULT 'produce',
+                status TEXT NOT NULL DEFAULT 'pending',
+                join_summary TEXT NOT NULL DEFAULT '',
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL,
+                FOREIGN KEY (order_id) REFERENCES work_orders(id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS idx_work_stages_order
+                ON work_stages(order_id, stage_index ASC);
+
+            CREATE TABLE IF NOT EXISTS work_units (
+                id TEXT PRIMARY KEY,
+                order_id TEXT NOT NULL,
+                stage_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                brief_override TEXT NOT NULL DEFAULT '',
+                workspace_id TEXT NOT NULL DEFAULT '',
+                target_cwd TEXT NOT NULL DEFAULT '',
+                driver_id TEXT NOT NULL DEFAULT 'file_asset',
+                agent_id TEXT NOT NULL DEFAULT '',
+                provider_session_id TEXT NOT NULL DEFAULT '',
+                sandbox_path TEXT NOT NULL DEFAULT '',
+                sandbox_meta_json TEXT NOT NULL DEFAULT '{}',
+                status TEXT NOT NULL DEFAULT 'pending',
+                current_round INTEGER NOT NULL DEFAULT 0,
+                retry_count INTEGER NOT NULL DEFAULT 0,
+                summary TEXT NOT NULL DEFAULT '',
+                error TEXT NOT NULL DEFAULT '',
+                activity_steps_json TEXT NOT NULL DEFAULT '[]',
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL,
+                FOREIGN KEY (order_id) REFERENCES work_orders(id) ON DELETE CASCADE,
+                FOREIGN KEY (stage_id) REFERENCES work_stages(id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS idx_work_units_stage
+                ON work_units(stage_id, created_at ASC);
+
+            CREATE TABLE IF NOT EXISTS work_checkpoints (
+                id TEXT PRIMARY KEY,
+                unit_id TEXT NOT NULL,
+                round INTEGER NOT NULL DEFAULT 1,
+                ref_token TEXT NOT NULL DEFAULT '',
+                summary TEXT NOT NULL DEFAULT '',
+                artifact_count INTEGER NOT NULL DEFAULT 0,
+                created_at REAL NOT NULL,
+                FOREIGN KEY (unit_id) REFERENCES work_units(id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS idx_work_checkpoints_unit
+                ON work_checkpoints(unit_id, round ASC);
+
+            CREATE TABLE IF NOT EXISTS work_artifacts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                unit_id TEXT NOT NULL,
+                checkpoint_id TEXT NOT NULL,
+                relative_path TEXT NOT NULL,
+                change_kind TEXT NOT NULL DEFAULT 'modified',
+                artifact_kind TEXT NOT NULL DEFAULT 'other',
+                size_bytes INTEGER NOT NULL DEFAULT 0,
+                meta_json TEXT NOT NULL DEFAULT '{}',
+                FOREIGN KEY (unit_id) REFERENCES work_units(id) ON DELETE CASCADE,
+                FOREIGN KEY (checkpoint_id) REFERENCES work_checkpoints(id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS idx_work_artifacts_cp
+                ON work_artifacts(checkpoint_id, id ASC);
+
+            CREATE TABLE IF NOT EXISTS work_verifications (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                unit_id TEXT NOT NULL,
+                checkpoint_id TEXT NOT NULL DEFAULT '',
+                verifier_id TEXT NOT NULL DEFAULT 'command',
+                command_label TEXT NOT NULL DEFAULT '',
+                passed INTEGER NOT NULL DEFAULT 0,
+                exit_code INTEGER NOT NULL DEFAULT 0,
+                summary TEXT NOT NULL DEFAULT '',
+                log_tail TEXT NOT NULL DEFAULT '',
+                evidence_paths_json TEXT NOT NULL DEFAULT '[]',
+                duration_ms INTEGER NOT NULL DEFAULT 0,
+                created_at REAL NOT NULL,
+                FOREIGN KEY (unit_id) REFERENCES work_units(id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS idx_work_verifications_unit
+                ON work_verifications(unit_id, id DESC);
+
+            CREATE TABLE IF NOT EXISTS work_reviews (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                stage_id TEXT NOT NULL,
+                order_id TEXT NOT NULL,
+                reviewer_agent_id TEXT NOT NULL DEFAULT '',
+                reviewer_name TEXT NOT NULL DEFAULT '',
+                verdict TEXT NOT NULL DEFAULT 'pending',
+                summary TEXT NOT NULL DEFAULT '',
+                target_unit_ids_json TEXT NOT NULL DEFAULT '[]',
+                created_at REAL NOT NULL,
+                FOREIGN KEY (stage_id) REFERENCES work_stages(id) ON DELETE CASCADE,
+                FOREIGN KEY (order_id) REFERENCES work_orders(id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS idx_work_reviews_stage
+                ON work_reviews(stage_id, id DESC);
+            "#,
+        )?;
+
+        // Safe incremental column migrations for imported legacy SQLite databases.
+        let agent_cols = Self::table_columns(&conn, "agents")?;
+        if !agent_cols.contains("reasoning_effort") {
+            conn.execute("ALTER TABLE agents ADD COLUMN reasoning_effort TEXT NOT NULL DEFAULT ''", [])?;
+        }
+        if !agent_cols.contains("personality") {
+            conn.execute("ALTER TABLE agents ADD COLUMN personality TEXT NOT NULL DEFAULT ''", [])?;
+        }
+
+        let room_cols = Self::table_columns(&conn, "rooms")?;
+        for col in [
+            "avatar_emoji",
+            "avatar_color",
+            "avatar_url",
+            "admin_agent_id",
+            "admin_model",
+            "admin_effort",
+            "user_nickname",
+            "source_kind",
+            "source_session_id",
+            "workspace_id",
+        ] {
+            if !room_cols.contains(col) {
+                conn.execute(&format!("ALTER TABLE rooms ADD COLUMN {col} TEXT NOT NULL DEFAULT ''"), [])?;
+            }
+        }
+        if !room_cols.contains("admin_enabled") {
+            conn.execute("ALTER TABLE rooms ADD COLUMN admin_enabled INTEGER NOT NULL DEFAULT 0", [])?;
+        }
+        if !room_cols.contains("admin_provider") {
+            conn.execute("ALTER TABLE rooms ADD COLUMN admin_provider TEXT NOT NULL DEFAULT 'agy'", [])?;
+        }
+        if !room_cols.contains("last_read_msg_id") {
+            conn.execute("ALTER TABLE rooms ADD COLUMN last_read_msg_id INTEGER NOT NULL DEFAULT 0", [])?;
+            conn.execute(
+                "UPDATE rooms SET last_read_msg_id = COALESCE((SELECT MAX(m.id) FROM messages m WHERE m.room_id = rooms.id), 0)",
+                [],
+            )?;
+        }
+        if !room_cols.contains("dissolved_at") {
+            conn.execute("ALTER TABLE rooms ADD COLUMN dissolved_at REAL", [])?;
+        }
+
+        let sess_cols = Self::table_columns(&conn, "room_sessions")?;
+        if !sess_cols.contains("fork_from_session_id") {
+            conn.execute(
+                "ALTER TABLE room_sessions ADD COLUMN fork_from_session_id TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
+
+        let member_cols = Self::table_columns(&conn, "room_members")?;
+        if !member_cols.contains("nickname") {
+            conn.execute("ALTER TABLE room_members ADD COLUMN nickname TEXT NOT NULL DEFAULT ''", [])?;
+        }
+
+        let ws_cols = Self::table_columns(&conn, "workspaces")?;
+        if !ws_cols.contains("parent_id") {
+            conn.execute("ALTER TABLE workspaces ADD COLUMN parent_id TEXT NOT NULL DEFAULT ''", [])?;
+        }
+        if !ws_cols.contains("setup_cmd") {
+            conn.execute("ALTER TABLE workspaces ADD COLUMN setup_cmd TEXT NOT NULL DEFAULT ''", [])?;
+        }
+        if !ws_cols.contains("verify_cmd") {
+            conn.execute("ALTER TABLE workspaces ADD COLUMN verify_cmd TEXT NOT NULL DEFAULT ''", [])?;
+        }
+
+        let pdoc_cols = Self::table_columns(&conn, "project_docs")?;
+        if !pdoc_cols.contains("parent_id") {
+            conn.execute("ALTER TABLE project_docs ADD COLUMN parent_id INTEGER", [])?;
+        }
+        if !pdoc_cols.contains("node_type") {
+            conn.execute(
+                "ALTER TABLE project_docs ADD COLUMN node_type TEXT NOT NULL DEFAULT 'doc'",
+                [],
+            )?;
+        }
+        if !pdoc_cols.contains("sort_order") {
+            conn.execute(
+                "ALTER TABLE project_docs ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
+
+        let wo_cols = Self::table_columns(&conn, "work_orders")?;
+        if !wo_cols.contains("parent_agent_id") {
+            conn.execute(
+                "ALTER TABLE work_orders ADD COLUMN parent_agent_id TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
+        if !wo_cols.contains("next_role") {
+            conn.execute(
+                "ALTER TABLE work_orders ADD COLUMN next_role TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
+        if !wo_cols.contains("parent_summary") {
+            conn.execute(
+                "ALTER TABLE work_orders ADD COLUMN parent_summary TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
+        if !wo_cols.contains("target_order_id") {
+            conn.execute(
+                "ALTER TABLE work_orders ADD COLUMN target_order_id TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
+
+        let wu_cols = Self::table_columns(&conn, "work_units")?;
+        if !wu_cols.contains("activity_steps_json") {
+            conn.execute(
+                "ALTER TABLE work_units ADD COLUMN activity_steps_json TEXT NOT NULL DEFAULT '[]'",
+                [],
+            )?;
+        }
+
+        // Convert orphaned 'thinking' sessions left across app restarts into explicit error notices.
+        let mut stale_stmt = conn.prepare(
+            r#"
+            SELECT rs.room_id, rs.agent_id, a.name, a.provider, a.avatar_emoji, a.avatar_color, a.title
+            FROM room_sessions rs
+            LEFT JOIN agents a ON a.id = rs.agent_id
+            WHERE rs.status = 'thinking'
+            "#,
+        )?;
+        let stale_rows: Vec<(String, String, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>)> =
+            stale_stmt
+                .query_map([], |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+        drop(stale_stmt);
+
+        if !stale_rows.is_empty() {
+            let ts = now_epoch();
+            for (room_id, agent_id, name, provider, emoji, color, title) in stale_rows {
+                conn.execute(
+                    "UPDATE room_sessions SET status = 'error', last_error = ?1, updated_at = ?2 WHERE room_id = ?3 AND agent_id = ?4",
+                    params!["interrupted_by_restart", ts, room_id, agent_id],
+                )?;
+                let meta = json!({
+                    "is_error": true,
+                    "error_kind": "interrupted",
+                    "sys_code": "interrupted_by_restart",
+                    "sys_params": {},
+                    "provider": provider.unwrap_or_default(),
+                    "avatar_emoji": emoji.unwrap_or_else(|| "🤖".to_string()),
+                    "avatar_color": color.unwrap_or_else(|| "#1456f0".to_string()),
+                    "title": title.unwrap_or_default(),
+                });
+                conn.execute(
+                    r#"
+                    INSERT INTO messages (
+                        room_id, sender_type, sender_id, sender_name, content,
+                        attachments_json, mentions_json, meta_json, created_at
+                    ) VALUES (?1, 'agent', ?2, ?3, ?4, '[]', '[]', ?5, ?6)
+                    "#,
+                    params![
+                        room_id,
+                        agent_id,
+                        name.unwrap_or_else(|| "智能体".to_string()),
+                        "本轮回复失败：应用重启中断了当前任务。你可以点击下方「重试」重新唤醒我。",
+                        meta.to_string(),
+                        ts
+                    ],
+                )?;
+            }
+        }
+
+        // Recover orphaned in-flight work orders/units interrupted by an abrupt app restart.
+        let restart_ts = now_epoch();
+        conn.execute(
+            "UPDATE work_units SET status = 'failed', error = 'interrupted_by_restart', updated_at = ?1 WHERE status IN ('preparing', 'running', 'verifying')",
+            params![restart_ts],
+        )?;
+        conn.execute(
+            "UPDATE work_stages SET status = 'failed', updated_at = ?1 WHERE status IN ('running', 'synthesizing')",
+            params![restart_ts],
+        )?;
+        conn.execute(
+            "UPDATE work_orders SET status = 'failed', updated_at = ?1 WHERE status = 'running'",
+            params![restart_ts],
+        )?;
+
+        Self::compact_legacy_agent_ids(&conn)?;
+
+        // Idempotently decouple the legacy hardcoded `@审查官` phrase in the default seeded
+        // architect prompt so rooms with renamed or absent reviewers never receive ghost handoffs.
+        conn.execute(
+            "UPDATE agents SET role_prompt = REPLACE(role_prompt, ?1, ?2), updated_at = ?3 WHERE role_prompt LIKE '%' || ?1 || '%'",
+            params![
+                "完成后在群里交接给 @审查官 请求挑刺审核。",
+                "若群内有负责审查把关的成员，完成后可交由其挑刺评审。",
+                now_epoch()
+            ],
+        )?;
+
+        Ok(())
+    }
+
+    /// One-time atomic compaction of legacy random-hex agent keys (e.g. `ag_149b9630e3`)
+    /// into clean monotonic short keys (`ag_1`, `ag_2`, ...), updating all referencing tables.
+    fn compact_legacy_agent_ids(conn: &Connection) -> AppResult<()> {
+        let mut stmt = conn.prepare("SELECT id FROM agents ORDER BY created_at ASC, id ASC")?;
+        let legacy_ids: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .filter(|id| parse_short_agent_seq(id).is_none())
+            .collect();
+        drop(stmt);
+
+        if legacy_ids.is_empty() {
+            return Ok(());
+        }
+
+        conn.pragma_update(None, "foreign_keys", "OFF")?;
+        let migrate_res: AppResult<()> = (|| {
+            conn.execute_batch("BEGIN IMMEDIATE")?;
+            let mut mapping: HashMap<String, String> = HashMap::new();
+            for old_id in &legacy_ids {
+                let new_id = allocate_next_agent_id(conn)?;
+                mapping.insert(old_id.clone(), new_id);
+            }
+
+            for (old_id, new_id) in &mapping {
+                conn.execute(
+                    "UPDATE agents SET id = ?1 WHERE id = ?2",
+                    params![new_id, old_id],
+                )?;
+                conn.execute(
+                    "UPDATE room_members SET agent_id = ?1 WHERE agent_id = ?2",
+                    params![new_id, old_id],
+                )?;
+                conn.execute(
+                    "UPDATE room_sessions SET agent_id = ?1 WHERE agent_id = ?2",
+                    params![new_id, old_id],
+                )?;
+                conn.execute(
+                    "UPDATE memories SET agent_id = ?1 WHERE agent_id = ?2",
+                    params![new_id, old_id],
+                )?;
+                conn.execute(
+                    "UPDATE rooms SET admin_agent_id = ?1 WHERE admin_agent_id = ?2",
+                    params![new_id, old_id],
+                )?;
+                conn.execute(
+                    "UPDATE messages SET sender_id = ?1 WHERE sender_id = ?2",
+                    params![new_id, old_id],
+                )?;
+                conn.execute(
+                    "UPDATE work_units SET agent_id = ?1 WHERE agent_id = ?2",
+                    params![new_id, old_id],
+                )?;
+                conn.execute(
+                    "UPDATE work_orders SET parent_agent_id = ?1 WHERE parent_agent_id = ?2",
+                    params![new_id, old_id],
+                )?;
+                conn.execute(
+                    "UPDATE work_reviews SET reviewer_agent_id = ?1 WHERE reviewer_agent_id = ?2",
+                    params![new_id, old_id],
+                )?;
+            }
+
+            // Remap `default_admin_agent_id` in settings if it pointed at a compacted agent.
+            if let Some(raw_val) = conn
+                .query_row(
+                    "SELECT value_json FROM settings WHERE key = 'default_admin_agent_id'",
+                    [],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()?
+            {
+                if let Ok(Value::String(cur)) = serde_json::from_str::<Value>(&raw_val) {
+                    if let Some(new_id) = mapping.get(&cur) {
+                        let encoded = serde_json::to_string(&Value::String(new_id.clone()))?;
+                        conn.execute(
+                            "UPDATE settings SET value_json = ?1, updated_at = ?2 WHERE key = 'default_admin_agent_id'",
+                            params![encoded, now_epoch()],
+                        )?;
+                    }
+                }
+            }
+
+            // Remap agent IDs referenced inside message `mentions_json` and `meta_json`.
+            let mut msg_stmt = conn.prepare(
+                "SELECT id, mentions_json, meta_json FROM messages WHERE mentions_json != '[]' OR meta_json != '{}'",
+            )?;
+            let msg_rows: Vec<(i64, String, String)> = msg_stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<Result<Vec<_>, _>>()?;
+            drop(msg_stmt);
+
+            for (msg_id, mentions_raw, meta_raw) in msg_rows {
+                let mut mentions_changed = false;
+                let mut mentions_out = mentions_raw.clone();
+                if let Ok(mut arr) = serde_json::from_str::<Vec<String>>(&mentions_raw) {
+                    for item in &mut arr {
+                        if let Some(new_id) = mapping.get(item.as_str()) {
+                            *item = new_id.clone();
+                            mentions_changed = true;
+                        }
+                    }
+                    if mentions_changed {
+                        mentions_out = serde_json::to_string(&arr)?;
+                    }
+                }
+
+                let mut meta_changed = false;
+                let mut meta_out = meta_raw.clone();
+                if let Ok(Value::Object(mut obj)) = serde_json::from_str::<Value>(&meta_raw) {
+                    if let Some(Value::String(aid)) = obj.get_mut("agent_id") {
+                        if let Some(new_id) = mapping.get(aid.as_str()) {
+                            *aid = new_id.clone();
+                            meta_changed = true;
+                        }
+                    }
+                    if let Some(Value::Array(next_arr)) = obj.get_mut("next_ids") {
+                        for item in next_arr.iter_mut() {
+                            if let Value::String(aid) = item {
+                                if let Some(new_id) = mapping.get(aid.as_str()) {
+                                    *aid = new_id.clone();
+                                    meta_changed = true;
+                                }
+                            }
+                        }
+                    }
+                    if meta_changed {
+                        meta_out = serde_json::to_string(&Value::Object(obj))?;
+                    }
+                }
+
+                if mentions_changed || meta_changed {
+                    conn.execute(
+                        "UPDATE messages SET mentions_json = ?1, meta_json = ?2 WHERE id = ?3",
+                        params![mentions_out, meta_out, msg_id],
+                    )?;
+                }
+            }
+
+            conn.execute_batch("COMMIT")?;
+            Ok(())
+        })();
+
+        if migrate_res.is_err() {
+            let _ = conn.execute_batch("ROLLBACK");
+        }
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        migrate_res
+    }
+
+    pub(crate) fn decode_agent(row: &Row<'_>) -> rusqlite::Result<Agent> {
+        let skills_json: String = row.get("enabled_skills_json")?;
+        let enabled_skills: Vec<String> = serde_json::from_str(&skills_json).unwrap_or_default();
+        let raw_title: String = row.get("title")?;
+        Ok(Agent {
+            id: row.get("id")?,
+            name: row.get("name")?,
+            title: normalize_role_key(&raw_title).to_string(),
+            personality: row.get("personality").unwrap_or_default(),
+            avatar_emoji: row.get("avatar_emoji")?,
+            avatar_color: row.get("avatar_color")?,
+            provider: row.get("provider")?,
+            model: row.get("model")?,
+            reasoning_effort: row.get("reasoning_effort")?,
+            role_prompt: row.get("role_prompt")?,
+            default_cwd: row.get("default_cwd")?,
+            sandbox_mode: row.get("sandbox_mode")?,
+            enabled_skills,
+            created_at: row.get("created_at")?,
+            updated_at: row.get("updated_at")?,
+        })
+    }
+
+    pub(crate) fn decode_message(row: &Row<'_>) -> rusqlite::Result<Message> {
+        let att_json: String = row.get("attachments_json")?;
+        let mentions_json: String = row.get("mentions_json")?;
+        let meta_json: String = row.get("meta_json")?;
+        let attachments: Vec<Attachment> = serde_json::from_str(&att_json).unwrap_or_default();
+        let mentions: Vec<String> = serde_json::from_str(&mentions_json).unwrap_or_default();
+        let meta = serde_json::from_str(&meta_json).unwrap_or_default();
+        Ok(Message {
+            id: row.get("id")?,
+            room_id: row.get("room_id")?,
+            sender_type: row.get("sender_type")?,
+            sender_id: row.get("sender_id")?,
+            sender_name: row.get("sender_name")?,
+            content: row.get("content")?,
+            attachments,
+            mentions,
+            meta,
+            created_at: row.get("created_at")?,
+        })
+    }
+
+    pub(crate) fn decode_memory(row: &Row<'_>) -> rusqlite::Result<Memory> {
+        let tags_json: String = row.get("tags_json")?;
+        let tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
+        let enabled_i: i64 = row.get("enabled")?;
+        Ok(Memory {
+            id: row.get("id")?,
+            scope: row.get("scope")?,
+            agent_id: row.get("agent_id")?,
+            title: row.get("title")?,
+            content: row.get("content")?,
+            source_room_id: row.get("source_room_id")?,
+            source_msg_id: row.get("source_msg_id")?,
+            tags,
+            enabled: enabled_i != 0,
+            created_at: row.get("created_at")?,
+            updated_at: row.get("updated_at")?,
+        })
+    }
+
+    pub(crate) fn decode_skill(row: &Row<'_>) -> rusqlite::Result<Skill> {
+        let enabled_i: i64 = row.get("enabled")?;
+        Ok(Skill {
+            id: row.get("id")?,
+            name: row.get("name")?,
+            description: row.get("description")?,
+            instructions: row.get("instructions")?,
+            enabled: enabled_i != 0,
+            created_at: row.get("created_at")?,
+            updated_at: row.get("updated_at")?,
+        })
+    }
+
+    pub(crate) fn decode_workspace(row: &Row<'_>) -> rusqlite::Result<Workspace> {
+        let is_default_i: i64 = row.get("is_default")?;
+        Ok(Workspace {
+            id: row.get("id")?,
+            name: row.get("name")?,
+            cwd: row.get("cwd")?,
+            description: row.get("description")?,
+            parent_id: row.get("parent_id").unwrap_or_default(),
+            setup_cmd: row.get("setup_cmd").unwrap_or_default(),
+            verify_cmd: row.get("verify_cmd").unwrap_or_default(),
+            is_default: is_default_i != 0,
+            sort_order: row.get("sort_order")?,
+            created_at: row.get("created_at")?,
+            updated_at: row.get("updated_at")?,
+        })
+    }
+}

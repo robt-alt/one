@@ -1,0 +1,928 @@
+use crate::domain::agent::{normalize_role_key, role_label, Agent};
+use crate::domain::message::{Attachment, Message, TopicIndexItem};
+use crate::domain::orchestration::prompt_templates::{render_template, PromptId, PromptLocale};
+use crate::domain::orchestration::routing_pipeline::TWO_STAGE_CANDIDATE_THRESHOLD;
+use crate::domain::project_doc::{doc_category_label_en, doc_category_label_zh, ProjectDoc};
+use crate::domain::reference::ResolvedReferenceBlock;
+use crate::domain::room::{Room, RoomMember};
+use crate::domain::vault::{Memory, Skill};
+use crate::shared::text::take_chars;
+
+const CANONICAL_ROLE_DISPLAY_ORDER: &[&str] = &[
+    "planning",
+    "execution",
+    "review",
+    "research",
+    "creative",
+    "companion",
+    "general",
+];
+
+/// Format the room collaborator roster injected into a member's initial prompt.
+/// - Small groups (<= threshold non-admin collaborators): list each collaborator `@Name (Role)`.
+/// - Large groups (> threshold): aggregate by canonical Role Enum so member prompts stay O(1)
+///   regardless of room size (e.g. 10 or 100 agents).
+pub fn format_member_roster_desc(room: &Room, locale: PromptLocale) -> String {
+    let admin_id = room.admin_agent_id.trim();
+    let mut collaborators: Vec<&RoomMember> = room
+        .members
+        .iter()
+        .filter(|m| admin_id.is_empty() || m.agent.id != admin_id)
+        .collect();
+    if collaborators.is_empty() {
+        collaborators = room.members.iter().collect();
+    }
+
+    if collaborators.len() <= TWO_STAGE_CANDIDATE_THRESHOLD {
+        return collaborators
+            .iter()
+            .map(|m| {
+                let role = role_label(&m.agent.title, locale);
+                match locale {
+                    PromptLocale::ZhCn => format!("@{}（{}）", m.effective_name(), role),
+                    PromptLocale::EnUs => format!("@{} ({})", m.effective_name(), role),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(match locale {
+                PromptLocale::ZhCn => "、",
+                PromptLocale::EnUs => ", ",
+            });
+    }
+
+    let mut counts: std::collections::HashMap<&'static str, usize> = std::collections::HashMap::new();
+    for m in &collaborators {
+        let rk = normalize_role_key(&m.agent.title);
+        if rk != "coordination" {
+            *counts.entry(rk).or_insert(0) += 1;
+        }
+    }
+    let summary_parts: Vec<String> = CANONICAL_ROLE_DISPLAY_ORDER
+        .iter()
+        .filter_map(|&rk| {
+            counts
+                .get(rk)
+                .copied()
+                .filter(|&c| c > 0)
+                .map(|c| format!("{}×{c}", role_label(rk, locale)))
+        })
+        .collect();
+    let total = collaborators.len();
+    match locale {
+        PromptLocale::ZhCn => format!(
+            "按职责分工（共 {total} 人）：{}（大群模式下建议下一步请按职责说明，由群管理员指派具体成员）",
+            summary_parts.join("、")
+        ),
+        PromptLocale::EnUs => format!(
+            "By role ({total} members): {} (large-group mode: specify the target role in [NEXT:] and the Group Admin will pick the member)",
+            summary_parts.join(", ")
+        ),
+    }
+}
+
+fn build_project_doc_toc_lines(project_docs: &[ProjectDoc], locale: PromptLocale) -> Vec<String> {
+    use std::collections::{HashMap, HashSet};
+
+    if project_docs.is_empty() {
+        return Vec::new();
+    }
+
+    let valid_ids: HashSet<i64> = project_docs.iter().map(|d| d.id).collect();
+    let mut children_map: HashMap<Option<i64>, Vec<&ProjectDoc>> = HashMap::new();
+    for doc in project_docs {
+        let parent_key = doc.parent_id.filter(|pid| valid_ids.contains(pid) && *pid != doc.id);
+        children_map.entry(parent_key).or_default().push(doc);
+    }
+    for siblings in children_map.values_mut() {
+        siblings.sort_by_key(|d| (d.sort_order, d.id));
+    }
+
+    fn subtree_has_readable_doc(
+        node: &ProjectDoc,
+        children_map: &HashMap<Option<i64>, Vec<&ProjectDoc>>,
+        visiting: &mut HashSet<i64>,
+    ) -> bool {
+        if !visiting.insert(node.id) {
+            return false;
+        }
+        let has_doc = !node.is_folder()
+            || children_map
+                .get(&Some(node.id))
+                .map(|kids| {
+                    kids.iter()
+                        .any(|c| subtree_has_readable_doc(c, children_map, visiting))
+                })
+                .unwrap_or(false);
+        visiting.remove(&node.id);
+        has_doc
+    }
+
+    fn walk(
+        parent: Option<i64>,
+        depth: usize,
+        children_map: &HashMap<Option<i64>, Vec<&ProjectDoc>>,
+        locale: PromptLocale,
+        visited: &mut HashSet<i64>,
+        out: &mut Vec<String>,
+    ) {
+        let Some(nodes) = children_map.get(&parent) else {
+            return;
+        };
+        let indent = "  ".repeat(depth.min(6));
+        for d in nodes {
+            if !visited.insert(d.id) {
+                continue;
+            }
+            if d.is_folder() {
+                let mut check_vis = HashSet::new();
+                if subtree_has_readable_doc(d, children_map, &mut check_vis) {
+                    out.push(format!("{indent}- 📁 {}", d.title));
+                    walk(Some(d.id), depth + 1, children_map, locale, visited, out);
+                }
+                continue;
+            }
+
+            let cat_label = match locale {
+                PromptLocale::ZhCn => doc_category_label_zh(&d.category),
+                PromptLocale::EnUs => doc_category_label_en(&d.category),
+            };
+            let src_part = match (d.source_workspace_name.trim(), d.source_room_name.trim()) {
+                ("", "") => String::new(),
+                (ws, "") => ws.to_string(),
+                ("", rm) => rm.to_string(),
+                (ws, rm) => format!("{ws} · {rm}"),
+            };
+            let sum_part = if d.summary.trim().is_empty() {
+                String::new()
+            } else {
+                match locale {
+                    PromptLocale::ZhCn => format!(" — 摘要：{}", d.summary.trim()),
+                    PromptLocale::EnUs => format!(" — {}", d.summary.trim()),
+                }
+            };
+            let line = match locale {
+                PromptLocale::ZhCn => {
+                    let from = if src_part.is_empty() {
+                        String::new()
+                    } else {
+                        format!("｜来自：{src_part}")
+                    };
+                    format!(
+                        "{indent}- [文档 #{}｜{}｜v{}{}] {}{}",
+                        d.id, cat_label, d.version, from, d.title, sum_part
+                    )
+                }
+                PromptLocale::EnUs => {
+                    let from = if src_part.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" | from: {src_part}")
+                    };
+                    format!(
+                        "{indent}- [Doc #{} | {} | v{}{}] {}{}",
+                        d.id, cat_label, d.version, from, d.title, sum_part
+                    )
+                }
+            };
+            out.push(line);
+            walk(Some(d.id), depth + 1, children_map, locale, visited, out);
+        }
+    }
+
+    let mut out = Vec::new();
+    let mut visited = HashSet::new();
+    walk(None, 0, &children_map, locale, &mut visited, &mut out);
+    out
+}
+
+fn format_resolved_references(
+    resolved_refs: &[ResolvedReferenceBlock],
+    locale: PromptLocale,
+) -> Option<String> {
+    if resolved_refs.is_empty() {
+        return None;
+    }
+    let blocks: Vec<String> = resolved_refs
+        .iter()
+        .map(|r| format!("=== [{}] {} ===\n{}", r.section_tag, r.label, r.body.trim()))
+        .collect();
+    let header = match locale {
+        PromptLocale::ZhCn => {
+            "【用户本轮通过 @ 明确指定的参考内容与能力（请直接结合以下内容作答，无需再重复调阅）】"
+        }
+        PromptLocale::EnUs => {
+            "[Explicitly @-Referenced Context & Capabilities (use directly in this turn)]"
+        }
+    };
+    Some(format!("{header}\n{}", blocks.join("\n\n")))
+}
+
+fn format_attachments(attachments: &[Attachment], locale: PromptLocale) -> String {
+    if attachments.is_empty() {
+        return String::new();
+    }
+    let tag = match locale {
+        PromptLocale::ZhCn => "附件",
+        PromptLocale::EnUs => "Attachment",
+    };
+    attachments
+        .iter()
+        .map(|att| {
+            let label = if att.name.is_empty() {
+                att.path.as_str()
+            } else {
+                att.name.as_str()
+            };
+            format!("[{tag}: {} -> {}]", label, att.path)
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_turn_prompt(
+    agent: &Agent,
+    room: &Room,
+    new_messages: &[Message],
+    topic_index: &[TopicIndexItem],
+    root_project_name: &str,
+    project_docs: &[ProjectDoc],
+    resolved_refs: &[ResolvedReferenceBlock],
+    memories: &[Memory],
+    skills: &[Skill],
+    is_resume: bool,
+    hop: i32,
+    max_hops: i32,
+    has_platform_mcp: bool,
+    locale: PromptLocale,
+) -> String {
+    let my_name = room
+        .members
+        .iter()
+        .find(|m| m.agent.id == agent.id)
+        .map(|m| m.effective_name())
+        .unwrap_or(agent.name.as_str());
+    let user_fallback = match locale {
+        PromptLocale::ZhCn => "用户",
+        PromptLocale::EnUs => "User",
+    };
+    let user_label = room.effective_user_label(user_fallback);
+    let members_desc = format_member_roster_desc(room, locale);
+
+    let cwd_display = if !room.cwd.trim().is_empty() {
+        room.cwd.as_str()
+    } else {
+        match locale {
+            PromptLocale::ZhCn => "未关联本地项目目录",
+            PromptLocale::EnUs => "none (no local project directory bound)",
+        }
+    };
+
+    let admin_id = room.admin_agent_id.trim();
+    let mut other_role_keys: Vec<&'static str> = Vec::new();
+    for m in &room.members {
+        if m.agent.id == agent.id || (!admin_id.is_empty() && m.agent.id == admin_id) {
+            continue;
+        }
+        let rk = normalize_role_key(&m.agent.title);
+        if rk != "coordination" && !other_role_keys.contains(&rk) {
+            other_role_keys.push(rk);
+        }
+    }
+    let my_role_label = role_label(&agent.title, locale);
+    let allow_reroute = room.kind == "group" && room.admin_enabled && !other_role_keys.is_empty();
+    let reroute_enum_pipe = other_role_keys.join("|");
+    let reroute_roles_desc = other_role_keys
+        .iter()
+        .map(|k| format!("{}({})", k, role_label(k, locale)))
+        .collect::<Vec<_>>()
+        .join(" / ");
+
+    let mut sections: Vec<String> = Vec::new();
+
+    if !is_resume {
+        let mut identity = match locale {
+            PromptLocale::ZhCn => {
+                let mut s = format!("【你的身份】\n你是「{my_name}」");
+                if my_name != agent.name {
+                    s.push_str(&format!("（原名：{}）", agent.name));
+                }
+                if !agent.title.trim().is_empty() {
+                    s.push_str(&format!("（职责类型：{}）", my_role_label));
+                }
+                if !agent.personality.trim().is_empty() {
+                    s.push_str(&format!(
+                        "（性格：{}，请贴合此性格自然表达与行事）",
+                        agent.personality.trim()
+                    ));
+                }
+                s.push('。');
+                s
+            }
+            PromptLocale::EnUs => {
+                let mut s = format!("[Your Identity]\nYou are \"{my_name}\"");
+                if my_name != agent.name {
+                    s.push_str(&format!(" (base name: {})", agent.name));
+                }
+                if !agent.title.trim().is_empty() {
+                    s.push_str(&format!(" (role: {my_role_label})"));
+                }
+                if !agent.personality.trim().is_empty() {
+                    s.push_str(&format!(
+                        " (style: {}, reflect this naturally)",
+                        agent.personality.trim()
+                    ));
+                }
+                s.push('.');
+                s
+            }
+        };
+        let rp = if agent.role_prompt.trim().is_empty() {
+            match locale {
+                PromptLocale::ZhCn => "请认真协作、给出有据可查的回复。",
+                PromptLocale::EnUs => "Collaborate carefully and provide evidence-backed answers.",
+            }
+        } else {
+            agent.role_prompt.trim()
+        };
+        identity.push_str(&format!("\n{rp}"));
+        sections.push(identity);
+
+        let reroute_rule = if allow_reroute {
+            format!(
+                "{}\n",
+                render_template(
+                    PromptId::MemberRerouteFresh,
+                    locale,
+                    &[
+                        ("my_role_label", my_role_label),
+                        ("reroute_roles_desc", &reroute_roles_desc),
+                        ("reroute_enum_pipe", &reroute_enum_pipe),
+                    ],
+                )
+            )
+        } else {
+            String::new()
+        };
+
+        let workbench_rule = if room.kind == "group" {
+            let pid = if has_platform_mcp {
+                PromptId::MemberWorkbenchMcp
+            } else {
+                PromptId::MemberWorkbenchFallback
+            };
+            format!("\n{}", render_template(pid, locale, &[]))
+        } else {
+            String::new()
+        };
+        let self_tools_rule = if has_platform_mcp {
+            String::new()
+        } else {
+            format!(
+                "\n{}",
+                render_template(PromptId::MemberSelfToolsFallback, locale, &[])
+            )
+        };
+
+        sections.push(render_template(
+            PromptId::MemberTurnRulesFresh,
+            locale,
+            &[
+                ("room_name", &room.name),
+                ("user_label", user_label),
+                ("my_name", my_name),
+                ("members_desc", &members_desc),
+                ("cwd_display", cwd_display),
+                ("reroute_rule", &reroute_rule),
+                ("workbench_rule", &workbench_rule),
+                ("self_tools_rule", &self_tools_rule),
+            ],
+        ));
+    } else {
+        let persona_note = if agent.personality.trim().is_empty() {
+            String::new()
+        } else {
+            match locale {
+                PromptLocale::ZhCn => format!("｜性格：{}", agent.personality.trim()),
+                PromptLocale::EnUs => format!(" | Style: {}", agent.personality.trim()),
+            }
+        };
+        let reroute_rule = if allow_reroute {
+            render_template(
+                PromptId::MemberRerouteResume,
+                locale,
+                &[
+                    ("my_role_label", my_role_label),
+                    ("reroute_roles_desc", &reroute_roles_desc),
+                    ("reroute_enum_pipe", &reroute_enum_pipe),
+                ],
+            )
+        } else {
+            String::new()
+        };
+        let workbench_resume_hint = if room.kind == "group" {
+            let pid = if has_platform_mcp {
+                PromptId::MemberWorkbenchResumeMcp
+            } else {
+                PromptId::MemberWorkbenchResumeFallback
+            };
+            render_template(pid, locale, &[])
+        } else {
+            String::new()
+        };
+        sections.push(render_template(
+            PromptId::MemberTurnRulesResume,
+            locale,
+            &[
+                ("room_name", &room.name),
+                ("user_label", user_label),
+                ("my_name", my_name),
+                ("persona_note", &persona_note),
+                ("members_desc", &members_desc),
+                ("workbench_resume_hint", &workbench_resume_hint),
+                ("reroute_rule", &reroute_rule),
+            ],
+        ));
+    }
+
+    if !memories.is_empty() {
+        let mem_lines: Vec<String> = memories
+            .iter()
+            .map(|m| {
+                let scope_tag = match (locale, m.scope.as_str()) {
+                    (PromptLocale::ZhCn, "global") => "全员通用",
+                    (PromptLocale::ZhCn, _) => "个人经验",
+                    (PromptLocale::EnUs, "global") => "Global",
+                    (PromptLocale::EnUs, _) => "Personal",
+                };
+                format!("- [{scope_tag}] {}：{}", m.title, m.content)
+            })
+            .collect();
+        let header = match locale {
+            PromptLocale::ZhCn => "【通用沉淀经验（跨对话复用）】",
+            PromptLocale::EnUs => "[Shared Memories (Cross-Conversation)]",
+        };
+        sections.push(format!("{header}\n{}", mem_lines.join("\n")));
+    }
+
+    if !skills.is_empty() {
+        let skill_lines: Vec<String> = skills
+            .iter()
+            .map(|s| {
+                let body = format!("{} {}", s.description, s.instructions);
+                format!("- **{}**：{}", s.name, body.trim())
+            })
+            .collect();
+        let header = match locale {
+            PromptLocale::ZhCn => "【通用技能（跨对话复用）】",
+            PromptLocale::EnUs => "[Shared Skills (Cross-Conversation)]",
+        };
+        sections.push(format!("{header}\n{}", skill_lines.join("\n")));
+    }
+
+    if !room.blackboard.trim().is_empty() {
+        let header = match locale {
+            PromptLocale::ZhCn => "【本群共享黑板（仅本群可见）】",
+            PromptLocale::EnUs => "[Group Shared Blackboard (Room-Scoped)]",
+        };
+        sections.push(format!("{header}\n{}", room.blackboard.trim()));
+    }
+
+    let doc_lines = build_project_doc_toc_lines(project_docs, locale);
+    if !doc_lines.is_empty() {
+        let proj_label = if root_project_name.trim().is_empty() {
+            match locale {
+                PromptLocale::ZhCn => "当前项目",
+                PromptLocale::EnUs => "Current Project",
+            }
+        } else {
+            root_project_name.trim()
+        };
+        match (locale, has_platform_mcp) {
+            (PromptLocale::ZhCn, true) => sections.push(format!(
+                "【本项目空间文档目录（根项目：{proj_label}）】\n{}\n\
+                如需文档正文请直接调用 `read_project_doc` 工具；若正式回复依据了其中文档，末尾另起行附 `[CITE_DOC: #文档编号]`。",
+                doc_lines.join("\n")
+            )),
+            (PromptLocale::EnUs, true) => sections.push(format!(
+                "[Project Space Document Index (Root Project: {proj_label})]\n{}\n\
+                Call `read_project_doc` for full text when needed; append `[CITE_DOC: #ID]` on a final line if your reply relies on any listed doc.",
+                doc_lines.join("\n")
+            )),
+            (PromptLocale::ZhCn, false) => sections.push(format!(
+                "【本项目空间文档目录（根项目：{proj_label}，跨群共享、按需调阅）】\n{}\n\
+                说明：以上是同一根项目下沉淀的设计文档、接口契约与项目经验目录（为保持上下文整洁，默认不灌入全文）。\
+                若本轮分析/设计需要查阅某篇文档的完整正文（或发现目录中的版本号已更新），请**仅输出一行** `[READ_DOC: #文档编号]`（可一次查多篇，如 `[READ_DOC: #1, #2]`），不要盲猜文档细节；\
+                平台会立刻把对应全文发给你，再由你正式回复。此外，只要你本轮正式回复实际依据或讨论了上述任一文档（含之前已读过的内容），请在回复最末尾另起一行附带 `[CITE_DOC: #文档编号]`（平台会自动隐藏并用于同步活跃引用状态；若本轮回复与这些文档无关则不要输出）。",
+                doc_lines.join("\n")
+            )),
+            (PromptLocale::EnUs, false) => sections.push(format!(
+                "[Project Space Document Index (Root Project: {proj_label}, Shared & On-Demand)]\n{}\n\
+                Note: full contents are omitted to keep context lean. If you need the full text of any document above (or notice its version increased), \
+                output **only one line** `[READ_DOC: #ID]` (e.g. `[READ_DOC: #1, #2]`) instead of guessing; \
+                the full content will be supplied immediately before your final reply. Additionally, whenever your final reply relies on or discusses any document above (even if read earlier), append `[CITE_DOC: #ID]` on a separate final line (auto-hidden by the platform to track active citations; omit if unrelated).",
+                doc_lines.join("\n")
+            )),
+        }
+    }
+
+    if !topic_index.is_empty() {
+        let idx_lines: Vec<String> = topic_index
+            .iter()
+            .map(|t| {
+                let read_tag = match (locale, t.unread) {
+                    (PromptLocale::ZhCn, true) => "未读",
+                    (PromptLocale::ZhCn, false) => "已读",
+                    (PromptLocale::EnUs, true) => "unread",
+                    (PromptLocale::EnUs, false) => "read",
+                };
+                let who_str = t
+                    .participants
+                    .iter()
+                    .take(4)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("→");
+                let status_str = if t.status.is_empty() {
+                    String::new()
+                } else {
+                    format!("｜{}", t.status)
+                };
+                match locale {
+                    PromptLocale::ZhCn => format!(
+                        "- [话题 #{}｜{}｜{}条｜{}{}] {}",
+                        t.topic_id, read_tag, t.msg_count, who_str, status_str, t.summary
+                    ),
+                    PromptLocale::EnUs => format!(
+                        "- [Topic #{} | {} | {} msgs | {}{}] {}",
+                        t.topic_id, read_tag, t.msg_count, who_str, status_str, t.summary
+                    ),
+                }
+            })
+            .collect();
+        match (locale, has_platform_mcp) {
+            (PromptLocale::ZhCn, true) => sections.push(format!(
+                "【本群过往话题清单】\n{}\n\
+                如需某个历史话题完整记录，请直接调用 `fetch_room_topic` 工具。",
+                idx_lines.join("\n")
+            )),
+            (PromptLocale::EnUs, true) => sections.push(format!(
+                "[Prior Group Topic Index]\n{}\n\
+                Call `fetch_room_topic` if you need the full transcript of a listed topic.",
+                idx_lines.join("\n")
+            )),
+            (PromptLocale::ZhCn, false) => sections.push(format!(
+                "【本群过往话题清单（按需调阅，系统不再把无关闲聊全文灌入）】\n{}\n\
+                说明：如果本轮任务需要查阅上面某个历史话题的**完整原文**（请自动忽略闲聊或无关话题），\
+                请**仅输出一行** `[FETCH: #话题编号]`（可一次查多个，如 `[FETCH: #42, #50]`），不要先盲猜作答；\
+                平台会立刻把对应话题的完整原文发给你，再由你正式回复。如果仅凭下方本轮消息和清单已足够作答，直接正常回复即可。",
+                idx_lines.join("\n")
+            )),
+            (PromptLocale::EnUs, false) => sections.push(format!(
+                "[Prior Group Topic Index (Fetch On Demand)]\n{}\n\
+                Note: if you need the full transcript of any topic above, output **only one line** `[FETCH: #ID]` \
+                (e.g. `[FETCH: #42, #50]`) instead of guessing; the full transcript will be supplied immediately. \
+                Otherwise reply normally.",
+                idx_lines.join("\n")
+            )),
+        }
+    }
+
+    if let Some(ref_section) = format_resolved_references(resolved_refs, locale) {
+        sections.push(ref_section);
+    }
+
+    if !new_messages.is_empty() {
+        let mut msg_lines = Vec::new();
+        for m in new_messages {
+            if m.sender_type == "system" {
+                continue;
+            }
+            let speaker = if m.sender_type == "user" {
+                m.sender_name.clone()
+            } else {
+                format!("@{}", m.sender_name)
+            };
+            let att_text = format_attachments(&m.attachments, locale);
+            let body = m.content.trim();
+            let combined = if att_text.is_empty() {
+                body.to_string()
+            } else if body.is_empty() {
+                att_text
+            } else {
+                format!("{body}\n  {att_text}")
+            };
+            msg_lines.push(format!("{speaker}: {combined}"));
+        }
+        if !msg_lines.is_empty() {
+            let header = match locale {
+                PromptLocale::ZhCn => "【本轮待处理消息（当前话题原文）】",
+                PromptLocale::EnUs => "[Messages To Handle In This Turn]",
+            };
+            sections.push(format!("{header}\n{}", msg_lines.join("\n\n")));
+        }
+    }
+
+    if room.auto_relay {
+        match locale {
+            PromptLocale::ZhCn => {
+                let hop_label = if max_hops > 0 {
+                    format!("第 {hop}/{max_hops} 轮")
+                } else {
+                    format!("第 {hop} 轮（不限上限，由群管理员把控节奏）")
+                };
+                sections.push(format!(
+                    "【自动接力状态】当前为{hop_label}。若已达成结论或需用户决定，请勿再交接其他成员。"
+                ));
+            }
+            PromptLocale::EnUs => {
+                let hop_label = if max_hops > 0 {
+                    format!("hop {hop}/{max_hops}")
+                } else {
+                    format!("hop {hop} (paced by Group Admin)")
+                };
+                sections.push(format!(
+                    "[Auto-Relay Status] Currently on {hop_label}. Do not hand off further once consensus is reached or awaiting user decision."
+                ));
+            }
+        }
+    } else {
+        sections.push(
+            match locale {
+                PromptLocale::ZhCn => "【回复提示】当前群聊未开启自动接力，你只需完成本轮回复。",
+                PromptLocale::EnUs => "[Reply Note] Auto-relay is off; simply complete your reply for this turn.",
+            }
+            .to_string(),
+        );
+    }
+
+    match locale {
+        PromptLocale::ZhCn => {
+            let reroute_tail = if allow_reroute {
+                format!("；仅当问题明显属于本群其他成员职责（{reroute_enum_pipe}）时才输出 `[REROUTE: 建议职责=...|原因=...]` 快速退回")
+            } else {
+                String::new()
+            };
+            sections.push(format!(
+                "请以「{my_name}」的身份直接输出本轮群聊回复正文（不要在开头加「{my_name}：」或「花名(职责)：」前缀；如需先查阅历史话题原文则仅输出 `[FETCH: #编号]`{reroute_tail}）："
+            ));
+        }
+        PromptLocale::EnUs => {
+            let reroute_tail = if allow_reroute {
+                format!("; only output `[REROUTE: 建议职责=...|原因=...]` if clearly belonging to another member's role ({reroute_enum_pipe})")
+            } else {
+                String::new()
+            };
+            sections.push(format!(
+                "Reply directly as \"{my_name}\" (do not prepend your own name prefix; output only `[FETCH: #ID]` if you need a prior topic transcript{reroute_tail}):"
+            ));
+        }
+    }
+    sections.join("\n\n")
+}
+
+pub fn build_fetched_topics_prompt(
+    agent_name: &str,
+    room_name: &str,
+    fetched_topics: &[(i64, Vec<Message>)],
+    missing_ids: &[i64],
+    allow_more_fetch: bool,
+    locale: PromptLocale,
+) -> String {
+    let mut topic_blocks = Vec::new();
+    for (tid, msgs) in fetched_topics {
+        let header = match locale {
+            PromptLocale::ZhCn => format!("--- 话题 #{}（共 {} 条） ---", tid, msgs.len()),
+            PromptLocale::EnUs => format!("--- Topic #{} ({} messages) ---", tid, msgs.len()),
+        };
+        let mut lines = vec![header];
+        for m in msgs {
+            let speaker = if m.sender_type == "user" {
+                m.sender_name.clone()
+            } else {
+                format!("@{}", m.sender_name)
+            };
+            let att_text = format_attachments(&m.attachments, locale);
+            let body = m.content.trim();
+            let combined = if att_text.is_empty() {
+                body.to_string()
+            } else if body.is_empty() {
+                att_text
+            } else {
+                format!("{body}\n  {att_text}")
+            };
+            lines.push(format!("{speaker}: {combined}"));
+        }
+        topic_blocks.push(lines.join("\n"));
+    }
+
+    let missing_block = if missing_ids.is_empty() {
+        String::new()
+    } else {
+        let miss = missing_ids
+            .iter()
+            .map(|id| format!("#{id}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        match locale {
+            PromptLocale::ZhCn => {
+                format!("\n\n（注：未在本群找到话题 {miss}，可能不属于本群或不存在。）")
+            }
+            PromptLocale::EnUs => {
+                format!("\n\n(Note: topic(s) {miss} were not found in this group.)")
+            }
+        }
+    };
+
+    let closing_instruction = match (locale, allow_more_fetch) {
+        (PromptLocale::ZhCn, true) => format!(
+            "\n\n现在请结合上面调阅的原文与本轮待处理消息，以「{agent_name}」的身份直接输出本轮正式群聊回复正文（不要在开头加名字前缀；若仍确有遗漏话题，最多还可再调阅一次 `[FETCH: #编号]`）："
+        ),
+        (PromptLocale::ZhCn, false) => format!(
+            "\n\n以上为全部调阅结果。现在请结合本轮待处理消息，以「{agent_name}」的身份直接输出本轮正式群聊回复正文（不要在开头加名字前缀，也不要再输出 `[FETCH]`）："
+        ),
+        (PromptLocale::EnUs, true) => format!(
+            "\n\nNow reply directly as \"{agent_name}\" using the fetched transcript and current messages (no name prefix; at most one more `[FETCH: #ID]` if essential):"
+        ),
+        (PromptLocale::EnUs, false) => format!(
+            "\n\nEnd of fetched transcripts. Reply directly as \"{agent_name}\" now (no name prefix, no more `[FETCH]`):"
+        ),
+    };
+
+    render_template(
+        PromptId::MemberFetchedTopics,
+        locale,
+        &[
+            ("room_name", room_name),
+            ("topic_blocks", &topic_blocks.join("\n\n")),
+            ("missing_block", &missing_block),
+            ("closing_instruction", &closing_instruction),
+        ],
+    )
+}
+
+pub fn build_fetched_docs_prompt(
+    agent_name: &str,
+    root_project_name: &str,
+    fetched_docs: &[ProjectDoc],
+    missing_ids: &[i64],
+    allow_more_fetch: bool,
+    locale: PromptLocale,
+) -> String {
+    let mut doc_blocks = Vec::new();
+    for doc in fetched_docs {
+        let cat_label = match locale {
+            PromptLocale::ZhCn => doc_category_label_zh(&doc.category),
+            PromptLocale::EnUs => doc_category_label_en(&doc.category),
+        };
+        let header = match locale {
+            PromptLocale::ZhCn => format!(
+                "=== 项目文档 #{} [{}｜v{}] {} ===",
+                doc.id, cat_label, doc.version, doc.title
+            ),
+            PromptLocale::EnUs => format!(
+                "=== Project Doc #{} [{} | v{}] {} ===",
+                doc.id, cat_label, doc.version, doc.title
+            ),
+        };
+        let meta_line = if !doc.source_room_name.trim().is_empty() {
+            match locale {
+                PromptLocale::ZhCn => format!("（来源会话：{}）\n", doc.source_room_name.trim()),
+                PromptLocale::EnUs => format!("(Source chat: {})\n", doc.source_room_name.trim()),
+            }
+        } else {
+            String::new()
+        };
+        doc_blocks.push(format!("{header}\n{meta_line}{}", doc.content.trim()));
+    }
+
+    let missing_block = if missing_ids.is_empty() {
+        String::new()
+    } else {
+        let miss = missing_ids
+            .iter()
+            .map(|id| format!("#{id}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        match locale {
+            PromptLocale::ZhCn => {
+                format!("\n\n（注：未在当前根项目空间中找到文档 {miss}，可能不存在或不属于本项目。）")
+            }
+            PromptLocale::EnUs => {
+                format!("\n\n(Note: document(s) {miss} were not found in this project's space.)")
+            }
+        }
+    };
+
+    let closing_instruction = match (locale, allow_more_fetch) {
+        (PromptLocale::ZhCn, true) => format!(
+            "\n\n现在请结合上面调阅的项目空间文档正文与本轮待处理消息，以「{agent_name}」的身份直接输出本轮正式回复正文（不要在开头加名字前缀；若仍确有遗漏文档，最多还可再调阅一次 `[READ_DOC: #编号]`）："
+        ),
+        (PromptLocale::ZhCn, false) => format!(
+            "\n\n以上为全部调阅结果。现在请结合本轮待处理消息，以「{agent_name}」的身份直接输出本轮正式回复正文（不要在开头加名字前缀，也不要再输出 `[READ_DOC]`）："
+        ),
+        (PromptLocale::EnUs, true) => format!(
+            "\n\nNow reply directly as \"{agent_name}\" using the fetched project documents and current messages (no name prefix; at most one more `[READ_DOC: #ID]` if essential):"
+        ),
+        (PromptLocale::EnUs, false) => format!(
+            "\n\nEnd of fetched project documents. Reply directly as \"{agent_name}\" now (no name prefix, no more `[READ_DOC]`):"
+        ),
+    };
+
+    let proj_label = if root_project_name.trim().is_empty() {
+        match locale {
+            PromptLocale::ZhCn => "当前项目",
+            PromptLocale::EnUs => "Current Project",
+        }
+    } else {
+        root_project_name.trim()
+    };
+
+    render_template(
+        PromptId::MemberFetchedDocs,
+        locale,
+        &[
+            ("root_project_name", proj_label),
+            ("doc_blocks", &doc_blocks.join("\n\n")),
+            ("missing_block", &missing_block),
+            ("closing_instruction", &closing_instruction),
+        ],
+    )
+}
+
+pub fn build_cloned_dm_prompt(
+    room: &Room,
+    new_messages: &[Message],
+    imported_history: &[Message],
+    resolved_refs: &[ResolvedReferenceBlock],
+    is_native_continuation: bool,
+    locale: PromptLocale,
+) -> String {
+    let latest_user = new_messages
+        .iter()
+        .rev()
+        .find(|m| m.sender_type == "user")
+        .or_else(|| new_messages.last());
+    let mut user_text = latest_user
+        .map(|m| m.content.trim().to_string())
+        .unwrap_or_default();
+    if let Some(m) = latest_user {
+        let att = format_attachments(&m.attachments, locale);
+        if !att.is_empty() {
+            if user_text.is_empty() {
+                user_text = att;
+            } else {
+                user_text = format!("{user_text}\n{att}");
+            }
+        }
+    }
+    if let Some(ref_section) = format_resolved_references(resolved_refs, locale) {
+        if user_text.is_empty() {
+            user_text = ref_section;
+        } else {
+            user_text = format!("{ref_section}\n\n{user_text}");
+        }
+    }
+
+    if is_native_continuation || imported_history.is_empty() {
+        return user_text;
+    }
+
+    let mut lines = Vec::new();
+    let start = imported_history.len().saturating_sub(24);
+    for m in &imported_history[start..] {
+        if m.sender_type == "system" {
+            continue;
+        }
+        let role = match (locale, m.sender_type.as_str()) {
+            (PromptLocale::ZhCn, "user") => "用户",
+            (PromptLocale::ZhCn, _) => "助手",
+            (PromptLocale::EnUs, "user") => "User",
+            (PromptLocale::EnUs, _) => "Assistant",
+        };
+        let body = take_chars(m.content.trim(), 1200);
+        if !body.is_empty() {
+            lines.push(format!("{role}: {body}"));
+        }
+    }
+
+    let history_block = if lines.is_empty() {
+        String::new()
+    } else {
+        let header = match locale {
+            PromptLocale::ZhCn => "【历史对话摘要】",
+            PromptLocale::EnUs => "[Prior Conversation Summary]",
+        };
+        format!("\n{header}\n{}\n\n", lines.join("\n\n"))
+    };
+
+    render_template(
+        PromptId::MemberClonedDm,
+        locale,
+        &[
+            ("room_name", &room.name),
+            ("history_block", &history_block),
+            ("user_text", &user_text),
+        ],
+    )
+}

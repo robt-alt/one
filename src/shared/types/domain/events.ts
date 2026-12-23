@@ -1,0 +1,80 @@
+import type { Agent, Message, Room } from "@/shared/types/domain/chat";
+import type {
+  AppSettings,
+  AppUpdateState,
+  DownloadTaskState,
+  MaintenanceRunState,
+} from "@/shared/types/domain/platform";
+import type { ProviderInstallState } from "@/shared/types/domain/providers";
+import type {
+  ExecutionStep,
+  LiveWorkUnitProgress,
+  RuntimeInteractionRequest,
+  WorkOrder,
+} from "@/shared/types/domain/work";
+import type { ProjectDoc, Workspace } from "@/shared/types/domain/workspace";
+
+export type DomainEventPayload =
+  | { event: "agents_changed"; data: { agents: Agent[] } }
+  | { event: "rooms_changed"; data: { rooms: Room[] } }
+  | { event: "room_updated"; data: { room: Room } }
+  | { event: "room_read"; data: { room_id: string; last_read_msg_id: number; unread_count: number } }
+  | { event: "message_created"; data: { message: Message } }
+  | {
+      event: "agent_status";
+      data: {
+        room_id: string;
+        agent_id: string;
+        agent_name: string;
+        avatar_emoji: string;
+        avatar_color: string;
+        status: string;
+        trace_id?: number;
+        parent_msg_id?: number;
+        hop?: number;
+        triggered_by_name?: string;
+        session_id?: string;
+        error?: string;
+        status_code?: string;
+        status_params?: Record<string, unknown>;
+      };
+    }
+  | {
+      event: "agent_stream";
+      data: {
+        room_id: string;
+        agent_id: string;
+        trace_id?: number;
+        hop?: number;
+        text: string;
+        thinking?: string;
+        activity?: string;
+        step_update?: ExecutionStep | null;
+      };
+    }
+  | {
+      event: "admin_status";
+      data: {
+        room_id: string;
+        trace_id: number;
+        hop: number;
+        status: string;
+        agent_name: string;
+        avatar_emoji: string;
+        avatar_color: string;
+      };
+    }
+  | { event: "memories_changed"; data: Record<string, never> }
+  | { event: "skills_changed"; data: Record<string, never> }
+  | { event: "settings_changed"; data: { settings: AppSettings } }
+  | { event: "workspaces_changed"; data: { workspaces: Workspace[] } }
+  | { event: "project_docs_changed"; data: { docs: ProjectDoc[] } }
+  | { event: "local_runtime_progress"; data: { download: DownloadTaskState } }
+  | { event: "provider_install_progress"; data: { state: ProviderInstallState } }
+  | { event: "maintenance_progress"; data: { state: MaintenanceRunState } }
+  | { event: "app_update_progress"; data: { state: AppUpdateState } }
+  | { event: "work_orders_changed"; data: { orders: WorkOrder[] } }
+  | { event: "work_order_updated"; data: { order: WorkOrder } }
+  | { event: "work_unit_progress"; data: LiveWorkUnitProgress }
+  | { event: "runtime_interaction_opened"; data: { interaction: RuntimeInteractionRequest } }
+  | { event: "runtime_interaction_resolved"; data: { request_id: string; decision: string } };

@@ -1,0 +1,2 @@
+【已为你调阅本群《{{room_name}}》的历史话题完整原文】
+{{topic_blocks}}{{missing_block}}{{closing_instruction}}

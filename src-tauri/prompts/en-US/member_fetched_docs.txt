@@ -1,0 +1,2 @@
+[Fetched Project Space Documents (Root Project: {{root_project_name}})]
+{{doc_blocks}}{{missing_block}}{{closing_instruction}}

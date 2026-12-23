@@ -1,0 +1,3 @@
+[System Recovery] Shell/command tools ({{blocked_list}}) are disabled in read-only group chat. Do NOT invoke shell tools again.
+- If you are answering a question, exploring the project, planning, or reviewing, use built-in read-only file tools (Read / Glob / Grep / list_dir / view_file) or reply directly from existing context;
+- If you genuinely received an implementation instruction that requires editing files or running tests, call `launch_work_order` or append `[WORK_ORDER: {...}]` to execute inside an isolated Workbench sandbox.

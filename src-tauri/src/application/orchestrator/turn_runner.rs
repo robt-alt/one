@@ -1,0 +1,1169 @@
+use serde_json::{json, Map};
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::{Duration, Instant};
+
+use crate::application::orchestrator::reply_processor::process_agent_reply;
+use crate::application::orchestrator::OrchestratorService;
+use crate::application::references::registry::resolve_references;
+use crate::application::references::resolver::ResolveContext;
+use crate::application::work::{AgentWorkRequestOutcome, ChatReviewVerdictOutcome};
+use crate::domain::activity::{
+    compact_steps_for_storage, now_epoch_ms, upsert_execution_step, ExecutionStep, StepStatus,
+    MAX_LIVE_EXECUTION_STEPS,
+};
+use crate::domain::agent::{normalize_role_key, role_label_zh};
+use crate::domain::message::attach_sys_msg;
+use crate::domain::work::ReworkWorkOrderInput;
+use crate::domain::reference::{extract_message_references, MessageReference};
+use crate::domain::orchestration::directives::{
+    extract_cite_doc_ids, extract_fetch_topic_ids, extract_read_doc_ids, sanitize_stream_preview,
+};
+use crate::domain::orchestration::loop_detector::{extract_trace_nodes, TurnTraceNode};
+use crate::domain::orchestration::prompt_builder::{
+    build_cloned_dm_prompt, build_fetched_docs_prompt, build_fetched_topics_prompt,
+    build_turn_prompt,
+};
+use crate::domain::orchestration::prompt_templates::{render_template, PromptId};
+use crate::domain::orchestration::routing_pipeline::{
+    evaluate_relay_routing, RelayAction, RelayContext,
+};
+use crate::domain::orchestration::routing_rules::RerouteHint;
+use crate::domain::orchestration::topic_summarizer::build_topic_summary;
+use crate::infra::mcp::McpTurnScope;
+use crate::infra::providers::output_parser::has_explicit_write_denial;
+use crate::infra::providers::process_runner::{run_provider_turn, DEFAULT_TIMEOUT_SECS};
+use crate::infra::providers::{StreamCallback, StreamProgress};
+use crate::infra::sqlite::{
+    agent_repo::AgentRepo,
+    message_repo::MessageRepo,
+    project_doc_repo::ProjectDocRepo,
+    room_repo::{RoomRepo, SessionPatch},
+    topic_repo::TopicRepo,
+    vault_repo::VaultRepo,
+    workspace_repo::WorkspaceRepo,
+};
+use crate::shared::events::DomainEvent;
+use crate::shared::id::uid;
+use crate::shared::text::take_chars;
+
+impl OrchestratorService {
+    /// Execute a single agent's turn: build prompt, stream live progress, run up to 2 on-demand
+    /// `[FETCH]` topic pulls, post-process reply/directives, persist state, and advance the relay wave.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn run_agent_turn(
+        &self,
+        room_id: String,
+        agent_id: String,
+        hop: i32,
+        trace_id: Option<i64>,
+        parent_msg_id: Option<i64>,
+        _triggered_by_id: String,
+        triggered_by_name: String,
+        admin_managed: bool,
+    ) {
+        let lock = self.state.session_lock(&room_id, &agent_id);
+        let _guard = lock.lock().await;
+
+        let room_repo = RoomRepo::new(self.state.db.clone());
+        let agent_repo = AgentRepo::new(self.state.db.clone());
+        let msg_repo = MessageRepo::new(self.state.db.clone());
+        let topic_repo = TopicRepo::new(self.state.db.clone());
+        let vault_repo = VaultRepo::new(self.state.db.clone());
+        let ws_repo = WorkspaceRepo::new(self.state.db.clone());
+        let doc_repo = ProjectDocRepo::new(self.state.db.clone());
+
+        let Ok(Some(room)) = room_repo.get(&room_id) else {
+            self.state.discard_wave_member(trace_id, hop, &agent_id);
+            return;
+        };
+        if room.paused {
+            self.state.discard_wave_member(trace_id, hop, &agent_id);
+            return;
+        }
+        let Ok(Some(mut agent)) = agent_repo.get(&agent_id) else {
+            self.state.discard_wave_member(trace_id, hop, &agent_id);
+            return;
+        };
+
+        let member_info = room.members.iter().find(|m| m.agent.id == agent_id);
+        let mut display_name = member_info
+            .map(|m| m.effective_name().to_string())
+            .unwrap_or_else(|| agent.name.clone());
+        let last_seen = member_info.map(|m| m.last_seen_msg_id).unwrap_or(0);
+        let sess = room_repo
+            .get_session(&room_id, &agent_id)
+            .unwrap_or_else(|_| crate::domain::room::RoomSession {
+                provider_session_id: String::new(),
+                fork_from_session_id: String::new(),
+                turn_count: 0,
+                status: "idle".to_string(),
+                last_error: String::new(),
+            });
+        let mut provider_session_id = sess.provider_session_id.clone();
+        let fork_from_session_id = sess.fork_from_session_id.clone();
+        let is_resume = !provider_session_id.is_empty();
+        let is_cloned_dm = room.kind == "dm" && !room.source_kind.is_empty();
+
+        let _ = room_repo.update_session(
+            &room_id,
+            &agent_id,
+            &SessionPatch {
+                status: Some("thinking".to_string()),
+                last_error: Some(String::new()),
+                ..Default::default()
+            },
+        );
+        self.state.events.emit(DomainEvent::AgentStatus {
+            room_id: room_id.clone(),
+            agent_id: agent_id.clone(),
+            agent_name: display_name.clone(),
+            avatar_emoji: agent.avatar_emoji.clone(),
+            avatar_color: agent.avatar_color.clone(),
+            status: "thinking".to_string(),
+            trace_id,
+            parent_msg_id,
+            hop: Some(hop),
+            triggered_by_name: triggered_by_name.clone(),
+            session_id: String::new(),
+            error: String::new(),
+            status_code: String::new(),
+            status_params: Map::new(),
+        });
+
+        let started = Instant::now();
+        let new_messages = topic_repo
+            .list_current_topic_messages(&room_id, trace_id, if is_resume { last_seen } else { 0 })
+            .unwrap_or_default();
+
+        let (root_ws_id, root_ws_name) = ws_repo
+            .resolve_root_workspace(&room.workspace_id)
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| (room.workspace_id.clone(), String::new()));
+        let project_docs = if !root_ws_id.is_empty() {
+            doc_repo.list_by_root(&root_ws_id, 24).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+
+        let (mut local_ctx, prompt_locale) = self.state.build_local_provider_ctx();
+        let is_group_chat = room.kind == "group";
+        // Hard engineering boundary (Plan Mode vs Execution Mode):
+        // Group chat turns ALWAYS run read-only so CLI agents cannot silently mutate workspace
+        // files outside a Workbench sandbox; upper-layer One capabilities (profile/avatar/nickname,
+        // knowledge proposals, project docs, room topics, and Workbench launches) are exposed via
+        // the scoped loopback One Platform MCP server with strict server-side capability filtering.
+        let mut turn_agent = agent.clone();
+        let turn_key = uid("turn");
+        if is_group_chat {
+            turn_agent.sandbox_mode = "readonly".to_string();
+        }
+        let mcp_lease = self.state.register_platform_mcp_turn(McpTurnScope {
+            turn_key: turn_key.clone(),
+            room_id: room_id.clone(),
+            agent_id: agent_id.clone(),
+            root_workspace_id: root_ws_id.clone(),
+            is_group_chat,
+            allow_workbench: is_group_chat && !room.is_dissolved(),
+            allow_profile: !room.is_dissolved(),
+            allow_room_nickname: is_group_chat && !room.is_dissolved(),
+            allow_learnings: !room.is_dissolved(),
+            allow_project_docs: !root_ws_id.is_empty(),
+            allow_room_topics: true,
+            ..Default::default()
+        });
+        local_ctx.platform_mcp = mcp_lease.as_ref().map(|lease| lease.mount().clone());
+        if let Some(hub) = self.state.interactions.get() {
+            let hub_dyn: Arc<dyn crate::domain::runtime_interaction::RuntimeInteractionHandler> =
+                hub.clone();
+            local_ctx.interaction_handler = Some(hub_dyn);
+            local_ctx.interaction_ctx = Some(
+                crate::domain::runtime_interaction::RuntimeInteractionContext {
+                    provider_id: turn_agent.provider.clone(),
+                    agent_id: turn_agent.id.clone(),
+                    agent_name: display_name.clone(),
+                    room_id: room_id.clone(),
+                    order_id: String::new(),
+                    unit_id: String::new(),
+                },
+            );
+        }
+        let turn_refs: Vec<MessageReference> = new_messages
+            .iter()
+            .filter(|m| m.sender_type == "user")
+            .flat_map(|m| extract_message_references(&m.meta))
+            .collect();
+        let resolved_refs = resolve_references(
+            &ResolveContext {
+                db: &self.state.db,
+                room: &room,
+                root_workspace_id: &root_ws_id,
+                root_workspace_name: &root_ws_name,
+                locale: prompt_locale,
+            },
+            &turn_refs,
+        );
+
+        let active_room_work = if !is_cloned_dm && room.kind == "group" {
+            self.state.work.build_active_room_work_context(
+                &room_id,
+                &agent_id,
+                normalize_role_key(&agent.title),
+                prompt_locale,
+            )
+        } else {
+            None
+        };
+        let active_work_order_id = active_room_work.as_ref().map(|(oid, _)| oid.clone());
+
+        let mut prompt = if is_cloned_dm {
+            let is_native_cont = is_resume || !fork_from_session_id.is_empty();
+            let imported_hist = if is_native_cont {
+                Vec::new()
+            } else {
+                msg_repo.list_imported_recent(&room_id, 28).unwrap_or_default()
+            };
+            build_cloned_dm_prompt(
+                &room,
+                &new_messages,
+                &imported_hist,
+                &resolved_refs,
+                is_native_cont,
+                prompt_locale,
+            )
+        } else {
+            let topic_index = topic_repo
+                .list_room_topics(&room_id, trace_id, last_seen, 16)
+                .unwrap_or_default();
+            let memories = vault_repo
+                .list_applicable_memories(&agent_id)
+                .unwrap_or_default();
+            let skills = vault_repo
+                .list_applicable_skills(&agent)
+                .unwrap_or_default();
+            let has_platform_mcp = local_ctx.platform_mcp.is_some()
+                && crate::infra::providers::registry::adapter_capabilities(&agent.provider)
+                    .map(|c| c.supports_platform_mcp)
+                    .unwrap_or(false);
+            build_turn_prompt(
+                &agent,
+                &room,
+                &new_messages,
+                &topic_index,
+                &root_ws_name,
+                &project_docs,
+                &resolved_refs,
+                &memories,
+                &skills,
+                is_resume,
+                hop,
+                room.max_hops,
+                has_platform_mcp,
+                prompt_locale,
+            )
+        };
+        if let Some((_, ref work_ctx_block)) = active_room_work {
+            prompt.push_str("\n\n");
+            prompt.push_str(work_ctx_block);
+        }
+
+        let make_stream_cb = |sub_turn: usize| -> StreamCallback {
+            let events = self.state.events.clone();
+            let rid = room_id.clone();
+            let aid = agent_id.clone();
+            let disp = display_name.clone();
+            let raw_name = agent.name.clone();
+            let role_zh = role_label_zh(&agent.title).to_string();
+            let throttle = StdMutex::new((
+                Option::<Instant>::None,
+                String::new(),
+                String::new(),
+                String::new(),
+            ));
+            Arc::new(move |prog: StreamProgress| {
+                let clean =
+                    sanitize_stream_preview(&prog.text, &[disp.as_str(), raw_name.as_str()], &role_zh);
+                let th = prog.thinking.trim().to_string();
+                let act = prog.activity.trim().to_string();
+                let step_update = prog.step_update.map(|mut s| {
+                    if sub_turn > 0 {
+                        s.id = format!("t{sub_turn}:{}", s.id);
+                    }
+                    s
+                });
+                let has_step = step_update.is_some();
+                let mut guard = throttle.lock().unwrap();
+                if !has_step && guard.1 == clean && guard.2 == th && guard.3 == act {
+                    return;
+                }
+                let activity_changed = guard.3 != act;
+                let first_text = guard.1.is_empty() && !clean.is_empty();
+                let first_thinking = guard.2.is_empty() && !th.is_empty();
+                let interval_ok = guard
+                    .0
+                    .map(|t| t.elapsed() >= Duration::from_millis(16))
+                    .unwrap_or(true);
+                if !has_step && !activity_changed && !first_text && !first_thinking && !interval_ok
+                {
+                    return;
+                }
+                guard.0 = Some(Instant::now());
+                guard.1 = clean.clone();
+                guard.2 = th.clone();
+                guard.3 = act.clone();
+                drop(guard);
+                events.emit(DomainEvent::AgentStream {
+                    room_id: rid.clone(),
+                    agent_id: aid.clone(),
+                    trace_id,
+                    hop: Some(hop),
+                    text: clean,
+                    thinking: th,
+                    activity: act,
+                    step_update,
+                });
+            })
+        };
+
+        let mut turn_steps: Vec<ExecutionStep> = Vec::new();
+        let merge_steps = |acc: &mut Vec<ExecutionStep>, incoming: &[ExecutionStep], sub_turn: usize| {
+            for s in incoming {
+                let mut cloned = s.clone();
+                if sub_turn > 0 {
+                    cloned.id = format!("t{sub_turn}:{}", cloned.id);
+                }
+                let _ = upsert_execution_step(acc, cloned, MAX_LIVE_EXECUTION_STEPS);
+            }
+        };
+
+        let mut result = run_provider_turn(
+            &turn_agent.provider,
+            &turn_agent,
+            &room,
+            &prompt,
+            &provider_session_id,
+            &fork_from_session_id,
+            &new_messages,
+            DEFAULT_TIMEOUT_SECS,
+            Some(&local_ctx),
+            Some(make_stream_cb(0)),
+        )
+        .await;
+        merge_steps(&mut turn_steps, &result.activity_steps, 0);
+
+        // Silent on-demand retrieval loop (max 2 pulls):
+        // - `[FETCH: #topic_id]` (strictly per-room)
+        // - `[READ_DOC: #doc_id]` (strictly scoped to current root project's Project Space)
+        let mut fetched_topics_used: Vec<i64> = Vec::new();
+        let mut already_fetched_topics: HashSet<i64> = HashSet::new();
+        let mut fetched_docs_used: Vec<(i64, String, i64)> = Vec::new();
+        let mut already_fetched_docs: HashSet<i64> = HashSet::new();
+        for fetch_round in 0..2 {
+            if !result.error.is_empty() && result.text.is_empty() {
+                break;
+            }
+            let req_topic_ids: Vec<i64> = extract_fetch_topic_ids(&result.text, 5)
+                .into_iter()
+                .filter(|id| !already_fetched_topics.contains(id))
+                .collect();
+            let req_doc_ids: Vec<i64> = extract_read_doc_ids(&result.text, 5)
+                .into_iter()
+                .filter(|id| !already_fetched_docs.contains(id))
+                .collect();
+            if req_topic_ids.is_empty() && req_doc_ids.is_empty() {
+                break;
+            }
+            for &id in &req_topic_ids {
+                already_fetched_topics.insert(id);
+            }
+            for &id in &req_doc_ids {
+                already_fetched_docs.insert(id);
+            }
+
+            if !req_doc_ids.is_empty() {
+                let tag_list = req_doc_ids
+                    .iter()
+                    .map(|id| format!("#{id}"))
+                    .collect::<Vec<_>>()
+                    .join("、");
+                let mut sp = Map::new();
+                sp.insert("docs".to_string(), json!(tag_list));
+                self.state.events.emit(DomainEvent::AgentStatus {
+                    room_id: room_id.clone(),
+                    agent_id: agent_id.clone(),
+                    agent_name: display_name.clone(),
+                    avatar_emoji: agent.avatar_emoji.clone(),
+                    avatar_color: agent.avatar_color.clone(),
+                    status: "thinking".to_string(),
+                    trace_id,
+                    parent_msg_id,
+                    hop: Some(hop),
+                    triggered_by_name: triggered_by_name.clone(),
+                    session_id: String::new(),
+                    error: String::new(),
+                    status_code: "chat.status.fetching_docs".to_string(),
+                    status_params: sp,
+                });
+            } else {
+                let tag_list = req_topic_ids
+                    .iter()
+                    .map(|id| format!("#{id}"))
+                    .collect::<Vec<_>>()
+                    .join("、");
+                let mut sp = Map::new();
+                sp.insert("topics".to_string(), json!(tag_list));
+                self.state.events.emit(DomainEvent::AgentStatus {
+                    room_id: room_id.clone(),
+                    agent_id: agent_id.clone(),
+                    agent_name: display_name.clone(),
+                    avatar_emoji: agent.avatar_emoji.clone(),
+                    avatar_color: agent.avatar_color.clone(),
+                    status: "thinking".to_string(),
+                    trace_id,
+                    parent_msg_id,
+                    hop: Some(hop),
+                    triggered_by_name: triggered_by_name.clone(),
+                    session_id: String::new(),
+                    error: String::new(),
+                    status_code: "chat.status.fetching_topics".to_string(),
+                    status_params: sp,
+                });
+            }
+
+            let mut follow_parts: Vec<String> = Vec::new();
+            if !req_doc_ids.is_empty() {
+                let mut fetched_docs = Vec::new();
+                let mut missing_docs = Vec::new();
+                for did in req_doc_ids {
+                    match doc_repo.get_in_root(&root_ws_id, did).ok().flatten() {
+                        Some(doc) if !doc.is_folder() || !doc.content.trim().is_empty() => {
+                            fetched_docs_used.push((doc.id, doc.title.clone(), doc.version));
+                            fetched_docs.push(doc);
+                        }
+                        _ => missing_docs.push(did),
+                    }
+                }
+                follow_parts.push(build_fetched_docs_prompt(
+                    &display_name,
+                    &root_ws_name,
+                    &fetched_docs,
+                    &missing_docs,
+                    fetch_round == 0,
+                    prompt_locale,
+                ));
+            }
+            if !req_topic_ids.is_empty() {
+                let mut fetched_pairs = Vec::new();
+                let mut missing_ids = Vec::new();
+                for tid in req_topic_ids {
+                    let msgs = topic_repo.get_topic_messages(&room_id, tid).unwrap_or_default();
+                    if msgs.is_empty() {
+                        missing_ids.push(tid);
+                    } else {
+                        fetched_topics_used.push(tid);
+                        fetched_pairs.push((tid, msgs));
+                    }
+                }
+                follow_parts.push(build_fetched_topics_prompt(
+                    &display_name,
+                    &room.name,
+                    &fetched_pairs,
+                    &missing_ids,
+                    fetch_round == 0,
+                    prompt_locale,
+                ));
+            }
+
+            if !result.session_id.is_empty() {
+                provider_session_id = result.session_id.clone();
+            }
+            self.state.events.emit(DomainEvent::AgentStream {
+                room_id: room_id.clone(),
+                agent_id: agent_id.clone(),
+                trace_id,
+                hop: Some(hop),
+                text: String::new(),
+                thinking: String::new(),
+                activity: String::new(),
+                step_update: None,
+            });
+            let follow_prompt = follow_parts.join("\n\n");
+            let sub_turn = fetch_round + 1;
+            result = run_provider_turn(
+                &turn_agent.provider,
+                &turn_agent,
+                &room,
+                &follow_prompt,
+                &provider_session_id,
+                "",
+                &new_messages,
+                DEFAULT_TIMEOUT_SECS,
+                Some(&local_ctx),
+                Some(make_stream_cb(sub_turn)),
+            )
+            .await;
+            merge_steps(&mut turn_steps, &result.activity_steps, sub_turn);
+        }
+
+        let already_acted_in_workbench = mcp_lease
+            .as_ref()
+            .map(|lease| lease.has_workbench_action())
+            .unwrap_or(false);
+
+        // Deterministic engineering recovery: if a headless CLI aborted with empty text after a
+        // non-file-write (e.g. shell/Bash) denial in read-only group chat, perform ONE automatic
+        // in-session recovery turn so planning/review replies complete cleanly without shell tools
+        // (and real build tasks cleanly invoke Workbench execution).
+        if is_group_chat
+            && !already_acted_in_workbench
+            && result.text.trim().is_empty()
+            && !result.denied_actions.is_empty()
+            && !has_explicit_write_denial(&result.denied_actions)
+        {
+            if !result.session_id.is_empty() {
+                provider_session_id = result.session_id.clone();
+            }
+            let blocked_list = result.denied_actions.join(", ");
+            let recovery_prompt = render_template(
+                PromptId::MemberReadonlyRecovery,
+                prompt_locale,
+                &[("blocked_list", &blocked_list)],
+            );
+            self.state.events.emit(DomainEvent::AgentStream {
+                room_id: room_id.clone(),
+                agent_id: agent_id.clone(),
+                trace_id,
+                hop: Some(hop),
+                text: String::new(),
+                thinking: String::new(),
+                activity: String::new(),
+                step_update: None,
+            });
+            result = run_provider_turn(
+                &turn_agent.provider,
+                &turn_agent,
+                &room,
+                &recovery_prompt,
+                &provider_session_id,
+                "",
+                &new_messages,
+                DEFAULT_TIMEOUT_SECS,
+                Some(&local_ctx),
+                Some(make_stream_cb(9)),
+            )
+            .await;
+            merge_steps(&mut turn_steps, &result.activity_steps, 9);
+        }
+
+        // Consume the turn lease and collect all structured side effects executed via One Platform MCP.
+        let mcp_effects = mcp_lease.map(|lease| lease.finish()).unwrap_or_default();
+        let mut mcp_launched_order_id = mcp_effects.launched_work_order_id.clone();
+        let mut pending_write_perm = mcp_effects.write_permission_request.clone();
+        for (doc_id, doc_title, doc_ver) in &mcp_effects.fetched_docs {
+            if !fetched_docs_used.iter().any(|(id, _, _)| id == doc_id) {
+                fetched_docs_used.push((*doc_id, doc_title.clone(), *doc_ver));
+            }
+        }
+        for &tid in &mcp_effects.fetched_topics {
+            if !fetched_topics_used.contains(&tid) {
+                fetched_topics_used.push(tid);
+            }
+        }
+        if mcp_effects.profile_changed || mcp_effects.room_nick_changed {
+            if let Ok(Some(fresh_ag)) = agent_repo.get(&agent_id) {
+                agent = fresh_ag;
+            }
+            if let Ok(Some(fresh_rm)) = room_repo.get(&room_id) {
+                if let Some(m) = fresh_rm.members.iter().find(|m| m.agent.id == agent_id) {
+                    display_name = m.effective_name().to_string();
+                }
+            }
+        }
+
+        let mut fallback_synthesized_denial = false;
+        if mcp_launched_order_id.is_some() && result.text.trim().is_empty() {
+            result.text = "已将任务转入工作台执行，完成后由我汇总汇报。".to_string();
+            result.error.clear();
+        } else if let Some(ref req) = pending_write_perm {
+            if result.text.trim().is_empty() {
+                result.text = format!(
+                    "已确认方案并提交本地沙箱写入权限申请（{}），请点击下方按钮批准并转入工作台执行。",
+                    req.title
+                );
+                result.error.clear();
+            }
+        } else if !mcp_effects.self_updates.is_empty() && result.text.trim().is_empty() {
+            result.text = format!("已更新资料：{}。", mcp_effects.self_updates.join("、"));
+            result.error.clear();
+        } else if is_group_chat
+            && !result.denied_actions.is_empty()
+            && mcp_launched_order_id.is_none()
+            && pending_write_perm.is_none()
+            && result.text.trim().is_empty()
+        {
+            fallback_synthesized_denial = true;
+            result.text = format!(
+                "群聊处于只读讨论模式，已拦截写入操作（{}）。请点击下方按钮转入工作台隔离沙箱继续执行。",
+                result.denied_actions.join("、")
+            );
+            result.error.clear();
+        }
+
+        let duration_ms = started.elapsed().as_millis() as i64;
+        let final_sid = if result.session_id.is_empty() {
+            provider_session_id
+        } else {
+            result.session_id
+        };
+
+        if !result.error.is_empty() && result.text.is_empty() {
+            let _ = room_repo.update_session(
+                &room_id,
+                &agent_id,
+                &SessionPatch {
+                    provider_session_id: Some(final_sid),
+                    status: Some("error".to_string()),
+                    last_error: Some(take_chars(&result.error, 400)),
+                    ..Default::default()
+                },
+            );
+            let mut emeta = Map::new();
+            emeta.insert("is_error".to_string(), json!(true));
+            emeta.insert("error_kind".to_string(), json!("provider_error"));
+            emeta.insert("provider".to_string(), json!(agent.provider));
+            emeta.insert("avatar_emoji".to_string(), json!(agent.avatar_emoji));
+            emeta.insert("avatar_color".to_string(), json!(agent.avatar_color));
+            emeta.insert("title".to_string(), json!(agent.title));
+            emeta.insert("duration_ms".to_string(), json!(duration_ms));
+            if !turn_steps.is_empty() {
+                let now = now_epoch_ms();
+                for s in &mut turn_steps {
+                    if s.status == StepStatus::Running {
+                        s.status = StepStatus::Error;
+                        if s.finished_at_ms.is_none() {
+                            s.finished_at_ms = Some(now);
+                        }
+                    }
+                }
+                emeta.insert(
+                    "activity_steps".to_string(),
+                    json!(compact_steps_for_storage(&turn_steps)),
+                );
+            }
+            if let Some(tid) = trace_id {
+                emeta.insert("trace_id".to_string(), json!(tid));
+            }
+            if let Some(pid) = parent_msg_id {
+                emeta.insert("parent_msg_id".to_string(), json!(pid));
+            }
+            emeta.insert("hop".to_string(), json!(hop));
+            attach_sys_msg(
+                &mut emeta,
+                "provider_error",
+                if result.error_code.is_empty() {
+                    json!({ "error": result.error })
+                } else {
+                    json!({
+                        "error": result.error,
+                        "error_code": result.error_code,
+                        "error_params": result.error_params,
+                    })
+                },
+            );
+            if let Ok(err_msg) = msg_repo.add(
+                &room_id,
+                "agent",
+                &agent_id,
+                &display_name,
+                &format!("本轮回复失败：{}", result.error),
+                &[],
+                &[],
+                &emeta,
+                None,
+            ) {
+                self.state
+                    .events
+                    .emit(DomainEvent::MessageCreated { message: err_msg });
+            }
+            self.state.events.emit(DomainEvent::AgentStatus {
+                room_id: room_id.clone(),
+                agent_id: agent_id.clone(),
+                agent_name: display_name,
+                avatar_emoji: agent.avatar_emoji,
+                avatar_color: agent.avatar_color,
+                status: "error".to_string(),
+                trace_id,
+                parent_msg_id,
+                hop: Some(hop),
+                triggered_by_name,
+                session_id: String::new(),
+                error: result.error,
+                status_code: String::new(),
+                status_params: Map::new(),
+            });
+            self.state.discard_wave_member(trace_id, hop, &agent_id);
+            return;
+        }
+
+        let mut cited_docs_used: Vec<(i64, String)> = Vec::new();
+        if !root_ws_id.is_empty() {
+            let mut seen_cited: HashSet<i64> = HashSet::new();
+            for did in extract_cite_doc_ids(&result.text, 6) {
+                if !seen_cited.insert(did) {
+                    continue;
+                }
+                if let Some(doc) = doc_repo.get_in_root(&root_ws_id, did).ok().flatten() {
+                    cited_docs_used.push((doc.id, doc.title));
+                }
+            }
+        }
+
+        let mut processed = process_agent_reply(
+            &room_id,
+            &agent_id,
+            agent,
+            room,
+            display_name,
+            &result.text,
+            &result.thinking,
+            &fetched_topics_used,
+            &fetched_docs_used,
+            &cited_docs_used,
+            duration_ms,
+            hop,
+            trace_id,
+            parent_msg_id,
+            &triggered_by_name,
+            &mcp_effects,
+            &agent_repo,
+            &room_repo,
+        );
+
+        let had_fallback_work_order = processed.work_order_dir.is_some();
+
+        // Unified backend capability gate for non-MCP fallback directives (`[WORK_ORDER]` / `[READY_WORK]`):
+        // evaluates the exact same active-room, real-local-dir, and read/write rules BEFORE saving
+        // `out_msg` so `meta.write_permission_request` is emitted atomically on first paint.
+        if is_group_chat
+            && mcp_launched_order_id.is_none()
+            && pending_write_perm.is_none()
+            && processed.reroute_dir.is_none()
+        {
+            if let Some(ref wo_dir) = processed.work_order_dir {
+                let mut effective_dir = wo_dir.clone();
+                if effective_dir.target_order_id.trim().is_empty()
+                    && effective_dir.access_mode != "write"
+                    && (effective_dir.role == "review"
+                        || (effective_dir.role.is_empty()
+                            && normalize_role_key(&processed.agent.title) == "review"))
+                {
+                    if let Some(ref active_oid) = active_work_order_id {
+                        effective_dir.target_order_id = active_oid.clone();
+                    }
+                }
+                match self.state.work.evaluate_agent_work_request(
+                    &room_id,
+                    &agent_id,
+                    None,
+                    &effective_dir,
+                    &processed.clean_reply,
+                ) {
+                    Ok(AgentWorkRequestOutcome::Launched(order)) => {
+                        tracing::info!(
+                            "[work:agent_launch] room={} parent={} order={} status={} units={} next_role={}",
+                            room_id,
+                            agent_id,
+                            order.id,
+                            order.status.as_str(),
+                            order.stages.first().map(|s| s.units.len()).unwrap_or(0),
+                            order.next_role
+                        );
+                        mcp_launched_order_id = Some(order.id);
+                    }
+                    Ok(AgentWorkRequestOutcome::AwaitingUserPermission(req)) => {
+                        tracing::info!(
+                            "[work:fallback_write_perm] room={} applicant={} cwd={} driver={}",
+                            room_id,
+                            agent_id,
+                            req.target_cwd,
+                            req.driver_id
+                        );
+                        pending_write_perm = Some(req);
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            "[work:agent_launch] rejected: room={} agent={} err={} {}",
+                            room_id,
+                            agent_id,
+                            e.code,
+                            e.detail
+                        );
+                    }
+                }
+                processed.work_order_dir = None;
+            } else if let Some(ref rw_dir) = processed.ready_work_dir {
+                if let Some(req) = self.state.work.validate_fallback_write_ready(
+                    &room_id,
+                    &agent_id,
+                    rw_dir,
+                    &processed.clean_reply,
+                ) {
+                    pending_write_perm = Some(req);
+                } else {
+                    processed.meta.remove("work_ready");
+                }
+            }
+        }
+
+        if let Some(ref req) = pending_write_perm {
+            processed
+                .meta
+                .insert("write_permission_request".to_string(), json!(req));
+            processed.handoff_status = "NEED_HUMAN".to_string();
+            processed
+                .meta
+                .insert("handoff_status".to_string(), json!("NEED_HUMAN"));
+            processed.mentioned_ids.clear();
+            processed.reply_done = false;
+        }
+
+        let had_readonly_write_denial = is_group_chat
+            && !result.denied_actions.is_empty()
+            && (has_explicit_write_denial(&result.denied_actions) || fallback_synthesized_denial)
+            && mcp_launched_order_id.is_none()
+            && pending_write_perm.is_none()
+            && !had_fallback_work_order
+            && processed.work_rework_dir.is_none()
+            && processed.reroute_dir.is_none();
+        if had_readonly_write_denial {
+            processed.meta.insert(
+                "sandbox_write_denied".to_string(),
+                json!({ "actions": result.denied_actions }),
+            );
+            if processed.handoff_status.is_empty() {
+                processed.handoff_status = "NEED_HUMAN".to_string();
+                processed
+                    .meta
+                    .insert("handoff_status".to_string(), json!("NEED_HUMAN"));
+            }
+        }
+        if let Some(ref oid) = mcp_launched_order_id {
+            processed
+                .meta
+                .insert("mcp_work_order_id".to_string(), json!(oid));
+        }
+        if !turn_steps.is_empty() {
+            processed.meta.insert(
+                "activity_steps".to_string(),
+                json!(compact_steps_for_storage(&turn_steps)),
+            );
+        }
+
+        let Ok(out_msg) = msg_repo.add(
+            &room_id,
+            "agent",
+            &agent_id,
+            &processed.display_name,
+            &processed.clean_reply,
+            &[],
+            &processed.mentioned_ids,
+            &processed.meta,
+            None,
+        ) else {
+            self.state.discard_wave_member(trace_id, hop, &agent_id);
+            return;
+        };
+
+        let _ = room_repo.update_session(
+            &room_id,
+            &agent_id,
+            &SessionPatch {
+                provider_session_id: Some(final_sid.clone()),
+                fork_from_session_id: if !final_sid.is_empty() && !fork_from_session_id.is_empty() {
+                    Some(String::new())
+                } else {
+                    None
+                },
+                increment_turn: true,
+                status: Some("idle".to_string()),
+                last_error: Some(String::new()),
+                last_seen_msg_id: Some(out_msg.id),
+                ..Default::default()
+            },
+        );
+
+        // Zero-cost topic summary refresh
+        if let Some(tid) = trace_id {
+            if let Ok(tmsgs) = topic_repo.get_topic_messages(&room_id, tid) {
+                if !tmsgs.is_empty() {
+                    let sum = build_topic_summary(&tmsgs);
+                    let _ = topic_repo.upsert_summary(&room_id, tid, &sum);
+                }
+            }
+        }
+
+        self.state
+            .events
+            .emit(DomainEvent::MessageCreated { message: out_msg.clone() });
+        self.state.events.emit(DomainEvent::AgentStatus {
+            room_id: room_id.clone(),
+            agent_id: agent_id.clone(),
+            agent_name: processed.display_name.clone(),
+            avatar_emoji: processed.agent.avatar_emoji,
+            avatar_color: processed.agent.avatar_color,
+            status: "idle".to_string(),
+            trace_id,
+            parent_msg_id,
+            hop: Some(hop),
+            triggered_by_name: String::new(),
+            session_id: final_sid,
+            error: String::new(),
+            status_code: String::new(),
+            status_params: Map::new(),
+        });
+
+        if processed.profile_changed {
+            if let Ok(agents) = agent_repo.list() {
+                self.state
+                    .events
+                    .emit(DomainEvent::AgentsChanged { agents });
+            }
+            if let Ok(rooms) = room_repo.list() {
+                self.state
+                    .events
+                    .emit(DomainEvent::RoomsChanged { rooms });
+            }
+        } else if processed.room_nick_changed {
+            if let Ok(Some(r)) = room_repo.get(&room_id) {
+                self.state
+                    .events
+                    .emit(DomainEvent::RoomUpdated { room: r });
+            }
+        }
+
+        // ---- Parent-Agent Scoped WorkOrder Launch / Rework / Chat Review Verdict ----
+        if mcp_launched_order_id.is_some() {
+            // WorkOrder was already created or reworked live during this turn via the built-in
+            // Workbench MCP tool (`launch_work_order` / `rework_work_order`); stop the chat wave
+            // cleanly while the sandbox executes in the Workbench.
+            self.state.discard_wave_member(trace_id, hop, &agent_id);
+            return;
+        }
+        if processed.reroute_dir.is_none() {
+            if let Some(ref rw_dir) = processed.work_rework_dir {
+                let target_oid = if !rw_dir.order_id.trim().is_empty() {
+                    rw_dir.order_id.trim().to_string()
+                } else {
+                    active_work_order_id.clone().unwrap_or_default()
+                };
+                if !target_oid.is_empty() {
+                    let fb = if !rw_dir.feedback.trim().is_empty() {
+                        rw_dir.feedback.trim().to_string()
+                    } else {
+                        processed.clean_reply.clone()
+                    };
+                    match self.state.work.request_rework(
+                        &target_oid,
+                        &ReworkWorkOrderInput {
+                            feedback: fb,
+                            target_unit_ids: rw_dir.target_unit_ids.clone(),
+                        },
+                    ) {
+                        Ok(order) => {
+                            tracing::info!(
+                                "[work:agent_rework] room={} agent={} order={} round={}",
+                                room_id,
+                                agent_id,
+                                order.id,
+                                order.rework_count
+                            );
+                            self.state.discard_wave_member(trace_id, hop, &agent_id);
+                            return;
+                        }
+                        Err(e) => {
+                            tracing::warn!(
+                                "[work:agent_rework] failed: room={} order={} err={} {}",
+                                room_id,
+                                target_oid,
+                                e.code,
+                                e.detail
+                            );
+                        }
+                    }
+                }
+            } else if let Some(ref target_oid) = active_work_order_id {
+                let verdict_opt = if processed.handoff_status == "APPROVED" {
+                    Some("approved")
+                } else if processed.handoff_status == "BLOCK" {
+                    Some("changes_requested")
+                } else {
+                    None
+                };
+                if let Some(verdict) = verdict_opt {
+                    match self.state.work.record_chat_review_verdict(
+                        target_oid,
+                        &agent_id,
+                        &processed.display_name,
+                        verdict,
+                        &processed.clean_reply,
+                    ) {
+                        Ok(
+                            ChatReviewVerdictOutcome::ReadyToDeliver { .. }
+                            | ChatReviewVerdictOutcome::AutoDelivering { .. },
+                        ) => {
+                            processed.reply_done = true;
+                            processed.next_hint.clear();
+                            processed.mentioned_ids.clear();
+                        }
+                        Ok(ChatReviewVerdictOutcome::NeedsRework {
+                            parent_name,
+                            round_next,
+                            ..
+                        }) => {
+                            if processed.next_hint.trim().is_empty() {
+                                processed.next_hint = if parent_name.is_empty() {
+                                    format!("审查未通过（第 {round_next} 轮返工），请原负责人在原沙箱继续修复")
+                                } else {
+                                    format!("审查未通过（第 {round_next} 轮返工），请 {parent_name} 在原沙箱继续修复")
+                                };
+                            }
+                            processed.reply_done = false;
+                        }
+                        Ok(ChatReviewVerdictOutcome::MaxReworkReached { .. }) => {
+                            processed.handoff_status = "NEED_HUMAN".to_string();
+                        }
+                        Err(_) => {}
+                    }
+                }
+            }
+        }
+
+        // ---- Wave completion & automatic relay / Group Admin continuation ----
+        let completion = if let Some(tid) = trace_id {
+            let rr_hint = processed.reroute_dir.as_ref().map(|rr| RerouteHint {
+                from_name: processed.display_name.clone(),
+                suggested_role: rr.suggested_role.clone(),
+                reason: rr.reason.clone(),
+            });
+            self.state
+                .finish_wave_member(
+                    tid,
+                    hop,
+                    &agent_id,
+                    &processed.display_name,
+                    &processed.next_hint,
+                    rr_hint,
+                    processed.reply_done,
+                )
+                .await
+        } else {
+            Default::default()
+        };
+
+        let Ok(Some(latest_room)) = room_repo.get(&room_id) else {
+            return;
+        };
+
+        let pending_req_left = trace_id
+            .map(|tid| self.state.has_pending_required(tid))
+            .unwrap_or(false);
+        let trace_nodes: Vec<TurnTraceNode> = trace_id
+            .and_then(|tid| topic_repo.get_topic_messages(&room_id, tid).ok())
+            .map(|tmsgs| extract_trace_nodes(&tmsgs, &latest_room.admin_agent_id))
+            .unwrap_or_default();
+        let relay = evaluate_relay_routing(&RelayContext {
+            room: &latest_room,
+            hop,
+            wave_complete: completion.complete,
+            wave_speakers: &completion.speakers,
+            wave_hints: &completion.hints,
+            wave_reroutes: &completion.reroutes,
+            wave_all_done: completion.all_done,
+            handoff_status: &processed.handoff_status,
+            mentioned_ids: &processed.mentioned_ids,
+            next_hint: &processed.next_hint,
+            admin_managed,
+            pending_required_left: pending_req_left,
+            member_names: &processed.member_names,
+            trace_nodes: &trace_nodes,
+        });
+        tracing::info!(
+            "[routing:relay] room={} trace={:?} hop={} rule={} path={}",
+            room_id,
+            trace_id,
+            hop,
+            relay.trace.matched_rule,
+            relay.trace.compact_path()
+        );
+
+        match relay.action {
+            RelayAction::Stop => {}
+            RelayAction::DispatchWave {
+                target_ids,
+                next_hop,
+                admin_managed: next_managed,
+            } => {
+                self.dispatch_wave(
+                    &room_id,
+                    target_ids,
+                    next_hop,
+                    trace_id,
+                    Some(out_msg.id),
+                    &agent_id,
+                    &processed.display_name,
+                    next_managed,
+                );
+            }
+            RelayAction::HopLimitReached { max_hops } => {
+                if let Some(tid) = trace_id {
+                    let mut gmeta = Map::new();
+                    gmeta.insert("hop_limit_reached".to_string(), json!(true));
+                    gmeta.insert("trace_id".to_string(), json!(tid));
+                    gmeta.insert("parent_msg_id".to_string(), json!(out_msg.id));
+                    gmeta.insert("triggered_by_name".to_string(), json!("群管理员"));
+                    gmeta.insert("hop".to_string(), json!(hop));
+                    gmeta.insert("matched_rule".to_string(), json!(relay.trace.matched_rule));
+                    gmeta.insert("routing_trace".to_string(), json!(relay.trace.steps));
+                    attach_sys_msg(
+                        &mut gmeta,
+                        "hop_limit_reached",
+                        json!({ "maxHops": max_hops }),
+                    );
+                    if let Ok(guard_msg) = msg_repo.add(
+                        &room_id,
+                        "system",
+                        "system",
+                        "系统",
+                        &format!("已达到管理员调度上限（{max_hops} 轮），已暂停等待你的确认。"),
+                        &[],
+                        &[],
+                        &gmeta,
+                        None,
+                    ) {
+                        self.state
+                            .events
+                            .emit(DomainEvent::MessageCreated { message: guard_msg });
+                    }
+                }
+            }
+            RelayAction::ContinueWithAdmin {
+                next_hop,
+                trigger_context,
+            } => {
+                if let Some(tid) = trace_id {
+                    self.spawn_admin_routing(
+                        room_id,
+                        tid,
+                        out_msg.id,
+                        next_hop,
+                        completion.speakers,
+                        trigger_context,
+                        completion.hints,
+                        completion.reroutes,
+                    );
+                }
+            }
+        }
+    }
+}

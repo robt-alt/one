@@ -1,0 +1,1 @@
+- **Role Reroute**: your role is "{{my_role_label}}"; other members' roles here are only {{reroute_roles_desc}}. Only if clearly outside your scope and owned by one of those roles (and not directly addressed), output only `[REROUTE: 建议职责={{reroute_enum_pipe}} | 原因=brief reason]`; never suggest absent roles.

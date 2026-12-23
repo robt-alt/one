@@ -1,0 +1,73 @@
+use tauri::State;
+
+use crate::application::AppServices;
+use crate::domain::agent::{Agent, CreateAgentInput, UpdateAgentInput};
+use crate::domain::room::Room;
+use crate::ipc::run_blocking;
+use crate::shared::error::AppResult;
+
+#[tauri::command]
+pub async fn cmd_list_agents(services: State<'_, AppServices>) -> AppResult<Vec<Agent>> {
+    let svc = services.agents.clone();
+    run_blocking(move || svc.list()).await
+}
+
+#[tauri::command]
+pub async fn cmd_create_agent(
+    services: State<'_, AppServices>,
+    input: CreateAgentInput,
+) -> AppResult<Agent> {
+    let svc = services.inner().clone();
+    run_blocking(move || {
+        let agent = svc.agents.create(&input)?;
+        svc.local_runtime
+            .warmup_if_managed(&agent.provider, &agent.model);
+        Ok(agent)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn cmd_update_agent(
+    services: State<'_, AppServices>,
+    agent_id: String,
+    patch: UpdateAgentInput,
+) -> AppResult<Agent> {
+    let svc = services.inner().clone();
+    let clear_grants = patch.sandbox_mode.is_some() || patch.provider.is_some();
+    run_blocking(move || {
+        let agent = svc.agents.update(&agent_id, &patch)?;
+        if clear_grants {
+            svc.interactions.clear_agent_grants(&agent_id);
+        }
+        svc.local_runtime
+            .warmup_if_managed(&agent.provider, &agent.model);
+        Ok(agent)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn cmd_delete_agent(
+    services: State<'_, AppServices>,
+    agent_id: String,
+) -> AppResult<bool> {
+    let svc = services.inner().clone();
+    run_blocking(move || {
+        svc.agents.delete(&agent_id)?;
+        svc.interactions.cancel_for_agent(&agent_id);
+        Ok(true)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn cmd_open_or_create_dm(
+    services: State<'_, AppServices>,
+    agent_id: String,
+    workspace_id: Option<String>,
+) -> AppResult<Room> {
+    let svc = services.agents.clone();
+    run_blocking(move || svc.open_or_create_dm(&agent_id, workspace_id.as_deref().unwrap_or("")))
+        .await
+}

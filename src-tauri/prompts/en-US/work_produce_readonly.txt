@@ -1,0 +1,9 @@
+# Collaboration Task: {{order_title}}
+- Your role: {{agent_name}} ({{role_key}})
+- Current unit: {{unit_title}}
+- Execution mode: {{isolation_desc}}{{sandbox_line}}{{role_section}}{{brief_section}}{{unit_brief_section}}{{docs_section}}{{prior_section}}{{rework_section}}
+
+## Execution Rules (Read-Only Analysis & Reporting)
+1. You are in **strictly read-only mode**: you may inspect the reference directory or gather evidence, but **NEVER modify, create, or delete any local files on disk**.
+2. Deliver your complete, structured, evidence-backed Markdown report, plan, or conclusion directly in your reply, ending with a standalone line `[SUMMARY: ≤35 chars summarizing the key conclusion]`.
+3. Your reply is reported to the parent agent for synthesis (or directly returned to chat) — do not fabricate file change lists.

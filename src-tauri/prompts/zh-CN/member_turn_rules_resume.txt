@@ -1,0 +1,2 @@
+【本群新消息更新｜群：《{{room_name}}》｜用户：{{user_label}}｜你是 @{{my_name}}{{persona_note}}｜成员：{{members_desc}}】
+（提醒：勿带自己名字前缀；末尾附 `[SUMMARY: ≤35字结论]`，未完结附 `[NEXT: ...]`，彻底完结写 `[DONE]`；缺用户关键前提先问并附 `【结论: NEED_HUMAN】` 停下。{{workbench_resume_hint}}{{reroute_rule}}）

@@ -1,0 +1,97 @@
+/* ============================================================================
+ * App Startup Launch Screen (pure white canvas + gray-to-color circular orb)
+ * ============================================================================ */
+
+.app-launch-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 9990;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: #ffffff;
+  opacity: 1;
+  transition: opacity 0.28s ease;
+  user-select: none;
+}
+
+.app-launch-screen.is-fading {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.app-launch-center {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 20px;
+  max-width: 360px;
+  width: 100%;
+}
+
+.app-launch-orb {
+  position: relative;
+  width: 96px;
+  height: 96px;
+  border-radius: 50%;
+  overflow: hidden;
+  transition: transform 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+.app-launch-orb.is-ready {
+  transform: scale(1.04);
+}
+
+.app-launch-orb-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  /* Scale 1.36 cleanly crops away the outer squircle border so only the circular orb floats on pure white */
+  transform: scale(1.36);
+  pointer-events: none;
+}
+
+.app-launch-orb-img.is-gray {
+  filter: grayscale(1) brightness(1.06) contrast(0.92);
+  opacity: 0.42;
+}
+
+.app-launch-orb-img.is-color {
+  opacity: 0;
+  will-change: opacity, mask-image, -webkit-mask-image;
+}
+
+.app-launch-error {
+  padding: 14px 16px;
+  width: 100%;
+  border-radius: 12px;
+  background: #fff;
+  border: 1px solid #fecaca;
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+}
+
+.app-launch-error-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--danger);
+}
+
+.app-launch-error-msg {
+  font-size: 12px;
+  color: var(--text-sub);
+  word-break: break-word;
+  line-height: 1.5;
+  max-height: 96px;
+  overflow-y: auto;
+}
+
