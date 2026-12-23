@@ -315,7 +315,7 @@ impl OrchestratorService {
                     .collect()
             };
             let memories = vault_repo
-                .list_applicable_memories(&agent_id)
+                .list_applicable_memories(&agent_id, &root_ws_id)
                 .unwrap_or_default();
             let skills = vault_repo
                 .list_applicable_skills(&agent)
@@ -883,6 +883,8 @@ impl OrchestratorService {
             }
         }
 
+        let room_name_for_distill = room.name.clone();
+        let room_dissolved = room.is_dissolved();
         let mut processed = process_agent_reply(
             &room_id,
             &agent_id,
@@ -1038,6 +1040,40 @@ impl OrchestratorService {
             self.state.discard_wave_member(trace_id, hop, &agent_id);
             return;
         };
+
+        // Phase 4 Path ③: Route agent-proposed learnings (`propose_learning` / `[LEARN]`)
+        // through the dual-layer dedup & dismissed-blacklist pipeline into pending review.
+        if !room_dissolved {
+            if let Some(distiller) = self.state.experience_distiller.get() {
+                if let Some(arr) = processed
+                    .meta
+                    .get("suggested_learnings")
+                    .and_then(|v| v.as_array())
+                {
+                    let proposals: Vec<(String, String)> = arr
+                        .iter()
+                        .filter_map(|item| {
+                            let t = item.get("title")?.as_str()?.trim();
+                            let c = item.get("content")?.as_str()?.trim();
+                            if t.is_empty() || c.is_empty() {
+                                None
+                            } else {
+                                Some((t.to_string(), c.to_string()))
+                            }
+                        })
+                        .collect();
+                    if !proposals.is_empty() {
+                        let _ = distiller.ingest_agent_proposals(
+                            &room_id,
+                            &room_name_for_distill,
+                            &root_ws_id,
+                            out_msg.id,
+                            &proposals,
+                        );
+                    }
+                }
+            }
+        }
 
         // Concurrency-safe watermark update: if a teammate posted a visible message between
         // `read_through_msg_id` and `out_msg.id` while we were thinking, keep `last_seen_msg_id`

@@ -331,6 +331,9 @@ impl WorkService {
         } else {
             self.post_room_milestone(&updated, "delivered", &joined);
         }
+        if let Some(distiller) = self.experience_distiller.get() {
+            distiller.spawn_distill_from_verified_rework(updated.clone());
+        }
 
         Ok(WorkDeliveryResult {
             order: updated,

@@ -179,10 +179,33 @@ export interface AgentJournal {
   updated_at: number;
 }
 
+export type MemoryScope = "global" | "project" | "agent";
+export type MemoryStatus = "pending" | "approved" | "dismissed";
+export type MemoryReviewAction = "approve_project" | "approve_global" | "dismiss";
+
+export type VaultSelection =
+  | { kind: "global" }
+  | { kind: "project"; rootWorkspaceId: string }
+  | { kind: "skills" };
+
+export interface MemoryEvidenceRef {
+  room_id: string;
+  room_name: string;
+  msg_id: number | null;
+  work_order_id: string | null;
+  snippet: string;
+  recorded_at: number;
+}
+
 export interface Memory {
   id: string;
-  scope: "global" | "agent";
+  scope: MemoryScope;
   agent_id: string | null;
+  root_workspace_id: string;
+  status: MemoryStatus;
+  source_kind: "manual" | "critique" | "agent_proposal" | string;
+  evidence_count: number;
+  evidence_refs: MemoryEvidenceRef[];
   title: string;
   content: string;
   source_room_id: string | null;

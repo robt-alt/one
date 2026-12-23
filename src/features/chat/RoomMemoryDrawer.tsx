@@ -1,12 +1,14 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
+import { RoomExperiencesTab } from "@/features/chat/RoomExperiencesTab";
 import { RoomJournalsTab } from "@/features/chat/RoomJournalsTab";
 import { RoomMilestonesTab } from "@/features/chat/RoomMilestonesTab";
 import { ipc } from "@/shared/api/ipcClient";
 import type { AgentJournal, Room, RoomMemoryTab, RoomMilestone } from "@/shared/types/domain";
 import { SlideOverDrawer } from "@/shared/ui/SlideOverDrawer";
+import { resolveRootWorkspace } from "@/shared/utils/workspaceTree";
 
 interface RoomMemoryDrawerProps {
   room: Room;
@@ -21,11 +23,34 @@ export const RoomMemoryDrawer: React.FC<RoomMemoryDrawerProps> = ({ room, onClos
   const clearMilestonePrefill = useAppStore((s) => s.clearMilestonePrefill);
   const jumpToMessage = useAppStore((s) => s.jumpToMessage);
   const toast = useAppStore((s) => s.toast);
+  const workspaces = useAppStore((s) => s.workspaces);
+  const memories = useAppStore((s) => s.memories);
   const memoryRevision = useAppStore((s) => s.roomMemoryRevisionByRoom[room.id] || 0);
 
   const [milestones, setMilestones] = useState<RoomMilestone[]>([]);
   const [journals, setJournals] = useState<AgentJournal[]>([]);
   const [loading, setLoading] = useState(false);
+
+  const rootWsId = useMemo(
+    () => resolveRootWorkspace(workspaces, room.workspace_id)?.id || room.workspace_id || "",
+    [workspaces, room.workspace_id]
+  );
+
+  const { pendingExpCount, effectiveExpCount } = useMemo(() => {
+    let pending = 0;
+    let effective = 0;
+    for (const m of memories) {
+      if (m.status === "dismissed") continue;
+      if (m.status === "pending") {
+        if (rootWsId && m.root_workspace_id === rootWsId) pending += 1;
+      } else if (m.enabled) {
+        if (m.scope === "global" || (m.scope === "project" && rootWsId && m.root_workspace_id === rootWsId)) {
+          effective += 1;
+        }
+      }
+    }
+    return { pendingExpCount: pending, effectiveExpCount: effective };
+  }, [memories, rootWsId]);
 
   const loadMemoryData = useCallback(async () => {
     setLoading(true);
@@ -55,7 +80,7 @@ export const RoomMemoryDrawer: React.FC<RoomMemoryDrawerProps> = ({ room, onClos
     [jumpToMessage, onClose, room.id]
   );
 
-  const tabs: Array<{ id: RoomMemoryTab; label: string; count?: number }> = [
+  const tabs: Array<{ id: RoomMemoryTab; label: string; count?: number; isPending?: boolean }> = [
     {
       id: "milestones",
       label: t("chat:memoryDrawer.tabs.milestones"),
@@ -69,6 +94,8 @@ export const RoomMemoryDrawer: React.FC<RoomMemoryDrawerProps> = ({ room, onClos
     {
       id: "experiences",
       label: t("chat:memoryDrawer.tabs.experiences"),
+      count: pendingExpCount > 0 ? pendingExpCount : effectiveExpCount > 0 ? effectiveExpCount : undefined,
+      isPending: pendingExpCount > 0,
     },
   ];
 
@@ -98,7 +125,11 @@ export const RoomMemoryDrawer: React.FC<RoomMemoryDrawerProps> = ({ room, onClos
               onClick={() => openMemoryDrawer(tab.id)}
             >
               <span>{tab.label}</span>
-              {tab.count !== undefined && <span className="memory-tab-count">{tab.count}</span>}
+              {tab.count !== undefined && (
+                <span className={`memory-tab-count ${tab.isPending ? "is-pending" : ""}`}>
+                  {tab.count}
+                </span>
+              )}
             </button>
           );
         })}
@@ -128,14 +159,7 @@ export const RoomMemoryDrawer: React.FC<RoomMemoryDrawerProps> = ({ room, onClos
         )}
 
         {memoryDrawerTab === "experiences" && (
-          <div className="memory-empty-state">
-            <div className="memory-empty-title">
-              {t("chat:memoryDrawer.experiencesPlaceholderTitle")}
-            </div>
-            <div className="memory-empty-desc">
-              {t("chat:memoryDrawer.experiencesPlaceholderDesc")}
-            </div>
-          </div>
+          <RoomExperiencesTab room={room} onCloseDrawer={onClose} />
         )}
       </div>
     </SlideOverDrawer>

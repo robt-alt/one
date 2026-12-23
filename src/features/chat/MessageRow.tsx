@@ -33,6 +33,7 @@ import {
 } from "@/shared/utils/formatters";
 import { resolveMediaSrc } from "@/shared/utils/media";
 import { formatMessageText } from "@/shared/utils/messageText";
+import { resolveRootWorkspace } from "@/shared/utils/workspaceTree";
 
 export interface MessageRowProps {
   m: Message;
@@ -91,10 +92,16 @@ export const MessageRow: React.FC<MessageRowProps> = memo(
     const openModal = useAppStore((s) => s.openModal);
     const openMemoryDrawer = useAppStore((s) => s.openMemoryDrawer);
     const openProjectSpaceDrawer = useAppStore((s) => s.openProjectSpaceDrawer);
+    const openProjectVault = useAppStore((s) => s.openProjectVault);
     const setTab = useAppStore((s) => s.setTab);
     const setVaultSubTab = useAppStore((s) => s.setVaultSubTab);
     const openLightbox = useAppStore((s) => s.openLightbox);
     const toast = useAppStore((s) => s.toast);
+
+    const resolveRoomRootWsId = () => {
+      const wsList = useAppStore.getState().workspaces;
+      return resolveRootWorkspace(wsList, roomWorkspaceId)?.id || roomWorkspaceId || "";
+    };
 
     const refOpenActions = useMemo(
       () => ({
@@ -579,19 +586,22 @@ export const MessageRow: React.FC<MessageRowProps> = memo(
                 agentActions.push({
                   key: "save-memory",
                   label: `💡 ${t("chat:message.saveMemory")}`,
-                  onClick: () =>
+                  onClick: () => {
+                    const rootWsId = resolveRoomRootWsId();
                     openModal({
                       type: "memory",
                       existing: null,
                       prefill: {
                         title: m.content.replace(/\s+/g, " ").slice(0, 28),
                         content: m.content.slice(0, 500),
-                        scope: "global",
+                        scope: rootWsId ? "project" : "global",
+                        root_workspace_id: rootWsId,
                         agent_id: member?.id || null,
                         source_room_id: roomId,
                         source_msg_id: m.id,
                       },
-                    }),
+                    });
+                  },
                 });
               }
             }
@@ -702,10 +712,10 @@ export const MessageRow: React.FC<MessageRowProps> = memo(
                   suggestedLearnings.map((item, idx) => {
                     const itemTitle = item.title.trim();
                     const itemContent = item.content.trim();
-                    const alreadySaved = savedMemoriesForMsg.some(
+                    const matchedMem = savedMemoriesForMsg.find(
                       (mem) => mem.title.trim() === itemTitle || mem.content.trim() === itemContent
                     );
-                    if (alreadySaved) {
+                    if (matchedMem?.status === "approved") {
                       return (
                         <span
                           key={`slearn-saved-${idx}-${itemTitle}`}
@@ -716,26 +726,43 @@ export const MessageRow: React.FC<MessageRowProps> = memo(
                         </span>
                       );
                     }
+                    if (matchedMem?.status === "pending") {
+                      return (
+                        <button
+                          key={`slearn-pending-${idx}-${itemTitle}`}
+                          type="button"
+                          className="chip-btn chip-btn-learn"
+                          title={t("chat:message.learnItemPendingTip")}
+                          onClick={() =>
+                            openProjectVault(matchedMem.root_workspace_id || resolveRoomRootWsId())
+                          }
+                        >
+                          ⏳ {t("chat:message.learnItemPending", { title: itemTitle })}
+                        </button>
+                      );
+                    }
                     return (
                       <button
                         key={`slearn-${idx}-${itemTitle}`}
                         type="button"
                         className="chip-btn chip-btn-learn"
                         title={t("chat:message.learnSuggestedTip", { content: itemContent })}
-                        onClick={() =>
+                        onClick={() => {
+                          const rootWsId = resolveRoomRootWsId();
                           openModal({
                             type: "memory",
                             existing: null,
                             prefill: {
                               title: itemTitle,
                               content: itemContent,
-                              scope: "agent",
+                              scope: rootWsId ? "project" : "global",
+                              root_workspace_id: rootWsId,
                               agent_id: member?.id || m.sender_id || null,
                               source_room_id: roomId,
                               source_msg_id: m.id,
                             },
-                          })
-                        }
+                          });
+                        }}
                       >
                         💡 {t("chat:message.learnSuggested", { title: itemTitle })}
                       </button>

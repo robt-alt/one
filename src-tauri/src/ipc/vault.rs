@@ -37,6 +37,17 @@ pub async fn cmd_update_memory(
 }
 
 #[tauri::command]
+pub async fn cmd_review_memory(
+    services: State<'_, AppServices>,
+    mem_id: String,
+    action: String,
+    root_workspace_id: Option<String>,
+) -> AppResult<Memory> {
+    let svc = services.vault.clone();
+    run_blocking(move || svc.review_memory(&mem_id, &action, root_workspace_id.as_deref())).await
+}
+
+#[tauri::command]
 pub async fn cmd_delete_memory(
     services: State<'_, AppServices>,
     mem_id: String,

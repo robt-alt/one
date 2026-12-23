@@ -1,7 +1,7 @@
 /**
  * Product surface feature flags.
- * Flip `VAULT_ENABLED` to `true` when the Knowledge & Skills module launches in a future version.
+ * `VAULT_ENABLED` controls the left-rail Experience & Skills module (enabled in Phase 4).
  */
 export const FEATURE_FLAGS = {
-  VAULT_ENABLED: false,
+  VAULT_ENABLED: true,
 } as const;

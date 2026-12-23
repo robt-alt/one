@@ -47,6 +47,7 @@ export const AppShell: React.FC = () => {
   const rooms = useAppStore((s) => s.rooms);
   const workspaces = useAppStore((s) => s.workspaces);
   const projectDocs = useAppStore((s) => s.projectDocs);
+  const memories = useAppStore((s) => s.memories);
   const workOrders = useAppStore((s) => s.workOrders);
   const pendingInteractions = useAppStore((s) => s.pendingInteractions);
   const appUpdateState = useAppStore((s) => s.appUpdateState);
@@ -104,6 +105,11 @@ export const AppShell: React.FC = () => {
   const pendingChatInteractions = useMemo(
     () => pendingInteractions.filter((i) => !i.order_id).length,
     [pendingInteractions]
+  );
+
+  const pendingMemoriesCount = useMemo(
+    () => memories.filter((m) => m.status === "pending").length,
+    [memories]
   );
 
   const activeWorkBadgeCount = useMemo(() => {
@@ -216,6 +222,11 @@ export const AppShell: React.FC = () => {
           >
             <VaultRailIcon />
             <span>{t("common:nav.vault")}</span>
+            {pendingMemoriesCount > 0 && (
+              <span className="rail-unread-badge is-attention">
+                {formatUnreadBadge(pendingMemoriesCount)}
+              </span>
+            )}
           </button>
         )}
 

@@ -1,7 +1,8 @@
 【后台个人阶段报告整理（代笔）】
 请为群聊《{{room_name}}》成员 @{{member_name}}（职责：{{role_label}}）整理消息区间 #{{start_msg_id}}~#{{end_msg_id}} 的个人阶段报告。
 仅输出一个 JSON 对象（不要 Markdown 代码块、不要寒暄）：
-{"summary":"2~3句概括该成员本阶段完成的工作与关键结论","responsibilities":"一句话概括承担的职责","deliverables":["关键产物/文档/工单"],"open_items":"遗留待办或风险（无则空串）"}
+{"summary":"2~3句概括该成员本阶段完成的工作与关键结论","responsibilities":"一句话概括承担的职责","deliverables":["关键产物/文档/工单"],"open_items":"遗留待办或风险（无则空串）","critique_lessons":[]}
+说明：仅当记录中存在**明确的互相挑刺纠偏或避坑共识**时才填写 `critique_lessons`（每项 `{"title":"...","content":"..."}`），无则保持 `[]`。
 
 本阶段对话记录：
 {{transcript}}

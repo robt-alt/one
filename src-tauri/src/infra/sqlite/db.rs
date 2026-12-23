@@ -220,6 +220,11 @@ impl Database {
                 id TEXT PRIMARY KEY,
                 scope TEXT NOT NULL DEFAULT 'global',
                 agent_id TEXT,
+                root_workspace_id TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'approved',
+                source_kind TEXT NOT NULL DEFAULT 'manual',
+                evidence_count INTEGER NOT NULL DEFAULT 1,
+                evidence_refs_json TEXT NOT NULL DEFAULT '[]',
                 title TEXT NOT NULL,
                 content TEXT NOT NULL,
                 source_room_id TEXT,
@@ -510,6 +515,42 @@ impl Database {
         if !ws_cols.contains("verify_cmd") {
             conn.execute("ALTER TABLE workspaces ADD COLUMN verify_cmd TEXT NOT NULL DEFAULT ''", [])?;
         }
+
+        let mem_cols = Self::table_columns(&conn, "memories")?;
+        if !mem_cols.contains("root_workspace_id") {
+            conn.execute(
+                "ALTER TABLE memories ADD COLUMN root_workspace_id TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
+        if !mem_cols.contains("status") {
+            conn.execute(
+                "ALTER TABLE memories ADD COLUMN status TEXT NOT NULL DEFAULT 'approved'",
+                [],
+            )?;
+        }
+        if !mem_cols.contains("source_kind") {
+            conn.execute(
+                "ALTER TABLE memories ADD COLUMN source_kind TEXT NOT NULL DEFAULT 'manual'",
+                [],
+            )?;
+        }
+        if !mem_cols.contains("evidence_count") {
+            conn.execute(
+                "ALTER TABLE memories ADD COLUMN evidence_count INTEGER NOT NULL DEFAULT 1",
+                [],
+            )?;
+        }
+        if !mem_cols.contains("evidence_refs_json") {
+            conn.execute(
+                "ALTER TABLE memories ADD COLUMN evidence_refs_json TEXT NOT NULL DEFAULT '[]'",
+                [],
+            )?;
+        }
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_memories_root_status ON memories(root_workspace_id, status, updated_at DESC)",
+            [],
+        )?;
 
         let pdoc_cols = Self::table_columns(&conn, "project_docs")?;
         if !pdoc_cols.contains("parent_id") {
@@ -852,11 +893,20 @@ impl Database {
     pub(crate) fn decode_memory(row: &Row<'_>) -> rusqlite::Result<Memory> {
         let tags_json: String = row.get("tags_json")?;
         let tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
+        let refs_json: String = row.get("evidence_refs_json").unwrap_or_else(|_| "[]".into());
+        let evidence_refs = serde_json::from_str(&refs_json).unwrap_or_default();
         let enabled_i: i64 = row.get("enabled")?;
         Ok(Memory {
             id: row.get("id")?,
             scope: row.get("scope")?,
             agent_id: row.get("agent_id")?,
+            root_workspace_id: row.get("root_workspace_id").unwrap_or_default(),
+            status: row.get("status").unwrap_or_else(|_| "approved".to_string()),
+            source_kind: row
+                .get("source_kind")
+                .unwrap_or_else(|_| "manual".to_string()),
+            evidence_count: row.get("evidence_count").unwrap_or(1),
+            evidence_refs,
             title: row.get("title")?,
             content: row.get("content")?,
             source_room_id: row.get("source_room_id")?,

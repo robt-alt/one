@@ -562,6 +562,9 @@ impl WorkService {
                             "",
                             locale,
                         );
+                        if let Some(distiller) = self.experience_distiller.get() {
+                            distiller.spawn_distill_from_verified_rework(refreshed.clone());
+                        }
                         let is_auto_deliver = adv == StageAdvanceDecision::AutoDeliver;
                         if !self.apply_stage_advance(order_id, &refreshed, adv) {
                             if is_auto_deliver {

@@ -43,6 +43,30 @@ impl VaultService {
         Ok(updated)
     }
 
+    pub fn review_memory(
+        &self,
+        mem_id: &str,
+        action: &str,
+        root_workspace_id: Option<&str>,
+    ) -> AppResult<Memory> {
+        let clean_action = action.trim();
+        if !matches!(clean_action, "approve_project" | "approve_global" | "dismiss") {
+            return Err(AppError::invalid("vault.invalid_review_action"));
+        }
+        let updated = self
+            .repo
+            .review_memory(mem_id, clean_action, root_workspace_id)?
+            .ok_or_else(|| AppError::not_found("vault.memory_not_found"))?;
+        self.events.emit(DomainEvent::MemoriesChanged {});
+        if let Some(ref rid) = updated.source_room_id {
+            if !rid.trim().is_empty() {
+                self.events
+                    .emit(DomainEvent::RoomMemoryChanged { room_id: rid.clone() });
+            }
+        }
+        Ok(updated)
+    }
+
     pub fn delete_memory(&self, mem_id: &str) -> AppResult<()> {
         if !self.repo.delete_memory(mem_id)? {
             return Err(AppError::not_found("vault.memory_not_found"));

@@ -65,6 +65,7 @@ pub enum PromptId {
     MemoryStageReportSelf,
     MemoryStageReportTranscript,
     MemoryMilestoneClosingSummary,
+    MemoryDistillCritique,
 }
 
 /// Complete list of all prompt template IDs (used for parity & placeholder tests).
@@ -106,6 +107,7 @@ pub const ALL_PROMPT_IDS: &[PromptId] = &[
     PromptId::MemoryStageReportSelf,
     PromptId::MemoryStageReportTranscript,
     PromptId::MemoryMilestoneClosingSummary,
+    PromptId::MemoryDistillCritique,
 ];
 
 /// Header prefixes emitted by internal orchestration prompts (both zh-CN and en-US),
@@ -127,8 +129,10 @@ pub const INTERNAL_PROMPT_PREFIXES: &[&str] = &[
     "You are the group's administrator",
     "【后台个人阶段报告整理",
     "【后台里程碑结项纪要润色】",
+    "【后台返工经验提炼】",
     "[Background Personal Stage Report",
     "[Background Milestone Closing Summary]",
+    "[Background Rework Experience Distillation]",
 ];
 
 pub fn load_template(id: PromptId, locale: PromptLocale) -> &'static str {
@@ -244,6 +248,9 @@ pub fn load_template(id: PromptId, locale: PromptLocale) -> &'static str {
         (PromptLocale::ZhCn, PromptId::MemoryMilestoneClosingSummary) => {
             include_str!("../../../prompts/zh-CN/memory_milestone_closing_summary.txt")
         }
+        (PromptLocale::ZhCn, PromptId::MemoryDistillCritique) => {
+            include_str!("../../../prompts/zh-CN/memory_distill_critique.txt")
+        }
 
         (PromptLocale::EnUs, PromptId::AdminLocalHop1Sys) => {
             include_str!("../../../prompts/en-US/admin_local_hop1_sys.txt")
@@ -355,6 +362,9 @@ pub fn load_template(id: PromptId, locale: PromptLocale) -> &'static str {
         }
         (PromptLocale::EnUs, PromptId::MemoryMilestoneClosingSummary) => {
             include_str!("../../../prompts/en-US/memory_milestone_closing_summary.txt")
+        }
+        (PromptLocale::EnUs, PromptId::MemoryDistillCritique) => {
+            include_str!("../../../prompts/en-US/memory_distill_critique.txt")
         }
     }
 }

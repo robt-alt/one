@@ -24,7 +24,10 @@ use crate::application::{
     importer_service::ImporterService,
     local_runtime_service::LocalRuntimeService,
     maintenance_service::MaintenanceService,
-    memory::{JournalScheduler, JournalService, MilestoneService, ProviderActivityHub},
+    memory::{
+        ExperienceDistiller, JournalScheduler, JournalService, MilestoneService,
+        ProviderActivityHub,
+    },
     orchestrator::OrchestratorService,
     project_doc_service::ProjectDocService,
     provider_setup_service::ProviderSetupService,
@@ -63,6 +66,7 @@ pub struct AppServices {
     pub milestones: MilestoneService,
     pub journals: JournalService,
     pub journal_scheduler: JournalScheduler,
+    pub experience_distiller: ExperienceDistiller,
     pub provider_activity: ProviderActivityHub,
     pub orchestrator: OrchestratorService,
     pub platform_mcp: Option<Arc<OnePlatformMcpServer>>,
@@ -107,13 +111,16 @@ impl AppServices {
             work.set_platform_mcp(mcp.clone());
         }
         let provider_activity = ProviderActivityHub::new();
+        let experience_distiller =
+            ExperienceDistiller::new(db.clone(), sidecar.clone(), events.clone());
         let milestones = MilestoneService::new(db.clone(), sidecar.clone(), events.clone());
         let journals = JournalService::new(
             db.clone(),
             sidecar.clone(),
             provider_activity.clone(),
             events.clone(),
-        );
+        )
+        .with_experience_distiller(experience_distiller.clone());
         let journal_scheduler = JournalScheduler::new(journals.clone());
         let orchestrator = OrchestratorService::new(
             db.clone(),
@@ -124,7 +131,9 @@ impl AppServices {
         );
         orchestrator.set_interactions(interactions.clone());
         orchestrator.set_provider_activity(provider_activity.clone());
+        orchestrator.set_experience_distiller(experience_distiller.clone());
         work.set_provider_activity(provider_activity.clone());
+        work.set_experience_distiller(experience_distiller.clone());
         work.set_handoff_sink(Arc::new(orchestrator.clone()));
         Self {
             local_runtime,
@@ -134,6 +143,7 @@ impl AppServices {
             milestones,
             journals,
             journal_scheduler,
+            experience_distiller,
             provider_activity,
             orchestrator,
             platform_mcp,

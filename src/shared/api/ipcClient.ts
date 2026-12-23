@@ -21,6 +21,7 @@ import type {
   LocalRuntimeStatus,
   MaintenanceRunState,
   Memory,
+  MemoryReviewAction,
   Message,
   MessageReference,
   OllamaStatus,
@@ -241,6 +242,16 @@ export const ipc = {
   createMemory: (input: Record<string, unknown>) => call<Memory>("cmd_create_memory", { input }),
   updateMemory: (memId: string, patch: Record<string, unknown>) =>
     call<Memory>("cmd_update_memory", { memId, patch }),
+  reviewMemory: (
+    memId: string,
+    action: MemoryReviewAction,
+    rootWorkspaceId?: string | null
+  ) =>
+    call<Memory>("cmd_review_memory", {
+      memId,
+      action,
+      rootWorkspaceId: rootWorkspaceId || null,
+    }),
   deleteMemory: (memId: string) => call<boolean>("cmd_delete_memory", { memId }),
   listSkills: () => call<Skill[]>("cmd_list_skills"),
   createSkill: (input: Record<string, unknown>) => call<Skill>("cmd_create_skill", { input }),

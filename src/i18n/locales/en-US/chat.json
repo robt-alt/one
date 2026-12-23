@@ -60,6 +60,8 @@
     "learnSuggested": "Save lesson: {{title}}",
     "learnSuggestedTip": "Click to review and save to Memories: {{content}}",
     "learnItemSaved": "Saved: {{title}}",
+    "learnItemPending": "Pending review: {{title}}",
+    "learnItemPendingTip": "Queued in this project's pending experiences — click to approve or dismiss",
     "handoffApproved": "Approved",
     "handoffBlock": "Blocked",
     "handoffNeedHuman": "Decision Needed"
@@ -333,8 +335,16 @@
       "journals": "Stage Reports",
       "experiences": "Experiences"
     },
-    "experiencesPlaceholderTitle": "Project Pending & Approved Experiences Coming Next",
-    "experiencesPlaceholderDesc": "Lessons distilled from review critiques will land in a per-project review queue so you decide what stays project-scoped or becomes global.",
+    "experiences": {
+      "bannerProjectTitle": "{{project}} · Experiences",
+      "bannerDefaultTitle": "Experiences",
+      "openVaultBtn": "Open Experiences",
+      "bannerStats": "{{pending}} pending · {{project}} project active · {{global}} global active",
+      "pendingHeading": "Pending Your Review",
+      "effectiveHeading": "Active Rules in This Group",
+      "emptyTitle": "No Active Experiences Yet",
+      "emptyDesc": "Lessons distilled from review rework and group critiques enter Pending Review first, and take effect here once approved."
+    },
     "journals": {
       "bannerTitle": "Per-Agent 30-Min Quiet Auto-Distillation",
       "bannerHint": "Active members automatically distill personal Stage Reports after 30m idle (per-provider serial queue, foreground yield, zero-LLM range merge on same-topic follow-ups) and roll up weekly.",

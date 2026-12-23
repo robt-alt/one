@@ -1,8 +1,10 @@
+pub mod experience_distiller;
 pub mod journal_scheduler;
 pub mod journal_service;
 pub mod milestone_service;
 pub mod provider_activity;
 
+pub use experience_distiller::ExperienceDistiller;
 pub use journal_scheduler::JournalScheduler;
 pub use journal_service::{ensure_rollover_handover_snapshot, JournalService};
 pub use milestone_service::MilestoneService;

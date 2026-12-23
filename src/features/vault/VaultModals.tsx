@@ -1,9 +1,10 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
 import { ipc } from "@/shared/api/ipcClient";
-import type { Memory, Skill } from "@/shared/types/domain";
+import { useImeInput } from "@/shared/hooks/useImeInput";
+import type { Memory, MemoryScope, Skill } from "@/shared/types/domain";
 import { Modal } from "@/shared/ui/Modal";
 import { Select } from "@/shared/ui/Select";
 
@@ -12,8 +13,9 @@ interface MemoryModalProps {
   prefill?: {
     title?: string;
     content?: string;
-    scope?: "global" | "agent";
+    scope?: MemoryScope;
     agent_id?: string | null;
+    root_workspace_id?: string;
     source_room_id?: string;
     source_msg_id?: number;
   };
@@ -23,26 +25,40 @@ interface MemoryModalProps {
 export const MemoryModal: React.FC<MemoryModalProps> = ({ existing, prefill, onClose }) => {
   const { t } = useTranslation(["vault", "common"]);
   const agents = useAppStore((s) => s.agents);
+  const workspaces = useAppStore((s) => s.workspaces);
   const toast = useAppStore((s) => s.toast);
+
+  const rootProjects = useMemo(
+    () => workspaces.filter((w) => !w.parent_id),
+    [workspaces]
+  );
 
   const [title, setTitle] = useState(existing?.title || prefill?.title || "");
   const [content, setContent] = useState(existing?.content || prefill?.content || "");
-  const [scope, setScope] = useState<"global" | "agent">(
-    existing?.scope || prefill?.scope || "global"
+  const [scope, setScope] = useState<MemoryScope>(
+    existing?.scope || prefill?.scope || (rootProjects.length > 0 ? "project" : "global")
+  );
+  const [rootWorkspaceId, setRootWorkspaceId] = useState(
+    existing?.root_workspace_id || prefill?.root_workspace_id || rootProjects[0]?.id || ""
   );
   const [agentId, setAgentId] = useState(
     existing?.agent_id || prefill?.agent_id || agents[0]?.id || ""
   );
   const [saving, setSaving] = useState(false);
 
+  const titleIme = useImeInput();
+
   const submit = async () => {
     setSaving(true);
     try {
+      const effectiveScope: MemoryScope =
+        scope === "project" && !rootWorkspaceId ? "global" : scope;
       const payload = {
         title: title.trim(),
         content: content.trim(),
-        scope,
-        agent_id: scope === "agent" ? agentId || null : null,
+        scope: effectiveScope,
+        root_workspace_id: effectiveScope === "project" ? rootWorkspaceId : existing?.root_workspace_id || "",
+        agent_id: effectiveScope === "agent" ? agentId || null : null,
         source_room_id: prefill?.source_room_id || null,
         source_msg_id: prefill?.source_msg_id || null,
       };
@@ -66,7 +82,12 @@ export const MemoryModal: React.FC<MemoryModalProps> = ({ existing, prefill, onC
           <button type="button" className="btn" onClick={onClose}>
             {t("common:actions.cancel")}
           </button>
-          <button type="button" className="btn btn-primary" disabled={saving} onClick={() => void submit()}>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={saving}
+            onClick={() => void submit()}
+          >
             {t("common:actions.save")}
           </button>
         </>
@@ -79,6 +100,8 @@ export const MemoryModal: React.FC<MemoryModalProps> = ({ existing, prefill, onC
           value={title}
           placeholder={t("vault:memories.titlePlaceholder")}
           onChange={(e) => setTitle(e.target.value)}
+          onCompositionStart={titleIme.onCompositionStart}
+          onCompositionEnd={titleIme.onCompositionEnd}
         />
       </div>
       <div className="field-row">
@@ -86,13 +109,29 @@ export const MemoryModal: React.FC<MemoryModalProps> = ({ existing, prefill, onC
           <label className="field-label-text">{t("vault:memories.scopeLabel")}</label>
           <Select
             value={scope}
-            onChange={(v) => setScope(v as "global" | "agent")}
+            onChange={(v) => setScope(v as MemoryScope)}
             options={[
+              ...(rootProjects.length > 0
+                ? [{ value: "project", label: t("vault:memories.scopeProject") }]
+                : []),
               { value: "global", label: t("vault:memories.scopeGlobal") },
               { value: "agent", label: t("vault:memories.scopeAgent") },
             ]}
           />
         </div>
+        {scope === "project" && rootProjects.length > 0 && (
+          <div className="field">
+            <label className="field-label-text">{t("vault:memories.projectOwnerLabel")}</label>
+            <Select
+              value={rootWorkspaceId}
+              onChange={setRootWorkspaceId}
+              options={rootProjects.map((ws) => ({
+                value: ws.id,
+                label: ws.name,
+              }))}
+            />
+          </div>
+        )}
         {scope === "agent" && (
           <div className="field">
             <label className="field-label-text">{t("vault:memories.ownerLabel")}</label>
@@ -134,6 +173,9 @@ export const SkillModal: React.FC<SkillModalProps> = ({ existing, onClose }) => 
   const [instructions, setInstructions] = useState(existing?.instructions || "");
   const [saving, setSaving] = useState(false);
 
+  const nameIme = useImeInput();
+  const descIme = useImeInput();
+
   const submit = async () => {
     setSaving(true);
     try {
@@ -162,7 +204,12 @@ export const SkillModal: React.FC<SkillModalProps> = ({ existing, onClose }) => 
           <button type="button" className="btn" onClick={onClose}>
             {t("common:actions.cancel")}
           </button>
-          <button type="button" className="btn btn-primary" disabled={saving} onClick={() => void submit()}>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={saving}
+            onClick={() => void submit()}
+          >
             {t("common:actions.save")}
           </button>
         </>
@@ -175,6 +222,8 @@ export const SkillModal: React.FC<SkillModalProps> = ({ existing, onClose }) => 
           value={name}
           placeholder={t("vault:skills.namePlaceholder")}
           onChange={(e) => setName(e.target.value)}
+          onCompositionStart={nameIme.onCompositionStart}
+          onCompositionEnd={nameIme.onCompositionEnd}
         />
       </div>
       <div className="field">
@@ -184,6 +233,8 @@ export const SkillModal: React.FC<SkillModalProps> = ({ existing, onClose }) => 
           value={description}
           placeholder={t("vault:skills.descPlaceholder")}
           onChange={(e) => setDescription(e.target.value)}
+          onCompositionStart={descIme.onCompositionStart}
+          onCompositionEnd={descIme.onCompositionEnd}
         />
       </div>
       <div className="field">

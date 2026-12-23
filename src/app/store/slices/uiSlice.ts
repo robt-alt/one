@@ -13,6 +13,7 @@ let toastSeq = 1;
 export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
   tab: "messages",
   vaultSubTab: "memories",
+  vaultSelection: { kind: "global" },
   searchQuery: "",
   userProfile: loadUserProfile(),
   activeAgentId: null,
@@ -79,7 +80,39 @@ export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
     }
   },
 
-  setVaultSubTab: (sub) => set({ vaultSubTab: sub }),
+  setVaultSubTab: (sub) =>
+    set((s) => ({
+      vaultSubTab: sub,
+      vaultSelection:
+        sub === "skills"
+          ? { kind: "skills" }
+          : s.vaultSelection.kind === "skills"
+            ? { kind: "global" }
+            : s.vaultSelection,
+    })),
+  setVaultSelection: (sel) =>
+    set({
+      vaultSelection: sel,
+      vaultSubTab: sel.kind === "skills" ? "skills" : "memories",
+    }),
+  openProjectVault: (rootWorkspaceId) => {
+    if (!FEATURE_FLAGS.VAULT_ENABLED) return;
+    const cleanRoot = (rootWorkspaceId || "").trim();
+    set({
+      tab: "vault",
+      vaultSubTab: "memories",
+      vaultSelection: cleanRoot
+        ? { kind: "project", rootWorkspaceId: cleanRoot }
+        : { kind: "global" },
+      settingsDrawerOpen: false,
+      memoryDrawerOpen: false,
+      milestonePrefill: null,
+      projectSpaceDrawerOpen: false,
+      workDeliveryDrawerOpen: false,
+      localFileDockTarget: null,
+      localFileDockHistory: [],
+    });
+  },
   setSearchQuery: (q) => set({ searchQuery: q }),
   setSettingsDrawerOpen: (open) =>
     set((s) => ({

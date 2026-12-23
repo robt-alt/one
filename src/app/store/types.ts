@@ -14,6 +14,7 @@ import type {
   LocalRuntimeStatus,
   MaintenanceRunState,
   Memory,
+  MemoryScope,
   Message,
   MessageReference,
   MilestonePrefill,
@@ -28,6 +29,7 @@ import type {
   RuntimeInteractionRequest,
   RuntimeInteractionResponse,
   Skill,
+  VaultSelection,
   VaultSubTab,
   WorkOrder,
   Workspace,
@@ -80,8 +82,9 @@ export type ActiveModal =
       prefill?: {
         title?: string;
         content?: string;
-        scope?: "global" | "agent";
+        scope?: MemoryScope;
         agent_id?: string | null;
+        root_workspace_id?: string;
         source_room_id?: string;
         source_msg_id?: number;
       };
@@ -107,6 +110,7 @@ export type BootstrapStage = "connecting" | "loading_data" | "loading_room";
 export interface UiSlice {
   tab: NavTab;
   vaultSubTab: VaultSubTab;
+  vaultSelection: VaultSelection;
   searchQuery: string;
   userProfile: UserProfile;
   activeAgentId: string | null;
@@ -124,6 +128,8 @@ export interface UiSlice {
   updateUserProfile: (patch: Partial<UserProfile>) => void;
   setTab: (tab: NavTab) => void;
   setVaultSubTab: (sub: VaultSubTab) => void;
+  setVaultSelection: (sel: VaultSelection) => void;
+  openProjectVault: (rootWorkspaceId?: string | null) => void;
   setSearchQuery: (q: string) => void;
   setSettingsDrawerOpen: (open: boolean) => void;
   openMemoryDrawer: (tab?: RoomMemoryTab, prefill?: MilestonePrefill | null) => void;

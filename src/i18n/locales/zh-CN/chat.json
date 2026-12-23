@@ -60,6 +60,8 @@
     "learnSuggested": "建议沉淀：{{title}}",
     "learnSuggestedTip": "点击确认并将这条经验存入「经验技能」：{{content}}",
     "learnItemSaved": "已沉淀：{{title}}",
+    "learnItemPending": "待筛选：{{title}}",
+    "learnItemPendingTip": "已进入本项目待筛选经验列表，点击前往筛选收入或设为通用",
     "handoffApproved": "已通过",
     "handoffBlock": "阻塞需改",
     "handoffNeedHuman": "待拍板"
@@ -333,8 +335,16 @@
       "journals": "阶段报告",
       "experiences": "关联经验"
     },
-    "experiencesPlaceholderTitle": "项目待筛选与生效经验即将接入",
-    "experiencesPlaceholderDesc": "审查打回与群内挑刺纠偏沉淀的经验会先进入项目待筛选列表，由你拍板收入本项目或设为全项目通用。",
+    "experiences": {
+      "bannerProjectTitle": "{{project}} · 关联经验",
+      "bannerDefaultTitle": "关联经验",
+      "openVaultBtn": "前往经验库筛选",
+      "bannerStats": "待筛选 {{pending}} 条 · 本项目生效 {{project}} 条 · 通用生效 {{global}} 条",
+      "pendingHeading": "待你筛选的候选经验",
+      "effectiveHeading": "当前群已生效经验",
+      "emptyTitle": "暂无已生效经验",
+      "emptyDesc": "审查打回与群内挑刺纠偏沉淀的经验会先进入待筛选列表，确认收入本项目或设为通用后即刻对本群生效。"
+    },
     "journals": {
       "bannerTitle": "单智能体 30 分钟静默自动沉淀",
       "bannerHint": "仅对参与干活的成员按各自节奏生成阶段报告（同底座串行限流 + 前台优先礼让 + 同话题免调模型直接合并区间），并自动聚合周报。",

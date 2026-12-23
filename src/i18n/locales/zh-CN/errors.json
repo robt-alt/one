@@ -50,6 +50,7 @@
   "message.empty": "消息内容与附件不能同时为空",
   "vault.memory_fields_required": "请填写经验标题与内容",
   "vault.memory_not_found": "经验记录不存在",
+  "vault.invalid_review_action": "无效的经验审核操作",
   "vault.skill_name_required": "请输入技能名称",
   "vault.skill_not_found": "技能不存在",
   "importer.unsupported_source": "不支持的历史对话来源：{{source}}",

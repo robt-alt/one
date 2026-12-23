@@ -5,6 +5,7 @@ use chrono::{Datelike, Duration, NaiveDate};
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::application::memory::cleanup_disposable_cli_session;
+use crate::application::memory::experience_distiller::ExperienceDistiller;
 use crate::application::memory::provider_activity::{BackgroundCancelToken, ProviderActivityHub};
 use crate::domain::agent::{normalize_role_key, role_label};
 use crate::domain::journal::{
@@ -68,6 +69,7 @@ pub struct JournalService {
     sidecar: BuiltinSidecarManager,
     activity: ProviderActivityHub,
     events: Arc<dyn EventBus>,
+    experience_distiller: Option<ExperienceDistiller>,
     member_locks: MemberLockMap,
 }
 
@@ -88,8 +90,14 @@ impl JournalService {
             sidecar,
             activity,
             events,
+            experience_distiller: None,
             member_locks: Arc::new(StdMutex::new(HashMap::new())),
         }
+    }
+
+    pub fn with_experience_distiller(mut self, distiller: ExperienceDistiller) -> Self {
+        self.experience_distiller = Some(distiller);
+        self
     }
 
     pub fn db(&self) -> &Database {
@@ -336,6 +344,7 @@ impl JournalService {
             return Ok(StageGenerationOutcome::CancelledForForeground);
         }
 
+        let piggyback_lessons = draft.critique_lessons;
         let created = self.journal_repo.create(&NewJournalRecord {
             room_id: room_id.to_string(),
             agent_id: agent_id.to_string(),
@@ -359,6 +368,20 @@ impl JournalService {
         let _ = self
             .room_repo
             .set_last_reported_msg_id(room_id, agent_id, end_msg_id);
+
+        // Phase 4 Path ②: Zero-extra-CLI piggyback critique lessons -> deduped pending review queue.
+        if !piggyback_lessons.is_empty() {
+            if let Some(ref distiller) = self.experience_distiller {
+                let (root_ws_id, room_name) = distiller.resolve_room_root_workspace(room_id);
+                let _ = distiller.ingest_piggyback_lessons(
+                    room_id,
+                    &room_name,
+                    &root_ws_id,
+                    end_msg_id,
+                    &piggyback_lessons,
+                );
+            }
+        }
 
         // Auto-refresh weekly rollup if this member now has >= 2 stage reports in the ISO week.
         let _ = self.refresh_weekly_rollup_for_member(room_id, &member, &week_key, locale, false);

@@ -1,0 +1,16 @@
+[Background Rework Experience Distillation]
+Work order "{{order_title}}" in group "{{room_name}}" previously received review change requests and has now passed verification after rework.
+Distill 0 to 2 **high-value, reusable engineering or design lessons** from the review findings and verified fix below. Do NOT extract one-off file typos, temporary debugging steps, or vague platitudes.
+If the "Existing Lessons" list already covers the rule, or there is no genuinely reusable pitfall, output `{"lessons":[]}`.
+
+Existing Lessons (do not duplicate):
+{{existing_titles}}
+
+Review Change Requests:
+{{critique_notes}}
+
+Verified Resolution Summary:
+{{resolution_summary}}
+
+Output ONLY a JSON object (no markdown fences, no preamble):
+{"lessons":[{"title":"Concise one-line rule (<= 10 words)","content":"Pitfall trigger and concrete actionable rule (1-3 sentences)","tags":["keyword"]}]}

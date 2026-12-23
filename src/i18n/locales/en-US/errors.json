@@ -50,6 +50,7 @@
   "message.empty": "Message content and attachments cannot both be empty",
   "vault.memory_fields_required": "Please provide both memory title and content",
   "vault.memory_not_found": "Memory not found",
+  "vault.invalid_review_action": "Invalid experience review action",
   "vault.skill_name_required": "Please enter a skill name",
   "vault.skill_not_found": "Skill not found",
   "importer.unsupported_source": "Unsupported conversation source: {{source}}",
