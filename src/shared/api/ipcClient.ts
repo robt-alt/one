@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import i18n from "@/i18n";
 import type {
   Agent,
+  AgentJournal,
   AppSettings,
   AppUpdateState,
   ArtifactPreview,
@@ -197,6 +198,25 @@ export const ipc = {
     call<RoomMilestone>("cmd_update_room_milestone", { milestoneId, input }),
   deleteRoomMilestone: (milestoneId: string) =>
     call<boolean>("cmd_delete_room_milestone", { milestoneId }),
+
+  // Personal Stage Reports & Weekly Rollups
+  listRoomJournals: (roomId: string, agentId?: string | null, kind?: string | null) =>
+    call<AgentJournal[]>("cmd_list_room_journals", {
+      roomId,
+      agentId: agentId || null,
+      kind: kind || null,
+    }),
+  generateMemberStageReport: (roomId: string, agentId: string) =>
+    call<AgentJournal>("cmd_generate_member_stage_report", { roomId, agentId }),
+  generateRoomWeeklyRollup: (roomId: string, agentId?: string | null) =>
+    call<AgentJournal[]>("cmd_generate_room_weekly_rollup", {
+      roomId,
+      agentId: agentId || null,
+    }),
+  deleteRoomJournal: (journalId: string) =>
+    call<boolean>("cmd_delete_room_journal", { journalId }),
+  rolloverMemberSessionWithMemory: (roomId: string, agentId: string) =>
+    call<Room>("cmd_rollover_member_session_with_memory", { roomId, agentId }),
 
   // Messages & Topics
   listMessages: (roomId: string, afterId = 0, limit = 200) =>

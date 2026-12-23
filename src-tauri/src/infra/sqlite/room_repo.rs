@@ -727,6 +727,134 @@ impl RoomRepo {
         Ok(affected)
     }
 
+    /// Record when a member actually participated (chat reply or Workbench unit), driving their
+    /// independent 30-minute quiet clock for personal Stage Report generation.
+    pub fn touch_member_activity(
+        &self,
+        room_id: &str,
+        agent_id: &str,
+        activity_ts: f64,
+    ) -> AppResult<()> {
+        let conn = self.db.lock();
+        conn.execute(
+            r#"
+            INSERT INTO room_sessions (
+                room_id, agent_id, provider_session_id, fork_from_session_id,
+                turn_count, status, last_error, context_fingerprints_json,
+                last_activity_at, last_reported_msg_id, updated_at
+            ) VALUES (?1, ?2, '', '', 0, 'idle', '', '{}', ?3, 0, ?3)
+            ON CONFLICT(room_id, agent_id) DO UPDATE SET
+                last_activity_at = MAX(room_sessions.last_activity_at, excluded.last_activity_at)
+            "#,
+            params![room_id, agent_id, activity_ts],
+        )?;
+        Ok(())
+    }
+
+    /// Advance a member's settled Stage Report message watermark (`last_reported_msg_id`).
+    pub fn set_last_reported_msg_id(
+        &self,
+        room_id: &str,
+        agent_id: &str,
+        msg_id: i64,
+    ) -> AppResult<()> {
+        let ts = now_epoch();
+        let conn = self.db.lock();
+        conn.execute(
+            r#"
+            INSERT INTO room_sessions (
+                room_id, agent_id, provider_session_id, fork_from_session_id,
+                turn_count, status, last_error, context_fingerprints_json,
+                last_activity_at, last_reported_msg_id, updated_at
+            ) VALUES (?1, ?2, '', '', 0, 'idle', '', '{}', 0, ?3, ?4)
+            ON CONFLICT(room_id, agent_id) DO UPDATE SET
+                last_reported_msg_id = MAX(room_sessions.last_reported_msg_id, excluded.last_reported_msg_id),
+                updated_at = excluded.updated_at
+            "#,
+            params![room_id, agent_id, msg_id.max(0), ts],
+        )?;
+        Ok(())
+    }
+
+    /// Return `(room_id, agent_id, provider, last_activity_at, last_reported_msg_id)` for active
+    /// group-room members who did work (`last_activity_at > 0`) and have stayed quiet at least
+    /// until `idle_before_ts` while still having unreported messages authored after `last_reported_msg_id`.
+    pub fn list_idle_journal_candidates(
+        &self,
+        idle_before_ts: f64,
+    ) -> AppResult<Vec<(String, String, String, f64, i64)>> {
+        let conn = self.db.lock();
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT rs.room_id, rs.agent_id, a.provider, rs.last_activity_at, rs.last_reported_msg_id
+            FROM room_sessions rs
+            JOIN rooms r ON r.id = rs.room_id
+            JOIN room_members rm ON rm.room_id = rs.room_id AND rm.agent_id = rs.agent_id
+            JOIN agents a ON a.id = rs.agent_id
+            WHERE r.kind = 'group'
+              AND r.dissolved_at IS NULL
+              AND COALESCE(r.admin_agent_id, '') != rs.agent_id
+              AND rs.last_activity_at > 0
+              AND rs.last_activity_at <= ?1
+              AND EXISTS (
+                  SELECT 1 FROM messages m
+                  WHERE m.room_id = rs.room_id
+                    AND m.sender_type = 'agent'
+                    AND m.sender_id = rs.agent_id
+                    AND m.id > rs.last_reported_msg_id
+              )
+            ORDER BY rs.last_activity_at ASC
+            "#,
+        )?;
+        let rows = stmt
+            .query_map(params![idle_before_ts], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, f64>(3)?,
+                    r.get::<_, i64>(4)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Plan 1A memory-preserving session rollover: starts a fresh lightweight CLI session
+    /// (clears `provider_session_id`, `turn_count`, and static fingerprints) while keeping
+    /// `last_seen_msg_id` & `last_reported_msg_id` intact so recent Stage Reports + current phase
+    /// context hand over seamlessly.
+    pub fn rollover_member_session_keep_memory(
+        &self,
+        room_id: &str,
+        agent_id: &str,
+        keep_watermark_msg_id: i64,
+    ) -> AppResult<()> {
+        let ts = now_epoch();
+        let conn = self.db.lock();
+        conn.execute(
+            r#"
+            UPDATE room_sessions
+            SET provider_session_id = '',
+                fork_from_session_id = '',
+                turn_count = 0,
+                status = 'idle',
+                last_error = '',
+                context_fingerprints_json = '{}',
+                updated_at = ?1
+            WHERE room_id = ?2 AND agent_id = ?3
+            "#,
+            params![ts, room_id, agent_id],
+        )?;
+        if keep_watermark_msg_id > 0 {
+            conn.execute(
+                "UPDATE room_members SET last_seen_msg_id = MAX(last_seen_msg_id, ?1) WHERE room_id = ?2 AND agent_id = ?3",
+                params![keep_watermark_msg_id, room_id, agent_id],
+            )?;
+        }
+        Ok(())
+    }
+
     pub fn get_context_fingerprints(
         &self,
         room_id: &str,

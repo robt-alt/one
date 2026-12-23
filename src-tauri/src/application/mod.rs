@@ -24,7 +24,7 @@ use crate::application::{
     importer_service::ImporterService,
     local_runtime_service::LocalRuntimeService,
     maintenance_service::MaintenanceService,
-    memory::MilestoneService,
+    memory::{JournalScheduler, JournalService, MilestoneService, ProviderActivityHub},
     orchestrator::OrchestratorService,
     project_doc_service::ProjectDocService,
     provider_setup_service::ProviderSetupService,
@@ -61,6 +61,9 @@ pub struct AppServices {
     pub updater: UpdaterService,
     pub work: WorkService,
     pub milestones: MilestoneService,
+    pub journals: JournalService,
+    pub journal_scheduler: JournalScheduler,
+    pub provider_activity: ProviderActivityHub,
     pub orchestrator: OrchestratorService,
     pub platform_mcp: Option<Arc<OnePlatformMcpServer>>,
     pub interactions: Arc<RuntimeInteractionHub>,
@@ -103,7 +106,15 @@ impl AppServices {
         if let Some(ref mcp) = platform_mcp {
             work.set_platform_mcp(mcp.clone());
         }
+        let provider_activity = ProviderActivityHub::new();
         let milestones = MilestoneService::new(db.clone(), sidecar.clone(), events.clone());
+        let journals = JournalService::new(
+            db.clone(),
+            sidecar.clone(),
+            provider_activity.clone(),
+            events.clone(),
+        );
+        let journal_scheduler = JournalScheduler::new(journals.clone());
         let orchestrator = OrchestratorService::new(
             db.clone(),
             events.clone(),
@@ -112,6 +123,8 @@ impl AppServices {
             platform_mcp.clone(),
         );
         orchestrator.set_interactions(interactions.clone());
+        orchestrator.set_provider_activity(provider_activity.clone());
+        work.set_provider_activity(provider_activity.clone());
         work.set_handoff_sink(Arc::new(orchestrator.clone()));
         Self {
             local_runtime,
@@ -119,6 +132,9 @@ impl AppServices {
             maintenance,
             updater,
             milestones,
+            journals,
+            journal_scheduler,
+            provider_activity,
             orchestrator,
             platform_mcp,
             interactions,

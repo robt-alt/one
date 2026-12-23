@@ -118,6 +118,8 @@ impl Database {
                 status TEXT NOT NULL DEFAULT 'idle',
                 last_error TEXT NOT NULL DEFAULT '',
                 context_fingerprints_json TEXT NOT NULL DEFAULT '{}',
+                last_activity_at REAL NOT NULL DEFAULT 0,
+                last_reported_msg_id INTEGER NOT NULL DEFAULT 0,
                 updated_at REAL NOT NULL,
                 PRIMARY KEY (room_id, agent_id),
                 FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE,
@@ -184,6 +186,35 @@ impl Database {
             );
             CREATE UNIQUE INDEX IF NOT EXISTS idx_room_milestones_room_seq
                 ON room_milestones(room_id, seq);
+
+            CREATE TABLE IF NOT EXISTS agent_journals (
+                id TEXT PRIMARY KEY,
+                room_id TEXT NOT NULL,
+                agent_id TEXT NOT NULL,
+                agent_name TEXT NOT NULL DEFAULT '',
+                role_key TEXT NOT NULL DEFAULT '',
+                kind TEXT NOT NULL DEFAULT 'stage',
+                period_key TEXT NOT NULL DEFAULT '',
+                start_msg_id INTEGER NOT NULL DEFAULT 0,
+                end_msg_id INTEGER NOT NULL DEFAULT 0,
+                milestone_id TEXT NOT NULL DEFAULT '',
+                milestone_seq INTEGER NOT NULL DEFAULT 0,
+                summary TEXT NOT NULL DEFAULT '',
+                responsibilities TEXT NOT NULL DEFAULT '',
+                deliverables_json TEXT NOT NULL DEFAULT '[]',
+                open_items TEXT NOT NULL DEFAULT '',
+                source_stage_ids_json TEXT NOT NULL DEFAULT '[]',
+                author_mode TEXT NOT NULL DEFAULT 'self_fork',
+                author_agent_name TEXT NOT NULL DEFAULT '',
+                access_count INTEGER NOT NULL DEFAULT 0,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL,
+                FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS idx_agent_journals_room_agent
+                ON agent_journals(room_id, agent_id, kind, created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_agent_journals_room_kind
+                ON agent_journals(room_id, kind, created_at DESC);
 
             CREATE TABLE IF NOT EXISTS memories (
                 id TEXT PRIMARY KEY,
@@ -448,6 +479,18 @@ impl Database {
         if !sess_cols.contains("context_fingerprints_json") {
             conn.execute(
                 "ALTER TABLE room_sessions ADD COLUMN context_fingerprints_json TEXT NOT NULL DEFAULT '{}'",
+                [],
+            )?;
+        }
+        if !sess_cols.contains("last_activity_at") {
+            conn.execute(
+                "ALTER TABLE room_sessions ADD COLUMN last_activity_at REAL NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
+        if !sess_cols.contains("last_reported_msg_id") {
+            conn.execute(
+                "ALTER TABLE room_sessions ADD COLUMN last_reported_msg_id INTEGER NOT NULL DEFAULT 0",
                 [],
             )?;
         }

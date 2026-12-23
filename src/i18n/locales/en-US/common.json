@@ -254,6 +254,8 @@
       "fetch_room_topic": "Fetch room topic history",
       "search_room_history": "Search room history",
       "fetch_message_range": "Fetch message range",
+      "list_journals": "List stage reports & rollups",
+      "read_journal": "Read stage report details",
       "launch_work_order": "Request Workbench execution",
       "rework_work_order": "Request Workbench rework"
     }

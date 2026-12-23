@@ -254,6 +254,8 @@
       "fetch_room_topic": "回溯本群历史话题",
       "search_room_history": "检索本群历史记录",
       "fetch_message_range": "拉取指定区间消息",
+      "list_journals": "查看阶段报告与周报目录",
+      "read_journal": "查阅阶段报告详情",
       "launch_work_order": "申请工作台执行",
       "rework_work_order": "发起工作台返工"
     }

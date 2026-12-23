@@ -6,6 +6,7 @@ mod turn_runner;
 use serde_json::{json, Map};
 use std::sync::Arc;
 
+use crate::application::memory::ProviderActivityHub;
 use crate::application::orchestrator::runtime_state::{spawn_background, OrchestratorState};
 use crate::application::runtime_interaction_hub::RuntimeInteractionHub;
 use crate::application::work::{ChatHandoffSink, WorkService};
@@ -54,6 +55,10 @@ impl OrchestratorService {
 
     pub fn set_interactions(&self, hub: Arc<RuntimeInteractionHub>) {
         let _ = self.state.interactions.set(hub);
+    }
+
+    pub fn set_provider_activity(&self, hub: ProviderActivityHub) {
+        let _ = self.state.provider_activity.set(hub);
     }
 
     /// Abort all active orchestration handles for a room and emit idle agent/admin statuses

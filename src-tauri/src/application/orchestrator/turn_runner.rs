@@ -13,6 +13,7 @@ use crate::domain::activity::{
     MAX_LIVE_EXECUTION_STEPS,
 };
 use crate::domain::agent::{normalize_role_key, role_label_zh};
+use crate::domain::journal::{build_journal_handover_section, AUTO_ROLLOVER_TURN_THRESHOLD};
 use crate::domain::message::attach_sys_msg;
 use crate::domain::milestone::{
     active_phase_start_msg_id, build_milestone_context_section, current_phase_seq,
@@ -43,6 +44,7 @@ use crate::infra::providers::process_runner::{run_provider_turn, DEFAULT_TIMEOUT
 use crate::infra::providers::{StreamCallback, StreamProgress};
 use crate::infra::sqlite::{
     agent_repo::AgentRepo,
+    journal_repo::JournalRepo,
     message_repo::MessageRepo,
     milestone_repo::MilestoneRepo,
     project_doc_repo::ProjectDocRepo,
@@ -111,8 +113,29 @@ impl OrchestratorService {
             });
         let mut provider_session_id = sess.provider_session_id.clone();
         let fork_from_session_id = sess.fork_from_session_id.clone();
-        let is_resume = !provider_session_id.is_empty();
         let is_cloned_dm = room.kind == "dm" && !room.source_kind.is_empty();
+        // Plan 1A auto-rollover: once a group member accumulates >= 25 turns on one native CLI
+        // session, smoothly open a fresh session backed by their personal Stage Reports + current phase.
+        let auto_rolled_over = room.kind == "group"
+            && !provider_session_id.is_empty()
+            && sess.turn_count >= AUTO_ROLLOVER_TURN_THRESHOLD;
+        if auto_rolled_over {
+            tracing::info!(
+                "[journal:rollover] auto-rolling over {}/{} after {} turns",
+                room_id,
+                agent_id,
+                sess.turn_count
+            );
+            provider_session_id.clear();
+        }
+        let is_resume = !provider_session_id.is_empty();
+        // Acquire foreground provider activity guard so background Stage Report scheduler yields
+        // immediately (and cancels any in-flight background report targeting this exact member).
+        let _fg_activity_guard = self
+            .state
+            .provider_activity
+            .get()
+            .map(|hub| hub.acquire_foreground(&agent.provider, &room_id, &agent_id));
 
         let _ = room_repo.update_session(
             &room_id,
@@ -362,6 +385,14 @@ impl OrchestratorService {
                     None
                 }
             };
+            let journal_handover_section = if !is_resume && is_group_chat {
+                let recent_journals = JournalRepo::new(self.state.db.clone())
+                    .list_recent_for_member(&room_id, &agent_id, 3)
+                    .unwrap_or_default();
+                build_journal_handover_section(&recent_journals, has_platform_mcp, prompt_locale)
+            } else {
+                None
+            };
             build_turn_prompt_with_memory(
                 &agent,
                 &room,
@@ -378,6 +409,7 @@ impl OrchestratorService {
                 has_platform_mcp,
                 prompt_locale,
                 milestone_section.as_deref(),
+                journal_handover_section.as_deref(),
                 Some(&unread_plan),
                 delta_flags,
             )
@@ -1007,6 +1039,9 @@ impl OrchestratorService {
             out_msg.id.max(read_through_msg_id)
         };
 
+        if auto_rolled_over {
+            let _ = room_repo.rollover_member_session_keep_memory(&room_id, &agent_id, next_last_seen);
+        }
         let _ = room_repo.update_session(
             &room_id,
             &agent_id,
@@ -1024,6 +1059,9 @@ impl OrchestratorService {
                 ..Default::default()
             },
         );
+        if is_group_chat {
+            let _ = room_repo.touch_member_activity(&room_id, &agent_id, now_epoch());
+        }
         if let Some(ref fp) = next_context_fingerprints {
             let _ = room_repo.save_context_fingerprints(&room_id, &agent_id, fp);
         }

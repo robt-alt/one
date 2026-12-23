@@ -249,21 +249,41 @@ export const MemberDetailModal: React.FC<MemberDetailModalProps> = ({
             {t("chat:memberModal.sessionHint")}
           </div>
         </div>
-        <button
-          type="button"
-          className="btn btn-sm"
-          onClick={async () => {
-            try {
-              await ipc.resetMemberSession(room.id, member.id);
-              toast(t("chat:memberModal.resetDone", { name: member.display_name }));
-              onClose();
-            } catch (e) {
-              toast((e as Error).message);
-            }
-          }}
-        >
-          {t("chat:memberModal.resetSession")}
-        </button>
+        <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+          {room.kind === "group" && !isAdmin && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              title={t("chat:memberModal.rolloverWithMemoryTip")}
+              onClick={async () => {
+                try {
+                  await ipc.rolloverMemberSessionWithMemory(room.id, member.id);
+                  toast(t("chat:memberModal.rolloverDone", { name: member.display_name }));
+                  onClose();
+                } catch (e) {
+                  toast((e as Error).message);
+                }
+              }}
+            >
+              {t("chat:memberModal.rolloverWithMemory")}
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={async () => {
+              try {
+                await ipc.resetMemberSession(room.id, member.id);
+                toast(t("chat:memberModal.resetDone", { name: member.display_name }));
+                onClose();
+              } catch (e) {
+                toast((e as Error).message);
+              }
+            }}
+          >
+            {t("chat:memberModal.resetSession")}
+          </button>
+        </div>
       </div>
     </Modal>
   );

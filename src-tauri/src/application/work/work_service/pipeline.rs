@@ -314,6 +314,16 @@ impl WorkService {
                 let sidecar = self.sidecar.clone();
                 let mcp_srv = self.platform_mcp.get().cloned();
                 let interaction_hub = self.interactions.get().cloned();
+                let activity_hub = self.provider_activity.get().cloned();
+                let unit_provider = self
+                    .agent_repo
+                    .get(&u.agent_id)
+                    .ok()
+                    .flatten()
+                    .map(|a| a.provider)
+                    .unwrap_or_default();
+                let source_room_id = order.source_room_id.clone();
+                let unit_agent_id = u.agent_id.clone();
                 let ord = order.clone();
                 let st = stage.clone();
                 let docs = linked_docs.clone();
@@ -321,7 +331,11 @@ impl WorkService {
                 let fb = feedback_for_stage.clone();
                 let unit_cancel = cancel_flag.clone();
                 join_set.spawn(async move {
-                    execute_work_unit(
+                    let _fg_guard = activity_hub.as_ref().map(|h| {
+                        h.acquire_foreground(&unit_provider, &source_room_id, &unit_agent_id)
+                    });
+                    let db_for_touch = db.clone();
+                    let out = execute_work_unit(
                         paths,
                         db,
                         events,
@@ -336,7 +350,16 @@ impl WorkService {
                         fb,
                         unit_cancel,
                     )
-                    .await
+                    .await;
+                    if !source_room_id.trim().is_empty() && !unit_agent_id.trim().is_empty() {
+                        let _ = crate::infra::sqlite::room_repo::RoomRepo::new(db_for_touch)
+                            .touch_member_activity(
+                                &source_room_id,
+                                &unit_agent_id,
+                                crate::shared::time::now_epoch(),
+                            );
+                    }
+                    out
                 });
             }
 

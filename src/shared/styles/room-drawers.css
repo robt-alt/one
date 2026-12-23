@@ -1358,3 +1358,111 @@
   color: var(--text-muted);
 }
 
+/* Stage Reports & Weekly Rollups tab */
+.journal-manual-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.journal-agent-select {
+  flex: 1;
+  height: 32px;
+  font-size: 12.5px;
+}
+
+.journal-filter-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.journal-kind-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--bg-subtle);
+  padding: 3px;
+  border-radius: 8px;
+}
+
+.journal-filter-pill {
+  border: none;
+  background: transparent;
+  color: var(--text-sub);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 4px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.journal-filter-pill.is-active {
+  background: #fff;
+  color: var(--primary);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+.journal-filter-member {
+  width: 124px;
+  height: 30px;
+  font-size: 12px;
+}
+
+.milestone-seq-badge.is-weekly {
+  background: #ecfdf5;
+  color: #047857;
+}
+
+.journal-ms-tag {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-sub);
+  background: var(--bg-subtle);
+  padding: 1px 6px;
+  border-radius: 5px;
+}
+
+.journal-author-badge {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  background: var(--bg-subtle);
+  padding: 1px 6px;
+  border-radius: 5px;
+}
+
+.journal-author-badge.is-fallback {
+  background: #fff7ed;
+  color: #b45309;
+}
+
+.journal-detail-line {
+  display: flex;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-sub);
+}
+
+.journal-detail-label {
+  flex-shrink: 0;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.journal-footer-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.journal-source-count,
+.journal-updated-time {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+

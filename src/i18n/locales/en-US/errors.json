@@ -43,6 +43,8 @@
   "room.self_cannot_dissolve": "Personal Memo cannot be dissolved",
   "room.dissolved": "This chat has been dissolved and is read-only",
   "milestone.not_found": "Milestone not found",
+  "journal.nothing_to_summarize": "This member has no new substantive activity in this group to summarize yet",
+  "journal.cancelled_for_foreground": "Background stage report yielded to active foreground work",
   "message.empty": "Message content and attachments cannot both be empty",
   "vault.memory_fields_required": "Please provide both memory title and content",
   "vault.memory_not_found": "Memory not found",

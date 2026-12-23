@@ -67,12 +67,16 @@ pub fn normalize_prose_for_similarity(raw: &str) -> String {
     let s = MSG_ID_TAG_RE.replace_all(&s, " ");
     let s = CN_FILLER_PHRASE_RE.replace_all(&s, " ");
 
-    // Fullwidth-to-halfwidth ASCII normalization + whitespace folding.
+    // Strip zero-width & invisible Unicode formatting characters (common in copied web/doc text),
+    // normalize NBSP / fullwidth ASCII / fullwidth space to ASCII, and fold whitespace.
     let mut out = String::with_capacity(s.len());
     let mut prev_space = true;
     for ch in s.chars() {
+        if is_invisible_unicode(ch) {
+            continue;
+        }
         let mapped = match ch as u32 {
-            0x3000 => ' ',
+            0x00A0 | 0x3000 => ' ',
             0xFF01..=0xFF5E => char::from_u32((ch as u32) - 0xFEE0).unwrap_or(ch),
             _ => ch,
         };
@@ -87,6 +91,17 @@ pub fn normalize_prose_for_similarity(raw: &str) -> String {
         }
     }
     out.trim().to_string()
+}
+
+fn is_invisible_unicode(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x00AD // Soft hyphen
+            | 0x200B..=0x200F // ZWSP, ZWNJ, ZWJ, LRM, RLM
+            | 0x202A..=0x202E // Bidi embedding/override marks
+            | 0x2060..=0x2064 // Word joiner & invisible operators
+            | 0xFEFF // BOM / ZWNBSP
+    )
 }
 
 /// Extract cleaned, normalized multilingual tokens from prose text:
@@ -136,23 +151,19 @@ fn flush_word_buf(buf: &mut String, out: &mut HashSet<String>) {
             split_camel_case(seg, &mut subwords);
         }
 
+        let mut normalized_parts: Vec<String> = Vec::with_capacity(subwords.len());
         for word in &subwords {
-            if is_valid_word_token(word) {
-                out.insert(word.clone());
+            let norm = normalize_english_inflection(word);
+            if is_valid_word_token(&norm) {
+                out.insert(norm.clone());
+                normalized_parts.push(norm);
             }
         }
         // When a compound identifier has 2-3 meaningful parts (e.g. `token-meter` / `refreshToken`),
         // also emit a canonical `part1_part2` token so exact compound matches rank slightly sharper
         // while still sharing subwords (`refresh`, `token`) with plain English prose.
-        if subwords.len() >= 2 && subwords.len() <= 3 {
-            let valid_parts: Vec<&str> = subwords
-                .iter()
-                .map(String::as_str)
-                .filter(|w| is_valid_word_token(w))
-                .collect();
-            if valid_parts.len() >= 2 {
-                out.insert(valid_parts.join("_"));
-            }
+        if (2..=3).contains(&normalized_parts.len()) {
+            out.insert(normalized_parts.join("_"));
         }
     }
     buf.clear();
@@ -200,6 +211,73 @@ fn is_valid_word_token(word: &str) -> bool {
         return false;
     }
     true
+}
+
+/// Conservative zero-dependency English inflection normalizer (plurals / -ies / -ied / -ing / -ed)
+/// with technical-noun guards so terms like `redis`, `status`, `macos`, `class`, `string` stay intact.
+fn normalize_english_inflection(word: &str) -> String {
+    if !word.is_ascii() || !word.bytes().all(|b| b.is_ascii_lowercase()) || word.len() < 4 {
+        return word.to_string();
+    }
+    if matches!(
+        word,
+        "this" | "series" | "species" | "status" | "redis" | "macos" | "https" | "string" | "thing"
+    ) {
+        return word.to_string();
+    }
+    if word.len() >= 5 && word.ends_with("ies") && !matches!(word, "cookies" | "movies" | "proxies") {
+        return format!("{}y", &word[..word.len() - 3]);
+    }
+    if word == "proxies" {
+        return "proxy".to_string();
+    }
+    if word.len() >= 5 && word.ends_with("ied") {
+        return format!("{}y", &word[..word.len() - 3]);
+    }
+    if word.len() >= 6 && word.ends_with("ying") {
+        return format!("{}y", &word[..word.len() - 4]);
+    }
+    if word.len() >= 6 && word.ends_with("ing") && !word.ends_with("thing") && !word.ends_with("string") {
+        let stem = collapse_doubled_tail(&word[..word.len() - 3]);
+        if stem.len() >= 3 {
+            return stem;
+        }
+    }
+    if word.len() >= 5 && word.ends_with("ed") && !word.ends_with("eed") {
+        let stem = collapse_doubled_tail(&word[..word.len() - 2]);
+        if stem.len() >= 3 {
+            return stem;
+        }
+    }
+    if word.len() >= 5
+        && (word.ends_with("shes")
+            || word.ends_with("ches")
+            || word.ends_with("xes")
+            || word.ends_with("zes")
+            || word.ends_with("sses"))
+    {
+        return word[..word.len() - 2].to_string();
+    }
+    if word.ends_with('s')
+        && !word.ends_with("ss")
+        && !word.ends_with("us")
+        && !word.ends_with("is")
+        && !word.ends_with("os")
+    {
+        return word[..word.len() - 1].to_string();
+    }
+    word.to_string()
+}
+
+fn collapse_doubled_tail(stem: &str) -> String {
+    let bytes = stem.as_bytes();
+    if bytes.len() >= 4
+        && bytes[bytes.len() - 1] == bytes[bytes.len() - 2]
+        && !matches!(bytes[bytes.len() - 1], b's' | b'l' | b'z' | b'f')
+    {
+        return stem[..stem.len() - 1].to_string();
+    }
+    stem.to_string()
 }
 
 fn flush_cjk_run(run: &mut Vec<char>, out: &mut HashSet<String>) {
@@ -453,6 +531,53 @@ pub fn token_set_jaccard(a: &HashSet<String>, b: &HashSet<String>) -> f64 {
     }
 }
 
+/// Sørensen–Dice coefficient (`2|A∩B| / (|A| + |B|)`) — smoother than Jaccard for near-duplicate
+/// rules and experience deduplication.
+pub fn token_set_dice(a: &HashSet<String>, b: &HashSet<String>) -> f64 {
+    if a.is_empty() || b.is_empty() {
+        return 0.0;
+    }
+    let inter = a.intersection(b).count();
+    (2.0 * inter as f64) / (a.len() + b.len()) as f64
+}
+
+pub fn sorensen_dice(a: &str, b: &str) -> f64 {
+    let ta = extract_similarity_tokens(a);
+    let tb = extract_similarity_tokens(b);
+    token_set_dice(&ta, &tb)
+}
+
+/// Asymmetric Containment (`|short ∩ long| / |short|`) — measures how much of `short` is already
+/// covered by `long`. Ideal for Phase 3 Stage Report pre-checks (short follow-up vs longer report).
+pub fn token_set_containment(short: &HashSet<String>, long: &HashSet<String>) -> f64 {
+    if short.is_empty() || long.is_empty() {
+        return 0.0;
+    }
+    let inter = short.intersection(long).count();
+    inter as f64 / short.len() as f64
+}
+
+pub fn containment_ratio(short: &str, long: &str) -> f64 {
+    let ts = extract_similarity_tokens(short);
+    let tl = extract_similarity_tokens(long);
+    token_set_containment(&ts, &tl)
+}
+
+/// Szymkiewicz–Simpson Overlap Coefficient (`|A∩B| / min(|A|, |B|)`) — symmetric subset detector.
+pub fn token_set_overlap(a: &HashSet<String>, b: &HashSet<String>) -> f64 {
+    if a.is_empty() || b.is_empty() {
+        return 0.0;
+    }
+    let inter = a.intersection(b).count();
+    inter as f64 / a.len().min(b.len()) as f64
+}
+
+pub fn overlap_coefficient(a: &str, b: &str) -> f64 {
+    let ta = extract_similarity_tokens(a);
+    let tb = extract_similarity_tokens(b);
+    token_set_overlap(&ta, &tb)
+}
+
 /// Query-focused overlap in `[0.0, 1.0]` (recall-weighted so short focused queries match longer items).
 pub fn query_lexical_strength(query_tokens: &HashSet<String>, cand_tokens: &HashSet<String>) -> f64 {
     if query_tokens.is_empty() || cand_tokens.is_empty() {
@@ -534,5 +659,32 @@ pub fn secret_code_block_only_symbol() { let x = 42; }
         let a = "修复流式响应超时重试逻辑\n```ts\nconst alpha = 1;\nconst beta = 2;\n```";
         let b = "修复流式响应超时重试逻辑\n```python\ndef totally_different_code(): pass\n```";
         assert!((bigram_jaccard(a, b) - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn strips_zero_width_chars_normalizes_english_inflections_and_measures_containment() {
+        // Zero-width space & BOM hidden inside copied text must not split identical words
+        let dirty = "Re\u{200B}fresh\u{FEFF}Token\u{00A0}超\u{200B}时重试";
+        let clean = "refresh_token 超时重试";
+        assert!(
+            (bigram_jaccard(dirty, clean) - 1.0).abs() < 1e-9,
+            "zero-width chars must vanish cleanly"
+        );
+
+        // English inflections align without mangling technical nouns (`redis`, `status`)
+        let t1 = extract_similarity_tokens("Handling retries and timeouts for Redis proxies and policies");
+        let t2 = extract_similarity_tokens("Handle retry timeout on redis proxy policy");
+        let dice = token_set_dice(&t1, &t2);
+        assert!(dice >= 0.75, "English inflection alignment dice={dice}");
+        assert!(t1.contains("redis"));
+
+        // Short follow-up vs long Stage Report: Jaccard is small, but Containment accurately catches continuation!
+        let prev_report = "本阶段完成了登录鉴权服务改造，落地 JWT 签发与 Refresh Token 单次轮换防重放机制，\
+            补充并发刷新锁保护并完成全量接口单元测试与压力验证，文档已同步至项目空间。";
+        let short_followup = "顺手调整了下 Refresh Token 的单次轮换防重放过期时间";
+        let jacc = bigram_jaccard(short_followup, prev_report);
+        let cont = containment_ratio(short_followup, prev_report);
+        assert!(cont >= 0.55, "Containment should recognize short follow-up continuation, got {cont} (jaccard={jacc})");
+        assert!(cont > jacc * 3.0);
     }
 }

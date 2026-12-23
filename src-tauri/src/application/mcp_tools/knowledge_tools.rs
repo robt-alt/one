@@ -7,8 +7,8 @@ use crate::infra::mcp::{
     McpToolAnnotations, McpToolSpec, McpTurnEffects, McpTurnScope, PlatformToolGroup,
 };
 use crate::infra::sqlite::{
-    message_repo::MessageRepo, milestone_repo::MilestoneRepo, project_doc_repo::ProjectDocRepo,
-    topic_repo::TopicRepo, Database,
+    journal_repo::JournalRepo, message_repo::MessageRepo, milestone_repo::MilestoneRepo,
+    project_doc_repo::ProjectDocRepo, topic_repo::TopicRepo, Database,
 };
 use crate::shared::text::take_chars;
 
@@ -223,6 +223,109 @@ impl KnowledgeToolGroup {
             msgs.len()
         ))
     }
+
+    fn handle_list_journals(
+        &self,
+        args: &Map<String, Value>,
+        scope: &McpTurnScope,
+    ) -> Result<String, String> {
+        let kind = args
+            .get("kind")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| matches!(*s, "stage" | "weekly"));
+        let agent_filter = args
+            .get("agent_name")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_ascii_lowercase());
+        let limit = args
+            .get("limit")
+            .and_then(|v| v.as_u64())
+            .map(|n| (n as usize).clamp(1, 30))
+            .unwrap_or(12);
+
+        let repo = JournalRepo::new(self.db.clone());
+        let mut items = repo
+            .list_by_room(&scope.room_id, None, kind, 50)
+            .map_err(|e| format!("Failed to list journals: {}", e.detail))?;
+        if let Some(ref name_q) = agent_filter {
+            items.retain(|j| {
+                j.agent_name.to_ascii_lowercase().contains(name_q)
+                    || j.agent_id.to_ascii_lowercase() == *name_q
+            });
+        }
+        items.truncate(limit);
+        let rows: Vec<Value> = items
+            .into_iter()
+            .map(|j| {
+                json!({
+                    "id": j.id,
+                    "kind": j.kind,
+                    "agent_name": j.agent_name,
+                    "period_key": j.period_key,
+                    "milestone_seq": j.milestone_seq,
+                    "range": format!("#{}..#{}", j.start_msg_id, j.end_msg_id),
+                    "summary": take_chars(&j.summary, 180),
+                    "deliverables": j.deliverables,
+                })
+            })
+            .collect();
+        Ok(serde_json::to_string_pretty(&json!({ "journals": rows }))
+            .unwrap_or_else(|_| "[]".into()))
+    }
+
+    fn handle_read_journal(
+        &self,
+        args: &Map<String, Value>,
+        scope: &McpTurnScope,
+    ) -> Result<String, String> {
+        let jid = args
+            .get("journal_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "Provide non-empty `journal_id`.".to_string())?;
+        let repo = JournalRepo::new(self.db.clone());
+        let Some(j) = repo
+            .get(jid)
+            .map_err(|e| format!("Failed to read journal: {}", e.detail))?
+        else {
+            return Err(format!("Journal `{jid}` not found in the current room."));
+        };
+        if j.room_id != scope.room_id {
+            return Err(format!("Journal `{jid}` not found in the current room."));
+        }
+        let _ = repo.increment_access_count(&j.id);
+        let mut out = format!(
+            "=== {} `{}` | @{} | {} | M{} | #{}..#{} ===\nSummary:\n{}",
+            if j.kind == "weekly" { "Weekly Rollup" } else { "Stage Report" },
+            j.id,
+            j.agent_name,
+            j.period_key,
+            j.milestone_seq,
+            j.start_msg_id,
+            j.end_msg_id,
+            j.summary
+        );
+        if !j.responsibilities.trim().is_empty() {
+            out.push_str(&format!("\n\nResponsibilities:\n{}", j.responsibilities));
+        }
+        if !j.deliverables.is_empty() {
+            out.push_str(&format!("\n\nDeliverables:\n- {}", j.deliverables.join("\n- ")));
+        }
+        if !j.open_items.trim().is_empty() {
+            out.push_str(&format!("\n\nOpen Items:\n{}", j.open_items));
+        }
+        if !j.source_stage_ids.is_empty() {
+            out.push_str(&format!(
+                "\n\nSource Stage Report IDs: {}",
+                j.source_stage_ids.join(", ")
+            ));
+        }
+        Ok(out)
+    }
 }
 
 impl PlatformToolGroup for KnowledgeToolGroup {
@@ -336,6 +439,44 @@ impl PlatformToolGroup for KnowledgeToolGroup {
                 }),
                 annotations: McpToolAnnotations::READ_ONLY,
             });
+            tools.push(McpToolSpec {
+                name: "list_journals",
+                description: "List personal Stage Reports and Weekly Rollups strictly inside the current chat room (with message ID anchors for traceback).",
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "kind": {
+                            "type": "string",
+                            "enum": ["stage", "weekly"],
+                            "description": "Optional filter: 'stage' for Stage Reports or 'weekly' for Weekly Rollups."
+                        },
+                        "agent_name": {
+                            "type": "string",
+                            "description": "Optional member display name filter."
+                        },
+                        "limit": {
+                            "type": "integer",
+                            "description": "Optional max entries to return (1-30, default 12)."
+                        }
+                    }
+                }),
+                annotations: McpToolAnnotations::READ_ONLY,
+            });
+            tools.push(McpToolSpec {
+                name: "read_journal",
+                description: "Read full details of a Stage Report or Weekly Rollup strictly inside the current room by journal_id (including source stage IDs and #start..#end anchors for fetch_message_range).",
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "journal_id": {
+                            "type": "string",
+                            "description": "Journal ID returned by list_journals or handover prompt (e.g. 'jrn_...')."
+                        }
+                    },
+                    "required": ["journal_id"]
+                }),
+                annotations: McpToolAnnotations::READ_ONLY,
+            });
         }
         tools
     }
@@ -354,6 +495,8 @@ impl PlatformToolGroup for KnowledgeToolGroup {
             "fetch_room_topic" => Some(self.handle_fetch_room_topic(args, scope, effects)),
             "search_room_history" => Some(self.handle_search_room_history(args, scope)),
             "fetch_message_range" => Some(self.handle_fetch_message_range(args, scope)),
+            "list_journals" => Some(self.handle_list_journals(args, scope)),
+            "read_journal" => Some(self.handle_read_journal(args, scope)),
             _ => None,
         }
     }
@@ -441,7 +584,7 @@ mod tests {
             .add(&r2.id, "user", "user", "老大", "绝密：FSRS 跨群隔离校验", &[], &[], &Map::new(), None)
             .unwrap();
 
-        let group = KnowledgeToolGroup::new(db);
+        let group = KnowledgeToolGroup::new(db.clone());
         let scope = McpTurnScope {
             room_id: r1.id.clone(),
             allow_room_topics: true,
@@ -470,6 +613,74 @@ mod tests {
         assert!(range_out.contains(&format!("#{}", m1.id)));
         assert!(range_out.contains(&format!("#{}", m2.id)));
         assert!(!range_out.contains("绝密"));
+
+        // 3. list_journals & read_journal are strictly isolated to scope.room_id and bump access_count
+        let jrn_repo = JournalRepo::new(db.clone());
+        let j1 = jrn_repo
+            .create(&crate::infra::sqlite::journal_repo::NewJournalRecord {
+                room_id: r1.id.clone(),
+                agent_id: "arch".to_string(),
+                agent_name: "架构师".to_string(),
+                role_key: "planning".to_string(),
+                kind: "stage".to_string(),
+                period_key: "2026-12-23".to_string(),
+                start_msg_id: m1.id,
+                end_msg_id: m2.id,
+                milestone_id: String::new(),
+                milestone_seq: 1,
+                summary: "敲定 FSRS 与 RRF 方案".to_string(),
+                responsibilities: "架构设计".to_string(),
+                deliverables: vec!["Doc #1".to_string()],
+                open_items: String::new(),
+                source_stage_ids: vec![],
+                author_mode: "self_fork".to_string(),
+                author_agent_name: "架构师".to_string(),
+            })
+            .unwrap();
+        let j_other = jrn_repo
+            .create(&crate::infra::sqlite::journal_repo::NewJournalRecord {
+                room_id: r2.id.clone(),
+                agent_id: "arch".to_string(),
+                agent_name: "架构师".to_string(),
+                role_key: "planning".to_string(),
+                kind: "stage".to_string(),
+                period_key: "2026-12-23".to_string(),
+                start_msg_id: m_other.id,
+                end_msg_id: m_other.id,
+                milestone_id: String::new(),
+                milestone_seq: 0,
+                summary: "绝密跨群阶段报告".to_string(),
+                responsibilities: String::new(),
+                deliverables: vec![],
+                open_items: String::new(),
+                source_stage_ids: vec![],
+                author_mode: "self_fork".to_string(),
+                author_agent_name: "架构师".to_string(),
+            })
+            .unwrap();
+
+        let list_out = group
+            .call_tool("list_journals", &Map::new(), &scope, &mut effects)
+            .expect("tool exists")
+            .expect("list succeeds");
+        assert!(list_out.contains(&j1.id));
+        assert!(!list_out.contains(&j_other.id));
+
+        let mut read_args = Map::new();
+        read_args.insert("journal_id".to_string(), json!(j1.id));
+        let read_out = group
+            .call_tool("read_journal", &read_args, &scope, &mut effects)
+            .expect("tool exists")
+            .expect("read succeeds");
+        assert!(read_out.contains("敲定 FSRS 与 RRF 方案"));
+        assert_eq!(jrn_repo.get(&j1.id).unwrap().unwrap().access_count, 1);
+
+        let mut read_other = Map::new();
+        read_other.insert("journal_id".to_string(), json!(j_other.id));
+        assert!(group
+            .call_tool("read_journal", &read_other, &scope, &mut effects)
+            .expect("tool exists")
+            .is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

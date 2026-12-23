@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::AbortHandle;
 
+use crate::application::memory::ProviderActivityHub;
 use crate::application::runtime_interaction_hub::RuntimeInteractionHub;
 use crate::application::work::WorkService;
 use crate::domain::orchestration::prompt_templates::PromptLocale;
@@ -42,6 +43,7 @@ pub(crate) struct OrchestratorState {
     pub work: WorkService,
     pub platform_mcp: Option<Arc<OnePlatformMcpServer>>,
     pub interactions: OnceLock<Arc<RuntimeInteractionHub>>,
+    pub provider_activity: OnceLock<ProviderActivityHub>,
     session_locks: StdMutex<HashMap<(String, String), Arc<AsyncMutex<()>>>>,
     wave_locks: StdMutex<HashMap<i64, Arc<AsyncMutex<()>>>>,
     waves: StdMutex<HashMap<(i64, i32), WaveState>>,
@@ -64,6 +66,7 @@ impl OrchestratorState {
             work,
             platform_mcp,
             interactions: OnceLock::new(),
+            provider_activity: OnceLock::new(),
             session_locks: StdMutex::new(HashMap::new()),
             wave_locks: StdMutex::new(HashMap::new()),
             waves: StdMutex::new(HashMap::new()),

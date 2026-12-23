@@ -70,6 +70,7 @@ pub fn run() {
             let _ = services.rooms.open_or_create_self_memo();
             services.local_runtime.warmup_if_configured();
             services.maintenance.start_scheduler();
+            services.journal_scheduler.start();
             services.updater.attach_app(app.handle().clone());
             services.updater.start_scheduler();
 
@@ -143,6 +144,11 @@ pub fn run() {
             ipc::memory::cmd_create_room_milestone,
             ipc::memory::cmd_update_room_milestone,
             ipc::memory::cmd_delete_room_milestone,
+            ipc::memory::cmd_list_room_journals,
+            ipc::memory::cmd_generate_member_stage_report,
+            ipc::memory::cmd_generate_room_weekly_rollup,
+            ipc::memory::cmd_delete_room_journal,
+            ipc::memory::cmd_rollover_member_session_with_memory,
             ipc::messages::cmd_list_messages,
             ipc::messages::cmd_send_message,
             ipc::messages::cmd_list_room_topics,

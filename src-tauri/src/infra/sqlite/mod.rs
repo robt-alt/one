@@ -1,5 +1,6 @@
 pub mod agent_repo;
 pub mod db;
+pub mod journal_repo;
 pub mod legacy_migration;
 pub mod message_repo;
 pub mod milestone_repo;

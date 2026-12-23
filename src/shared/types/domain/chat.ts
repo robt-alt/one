@@ -155,6 +155,30 @@ export interface UpdateMilestoneInput {
   deliverables?: string[];
 }
 
+export interface AgentJournal {
+  id: string;
+  room_id: string;
+  agent_id: string;
+  agent_name: string;
+  role_key: string;
+  kind: "stage" | "weekly" | string;
+  period_key: string;
+  start_msg_id: number;
+  end_msg_id: number;
+  milestone_id: string;
+  milestone_seq: number;
+  summary: string;
+  responsibilities: string;
+  deliverables: string[];
+  open_items: string;
+  source_stage_ids: string[];
+  author_mode: string;
+  author_agent_name: string;
+  access_count: number;
+  created_at: number;
+  updated_at: number;
+}
+
 export interface Memory {
   id: string;
   scope: "global" | "agent";

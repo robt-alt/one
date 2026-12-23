@@ -12,8 +12,9 @@
 use std::collections::{HashMap, HashSet};
 
 pub use crate::domain::orchestration::text_similarity::{
-    bigram_jaccard, extract_similarity_tokens, normalize_prose_for_similarity,
-    query_lexical_strength, token_set_jaccard,
+    bigram_jaccard, containment_ratio, extract_similarity_tokens, normalize_prose_for_similarity,
+    overlap_coefficient, query_lexical_strength, sorensen_dice, token_set_containment,
+    token_set_dice, token_set_jaccard, token_set_overlap,
 };
 
 /// Step-decay factor per crossed milestone (`gamma^delta_m`).

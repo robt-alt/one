@@ -10,6 +10,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock};
 use tokio::task::AbortHandle;
 
+use crate::application::memory::ProviderActivityHub;
 use crate::application::runtime_interaction_hub::RuntimeInteractionHub;
 use crate::application::work::handoff::ChatHandoffSink;
 use crate::domain::orchestration::prompt_templates::PromptLocale;
@@ -111,6 +112,7 @@ pub struct WorkService {
     handoff_sink: Arc<OnceLock<Arc<dyn ChatHandoffSink>>>,
     platform_mcp: Arc<OnceLock<Arc<OnePlatformMcpServer>>>,
     interactions: Arc<OnceLock<Arc<RuntimeInteractionHub>>>,
+    provider_activity: Arc<OnceLock<ProviderActivityHub>>,
 }
 
 impl WorkService {
@@ -137,6 +139,7 @@ impl WorkService {
             handoff_sink: Arc::new(OnceLock::new()),
             platform_mcp: Arc::new(OnceLock::new()),
             interactions: Arc::new(OnceLock::new()),
+            provider_activity: Arc::new(OnceLock::new()),
         }
     }
 
@@ -150,6 +153,10 @@ impl WorkService {
 
     pub fn set_interactions(&self, hub: Arc<RuntimeInteractionHub>) {
         let _ = self.interactions.set(hub);
+    }
+
+    pub fn set_provider_activity(&self, hub: ProviderActivityHub) {
+        let _ = self.provider_activity.set(hub);
     }
 
     fn acquire_order_mutation_guard(&self, order_id: &str) -> AppResult<OrderMutationGuard> {

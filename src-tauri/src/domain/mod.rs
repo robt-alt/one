@@ -1,6 +1,7 @@
 pub mod activity;
 pub mod agent;
 pub mod harness;
+pub mod journal;
 pub mod local_runtime;
 pub mod maintenance;
 pub mod message;

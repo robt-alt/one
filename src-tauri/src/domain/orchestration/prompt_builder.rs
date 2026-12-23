@@ -315,6 +315,7 @@ pub fn build_turn_prompt(
         locale,
         None,
         None,
+        None,
         ContextDeltaFlags::include_all(),
     )
 }
@@ -336,6 +337,7 @@ pub fn build_turn_prompt_with_memory(
     has_platform_mcp: bool,
     locale: PromptLocale,
     milestone_section: Option<&str>,
+    journal_handover_section: Option<&str>,
     unread_plan: Option<&UnreadContextPlan>,
     delta: ContextDeltaFlags,
 ) -> String {
@@ -689,6 +691,10 @@ pub fn build_turn_prompt_with_memory(
 
     if let Some(ms_sec) = milestone_section.map(str::trim).filter(|s| !s.is_empty()) {
         sections.push(ms_sec.to_string());
+    }
+
+    if let Some(jrn_sec) = journal_handover_section.map(str::trim).filter(|s| !s.is_empty()) {
+        sections.push(jrn_sec.to_string());
     }
 
     if let Some(plan) = unread_plan {
