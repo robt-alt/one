@@ -24,6 +24,11 @@
   <a href="#-developer-guide">Run from Source</a>
 </p>
 
+<br />
+
+<img src=".github/assets/preview-hero.webp" alt="One Multi-Agent Group Chat & Sandboxed Workbench Preview" width="100%" />
+<p><sub>Multi-Agent Group Chat Auto-Relay &nbsp;&bull;&nbsp; Sandboxed Collaboration Workbench</sub></p>
+
 </div>
 
 ---

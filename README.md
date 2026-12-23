@@ -24,6 +24,11 @@
   <a href="#-开发者指南">从源码启动</a>
 </p>
 
+<br />
+
+<img src=".github/assets/preview-hero.webp" alt="One 多智能体群聊与隔离沙箱工作台预览" width="100%" />
+<p><sub>多智能体群聊自动接力 &nbsp;&bull;&nbsp; 隔离沙箱协作工作台（自动轮播预览）</sub></p>
+
 </div>
 
 ---
