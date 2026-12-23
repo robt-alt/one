@@ -1,6 +1,6 @@
 [package]
 name = "agent-chat-desktop"
-version = "0.1.0"
+version = "0.1.1"
 description = "Cross-platform multi-agent desktop collaboration & execution workbench"
 authors = ["One Contributors"]
 license = "Apache-2.0"
