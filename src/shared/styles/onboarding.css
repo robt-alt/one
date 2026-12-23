@@ -248,22 +248,22 @@ body.tour-scroll-locked .main-stage {
   font-weight: 500;
 }
 
-/* Compact non-blocking floating pill shown while user interacts with a real modal */
+/* Compact floating pill shown while user interacts with a real modal */
 .tour-modal-pill {
   position: fixed;
   top: 14px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 210;
-  pointer-events: none;
+  z-index: 126;
+  pointer-events: auto;
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  padding: 7px 14px;
+  padding: 6px 13px;
   border-radius: 99px;
   background: rgba(15, 23, 42, 0.9);
   color: #fff;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 500;
   box-shadow: 0 8px 24px rgba(15, 23, 42, 0.25);
   max-width: calc(100vw - 40px);
@@ -275,4 +275,114 @@ body.tour-scroll-locked .main-stage {
   border-radius: 50%;
   background: #38bdf8;
   flex-shrink: 0;
+}
+
+.tour-modal-pill-toggle {
+  border: none;
+  background: rgba(255, 255, 255, 0.16);
+  color: #fff;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  padding: 2px 8px;
+  border-radius: 99px;
+  cursor: pointer;
+  margin-left: 2px;
+}
+
+.tour-modal-pill-toggle:hover {
+  background: rgba(255, 255, 255, 0.26);
+}
+
+/* Contextual Field-Guide Card docked neatly beside the active modal */
+.tour-modal-guide {
+  position: fixed;
+  z-index: 125;
+  background: #fff;
+  border: 1px solid rgba(20, 86, 240, 0.2);
+  border-radius: 13px;
+  box-shadow:
+    0 16px 40px rgba(15, 23, 42, 0.2),
+    0 4px 10px rgba(15, 23, 42, 0.08);
+  padding: 13px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: calc(100vh - 36px);
+  overflow-y: auto;
+  animation: tourGuideFadeIn 0.18s ease-out;
+}
+
+.tour-modal-guide.is-compact-top {
+  top: 52px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(460px, calc(100vw - 32px));
+}
+
+@keyframes tourGuideFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.tour-modal-guide-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.tour-modal-guide-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--primary);
+}
+
+.tour-modal-guide-close {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: 5px;
+}
+
+.tour-modal-guide-close:hover {
+  background: var(--bg-side);
+  color: var(--text-main);
+}
+
+.tour-modal-guide-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.tour-modal-guide-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.tour-modal-guide-item strong {
+  font-size: 12.2px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.tour-modal-guide-item span {
+  color: var(--text-sub);
 }

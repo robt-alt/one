@@ -67,11 +67,19 @@
     "bgDownloadPill": "小模型下载中 {{percent}}%",
     "tempFallbackToast": "小模型后台下载中，就绪前先由「{{provider}}」临时担任群管",
     "completedToast": "新手引导已完成，开始使用 One 吧！",
+    "guideToggleExpand": "展开说明",
+    "guideToggleCollapse": "收起",
     "steps": {
       "cli": {
         "title": "连接本地 CLI",
         "desc": "点任意卡片完成安装或登录，至少就绪 1 个即可。",
         "modalHint": "1/6 · 完成安装或登录后关闭弹窗继续",
+        "modalGuideTitle": "底座配置说明",
+        "modalGuideItems": [
+          "安装或检测|未安装可点一键安装，本机已有 CLI 会自动识别。",
+          "登录与认证|支持终端 OAuth 登录或填写 API Key，保存后可测连通。",
+          "按需添加|就绪 1 个即可继续，后续随时可在设置里补配更多底座。"
+        ],
         "readyStatus": "已就绪 {{count}} 个底座",
         "pendingStatus": "请先配置至少 1 个可用底座"
       },
@@ -79,6 +87,12 @@
         "title": "配置小模型与群管",
         "desc": "下载内置小模型设为群管，或点右上角向导选用 Ollama / CLI。",
         "modalHint": "2/6 · 选好模型后点击启用或保存",
+        "modalGuideTitle": "群管理员配置说明",
+        "modalGuideItems": [
+          "内置小模型（推荐）|本地毫秒级调度且不消耗 CLI 额度，支持后台下载。",
+          "连接 Ollama|直接复用本机已有的 Ollama 模型，无需重复下载。",
+          "使用已有 CLI|不下载小模型时，也可指定已就绪的 CLI 担任群管。"
+        ],
         "readyStatus": "群管已设为 {{provider}}",
         "downloadingStatus": "后台下载中 {{percent}}%，可直接继续",
         "pendingStatus": "请下载小模型或点右上角配置群管"
@@ -87,6 +101,14 @@
         "title": "添加 AI 好友",
         "desc": "点「+ 好友」创建 AI 伙伴，选职责会自动带入提示词。",
         "modalHint": "3/6 · 填写名称与职责并点击添加",
+        "modalGuideTitle": "添加好友字段说明",
+        "modalGuideItems": [
+          "名称与职责|群管会按「职责类型」自动分派任务，切换职责自动填入对应提示词。",
+          "性格风格|影响 Ta 的发言语气与互动方式，点标签可快速填入。",
+          "底座与模型|同一 CLI 可创建多位不同身份的好友，各自选模型与推理强度。",
+          "权限模式|纯讨论或审查建议选「只读审查」，需要改文件再选「工作区安全写入」。",
+          "身份提示词|决定专业视角与输出标准，已预填默认模板，可随时微调。"
+        ],
         "readyStatus": "已添加 {{count}} 位，可继续添加",
         "pendingStatus": "请至少添加 1 位 AI 好友"
       },
@@ -94,6 +116,11 @@
         "title": "创建首个项目",
         "desc": "点「＋ 新建项目」隔离群聊与文档，本地目录可留空。",
         "modalHint": "4/6 · 输入项目名并点击创建",
+        "modalGuideTitle": "新建项目说明",
+        "modalGuideItems": [
+          "项目级隔离|群聊、项目文档空间与沉淀经验按项目独立隔离，互不串台。",
+          "本地目录（可选）|需读写代码或本地文件时绑定目录；纯方案、调研或写作项目直接留空。"
+        ],
         "readyStatus": "已创建「{{name}}」",
         "pendingStatus": "请新建 1 个项目"
       },
@@ -101,6 +128,12 @@
         "title": "拉起首个群聊",
         "desc": "点「+ 群聊」勾选刚建的好友即可开聊。",
         "modalHint": "5/6 · 勾选好友并点击创建群聊",
+        "modalGuideTitle": "创建群聊说明",
+        "modalGuideItems": [
+          "默认含群管|群管理员已锁定入群，负责调度谁先发言与及时收尾。",
+          "多角色搭配|勾选 1 位或多位不同职责好友，群内即可分工讨论、互审接力。",
+          "自动接力|开启后成员之间可直接 @ 交接，无需每轮手动点名。"
+        ],
         "readyStatus": "已创建「{{name}}」",
         "pendingStatus": "请创建 1 个群聊"
       },

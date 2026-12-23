@@ -198,7 +198,9 @@ export const SpotlightTour: React.FC = () => {
   });
 
   const [targetRect, setTargetRect] = useState<BoxRect | null>(null);
+  const [modalRect, setModalRect] = useState<BoxRect | null>(null);
   const [modalOpenInDom, setModalOpenInDom] = useState(false);
+  const [modalGuideCollapsed, setModalGuideCollapsed] = useState(false);
   const [scrollLocked, setScrollLocked] = useState(false);
   const [nudgeTick, setNudgeTick] = useState(0);
   const popoverRef = useRef<HTMLDivElement | null>(null);
@@ -227,16 +229,37 @@ export const SpotlightTour: React.FC = () => {
     }
   }, [settings.default_admin_provider, localRuntime]);
 
-  // Detect any modal overlay (including local-state modals like AcpAgentsModal) via DOM observer.
+  // Detect any modal overlay (including local-state modals like AcpAgentsModal) and track its card box.
   useEffect(() => {
     const checkModal = () => {
-      setModalOpenInDom(Boolean(document.querySelector(".modal-backdrop")));
+      const backdrop = document.querySelector(".modal-backdrop");
+      const open = Boolean(backdrop);
+      setModalOpenInDom(open);
+      if (open) {
+        const card = backdrop?.querySelector(".modal-card");
+        if (card instanceof HTMLElement) {
+          const r = card.getBoundingClientRect();
+          if (r.width > 0 && r.height > 0) {
+            setModalRect({ top: r.top, left: r.left, width: r.width, height: r.height });
+            return;
+          }
+        }
+      }
+      setModalRect(null);
     };
     checkModal();
     const obs = new MutationObserver(checkModal);
-    obs.observe(document.body, { childList: true, subtree: true });
-    return () => obs.disconnect();
+    obs.observe(document.body, { childList: true, subtree: true, attributes: true });
+    window.addEventListener("resize", checkModal);
+    return () => {
+      obs.disconnect();
+      window.removeEventListener("resize", checkModal);
+    };
   }, []);
+
+  useEffect(() => {
+    setModalGuideCollapsed(false);
+  }, [stepIndex, anyModalOpen]);
 
   // Automatically navigate to the required tab, expand Settings card, and select newly created group.
   useEffect(() => {
@@ -495,13 +518,86 @@ export const SpotlightTour: React.FC = () => {
   };
 
   // While a real modal is open (ProviderSetupModal, AdminOnboardingModal, AgentModal, etc.),
-  // hide the backdrop so the modal is 100% unobstructed and display a sleek top progress pill.
+  // hide the spotlight shield so the modal is 100% unobstructed, and display a helpful side
+  // field-guide card right beside the modal (falling back to a compact top pill on narrow screens).
   if (anyModalOpen) {
+    const rawGuideItems =
+      step.id === "firstMessage"
+        ? []
+        : (t(`onboarding:tour.steps.${step.id}.modalGuideItems`, {
+            returnObjects: true,
+          }) as string[]);
+    const guideTitle =
+      step.id === "firstMessage"
+        ? ""
+        : t(`onboarding:tour.steps.${step.id}.modalGuideTitle`);
+    const guideItems = Array.isArray(rawGuideItems)
+      ? rawGuideItems
+          .filter((entry) => typeof entry === "string" && entry.trim().length > 0)
+          .map((entry) => {
+            const sep = entry.indexOf("|");
+            return sep >= 0
+              ? { label: entry.slice(0, sep), text: entry.slice(sep + 1) }
+              : { label: "", text: entry };
+          })
+      : [];
+    const hasGuide = guideItems.length > 0;
+    const vwNow = window.innerWidth;
+    const vhNow = window.innerHeight;
+    const sideCardWidth = 272;
+    const rightSpace = modalRect ? vwNow - (modalRect.left + modalRect.width) : 0;
+    const canDockRight = Boolean(modalRect && rightSpace >= sideCardWidth + 28);
+    const sideTop = modalRect
+      ? Math.max(16, Math.min(vhNow - 320, modalRect.top))
+      : 64;
+    const sideLeft = modalRect ? modalRect.left + modalRect.width + 16 : vwNow - sideCardWidth - 16;
+
+    const showGuideCard = canDockRight ? !modalGuideCollapsed : modalGuideCollapsed;
+
     return (
-      <div className="tour-modal-pill" role="status">
-        <span className="tour-modal-pill-dot" aria-hidden="true" />
-        <span>{t(`onboarding:tour.steps.${step.id}.modalHint`)}</span>
-      </div>
+      <>
+        <div className="tour-modal-pill" role="status">
+          <span className="tour-modal-pill-dot" aria-hidden="true" />
+          <span>{t(`onboarding:tour.steps.${step.id}.modalHint`)}</span>
+          {hasGuide && (!canDockRight || !showGuideCard) && (
+            <button
+              type="button"
+              className="tour-modal-pill-toggle"
+              onClick={() => setModalGuideCollapsed((v) => !v)}
+            >
+              {showGuideCard
+                ? t("onboarding:tour.guideToggleCollapse")
+                : t("onboarding:tour.guideToggleExpand")}
+            </button>
+          )}
+        </div>
+
+        {hasGuide && showGuideCard && (
+          <aside
+            className={`tour-modal-guide ${canDockRight ? "" : "is-compact-top"}`}
+            style={canDockRight ? { top: sideTop, left: sideLeft, width: sideCardWidth } : undefined}
+          >
+            <div className="tour-modal-guide-head">
+              <span className="tour-modal-guide-title">{guideTitle}</span>
+              <button
+                type="button"
+                className="tour-modal-guide-close"
+                onClick={() => setModalGuideCollapsed((v) => !v)}
+              >
+                {t("onboarding:tour.guideToggleCollapse")}
+              </button>
+            </div>
+            <ul className="tour-modal-guide-list">
+              {guideItems.map((item) => (
+                <li key={item.label} className="tour-modal-guide-item">
+                  <strong>{item.label}</strong>
+                  <span>{item.text}</span>
+                </li>
+              ))}
+            </ul>
+          </aside>
+        )}
+      </>
     );
   }
 

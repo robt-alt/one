@@ -67,11 +67,19 @@
     "bgDownloadPill": "Downloading {{percent}}%",
     "tempFallbackToast": "Small model downloading in background; using {{provider}} temporarily as Admin",
     "completedToast": "Setup complete! Welcome to One.",
+    "guideToggleExpand": "Field Guide",
+    "guideToggleCollapse": "Hide",
     "steps": {
       "cli": {
         "title": "Connect a Local CLI",
         "desc": "Click any card to install or sign in (at least 1 ready).",
         "modalHint": "1/6 · Finish install or sign-in, then close the dialog",
+        "modalGuideTitle": "Engine Setup Guide",
+        "modalGuideItems": [
+          "Install or Detect|Use one-click install if missing, or verify an already-installed CLI.",
+          "Sign In / Auth|Sign in via terminal OAuth or enter an API key, then run a quick test.",
+          "Add More Later|1 ready engine is enough to continue; you can add more anytime in Settings."
+        ],
         "readyStatus": "{{count}} engine(s) ready",
         "pendingStatus": "Connect at least 1 engine"
       },
@@ -79,6 +87,12 @@
         "title": "Set Small Model & Admin",
         "desc": "Download a small model here, or use the top-right wizard for Ollama / CLI.",
         "modalHint": "2/6 · Choose a model and click Enable or Save",
+        "modalGuideTitle": "Group Admin Guide",
+        "modalGuideItems": [
+          "Built-in Small Model|Instant offline routing with zero CLI quota cost; downloads in background.",
+          "Local Ollama|Reuse models you already pulled in Ollama with no extra download.",
+          "Existing CLI|Or assign any ready CLI engine as your Group Admin."
+        ],
         "readyStatus": "Admin: {{provider}}",
         "downloadingStatus": "Downloading {{percent}}% · ready to continue",
         "pendingStatus": "Download a model or configure Admin above"
@@ -87,6 +101,14 @@
         "title": "Add AI Teammates",
         "desc": "Click \"+ Agent\" to create teammates—roles auto-fill prompts.",
         "modalHint": "3/6 · Enter a name & role, then click Create Agent",
+        "modalGuideTitle": "Agent Fields Guide",
+        "modalGuideItems": [
+          "Name & Role|Group Admin routes tasks by Role Category; switching roles auto-fills a prompt.",
+          "Personality|Shapes tone and speaking style—click chips for quick presets.",
+          "Engine & Model|One CLI can power multiple personas with different models and effort.",
+          "Permissions|Use Read-Only for reviewers/researchers; Workspace Safe Write for builders.",
+          "Role Prompt|Defines expertise and standards—prefilled for you and editable anytime."
+        ],
         "readyStatus": "{{count}} added · add more or continue",
         "pendingStatus": "Add at least 1 AI agent"
       },
@@ -94,6 +116,11 @@
         "title": "Create First Project",
         "desc": "Click \"+ New Project\" to scope chats & docs (folder optional).",
         "modalHint": "4/6 · Enter a project name and click Create",
+        "modalGuideTitle": "Project Guide",
+        "modalGuideItems": [
+          "Clean Isolation|Group chats, project docs, and learned experiences stay scoped per project.",
+          "Local Folder (Optional)|Bind a directory for coding/files; leave blank for planning or writing."
+        ],
         "readyStatus": "Created \"{{name}}\"",
         "pendingStatus": "Create 1 project to continue"
       },
@@ -101,6 +128,12 @@
         "title": "Start a Group Chat",
         "desc": "Click \"+ Group\" and pick your new teammates.",
         "modalHint": "5/6 · Select teammates and click Create Group",
+        "modalGuideTitle": "Group Chat Guide",
+        "modalGuideItems": [
+          "Group Admin Included|Group Admin joins automatically to route turns and keep discussions on track.",
+          "Mix Roles|Pick 1 or more complementary teammates to plan, build, and critique together.",
+          "Auto-Relay|Lets agents hand off to each other via @mentions without manual prompting."
+        ],
         "readyStatus": "Created \"{{name}}\"",
         "pendingStatus": "Create 1 group to continue"
       },
