@@ -29,15 +29,15 @@ body.tour-scroll-locked .main-stage {
   background: rgba(15, 23, 42, 0.42);
 }
 
-/* Single seamless rounded cutout: the 9999px spread shadow radiates directly from border-radius */
+/* Single seamless rounded cutout: pure elevated light against dim scrim (no competing blue border) */
 .tour-spotlight-cutout {
   position: fixed;
   pointer-events: none;
   background: transparent;
   box-shadow:
-    0 0 0 1.5px rgba(20, 86, 240, 0.85),
-    0 0 0 4px rgba(20, 86, 240, 0.14),
-    0 0 0 9999px rgba(15, 23, 42, 0.42);
+    0 0 0 1px rgba(255, 255, 255, 0.72),
+    0 10px 28px rgba(15, 23, 42, 0.18),
+    0 0 0 9999px rgba(15, 23, 42, 0.44);
   transition:
     top 0.24s cubic-bezier(0.22, 1, 0.36, 1),
     left 0.24s cubic-bezier(0.22, 1, 0.36, 1),
@@ -48,9 +48,9 @@ body.tour-scroll-locked .main-stage {
 
 .tour-spotlight-cutout.is-modal-subtour {
   box-shadow:
-    0 0 0 1.5px rgba(20, 86, 240, 0.8),
-    0 0 0 4px rgba(20, 86, 240, 0.13),
-    0 0 0 9999px rgba(15, 23, 42, 0.25);
+    0 0 0 1px rgba(255, 255, 255, 0.82),
+    0 8px 22px rgba(15, 23, 42, 0.12),
+    0 0 0 9999px rgba(15, 23, 42, 0.28);
 }
 
 .tour-spotlight-cutout.is-nudge {
@@ -64,42 +64,42 @@ body.tour-scroll-locked .main-stage {
 @keyframes tourCutoutNudge {
   0% {
     box-shadow:
-      0 0 0 1.5px rgba(20, 86, 240, 0.85),
-      0 0 0 4px rgba(20, 86, 240, 0.14),
-      0 0 0 9999px rgba(15, 23, 42, 0.42);
+      0 0 0 1px rgba(255, 255, 255, 0.72),
+      0 10px 28px rgba(15, 23, 42, 0.18),
+      0 0 0 9999px rgba(15, 23, 42, 0.44);
   }
   50% {
     box-shadow:
-      0 0 0 2px rgba(20, 86, 240, 0.95),
-      0 0 0 8px rgba(20, 86, 240, 0.22),
-      0 0 0 9999px rgba(15, 23, 42, 0.42);
+      0 0 0 5px rgba(255, 255, 255, 0.38),
+      0 10px 28px rgba(15, 23, 42, 0.22),
+      0 0 0 9999px rgba(15, 23, 42, 0.44);
   }
   100% {
     box-shadow:
-      0 0 0 1.5px rgba(20, 86, 240, 0.85),
-      0 0 0 4px rgba(20, 86, 240, 0.14),
-      0 0 0 9999px rgba(15, 23, 42, 0.42);
+      0 0 0 1px rgba(255, 255, 255, 0.72),
+      0 10px 28px rgba(15, 23, 42, 0.18),
+      0 0 0 9999px rgba(15, 23, 42, 0.44);
   }
 }
 
 @keyframes tourSubCutoutNudge {
   0% {
     box-shadow:
-      0 0 0 1.5px rgba(20, 86, 240, 0.8),
-      0 0 0 4px rgba(20, 86, 240, 0.13),
-      0 0 0 9999px rgba(15, 23, 42, 0.25);
+      0 0 0 1px rgba(255, 255, 255, 0.82),
+      0 8px 22px rgba(15, 23, 42, 0.12),
+      0 0 0 9999px rgba(15, 23, 42, 0.28);
   }
   50% {
     box-shadow:
-      0 0 0 2px rgba(20, 86, 240, 0.92),
-      0 0 0 8px rgba(20, 86, 240, 0.2),
-      0 0 0 9999px rgba(15, 23, 42, 0.25);
+      0 0 0 5px rgba(255, 255, 255, 0.46),
+      0 8px 22px rgba(15, 23, 42, 0.16),
+      0 0 0 9999px rgba(15, 23, 42, 0.28);
   }
   100% {
     box-shadow:
-      0 0 0 1.5px rgba(20, 86, 240, 0.8),
-      0 0 0 4px rgba(20, 86, 240, 0.13),
-      0 0 0 9999px rgba(15, 23, 42, 0.25);
+      0 0 0 1px rgba(255, 255, 255, 0.82),
+      0 8px 22px rgba(15, 23, 42, 0.12),
+      0 0 0 9999px rgba(15, 23, 42, 0.28);
   }
 }
 
