@@ -248,7 +248,32 @@ mod tests {
         assert_eq!(formal_during_edit.content, "## 第一节\n草稿正文");
         assert_eq!(formal_during_edit.version, 1);
 
-        // 5. Discarding draft on a published doc keeps formal v1 clean.
+        // 4b. Reverting draft edits back to match formal v1 automatically clears `has_draft`.
+        let reverted = svc
+            .save_draft(
+                draft.id,
+                &UpdateProjectDocInput {
+                    title: Some(pub_v1.title.clone()),
+                    category: Some(pub_v1.category.clone()),
+                    summary: Some(pub_v1.summary.clone()),
+                    content: Some(pub_v1.content.clone()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(!reverted.has_draft);
+        assert_eq!(reverted.draft_content, "");
+
+        // 5. Re-edit and discard draft on a published doc keeps formal v1 clean.
+        let _ = svc
+            .save_draft(
+                draft.id,
+                &UpdateProjectDocInput {
+                    content: Some("## 第一节\n临时草稿".to_string()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
         let discarded = svc.discard_draft(draft.id).unwrap().unwrap();
         assert!(!discarded.has_draft);
         assert_eq!(discarded.draft_content, "");

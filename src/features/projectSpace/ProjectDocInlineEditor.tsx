@@ -96,18 +96,18 @@ export const ProjectDocInlineEditor: React.FC<ProjectDocInlineEditorProps> = ({
 
   const initialSnap = useMemo<DocSnapshot>(() => {
     const useDraft = !isFolder && (draftOnly || Boolean(doc.has_draft));
-    const initTitle = useDraft && doc.draft_title ? doc.draft_title : doc.title;
+    const initTitle = (useDraft && doc.draft_title ? doc.draft_title : doc.title) || "";
     const initCat =
       ((useDraft && doc.draft_category ? doc.draft_category : doc.category) as ProjectDocCategory) ||
       "design";
     const initParent = useDraft && doc.draft_parent_set ? doc.draft_parent_id : doc.parent_id;
-    const initSummary = useDraft ? doc.draft_summary : doc.summary;
-    const initContent = useDraft ? doc.draft_content : doc.content;
+    const initSummary = (useDraft ? doc.draft_summary : doc.summary) ?? "";
+    const initContent = (useDraft ? doc.draft_content : doc.content) ?? "";
     return {
-      title: initTitle,
+      title: initTitle.trim(),
       category: initCat,
       parentId: initParent ?? null,
-      summary: initSummary,
+      summary: initSummary.trim(),
       content: initContent.trim(),
     };
     // Capture once per mounted doc id (parent mounts with `key={doc.id}`).
@@ -116,7 +116,7 @@ export const ProjectDocInlineEditor: React.FC<ProjectDocInlineEditorProps> = ({
 
   const initialContentRaw = useMemo(() => {
     const useDraft = !isFolder && (draftOnly || Boolean(doc.has_draft));
-    return useDraft ? doc.draft_content : doc.content;
+    return (useDraft ? doc.draft_content : doc.content) ?? "";
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [doc.id]);
 
@@ -212,13 +212,15 @@ export const ProjectDocInlineEditor: React.FC<ProjectDocInlineEditorProps> = ({
 
   const currentSnap = useMemo<DocSnapshot>(
     () => ({
-      title: title.trim() || (isFolder ? latestDocRef.current.title : untitledFallback),
+      title:
+        title.trim() ||
+        (isFolder || !draftOnly ? latestDocRef.current.title || untitledFallback : untitledFallback),
       category,
       parentId: parsedParentId,
       summary: summary.trim(),
       content: content.trim(),
     }),
-    [title, isFolder, untitledFallback, category, parsedParentId, summary, content]
+    [title, isFolder, draftOnly, untitledFallback, category, parsedParentId, summary, content]
   );
 
   const latestRef = useRef({
@@ -289,7 +291,7 @@ export const ProjectDocInlineEditor: React.FC<ProjectDocInlineEditorProps> = ({
           upsertProjectDoc(updated);
           if (!unmountedRef.current) {
             setSavedSnap(snap);
-            if (!folderMode) setHasPersistedDraft(true);
+            if (!folderMode) setHasPersistedDraft(draftOnly || Boolean(updated.has_draft));
             setSaveStatus("saved");
             setSavedTimeText(formatClockHHMMSS(new Date()));
             setLastSaveMode(mode);
@@ -604,14 +606,17 @@ export const ProjectDocInlineEditor: React.FC<ProjectDocInlineEditorProps> = ({
       );
     }
     if (showDraftState) {
+      const label = savedTimeText
+        ? compact
+          ? t("projectSpace:inline.draftAutoSavedShort", { time: savedTimeText })
+          : lastSaveMode === "manual"
+            ? t("projectSpace:inline.draftSavedAt", { time: savedTimeText })
+            : t("projectSpace:inline.draftAutoSavedAt", { time: savedTimeText })
+        : t("projectSpace:inline.draftUnpublished");
       return (
         <span className="pinline-status-pill is-dirty">
           <span className="pinline-status-dot" />
-          {savedTimeText
-            ? lastSaveMode === "manual"
-              ? t("projectSpace:inline.draftSavedAt", { time: savedTimeText })
-              : t("projectSpace:inline.draftAutoSavedAt", { time: savedTimeText })
-            : t("projectSpace:inline.draftUnpublished")}
+          {label}
         </span>
       );
     }

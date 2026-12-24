@@ -56,6 +56,7 @@
     "draftEditing": "草稿编辑中…",
     "draftSaving": "正在保存草稿…",
     "draftAutoSavedAt": "草稿已自动保存 {{time}} · 未发布",
+    "draftAutoSavedShort": "草稿 · {{time}}",
     "draftSavedAt": "草稿已保存 {{time}} · 未发布",
     "draftUnpublished": "草稿 · 未发布",
     "draftSaveFailed": "草稿保存失败，点击重试",

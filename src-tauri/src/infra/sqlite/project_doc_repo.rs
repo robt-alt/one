@@ -408,6 +408,21 @@ impl ProjectDocRepo {
             .unwrap_or(base_content)
             .to_string();
 
+        let effective_draft_parent = if next_draft_parent_set {
+            next_draft_parent_id
+        } else {
+            existing.parent_id
+        };
+        let matches_published = !existing.is_draft_only()
+            && effective_draft_parent == existing.parent_id
+            && next_draft_title == existing.title
+            && next_draft_category == existing.category
+            && next_draft_summary == existing.summary
+            && next_draft_content == existing.content;
+        if matches_published {
+            return self.discard_draft(doc_id);
+        }
+
         // For brand-new unpublished drafts, if parent changed in the editor popover, also relocate
         // the draft row in the outline tree immediately so it shows under its chosen parent.
         let (next_tree_parent_id, next_sort_order) = if existing.is_draft_only()
