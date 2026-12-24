@@ -50,6 +50,9 @@
     "tabPreview": "预览"
   },
   "inline": {
+    "newDraft": "新建草稿",
+    "untitledDoc": "未命名文档",
+    "draftBadge": "草稿",
     "unsaved": "有未保存修改",
     "saved": "已加载最新版本",
     "catProp": "分类",
@@ -185,6 +188,7 @@
   "deleteConfirm": "确定删除「{{title}}」？删除后同项目下的 Agent 将不再看到这篇文档。",
   "deleteConfirmWithChildren": "确定删除「{{title}}」？其下 {{count}} 项子内容不会被删除，将自动上移一级。",
   "submitCreate": "存入项目空间",
+  "submitCreateInline": "保存文档",
   "submitCreateFolder": "创建分组",
   "submitUpdate": "保存新版本",
   "submitUpdateFolder": "保存分组",

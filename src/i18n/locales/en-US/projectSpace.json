@@ -50,6 +50,9 @@
     "tabPreview": "Preview"
   },
   "inline": {
+    "newDraft": "New draft",
+    "untitledDoc": "Untitled document",
+    "draftBadge": "Draft",
     "unsaved": "Unsaved changes",
     "saved": "Latest version",
     "catProp": "Category",
@@ -185,6 +188,7 @@
   "deleteConfirm": "Delete \"{{title}}\"? Agents under this project will no longer see it.",
   "deleteConfirmWithChildren": "Delete \"{{title}}\"? Its {{count}} nested item(s) will be kept and moved up one level.",
   "submitCreate": "Save to Project Space",
+  "submitCreateInline": "Save Document",
   "submitCreateFolder": "Create Group",
   "submitUpdate": "Save New Version",
   "submitUpdateFolder": "Save Group",

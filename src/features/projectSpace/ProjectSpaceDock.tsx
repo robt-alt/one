@@ -62,6 +62,10 @@ export const ProjectSpaceDock: React.FC<ProjectSpaceDockProps> = ({ room, onColl
   const [query, setQuery] = useState("");
   const [catFilter, setCatFilter] = useState<"all" | ProjectDocCategory>("all");
   const [editingDocId, setEditingDocId] = useState<number | null>(null);
+  const [creatingDraft, setCreatingDraft] = useState<{
+    parentId: number | null;
+    nonce: number;
+  } | null>(null);
   const [dockShowToc, setDockShowToc] = useState(false);
 
   const rootWs = useMemo(
@@ -90,6 +94,11 @@ export const ProjectSpaceDock: React.FC<ProjectSpaceDockProps> = ({ room, onColl
       setEditingDocId(null);
     }
   }, [viewingDoc?.id, editingDocId]);
+
+  useEffect(() => {
+    setCreatingDraft(null);
+    setEditingDocId(null);
+  }, [rootId]);
   const viewingSourceRoom = viewingDoc?.source_room_id
     ? rooms.find((r) => r.id === viewingDoc.source_room_id) || null
     : null;
@@ -105,20 +114,18 @@ export const ProjectSpaceDock: React.FC<ProjectSpaceDockProps> = ({ room, onColl
     [childrenMap, viewingDoc]
   );
 
-  const openCreateModal = (parentId: number | null, nodeType: ProjectDocNodeType) => {
+  const openCreateNode = (parentId: number | null, nodeType: ProjectDocNodeType) => {
+    if (nodeType === "doc") {
+      setEditingDocId(null);
+      setCreatingDraft({ parentId, nonce: Date.now() });
+      return;
+    }
     openModal({
       type: "projectDoc",
       existing: null,
       workspaceId: room.workspace_id || rootId,
       initialParentId: parentId,
       initialNodeType: nodeType,
-      prefill:
-        nodeType === "doc"
-          ? {
-              source_room_id: room.id,
-              source_room_name: room.name,
-            }
-          : undefined,
     });
   };
 
@@ -198,11 +205,38 @@ export const ProjectSpaceDock: React.FC<ProjectSpaceDockProps> = ({ room, onColl
         </div>
       </div>
 
-      <div className={`pspace-dock-body ${isEditingViewing ? "is-editing-dock" : ""}`}>
-        {viewingDoc ? (
+      <div
+        className={`pspace-dock-body ${isEditingViewing || creatingDraft ? "is-editing-dock" : ""}`}
+      >
+        {creatingDraft ? (
+          <div className="pspace-drawer-detail is-editing-dock">
+            <ProjectDocInlineEditor
+              key={`dock-create-${creatingDraft.nonce}`}
+              createContext={{
+                workspaceId: room.workspace_id || rootId,
+                rootName,
+                initialParentId: creatingDraft.parentId,
+                sourceRoomId: room.id,
+                sourceRoomName: room.name,
+                draftNonce: creatingDraft.nonce,
+              }}
+              rootDocs={rootDocs}
+              compact
+              showToc={dockShowToc}
+              onToggleToc={() => setDockShowToc((v) => !v)}
+              onCancel={() => setCreatingDraft(null)}
+              onSaved={(created) => {
+                setCreatingDraft(null);
+                setEditingDocId(null);
+                selectProjectSpaceDoc(created.id);
+              }}
+            />
+          </div>
+        ) : viewingDoc ? (
           <div className={`pspace-drawer-detail ${isEditingViewing ? "is-editing-dock" : ""}`}>
             {isEditingViewing ? (
               <ProjectDocInlineEditor
+                key={`dock-edit-${viewingDoc.id}`}
                 doc={viewingDoc}
                 rootDocs={rootDocs}
                 presence={viewingPresence}
@@ -302,14 +336,14 @@ export const ProjectSpaceDock: React.FC<ProjectSpaceDockProps> = ({ room, onColl
                   <button
                     type="button"
                     className="btn btn-primary btn-sm"
-                    onClick={() => openCreateModal(viewingDoc.id, "doc")}
+                    onClick={() => openCreateNode(viewingDoc.id, "doc")}
                   >
                     ＋ {t("projectSpace:newChildDoc")}
                   </button>
                   <button
                     type="button"
                     className="btn btn-sm"
-                    onClick={() => openCreateModal(viewingDoc.id, "folder")}
+                    onClick={() => openCreateNode(viewingDoc.id, "folder")}
                   >
                     ＋ {t("projectSpace:newChildFolder")}
                   </button>
@@ -453,7 +487,7 @@ export const ProjectSpaceDock: React.FC<ProjectSpaceDockProps> = ({ room, onColl
                 type="button"
                 className="pspace-outline-icon-btn"
                 title={t("projectSpace:newFolder")}
-                onClick={() => openCreateModal(null, "folder")}
+                onClick={() => openCreateNode(null, "folder")}
               >
                 <FolderPlusIcon size={15} />
               </button>
@@ -461,7 +495,7 @@ export const ProjectSpaceDock: React.FC<ProjectSpaceDockProps> = ({ room, onColl
                 type="button"
                 className="pspace-outline-icon-btn"
                 title={t("projectSpace:newDoc")}
-                onClick={() => openCreateModal(null, "doc")}
+                onClick={() => openCreateNode(null, "doc")}
               >
                 <FileTextIcon size={15} />
               </button>
@@ -499,11 +533,13 @@ export const ProjectSpaceDock: React.FC<ProjectSpaceDockProps> = ({ room, onColl
                   }
                   compact
                   onSelect={(doc) => {
+                    setCreatingDraft(null);
                     setEditingDocId(null);
                     selectProjectSpaceDoc(doc.id);
                   }}
-                  onCreateChild={(parentId, nodeType) => openCreateModal(parentId, nodeType)}
+                  onCreateChild={(parentId, nodeType) => openCreateNode(parentId, nodeType)}
                   onEdit={(doc) => {
+                    setCreatingDraft(null);
                     selectProjectSpaceDoc(doc.id);
                     setEditingDocId(doc.id);
                   }}

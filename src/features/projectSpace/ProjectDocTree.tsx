@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
@@ -46,9 +46,15 @@ function saveCollapsedIds(ids: Set<number>): void {
   }
 }
 
+export interface ProjectDocTreeDraftNode {
+  parentId: number | null;
+  title: string;
+}
+
 export interface ProjectDocTreeProps {
   docs: ProjectDoc[];
   selectedId: number | null;
+  draftNode?: ProjectDocTreeDraftNode | null;
   query: string;
   catFilter: "all" | ProjectDocCategory;
   presenceMap?: Map<number, DocPresenceSummary>;
@@ -70,6 +76,7 @@ type OpenMenuState = { id: number; kind: "add" | "more" } | null;
 export const ProjectDocTree: React.FC<ProjectDocTreeProps> = ({
   docs,
   selectedId,
+  draftNode = null,
   query,
   catFilter,
   presenceMap,
@@ -162,6 +169,23 @@ export const ProjectDocTree: React.FC<ProjectDocTreeProps> = ({
     });
   }, []);
 
+  // Automatically expand the parent branch whenever an inline draft is created under a node.
+  const draftParentId = draftNode?.parentId ?? null;
+  useEffect(() => {
+    if (draftParentId === null) return;
+    const toExpand = [draftParentId, ...getDocAncestors(docs, draftParentId).map((a) => a.id)];
+    setCollapsedIds((prev) => {
+      let changed = false;
+      const next = new Set(prev);
+      for (const id of toExpand) {
+        if (next.delete(id)) changed = true;
+      }
+      if (!changed) return prev;
+      saveCollapsedIds(next);
+      return next;
+    });
+  }, [draftParentId, docs]);
+
   const { activeDrag, ghostRef, justDraggedRef, startPointerDrag } = useProjectDocDrag({
     rootElRef,
     docs,
@@ -203,14 +227,45 @@ export const ProjectDocTree: React.FC<ProjectDocTreeProps> = ({
 
   const draggedDoc = activeDrag?.doc || null;
 
+  const renderDraftRow = (depth: number): React.ReactNode => {
+    if (!draftNode) return null;
+    const indentPx = Math.min(depth * 15, 60);
+    const hasTitle = Boolean(draftNode.title.trim());
+    const displayTitle = hasTitle ? draftNode.title.trim() : t("projectSpace:inline.untitledDoc");
+    return (
+      <div key="__draft__" className="ptree-node">
+        <div
+          className={`ptree-row active is-doc is-draft ${hasTitle ? "" : "is-untitled"}`}
+          style={{ paddingLeft: 6 + indentPx }}
+          title={displayTitle}
+        >
+          {depth > 0 && (
+            <span
+              className="ptree-guide"
+              style={{ left: Math.max(8, indentPx - 1) }}
+              aria-hidden="true"
+            />
+          )}
+          <span className="ptree-chevron-spacer" aria-hidden="true" />
+          <span className="ptree-icon doc cat-design">
+            <FileTextIcon size={14} />
+          </span>
+          <span className="ptree-title">{displayTitle}</span>
+          <span className="ptree-draft-tag">{t("projectSpace:inline.draftBadge")}</span>
+        </div>
+      </div>
+    );
+  };
+
   const renderNode = (node: ProjectDoc, depth: number): React.ReactNode => {
     if (visibleIds && !visibleIds.has(node.id)) return null;
 
     const folder = isDocFolder(node);
     const allChildren = childrenMap.get(node.id) || [];
     const visibleChildren = allChildren.filter((c) => !visibleIds || visibleIds.has(c.id));
+    const hasDraftChild = Boolean(draftNode && draftNode.parentId === node.id);
     const hasChildren = allChildren.length > 0;
-    const expandable = folder || hasChildren;
+    const expandable = folder || hasChildren || hasDraftChild;
     const isCollapsed = !filtering && collapsedIds.has(node.id);
     const isActive = selectedId === node.id;
     const addOpen = openMenu?.id === node.id && openMenu.kind === "add";
@@ -418,9 +473,10 @@ export const ProjectDocTree: React.FC<ProjectDocTreeProps> = ({
           </div>
         </div>
 
-        {!isCollapsed && visibleChildren.length > 0 && (
+        {!isCollapsed && (visibleChildren.length > 0 || hasDraftChild) && (
           <div className="ptree-children">
             {visibleChildren.map((child) => renderNode(child, depth + 1))}
+            {hasDraftChild && renderDraftRow(depth + 1)}
           </div>
         )}
       </div>
@@ -498,10 +554,13 @@ export const ProjectDocTree: React.FC<ProjectDocTreeProps> = ({
         </div>
       )}
 
-      {rootNodes.length === 0 ? (
+      {rootNodes.length === 0 && !(draftNode && draftNode.parentId === null) ? (
         <div className="empty-inline">{t("projectSpace:emptySearch")}</div>
       ) : (
-        rootNodes.map((node) => renderNode(node, 0))
+        <>
+          {rootNodes.map((node) => renderNode(node, 0))}
+          {draftNode && draftNode.parentId === null && renderDraftRow(0)}
+        </>
       )}
 
       {activeDrag &&
