@@ -22,7 +22,9 @@ use crate::domain::milestone::{
 };
 use crate::domain::work::ReworkWorkOrderInput;
 use crate::domain::reference::{extract_message_references, MessageReference};
-use crate::domain::orchestration::context_delta::{compute_context_delta, ContextFingerprints};
+use crate::domain::orchestration::context_delta::{
+    compute_context_delta, fingerprint_text, ContextFingerprints,
+};
 use crate::domain::orchestration::directives::{
     extract_cite_doc_ids, extract_fetch_topic_ids, extract_goal_shift_directive,
     extract_read_doc_ids, sanitize_stream_preview, strip_self_directives_allow_empty,
@@ -30,7 +32,8 @@ use crate::domain::orchestration::directives::{
 use crate::domain::orchestration::loop_detector::{extract_trace_nodes, TurnTraceNode};
 use crate::domain::orchestration::prompt_builder::{
     build_cloned_dm_prompt, build_fetched_docs_prompt, build_fetched_topics_prompt,
-    build_turn_prompt_with_memory, compute_static_context_fingerprints, GoalTurnPolicy,
+    build_room_doc_toc_lines, build_turn_prompt_with_memory, compute_static_context_fingerprints,
+    GoalTurnPolicy,
 };
 use crate::domain::orchestration::prompt_templates::{render_template, PromptId};
 use crate::domain::orchestration::routing_pipeline::{
@@ -51,6 +54,7 @@ use crate::infra::sqlite::{
     message_repo::MessageRepo,
     milestone_repo::MilestoneRepo,
     project_doc_repo::ProjectDocRepo,
+    room_doc_repo::RoomDocRepo,
     room_repo::{RoomRepo, SessionPatch},
     topic_repo::TopicRepo,
     vault_repo::VaultRepo,
@@ -266,14 +270,20 @@ impl OrchestratorService {
         } else {
             Vec::new()
         };
+        let room_doc_repo = RoomDocRepo::new(self.state.db.clone());
+        let is_group_chat = room.kind == "group";
+        let room_docs = if is_group_chat {
+            room_doc_repo.list_by_room(&room_id, 24).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
 
         let (mut local_ctx, prompt_locale) = self.state.build_local_provider_ctx();
-        let is_group_chat = room.kind == "group";
         // Hard engineering boundary (Plan Mode vs Execution Mode):
         // Group chat turns ALWAYS run read-only so CLI agents cannot silently mutate workspace
         // files outside a Workbench sandbox; upper-layer One capabilities (profile/avatar/nickname,
-        // knowledge proposals, project docs, room topics, and Workbench launches) are exposed via
-        // the scoped loopback One Platform MCP server with strict server-side capability filtering.
+        // knowledge proposals, project docs, room docs, room topics, and Workbench launches) are
+        // exposed via the scoped loopback One Platform MCP server with strict server-side filtering.
         let mut turn_agent = agent.clone();
         let turn_key = uid("turn");
         if is_group_chat {
@@ -283,6 +293,7 @@ impl OrchestratorService {
             turn_key: turn_key.clone(),
             room_id: room_id.clone(),
             agent_id: agent_id.clone(),
+            agent_name: display_name.clone(),
             root_workspace_id: root_ws_id.clone(),
             is_group_chat,
             allow_workbench: is_group_chat && !room.is_dissolved(),
@@ -290,6 +301,7 @@ impl OrchestratorService {
             allow_room_nickname: is_group_chat && !room.is_dissolved(),
             allow_learnings: !room.is_dissolved(),
             allow_project_docs: !root_ws_id.is_empty(),
+            allow_room_docs: is_group_chat && !room.is_dissolved(),
             allow_room_topics: true,
             ..Default::default()
         });
@@ -408,6 +420,7 @@ impl OrchestratorService {
                 &room,
                 &agent,
                 &project_docs,
+                &room_docs,
                 &memories,
                 &skills,
                 &milestones,
@@ -459,6 +472,7 @@ impl OrchestratorService {
                 &topic_index,
                 &root_ws_name,
                 &project_docs,
+                &room_docs,
                 &resolved_refs,
                 &memories,
                 &skills,
@@ -806,6 +820,32 @@ impl OrchestratorService {
                 );
                 result.error.clear();
             }
+        } else if !mcp_effects.written_room_docs.is_empty() && result.text.trim().is_empty() {
+            result.text = if mcp_effects.written_room_docs.len() == 1 {
+                let d = &mcp_effects.written_room_docs[0];
+                let verb = if d.action == "updated" {
+                    "已更新"
+                } else {
+                    "已生成"
+                };
+                format!(
+                    "{verb}群内文档《{}》（v{}），点击下方卡片查看完整内容。",
+                    d.title, d.version
+                )
+            } else {
+                let titles: Vec<String> = mcp_effects
+                    .written_room_docs
+                    .iter()
+                    .take(3)
+                    .map(|d| format!("《{}》", d.title))
+                    .collect();
+                format!(
+                    "已整理 {} 篇群内文档（{}），点击下方卡片查看完整内容。",
+                    mcp_effects.written_room_docs.len(),
+                    titles.join("、")
+                )
+            };
+            result.error.clear();
         } else if !mcp_effects.self_updates.is_empty() && result.text.trim().is_empty() {
             result.text = format!("已更新资料：{}。", mcp_effects.self_updates.join("、"));
             result.error.clear();
@@ -1325,6 +1365,23 @@ impl OrchestratorService {
             self.state.discard_wave_member(trace_id, hop, &agent_id);
             return;
         };
+
+        if !mcp_effects.written_room_docs.is_empty() {
+            let written_ids: Vec<i64> = mcp_effects.written_room_docs.iter().map(|d| d.id).collect();
+            let _ = room_doc_repo.bind_source_msg_id(&room_id, &written_ids, out_msg.id);
+            if let Ok(fresh_rdocs) = room_doc_repo.list_by_room(&room_id, 100) {
+                if let Some(ref mut fp) = next_context_fingerprints {
+                    let toc_slice = &fresh_rdocs[..fresh_rdocs.len().min(24)];
+                    fp.room_docs = fingerprint_text(
+                        &build_room_doc_toc_lines(toc_slice, prompt_locale).join("\n"),
+                    );
+                }
+                self.state.events.emit(DomainEvent::RoomDocsChanged {
+                    room_id: room_id.clone(),
+                    docs: fresh_rdocs,
+                });
+            }
+        }
 
         // Phase 4 Path ③: Route agent-proposed learnings (`propose_learning` / `[LEARN]`)
         // through the dual-layer dedup & dismissed-blacklist pipeline into pending review.

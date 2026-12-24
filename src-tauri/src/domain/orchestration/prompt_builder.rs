@@ -6,10 +6,13 @@ use crate::domain::orchestration::context_delta::{
 };
 use crate::domain::orchestration::prompt_templates::{render_template, PromptId, PromptLocale};
 use crate::domain::orchestration::routing_pipeline::TWO_STAGE_CANDIDATE_THRESHOLD;
-use crate::domain::orchestration::unread_minutes::{format_message_header, UnreadContextPlan};
+use crate::domain::orchestration::unread_minutes::{
+    format_message_header, format_room_docs_inline, UnreadContextPlan,
+};
 use crate::domain::project_doc::{doc_category_label_en, doc_category_label_zh, ProjectDoc};
 use crate::domain::reference::ResolvedReferenceBlock;
 use crate::domain::room::{Room, RoomMember};
+use crate::domain::room_doc::RoomDoc;
 use crate::domain::vault::{Memory, Skill};
 use crate::shared::text::take_chars;
 use crate::shared::time::format_prompt_timestamp;
@@ -209,6 +212,51 @@ fn build_project_doc_toc_lines(project_docs: &[ProjectDoc], locale: PromptLocale
     out
 }
 
+pub fn build_room_doc_toc_lines(room_docs: &[RoomDoc], locale: PromptLocale) -> Vec<String> {
+    room_docs
+        .iter()
+        .map(|d| {
+            let cat_label = match locale {
+                PromptLocale::ZhCn => doc_category_label_zh(&d.category),
+                PromptLocale::EnUs => doc_category_label_en(&d.category),
+            };
+            let author = d.author_name.trim();
+            let sum_part = if d.summary.trim().is_empty() {
+                String::new()
+            } else {
+                match locale {
+                    PromptLocale::ZhCn => format!(" — 摘要：{}", d.summary.trim()),
+                    PromptLocale::EnUs => format!(" — {}", d.summary.trim()),
+                }
+            };
+            match locale {
+                PromptLocale::ZhCn => {
+                    let by = if author.is_empty() {
+                        String::new()
+                    } else {
+                        format!("｜@{author}")
+                    };
+                    format!(
+                        "- [群文档 #{}｜{}｜v{}{}] {}{}",
+                        d.id, cat_label, d.version, by, d.title, sum_part
+                    )
+                }
+                PromptLocale::EnUs => {
+                    let by = if author.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" | @{author}")
+                    };
+                    format!(
+                        "- [Room Doc #{} | {} | v{}{}] {}{}",
+                        d.id, cat_label, d.version, by, d.title, sum_part
+                    )
+                }
+            }
+        })
+        .collect()
+}
+
 fn format_resolved_references(
     resolved_refs: &[ResolvedReferenceBlock],
     locale: PromptLocale,
@@ -255,10 +303,12 @@ fn format_attachments(attachments: &[Attachment], locale: PromptLocale) -> Strin
 
 /// Compute deterministic fingerprints for all static prompt sections so resumed CLI sessions
 /// can skip unchanged blocks (including room roster/identity metadata) via `compute_context_delta`.
+#[allow(clippy::too_many_arguments)]
 pub fn compute_static_context_fingerprints(
     room: &Room,
     agent: &Agent,
     project_docs: &[ProjectDoc],
+    room_docs: &[RoomDoc],
     memories: &[Memory],
     skills: &[Skill],
     milestones: &[RoomMilestone],
@@ -286,6 +336,7 @@ pub fn compute_static_context_fingerprints(
         members_desc
     );
     let doc_toc = build_project_doc_toc_lines(project_docs, locale).join("\n");
+    let room_doc_toc = build_room_doc_toc_lines(room_docs, locale).join("\n");
     let mem_blob = memories
         .iter()
         .map(|m| format!("{}:{}:{}", m.scope, m.title, m.content))
@@ -312,6 +363,7 @@ pub fn compute_static_context_fingerprints(
         blackboard: fingerprint_text(&room.blackboard),
         active_goal: fingerprint_text(&room.active_goal),
         docs_toc: fingerprint_text(&doc_toc),
+        room_docs: fingerprint_text(&room_doc_toc),
         memories: fingerprint_text(&mem_blob),
         skills: fingerprint_text(&skill_blob),
         milestones: fingerprint_text(&ms_blob),
@@ -350,6 +402,7 @@ pub fn build_turn_prompt(
         topic_index,
         root_project_name,
         project_docs,
+        &[],
         resolved_refs,
         memories,
         skills,
@@ -374,6 +427,7 @@ pub fn build_turn_prompt_with_memory(
     topic_index: &[TopicIndexItem],
     root_project_name: &str,
     project_docs: &[ProjectDoc],
+    room_docs: &[RoomDoc],
     resolved_refs: &[ResolvedReferenceBlock],
     memories: &[Memory],
     skills: &[Skill],
@@ -506,6 +560,15 @@ pub fn build_turn_prompt_with_memory(
             String::new()
         };
 
+        let room_doc_rule = if room.kind == "group" && has_platform_mcp {
+            match locale {
+                PromptLocale::ZhCn => "- **群内文档（防刷屏）**：交付完整结构化方案/设计/契约/评审报告，或用户明确要求沉淀/修订文档时，用 `write_room_doc` 写入群内文档（修订已有文档时传 `doc_id` 原位升版本，勿重复新建），群内只回 3~5 行核心结论或变更要点，不重复粘贴全文；普通问答、追问前提或简短确认直接回复，不要建文档。\n".to_string(),
+                PromptLocale::EnUs => "- **Room Documents (Keep Chat Concise)**: when delivering a complete structured design, plan, contract, or review report—or when asked to write/update a doc—save the full Markdown via `write_room_doc` (pass `doc_id` to revise an existing doc in place instead of creating duplicates) and post only a 3–5 line summary of key conclusions/changes in chat; do NOT create docs for normal Q&A, clarifying questions, or brief acknowledgments.\n".to_string(),
+            }
+        } else {
+            String::new()
+        };
+
         let workbench_rule = if room.kind == "group" {
             let pid = if has_platform_mcp {
                 PromptId::MemberWorkbenchMcp
@@ -536,6 +599,7 @@ pub fn build_turn_prompt_with_memory(
                 ("cwd_display", cwd_display),
                 ("reroute_rule", &reroute_rule),
                 ("goal_rule", &goal_rule),
+                ("room_doc_rule", &room_doc_rule),
                 ("workbench_rule", &workbench_rule),
                 ("self_tools_rule", &self_tools_rule),
             ],
@@ -749,6 +813,28 @@ pub fn build_turn_prompt_with_memory(
         }
     }
 
+    let room_doc_lines = if room.kind == "group" && has_platform_mcp && delta.include_room_docs {
+        build_room_doc_toc_lines(room_docs, locale)
+    } else {
+        Vec::new()
+    };
+    if !room_doc_lines.is_empty() {
+        let upd_zh = if delta.updated_room_docs { "｜已更新" } else { "" };
+        let upd_en = if delta.updated_room_docs { " | Updated" } else { "" };
+        match locale {
+            PromptLocale::ZhCn => sections.push(format!(
+                "【本群内文档目录（仅本群可见｜按需调阅{upd_zh}）】\n{}\n\
+                如需全文请调用 `read_room_doc`；修订已有文档请调用 `write_room_doc` 并传 `doc_id` 原位更新版本。",
+                room_doc_lines.join("\n")
+            )),
+            PromptLocale::EnUs => sections.push(format!(
+                "[Room Document Index (Room-Scoped | On-Demand{upd_en})]\n{}\n\
+                Call `read_room_doc` for full text; pass `doc_id` to `write_room_doc` to revise an existing room doc in place.",
+                room_doc_lines.join("\n")
+            )),
+        }
+    }
+
     if delta.include_topics && !topic_index.is_empty() {
         let idx_lines: Vec<String> = topic_index
             .iter()
@@ -840,13 +926,21 @@ pub fn build_turn_prompt_with_memory(
             }
             let prefix = format_message_header(m, false, locale);
             let att_text = format_attachments(&m.attachments, locale);
+            let rdoc_text = format_room_docs_inline(&m.meta, locale);
             let body = m.content.trim();
-            let combined = if att_text.is_empty() {
+            let mut extras = Vec::new();
+            if !att_text.is_empty() {
+                extras.push(att_text);
+            }
+            if !rdoc_text.is_empty() {
+                extras.push(rdoc_text);
+            }
+            let combined = if extras.is_empty() {
                 body.to_string()
             } else if body.is_empty() {
-                att_text
+                extras.join("\n  ")
             } else {
-                format!("{body}\n  {att_text}")
+                format!("{body}\n  {}", extras.join("\n  "))
             };
             msg_lines.push(format!("{prefix}: {combined}"));
         }
@@ -959,13 +1053,21 @@ pub fn build_fetched_topics_prompt(
         for m in msgs {
             let prefix = format_message_header(m, true, locale);
             let att_text = format_attachments(&m.attachments, locale);
+            let rdoc_text = format_room_docs_inline(&m.meta, locale);
             let body = m.content.trim();
-            let combined = if att_text.is_empty() {
+            let mut extras = Vec::new();
+            if !att_text.is_empty() {
+                extras.push(att_text);
+            }
+            if !rdoc_text.is_empty() {
+                extras.push(rdoc_text);
+            }
+            let combined = if extras.is_empty() {
                 body.to_string()
             } else if body.is_empty() {
-                att_text
+                extras.join("\n  ")
             } else {
-                format!("{body}\n  {att_text}")
+                format!("{body}\n  {}", extras.join("\n  "))
             };
             lines.push(format!("{prefix}: {combined}"));
         }

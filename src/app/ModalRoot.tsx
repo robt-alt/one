@@ -5,6 +5,7 @@ import { useAppStore } from "@/app/store";
 import { AddMembersModal } from "@/features/chat/AddMembersModal";
 import { CreateGroupModal } from "@/features/chat/CreateGroupModal";
 import { MemberDetailModal } from "@/features/chat/MemberDetailModal";
+import { PromoteRoomDocModal } from "@/features/chat/PromoteRoomDocModal";
 import { TopicDetailModal } from "@/features/chat/TopicDetailModal";
 import { UserProfileModal } from "@/features/chat/UserProfileModal";
 import { AgentModal } from "@/features/contacts/AgentModal";
@@ -109,6 +110,14 @@ export const ModalRoot: React.FC = () => {
           initialParentId={activeModal.initialParentId}
           initialNodeType={activeModal.initialNodeType}
           prefill={activeModal.prefill}
+          onClose={closeModal}
+        />
+      );
+    case "promoteRoomDoc":
+      return (
+        <PromoteRoomDocModal
+          roomDoc={activeModal.roomDoc}
+          room={activeModal.room}
           onClose={closeModal}
         />
       );

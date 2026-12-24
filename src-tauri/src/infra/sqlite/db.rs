@@ -319,6 +319,25 @@ impl Database {
             CREATE INDEX IF NOT EXISTS idx_project_docs_root
                 ON project_docs(root_workspace_id, updated_at DESC);
 
+            CREATE TABLE IF NOT EXISTS room_docs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                room_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                category TEXT NOT NULL DEFAULT 'design',
+                summary TEXT NOT NULL DEFAULT '',
+                content TEXT NOT NULL DEFAULT '',
+                author_agent_id TEXT NOT NULL DEFAULT '',
+                author_name TEXT NOT NULL DEFAULT '',
+                source_msg_id INTEGER,
+                version INTEGER NOT NULL DEFAULT 1,
+                promoted_project_doc_id INTEGER,
+                promoted_version INTEGER NOT NULL DEFAULT 0,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_room_docs_room
+                ON room_docs(room_id, updated_at DESC);
+
             CREATE TABLE IF NOT EXISTS work_orders (
                 id TEXT PRIMARY KEY,
                 title TEXT NOT NULL,

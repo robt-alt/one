@@ -2,11 +2,18 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
+import { RoomDocsTab } from "@/features/chat/RoomDocsTab";
 import { RoomExperiencesTab } from "@/features/chat/RoomExperiencesTab";
 import { RoomJournalsTab } from "@/features/chat/RoomJournalsTab";
 import { RoomMilestonesTab } from "@/features/chat/RoomMilestonesTab";
 import { ipc } from "@/shared/api/ipcClient";
-import type { AgentJournal, Room, RoomMemoryTab, RoomMilestone } from "@/shared/types/domain";
+import type {
+  AgentJournal,
+  Room,
+  RoomDoc,
+  RoomMemoryTab,
+  RoomMilestone,
+} from "@/shared/types/domain";
 import { SlideOverDrawer } from "@/shared/ui/SlideOverDrawer";
 import { resolveRootWorkspace } from "@/shared/utils/workspaceTree";
 
@@ -15,11 +22,15 @@ interface RoomMemoryDrawerProps {
   onClose: () => void;
 }
 
+const EMPTY_ROOM_DOCS: RoomDoc[] = [];
+
 export const RoomMemoryDrawer: React.FC<RoomMemoryDrawerProps> = ({ room, onClose }) => {
   const { t } = useTranslation(["chat", "common"]);
   const memoryDrawerTab = useAppStore((s) => s.memoryDrawerTab);
   const openMemoryDrawer = useAppStore((s) => s.openMemoryDrawer);
   const jumpToMessage = useAppStore((s) => s.jumpToMessage);
+  const setRoomDocs = useAppStore((s) => s.setRoomDocs);
+  const roomDocs = useAppStore((s) => s.roomDocsByRoom[room.id] || EMPTY_ROOM_DOCS);
   const toast = useAppStore((s) => s.toast);
   const workspaces = useAppStore((s) => s.workspaces);
   const memories = useAppStore((s) => s.memories);
@@ -58,18 +69,20 @@ export const RoomMemoryDrawer: React.FC<RoomMemoryDrawerProps> = ({ room, onClos
   const loadMemoryData = useCallback(async () => {
     setLoading(true);
     try {
-      const [msList, jrnList] = await Promise.all([
+      const [msList, jrnList, docList] = await Promise.all([
         ipc.listRoomMilestones(room.id),
         ipc.listRoomJournals(room.id),
+        ipc.listRoomDocs(room.id),
       ]);
       setMilestones(msList);
       setJournals(jrnList);
+      setRoomDocs(room.id, docList);
     } catch (err) {
       toast((err as Error).message);
     } finally {
       setLoading(false);
     }
-  }, [room.id, toast]);
+  }, [room.id, setRoomDocs, toast]);
 
   useEffect(() => {
     void loadMemoryData();
@@ -98,6 +111,11 @@ export const RoomMemoryDrawer: React.FC<RoomMemoryDrawerProps> = ({ room, onClos
       id: "milestones",
       label: t("chat:memoryDrawer.tabs.milestones"),
       count: taskCount > 0 ? taskCount : undefined,
+    },
+    {
+      id: "docs",
+      label: t("chat:memoryDrawer.tabs.docs"),
+      count: roomDocs.length > 0 ? roomDocs.length : undefined,
     },
     {
       id: "journals",
@@ -158,6 +176,16 @@ export const RoomMemoryDrawer: React.FC<RoomMemoryDrawerProps> = ({ room, onClos
             onRefresh={loadMemoryData}
             onJumpToRange={handleJumpToRange}
             onViewTaskJournals={handleViewTaskJournals}
+          />
+        )}
+
+        {memoryDrawerTab === "docs" && (
+          <RoomDocsTab
+            room={room}
+            docs={roomDocs}
+            loading={loading}
+            onCloseDrawer={onClose}
+            onJumpToMsg={handleJumpToRange}
           />
         )}
 

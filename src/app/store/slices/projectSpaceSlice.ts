@@ -8,6 +8,8 @@ import type { LocalFileDockTarget } from "@/shared/types/domain";
 export const createProjectSpaceSlice: AppSliceCreator<ProjectSpaceSlice> = (set) => ({
   workspaces: [],
   projectDocs: [],
+  roomDocsByRoom: {},
+  roomDocDockTarget: null,
   activeProjectSpaceRootId: null,
   projectSpaceDrawerOpen: false,
   projectSpaceSelectedDocId: null,
@@ -51,6 +53,7 @@ export const createProjectSpaceSlice: AppSliceCreator<ProjectSpaceSlice> = (set)
       projectSpaceSelectedDocId: docId ?? null,
       settingsDrawerOpen: false,
       projectSpaceDrawerOpen: false,
+      roomDocDockTarget: null,
     }),
 
   backToProjectSpaceHome: () =>
@@ -65,6 +68,7 @@ export const createProjectSpaceSlice: AppSliceCreator<ProjectSpaceSlice> = (set)
   openProjectSpaceDrawer: (docId = null) =>
     set((s) => ({
       projectSpaceDrawerOpen: true,
+      roomDocDockTarget: null,
       localFileDockTarget: null,
       localFileDockHistory: [],
       settingsDrawerOpen: false,
@@ -84,6 +88,69 @@ export const createProjectSpaceSlice: AppSliceCreator<ProjectSpaceSlice> = (set)
       return { projectDocs: [...s.projectDocs, doc] };
     }),
 
+  setRoomDocs: (roomId, docs) =>
+    set((s) => {
+      const target = s.roomDocDockTarget;
+      const nextTarget =
+        target && target.roomId === roomId && !docs.some((d) => d.id === target.docId)
+          ? null
+          : target;
+      return {
+        roomDocsByRoom: {
+          ...s.roomDocsByRoom,
+          [roomId]: docs,
+        },
+        roomDocDockTarget: nextTarget,
+      };
+    }),
+
+  upsertRoomDoc: (doc) =>
+    set((s) => {
+      const list = s.roomDocsByRoom[doc.room_id] || [];
+      const idx = list.findIndex((d) => d.id === doc.id);
+      const nextList =
+        idx >= 0
+          ? [doc, ...list.filter((d) => d.id !== doc.id)]
+          : [doc, ...list];
+      return {
+        roomDocsByRoom: {
+          ...s.roomDocsByRoom,
+          [doc.room_id]: nextList,
+        },
+      };
+    }),
+
+  removeRoomDoc: (roomId, docId) =>
+    set((s) => {
+      const list = s.roomDocsByRoom[roomId] || [];
+      const nextList = list.filter((d) => d.id !== docId);
+      const nextTarget =
+        s.roomDocDockTarget &&
+        s.roomDocDockTarget.roomId === roomId &&
+        s.roomDocDockTarget.docId === docId
+          ? null
+          : s.roomDocDockTarget;
+      return {
+        roomDocsByRoom: {
+          ...s.roomDocsByRoom,
+          [roomId]: nextList,
+        },
+        roomDocDockTarget: nextTarget,
+      };
+    }),
+
+  openRoomDocDock: (roomId, docId) =>
+    set({
+      tab: "messages",
+      roomDocDockTarget: { roomId, docId },
+      projectSpaceDrawerOpen: false,
+      localFileDockTarget: null,
+      localFileDockHistory: [],
+      settingsDrawerOpen: false,
+    }),
+
+  closeRoomDocDock: () => set({ roomDocDockTarget: null }),
+
   openLocalFileDock: (href, baseCwd = "", pushHistory = false) =>
     set((s) => {
       const next: LocalFileDockTarget = {
@@ -97,6 +164,7 @@ export const createProjectSpaceSlice: AppSliceCreator<ProjectSpaceSlice> = (set)
           : [];
       return {
         projectSpaceDrawerOpen: false,
+        roomDocDockTarget: null,
         localFileDockTarget: next,
         localFileDockHistory: nextHistory,
       };

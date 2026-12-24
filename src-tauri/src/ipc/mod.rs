@@ -9,6 +9,7 @@ pub mod memory;
 pub mod messages;
 pub mod project_docs;
 pub mod providers;
+pub mod room_docs;
 pub mod rooms;
 pub mod settings;
 pub mod updater;

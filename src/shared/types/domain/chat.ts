@@ -122,7 +122,7 @@ export interface TopicIndexItem {
   created_at: number;
 }
 
-export type RoomMemoryTab = "milestones" | "journals" | "experiences";
+export type RoomMemoryTab = "milestones" | "docs" | "journals" | "experiences";
 
 export interface MilestonePrefill {
   title?: string;

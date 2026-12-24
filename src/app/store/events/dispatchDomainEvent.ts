@@ -33,6 +33,7 @@ export async function dispatchDomainEvent(
     case "agents_changed":
     case "workspaces_changed":
     case "project_docs_changed":
+    case "room_docs_changed":
     case "settings_changed":
     case "memories_changed":
     case "skills_changed":

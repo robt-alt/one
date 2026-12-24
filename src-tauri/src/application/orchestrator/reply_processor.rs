@@ -390,6 +390,29 @@ pub(crate) fn process_agent_reply_with_goal_policy(
                 }));
             }
         }
+        if reply_summary.is_empty() && !mcp_effects.written_room_docs.is_empty() {
+            let first = &mcp_effects.written_room_docs[0];
+            let verb = if first.action == "updated" {
+                "更新"
+            } else {
+                "新建"
+            };
+            reply_summary = if mcp_effects.written_room_docs.len() == 1 {
+                take_chars(
+                    &format!("已{verb}群文档《{}》v{}", first.title, first.version),
+                    48,
+                )
+            } else {
+                take_chars(
+                    &format!(
+                        "已沉淀 {} 篇群文档（《{}》等）",
+                        mcp_effects.written_room_docs.len(),
+                        first.title
+                    ),
+                    48,
+                )
+            };
+        }
         stripped
     };
 
@@ -434,6 +457,34 @@ pub(crate) fn process_agent_reply_with_goal_policy(
             .map(|(id, title, version)| json!({ "id": id, "title": title, "version": version }))
             .collect();
         meta.insert("fetched_docs".to_string(), Value::Array(doc_entries));
+    }
+    if !mcp_effects.fetched_room_docs.is_empty() {
+        let rdoc_entries: Vec<Value> = mcp_effects
+            .fetched_room_docs
+            .iter()
+            .map(|(id, title, version)| json!({ "id": id, "title": title, "version": version }))
+            .collect();
+        meta.insert(
+            "fetched_room_docs".to_string(),
+            Value::Array(rdoc_entries),
+        );
+    }
+    if !mcp_effects.written_room_docs.is_empty() {
+        let written_entries: Vec<Value> = mcp_effects
+            .written_room_docs
+            .iter()
+            .map(|d| {
+                json!({
+                    "id": d.id,
+                    "title": d.title,
+                    "category": d.category,
+                    "summary": d.summary,
+                    "version": d.version,
+                    "action": d.action,
+                })
+            })
+            .collect();
+        meta.insert("room_docs".to_string(), Value::Array(written_entries));
     }
     if !cited_docs_used.is_empty() {
         let cite_entries: Vec<Value> = cited_docs_used

@@ -68,6 +68,7 @@ pub struct McpTurnScope {
     pub turn_key: String,
     pub room_id: String,
     pub agent_id: String,
+    pub agent_name: String,
     pub root_workspace_id: String,
     pub is_group_chat: bool,
     pub allow_workbench: bool,
@@ -75,6 +76,7 @@ pub struct McpTurnScope {
     pub allow_room_nickname: bool,
     pub allow_learnings: bool,
     pub allow_project_docs: bool,
+    pub allow_room_docs: bool,
     pub allow_room_topics: bool,
     pub allow_review_verdict: bool,
     pub review_valid_unit_ids: Vec<String>,
@@ -96,6 +98,17 @@ pub struct McpReviewVerdict {
     pub checks_run: Vec<String>,
 }
 
+/// Room-scoped collaborative document created or revised during a turn via `write_room_doc`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpWrittenRoomDoc {
+    pub id: i64,
+    pub title: String,
+    pub category: String,
+    pub summary: String,
+    pub version: i64,
+    pub action: String, // "created" | "updated"
+}
+
 /// Structured side-effect ledger recorded during a single turn's MCP tool calls,
 /// merged back into message metadata and orchestrator control flow when the turn completes.
 #[derive(Debug, Clone, Default)]
@@ -108,6 +121,8 @@ pub struct McpTurnEffects {
     pub room_nick_changed: bool,
     pub suggested_learnings: Vec<McpLearningSuggestion>,
     pub fetched_docs: Vec<(i64, String, i64)>,
+    pub fetched_room_docs: Vec<(i64, String, i64)>,
+    pub written_room_docs: Vec<McpWrittenRoomDoc>,
     pub fetched_topics: Vec<i64>,
 }
 
@@ -133,6 +148,35 @@ impl McpTurnEffects {
     pub fn push_fetched_doc(&mut self, id: i64, title: String, version: i64) {
         if !self.fetched_docs.iter().any(|(existing, _, _)| *existing == id) {
             self.fetched_docs.push((id, title, version));
+        }
+    }
+
+    pub fn push_fetched_room_doc(&mut self, id: i64, title: String, version: i64) {
+        if !self
+            .fetched_room_docs
+            .iter()
+            .any(|(existing, _, _)| *existing == id)
+        {
+            self.fetched_room_docs.push((id, title, version));
+        }
+    }
+
+    pub fn push_written_room_doc(&mut self, doc: McpWrittenRoomDoc) {
+        if let Some(existing) = self
+            .written_room_docs
+            .iter_mut()
+            .find(|item| item.id == doc.id)
+        {
+            existing.title = doc.title;
+            existing.category = doc.category;
+            existing.summary = doc.summary;
+            existing.version = doc.version;
+            // Preserve `"created"` if the doc was first created and then revised in the same turn.
+            if existing.action != "created" {
+                existing.action = doc.action;
+            }
+        } else {
+            self.written_room_docs.push(doc);
         }
     }
 

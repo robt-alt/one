@@ -25,6 +25,8 @@ import type {
   ProviderInfo,
   ProviderInstallState,
   Room,
+  RoomDoc,
+  RoomDocDockTarget,
   RoomMemoryTab,
   RuntimeInteractionRequest,
   RuntimeInteractionResponse,
@@ -70,6 +72,7 @@ export type ActiveModal =
         author_name?: string;
       };
     }
+  | { type: "promoteRoomDoc"; roomDoc: RoomDoc; room: Room }
   | { type: "agent"; existing: Agent | null }
   | { type: "createGroup"; initialWorkspaceId?: string }
   | { type: "addMembers"; roomId: string }
@@ -174,6 +177,8 @@ export interface ChatSlice {
 export interface ProjectSpaceSlice {
   workspaces: Workspace[];
   projectDocs: ProjectDoc[];
+  roomDocsByRoom: Record<string, RoomDoc[]>;
+  roomDocDockTarget: RoomDocDockTarget | null;
   activeProjectSpaceRootId: string | null;
   projectSpaceDrawerOpen: boolean;
   projectSpaceSelectedDocId: number | null;
@@ -191,6 +196,11 @@ export interface ProjectSpaceSlice {
   closeProjectSpaceDrawer: () => void;
   selectProjectSpaceDoc: (docId: number | null) => void;
   upsertProjectDoc: (doc: ProjectDoc) => void;
+  setRoomDocs: (roomId: string, docs: RoomDoc[]) => void;
+  upsertRoomDoc: (doc: RoomDoc) => void;
+  removeRoomDoc: (roomId: string, docId: number) => void;
+  openRoomDocDock: (roomId: string, docId: number) => void;
+  closeRoomDocDock: () => void;
   openLocalFileDock: (href: string, baseCwd?: string, pushHistory?: boolean) => void;
   goBackLocalFileDock: () => void;
   closeLocalFileDock: () => void;

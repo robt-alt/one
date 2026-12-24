@@ -6,6 +6,7 @@ import { ModalRoot } from "@/app/ModalRoot";
 import { useAppStore } from "@/app/store";
 import { useAppBootstrap } from "@/app/useAppBootstrap";
 import { ChatView } from "@/features/chat/ChatView";
+import { RoomDocDock } from "@/features/chat/RoomDocDock";
 import { ContactDetail } from "@/features/contacts/ContactDetail";
 import { ContactsSideList } from "@/features/contacts/ContactsSideList";
 import { LocalFileDock } from "@/features/files/LocalFileDock";
@@ -57,6 +58,7 @@ export const AppShell: React.FC = () => {
   const activeProjectSpaceRootId = useAppStore((s) => s.activeProjectSpaceRootId);
   const projectSpaceDrawerOpen = useAppStore((s) => s.projectSpaceDrawerOpen);
   const projectSpaceSelectedDocId = useAppStore((s) => s.projectSpaceSelectedDocId);
+  const roomDocDockTarget = useAppStore((s) => s.roomDocDockTarget);
   const localFileDockTarget = useAppStore((s) => s.localFileDockTarget);
   const localFileDockHistory = useAppStore((s) => s.localFileDockHistory);
   const activeWorkOrderId = useAppStore((s) => s.activeWorkOrderId);
@@ -68,6 +70,7 @@ export const AppShell: React.FC = () => {
   const openModal = useAppStore((s) => s.openModal);
   const openProjectSpaceDrawer = useAppStore((s) => s.openProjectSpaceDrawer);
   const closeProjectSpaceDrawer = useAppStore((s) => s.closeProjectSpaceDrawer);
+  const closeRoomDocDock = useAppStore((s) => s.closeRoomDocDock);
   const goBackLocalFileDock = useAppStore((s) => s.goBackLocalFileDock);
   const closeLocalFileDock = useAppStore((s) => s.closeLocalFileDock);
   const closeWorkDeliveryDock = useAppStore((s) => s.closeWorkDeliveryDock);
@@ -139,9 +142,17 @@ export const AppShell: React.FC = () => {
     appUpdateState?.status === "installing";
 
   const showFileDock = Boolean(localFileDockTarget);
+  const showRoomDocDock =
+    !showFileDock &&
+    tab === "messages" &&
+    Boolean(roomDocDockTarget && activeRoom && roomDocDockTarget.roomId === activeRoom.id);
   const showSpaceDock =
-    !showFileDock && tab === "messages" && projectSpaceDrawerOpen && activeRoomHasProject;
-  const showLeftDock = showFileDock || showSpaceDock;
+    !showFileDock &&
+    !showRoomDocDock &&
+    tab === "messages" &&
+    projectSpaceDrawerOpen &&
+    activeRoomHasProject;
+  const showLeftDock = showFileDock || showRoomDocDock || showSpaceDock;
   const showWorkDetailModal = tab === "messages" && workDeliveryDrawerOpen && Boolean(activeRoom);
 
   const activeRoomRootWs = useMemo(
@@ -295,7 +306,14 @@ export const AppShell: React.FC = () => {
             onCollapse={closeLocalFileDock}
           />
         )}
-        {!showFileDock && showSpaceDock && activeRoom && (
+        {!showFileDock && showRoomDocDock && activeRoom && roomDocDockTarget && (
+          <RoomDocDock
+            room={activeRoom}
+            docId={roomDocDockTarget.docId}
+            onCollapse={closeRoomDocDock}
+          />
+        )}
+        {!showFileDock && !showRoomDocDock && showSpaceDock && activeRoom && (
           <ProjectSpaceDock room={activeRoom} onCollapse={closeProjectSpaceDrawer} />
         )}
         <div
@@ -385,6 +403,7 @@ export const AppShell: React.FC = () => {
             }
             onClick={() => {
               if (showFileDock) closeLocalFileDock();
+              else if (showRoomDocDock) closeRoomDocDock();
               else if (showSpaceDock) closeProjectSpaceDrawer();
               else openProjectSpaceDrawer(null);
             }}

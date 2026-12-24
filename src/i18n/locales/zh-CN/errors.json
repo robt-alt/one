@@ -11,6 +11,8 @@
   "project_doc.not_found": "项目文档不存在",
   "project_doc.parent_invalid": "所选上级目录无效或不属于当前根项目",
   "project_doc.cycle_detected": "不能将目录或文档移动到自身或自己的子层级下",
+  "room_doc.title_required": "请输入群文档标题",
+  "room_doc.not_found": "群内文档不存在",
   "agent.name_required": "请输入好友名称",
   "agent.name_duplicate": "好友名称「{{name}}」已存在，请换一个名字",
   "agent.not_found": "好友不存在",

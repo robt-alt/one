@@ -5,6 +5,7 @@ pub mod legacy_migration;
 pub mod message_repo;
 pub mod milestone_repo;
 pub mod project_doc_repo;
+pub mod room_doc_repo;
 pub mod room_repo;
 pub mod seed;
 pub mod settings_repo;

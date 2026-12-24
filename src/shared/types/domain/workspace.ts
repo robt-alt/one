@@ -46,6 +46,42 @@ export interface ProjectDoc {
   updated_at: number;
 }
 
+export interface RoomDoc {
+  id: number;
+  room_id: string;
+  title: string;
+  category: ProjectDocCategory | string;
+  summary: string;
+  content: string;
+  author_agent_id: string;
+  author_name: string;
+  source_msg_id: number | null;
+  version: number;
+  promoted_project_doc_id: number | null;
+  promoted_version: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface PromoteRoomDocResult {
+  room_doc: RoomDoc;
+  project_doc: ProjectDoc;
+}
+
+export interface RoomDocDockTarget {
+  roomId: string;
+  docId: number;
+}
+
+export interface MessageRoomDocRef {
+  id: number;
+  title: string;
+  category?: string;
+  summary?: string;
+  version: number;
+  action?: "created" | "updated" | string;
+}
+
 export interface LocalDirEntry {
   name: string;
   path: string;

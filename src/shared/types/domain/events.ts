@@ -12,7 +12,7 @@ import type {
   RuntimeInteractionRequest,
   WorkOrder,
 } from "@/shared/types/domain/work";
-import type { ProjectDoc, Workspace } from "@/shared/types/domain/workspace";
+import type { ProjectDoc, RoomDoc, Workspace } from "@/shared/types/domain/workspace";
 
 export type DomainEventPayload =
   | { event: "agents_changed"; data: { agents: Agent[] } }
@@ -72,6 +72,7 @@ export type DomainEventPayload =
   | { event: "settings_changed"; data: { settings: AppSettings } }
   | { event: "workspaces_changed"; data: { workspaces: Workspace[] } }
   | { event: "project_docs_changed"; data: { docs: ProjectDoc[] } }
+  | { event: "room_docs_changed"; data: { room_id: string; docs: RoomDoc[] } }
   | { event: "local_runtime_progress"; data: { download: DownloadTaskState } }
   | { event: "provider_install_progress"; data: { state: ProviderInstallState } }
   | { event: "maintenance_progress"; data: { state: MaintenanceRunState } }

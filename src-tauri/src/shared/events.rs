@@ -10,6 +10,7 @@ use crate::domain::{
     project_doc::ProjectDoc,
     provider::ProviderInstallState,
     room::Room,
+    room_doc::RoomDoc,
     runtime_interaction::RuntimeInteractionRequest,
     settings::AppSettings,
     updater::AppUpdateState,
@@ -116,6 +117,12 @@ pub enum DomainEvent {
 
     #[serde(rename = "project_docs_changed")]
     ProjectDocsChanged { docs: Vec<ProjectDoc> },
+
+    #[serde(rename = "room_docs_changed")]
+    RoomDocsChanged {
+        room_id: String,
+        docs: Vec<RoomDoc>,
+    },
 
     #[serde(rename = "local_runtime_progress")]
     LocalRuntimeProgress { download: DownloadTaskState },

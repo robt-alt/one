@@ -7,6 +7,7 @@
 //!   Short messages (<= 200 chars) stay verbatim so crisp human decisions are never diluted.
 //! - The triggering message(s) for this turn are ALWAYS Pinned 100% verbatim with timestamps.
 
+use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 
 use crate::domain::message::{Attachment, Message};
@@ -96,6 +97,65 @@ pub fn build_compact_transcript(
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// Format room-scoped documents written/updated in a message as compact handoff pointers
+/// so downstream agents immediately know which room doc ID & version to read via `read_room_doc`.
+pub fn format_room_docs_inline(meta: &Map<String, Value>, locale: PromptLocale) -> String {
+    let Some(arr) = meta.get("room_docs").and_then(|v| v.as_array()) else {
+        return String::new();
+    };
+    let mut parts = Vec::new();
+    for item in arr {
+        let Some(id) = item.get("id").and_then(|v| v.as_i64()).filter(|&n| n > 0) else {
+            continue;
+        };
+        let title = item
+            .get("title")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("");
+        let version = item.get("version").and_then(|v| v.as_i64()).unwrap_or(1);
+        let action = item
+            .get("action")
+            .and_then(|v| v.as_str())
+            .unwrap_or("created");
+        let summary = item
+            .get("summary")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("");
+        let line = match locale {
+            PromptLocale::ZhCn => {
+                let act_label = if action == "updated" { "更新" } else { "新建" };
+                let sum_part = if summary.is_empty() {
+                    String::new()
+                } else {
+                    format!("｜摘要：{}", take_chars(summary, 72))
+                };
+                format!(
+                    "[群文档 #{id}《{title}》v{version}（{act_label}）{sum_part}｜调用 read_room_doc([{id}]) 查全文]"
+                )
+            }
+            PromptLocale::EnUs => {
+                let act_label = if action == "updated" {
+                    "updated"
+                } else {
+                    "created"
+                };
+                let sum_part = if summary.is_empty() {
+                    String::new()
+                } else {
+                    format!(" | summary: {}", take_chars(summary, 72))
+                };
+                format!(
+                    "[Room Doc #{id} \"{title}\" v{version} ({act_label}){sum_part} | call read_room_doc([{id}]) for full text]"
+                )
+            }
+        };
+        parts.push(line);
+    }
+    parts.join("\n  ")
 }
 
 fn format_attachments_inline(attachments: &[Attachment], locale: PromptLocale) -> String {
@@ -199,6 +259,36 @@ fn extract_artifact_trail(msg: &Message, locale: PromptLocale) -> Vec<String> {
         });
     }
 
+    if let Some(arr) = msg.meta.get("room_docs").and_then(|v| v.as_array()) {
+        for item in arr.iter().take(3) {
+            let Some(id) = item.get("id").and_then(|v| v.as_i64()).filter(|&n| n > 0) else {
+                continue;
+            };
+            let title = item
+                .get("title")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .unwrap_or("");
+            let version = item.get("version").and_then(|v| v.as_i64()).unwrap_or(1);
+            tags.push(match locale {
+                PromptLocale::ZhCn => {
+                    if title.is_empty() {
+                        format!("群文档 #{id} v{version}")
+                    } else {
+                        format!("群文档 #{id}《{}》v{version}", take_chars(title, 24))
+                    }
+                }
+                PromptLocale::EnUs => {
+                    if title.is_empty() {
+                        format!("Room Doc #{id} v{version}")
+                    } else {
+                        format!("Room Doc #{id} \"{}\" v{version}", take_chars(title, 24))
+                    }
+                }
+            });
+        }
+    }
+
     if !msg.attachments.is_empty() {
         let names: Vec<&str> = msg
             .attachments
@@ -242,6 +332,12 @@ fn classify_message_signal(msg: &Message) -> MemorySignalKind {
         || msg
             .meta
             .get("fetched_docs")
+            .and_then(|v| v.as_array())
+            .map(|a| !a.is_empty())
+            .unwrap_or(false)
+        || msg
+            .meta
+            .get("room_docs")
             .and_then(|v| v.as_array())
             .map(|a| !a.is_empty())
             .unwrap_or(false);
@@ -326,17 +422,25 @@ fn format_compact_line(msg: &Message, locale: PromptLocale) -> String {
     }
 }
 
-/// Format one triggering message 100% verbatim with timestamp and attachments.
+/// Format one triggering message 100% verbatim with timestamp, attachments, and room doc pointers.
 fn format_verbatim_message(msg: &Message, locale: PromptLocale) -> String {
     let header = format_message_header(msg, true, locale);
     let att_text = format_attachments_inline(&msg.attachments, locale);
+    let rdoc_text = format_room_docs_inline(&msg.meta, locale);
     let body = msg.content.trim();
-    let combined = if att_text.is_empty() {
+    let mut extras: Vec<String> = Vec::new();
+    if !att_text.is_empty() {
+        extras.push(att_text);
+    }
+    if !rdoc_text.is_empty() {
+        extras.push(rdoc_text);
+    }
+    let combined = if extras.is_empty() {
         body.to_string()
     } else if body.is_empty() {
-        att_text
+        extras.join("\n  ")
     } else {
-        format!("{body}\n  {att_text}")
+        format!("{body}\n  {}", extras.join("\n  "))
     };
     format!("{header}: {combined}")
 }

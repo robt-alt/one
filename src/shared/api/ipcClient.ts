@@ -26,6 +26,7 @@ import type {
   MessageReference,
   OllamaStatus,
   ProjectDoc,
+  PromoteRoomDocResult,
   ProviderCatalog,
   ProviderInfo,
   ProviderInstallState,
@@ -34,6 +35,7 @@ import type {
   QuickLaunchWorkOrderInput,
   ReworkWorkOrderInput,
   Room,
+  RoomDoc,
   RoomMilestone,
   RuntimeInteractionRequest,
   RuntimeInteractionResponse,
@@ -192,6 +194,50 @@ export const ipc = {
   discardProjectDocDraft: (docId: number) =>
     call<ProjectDoc | null>("cmd_discard_project_doc_draft", { docId }),
   deleteProjectDoc: (docId: number) => call<boolean>("cmd_delete_project_doc", { docId }),
+
+  // Room-Scoped Collaborative Documents (strictly isolated to room until user confirms promotion)
+  listRoomDocs: (roomId: string, limit = 100) =>
+    call<RoomDoc[]>("cmd_list_room_docs", { roomId, limit }),
+  createRoomDoc: (
+    roomId: string,
+    input: {
+      title: string;
+      category?: string;
+      summary?: string;
+      content?: string;
+      author_agent_id?: string;
+      author_name?: string;
+      source_msg_id?: number | null;
+    }
+  ) => call<RoomDoc>("cmd_create_room_doc", { roomId, input }),
+  updateRoomDoc: (
+    roomId: string,
+    docId: number,
+    patch: {
+      title?: string;
+      category?: string;
+      summary?: string;
+      content?: string;
+      author_agent_id?: string;
+      author_name?: string;
+      bump_version?: boolean;
+    }
+  ) => call<RoomDoc>("cmd_update_room_doc", { roomId, docId, patch }),
+  deleteRoomDoc: (roomId: string, docId: number) =>
+    call<boolean>("cmd_delete_room_doc", { roomId, docId }),
+  promoteRoomDoc: (
+    roomId: string,
+    docId: number,
+    input: {
+      workspace_id?: string;
+      parent_id?: number | null;
+      target_project_doc_id?: number | null;
+      title?: string;
+      category?: string;
+      summary?: string;
+      author_name?: string;
+    }
+  ) => call<PromoteRoomDocResult>("cmd_promote_room_doc", { roomId, docId, input }),
 
   // Agents
   listAgents: () => call<Agent[]>("cmd_list_agents"),

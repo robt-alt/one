@@ -2,7 +2,8 @@ use std::sync::Arc;
 
 use crate::domain::project_doc::{CreateProjectDocInput, ProjectDoc, UpdateProjectDocInput};
 use crate::infra::sqlite::{
-    project_doc_repo::ProjectDocRepo, workspace_repo::WorkspaceRepo, Database,
+    project_doc_repo::ProjectDocRepo, room_doc_repo::RoomDocRepo, workspace_repo::WorkspaceRepo,
+    Database,
 };
 use crate::shared::error::{AppError, AppResult};
 use crate::shared::events::{DomainEvent, EventBus};
@@ -11,6 +12,7 @@ use crate::shared::paths::default_workspace_dir;
 #[derive(Clone)]
 pub struct ProjectDocService {
     doc_repo: ProjectDocRepo,
+    room_doc_repo: RoomDocRepo,
     ws_repo: WorkspaceRepo,
     events: Arc<dyn EventBus>,
 }
@@ -19,6 +21,7 @@ impl ProjectDocService {
     pub fn new(db: Database, events: Arc<dyn EventBus>) -> Self {
         Self {
             doc_repo: ProjectDocRepo::new(db.clone()),
+            room_doc_repo: RoomDocRepo::new(db.clone()),
             ws_repo: WorkspaceRepo::new(db),
             events,
         }
@@ -137,9 +140,21 @@ impl ProjectDocService {
         if !deleted {
             return Err(AppError::not_found("project_doc.not_found"));
         }
+        let affected_rooms = self
+            .room_doc_repo
+            .clear_promoted_project_doc(doc_id)
+            .unwrap_or_default();
         self.events.emit(DomainEvent::ProjectDocsChanged {
             docs: self.doc_repo.list_all()?,
         });
+        for rid in affected_rooms {
+            if let Ok(rdocs) = self.room_doc_repo.list_by_room(&rid, 100) {
+                self.events.emit(DomainEvent::RoomDocsChanged {
+                    room_id: rid,
+                    docs: rdocs,
+                });
+            }
+        }
         Ok(true)
     }
 }

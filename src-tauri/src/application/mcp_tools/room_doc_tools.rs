@@ -1,0 +1,496 @@
+use serde_json::{json, Map, Value};
+use std::sync::Arc;
+
+use crate::domain::room_doc::{CreateRoomDocInput, UpdateRoomDocInput};
+use crate::infra::mcp::{
+    McpToolAnnotations, McpToolSpec, McpTurnEffects, McpTurnScope, McpWrittenRoomDoc,
+    PlatformToolGroup,
+};
+use crate::infra::sqlite::{room_doc_repo::RoomDocRepo, room_repo::RoomRepo, Database};
+use crate::shared::events::{DomainEvent, EventBus};
+use crate::shared::text::take_chars;
+
+const MAX_READ_ROOM_DOCS_PER_CALL: usize = 5;
+const MAX_ROOM_DOC_CONTENT_CHARS: usize = 16_000;
+
+/// Room-scoped collaborative document tools (`list_room_docs`, `read_room_doc`, `write_room_doc`).
+/// All operations are strictly isolated to `scope.room_id` and NEVER write into Project Space;
+/// promotion to Project Space is exclusively user-confirmed in the UI.
+pub struct RoomDocToolGroup {
+    db: Database,
+    events: Arc<dyn EventBus>,
+}
+
+impl RoomDocToolGroup {
+    pub fn new(db: Database, events: Arc<dyn EventBus>) -> Self {
+        Self { db, events }
+    }
+
+    fn resolve_author_name(&self, scope: &McpTurnScope) -> String {
+        let trimmed = scope.agent_name.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+        if let Ok(Some(room)) = RoomRepo::new(self.db.clone()).get(&scope.room_id) {
+            if let Some(m) = room.members.iter().find(|m| m.agent.id == scope.agent_id) {
+                let eff = m.effective_name().trim();
+                if !eff.is_empty() {
+                    return eff.to_string();
+                }
+            }
+        }
+        scope.agent_id.clone()
+    }
+
+    fn emit_room_docs_changed(&self, room_id: &str) {
+        if let Ok(docs) = RoomDocRepo::new(self.db.clone()).list_by_room(room_id, 100) {
+            self.events.emit(DomainEvent::RoomDocsChanged {
+                room_id: room_id.to_string(),
+                docs,
+            });
+        }
+    }
+
+    fn handle_list_room_docs(
+        &self,
+        args: &Map<String, Value>,
+        scope: &McpTurnScope,
+    ) -> Result<String, String> {
+        if scope.room_id.trim().is_empty() {
+            return Err("Room documents are only available inside a chat room.".to_string());
+        }
+        let limit = args
+            .get("limit")
+            .and_then(|v| v.as_u64())
+            .map(|n| (n as usize).clamp(1, 50))
+            .unwrap_or(24);
+        let repo = RoomDocRepo::new(self.db.clone());
+        let docs = repo
+            .list_by_room(&scope.room_id, limit)
+            .map_err(|e| format!("Failed to list room documents: {}", e.detail))?;
+        let rows: Vec<Value> = docs
+            .into_iter()
+            .map(|d| {
+                let has_unpromoted_updates = d.has_unpromoted_updates();
+                json!({
+                    "id": d.id,
+                    "title": d.title,
+                    "category": d.category,
+                    "version": d.version,
+                    "summary": d.summary,
+                    "author_name": d.author_name,
+                    "promoted_project_doc_id": d.promoted_project_doc_id,
+                    "has_unpromoted_updates": has_unpromoted_updates,
+                })
+            })
+            .collect();
+        Ok(serde_json::to_string_pretty(&json!({ "docs": rows })).unwrap_or_else(|_| "[]".into()))
+    }
+
+    fn handle_read_room_doc(
+        &self,
+        args: &Map<String, Value>,
+        scope: &McpTurnScope,
+        effects: &mut McpTurnEffects,
+    ) -> Result<String, String> {
+        if scope.room_id.trim().is_empty() {
+            return Err("Room documents are only available inside a chat room.".to_string());
+        }
+        let doc_ids = extract_positive_ids(args, "doc_ids", "doc_id", MAX_READ_ROOM_DOCS_PER_CALL);
+        if doc_ids.is_empty() {
+            return Err(
+                "Provide `doc_ids` (array of positive integer room document IDs).".to_string(),
+            );
+        }
+        let repo = RoomDocRepo::new(self.db.clone());
+        let mut sections = Vec::new();
+        for did in doc_ids {
+            match repo.get_in_room(&scope.room_id, did) {
+                Ok(Some(doc)) => {
+                    effects.push_fetched_room_doc(doc.id, doc.title.clone(), doc.version);
+                    let body = take_chars(doc.content.trim(), MAX_ROOM_DOC_CONTENT_CHARS);
+                    let author_note = if doc.author_name.trim().is_empty() {
+                        String::new()
+                    } else {
+                        format!(" · by {}", doc.author_name.trim())
+                    };
+                    sections.push(format!(
+                        "=== Room Doc #{} (v{} · {}{}) : {} ===\n{}",
+                        doc.id, doc.version, doc.category, author_note, doc.title, body
+                    ));
+                }
+                _ => {
+                    sections.push(format!(
+                        "=== Room Doc #{did} ===\n(Not found in the current room)"
+                    ));
+                }
+            }
+        }
+        Ok(sections.join("\n\n"))
+    }
+
+    fn handle_write_room_doc(
+        &self,
+        args: &Map<String, Value>,
+        scope: &McpTurnScope,
+        effects: &mut McpTurnEffects,
+    ) -> Result<String, String> {
+        if scope.room_id.trim().is_empty() {
+            return Err("Room documents are only available inside a chat room.".to_string());
+        }
+        if let Ok(Some(room)) = RoomRepo::new(self.db.clone()).get(&scope.room_id) {
+            if room.is_dissolved() {
+                return Err("Cannot write room documents in a dissolved room.".to_string());
+            }
+        }
+
+        let doc_id = args
+            .get("doc_id")
+            .and_then(|v| v.as_i64())
+            .filter(|&n| n > 0);
+        let title = args
+            .get("title")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("");
+        let category = args
+            .get("category")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let summary = args
+            .get("summary")
+            .and_then(|v| v.as_str())
+            .map(str::trim);
+        let content = args
+            .get("content")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("");
+
+        if content.is_empty() {
+            return Err("`content` must be non-empty Markdown.".to_string());
+        }
+
+        let author_name = self.resolve_author_name(scope);
+        let repo = RoomDocRepo::new(self.db.clone());
+
+        let (saved, action) = if let Some(did) = doc_id {
+            let patch = UpdateRoomDocInput {
+                title: (!title.is_empty()).then(|| title.to_string()),
+                category: category.map(str::to_string),
+                summary: summary.map(str::to_string),
+                content: Some(content.to_string()),
+                author_agent_id: Some(scope.agent_id.clone()),
+                author_name: Some(author_name),
+                bump_version: None,
+            };
+            let updated = repo
+                .update(&scope.room_id, did, &patch)
+                .map_err(|e| format!("Failed to update room document: {}", e.detail))?
+                .ok_or_else(|| {
+                    format!(
+                        "Room document #{did} not found in the current room. Omit `doc_id` to create a new room document."
+                    )
+                })?;
+            (updated, "updated")
+        } else {
+            if title.is_empty() {
+                return Err("`title` is required when creating a new room document.".to_string());
+            }
+            let created = repo
+                .create(
+                    &scope.room_id,
+                    &CreateRoomDocInput {
+                        title: title.to_string(),
+                        category: category.unwrap_or("design").to_string(),
+                        summary: summary.unwrap_or("").to_string(),
+                        content: content.to_string(),
+                        author_agent_id: scope.agent_id.clone(),
+                        author_name,
+                        source_msg_id: None,
+                    },
+                )
+                .map_err(|e| format!("Failed to create room document: {}", e.detail))?;
+            (created, "created")
+        };
+
+        effects.push_written_room_doc(McpWrittenRoomDoc {
+            id: saved.id,
+            title: saved.title.clone(),
+            category: saved.category.clone(),
+            summary: saved.summary.clone(),
+            version: saved.version,
+            action: action.to_string(),
+        });
+        self.emit_room_docs_changed(&scope.room_id);
+
+        tracing::info!(
+            "[mcp:write_room_doc] room={} agent={} action={} doc_id={} version={} title=\"{}\"",
+            scope.room_id,
+            scope.agent_id,
+            action,
+            saved.id,
+            saved.version,
+            saved.title
+        );
+
+        let verb = if action == "created" {
+            "Created"
+        } else {
+            "Updated"
+        };
+        Ok(format!(
+            "{verb} Room Document #{} \"{}\" (v{}, {}). It is attached as an interactive card to this reply (strictly room-scoped, NOT yet promoted to Project Space). Keep your chat reply concise (3-5 lines of key conclusions or changes) instead of repeating the full document text.",
+            saved.id, saved.title, saved.version, saved.category
+        ))
+    }
+}
+
+impl PlatformToolGroup for RoomDocToolGroup {
+    fn list_tools(&self, scope: &McpTurnScope) -> Vec<McpToolSpec> {
+        if !scope.allow_room_docs || scope.room_id.trim().is_empty() {
+            return Vec::new();
+        }
+        vec![
+            McpToolSpec {
+                name: "list_room_docs",
+                description: "List room-scoped collaborative documents (plans, designs, contracts, reports) created in the current group chat.",
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "limit": {
+                            "type": "integer",
+                            "description": "Optional max number of room documents to return (1-50, default 24)."
+                        }
+                    }
+                }),
+                annotations: McpToolAnnotations::READ_ONLY,
+            },
+            McpToolSpec {
+                name: "read_room_doc",
+                description: "Read the full Markdown content of 1-5 room-scoped documents strictly inside the current group chat by document ID.",
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "doc_ids": {
+                            "type": "array",
+                            "items": { "type": "integer" },
+                            "description": "List of current room document IDs to read (1-5)."
+                        }
+                    },
+                    "required": ["doc_ids"]
+                }),
+                annotations: McpToolAnnotations::READ_ONLY,
+            },
+            McpToolSpec {
+                name: "write_room_doc",
+                description: "Create a new room-scoped Markdown document (omit doc_id) or revise an existing room document in place (pass doc_id to bump its version). Strictly scoped to the current group chat and invisible to Project Space until the user explicitly promotes it.",
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "doc_id": {
+                            "type": "integer",
+                            "description": "Optional existing room document ID to update in place (v1 -> v2). Omit to create a new document."
+                        },
+                        "title": {
+                            "type": "string",
+                            "description": "Concise document title (<= 120 chars; required when creating a new document)."
+                        },
+                        "category": {
+                            "type": "string",
+                            "enum": ["design", "contract", "decision", "experience", "note"],
+                            "description": "Optional document category (default 'design')."
+                        },
+                        "summary": {
+                            "type": "string",
+                            "description": "Optional 1-line summary (<= 96 chars) shown on the chat card and teammates' index."
+                        },
+                        "content": {
+                            "type": "string",
+                            "description": "Full structured Markdown content of the document."
+                        }
+                    },
+                    "required": ["content"]
+                }),
+                annotations: McpToolAnnotations::PLATFORM_ACTION,
+            },
+        ]
+    }
+
+    fn call_tool(
+        &self,
+        tool_name: &str,
+        args: &Map<String, Value>,
+        scope: &McpTurnScope,
+        effects: &mut McpTurnEffects,
+    ) -> Option<Result<String, String>> {
+        match tool_name {
+            "list_room_docs" => Some(self.handle_list_room_docs(args, scope)),
+            "read_room_doc" => Some(self.handle_read_room_doc(args, scope, effects)),
+            "write_room_doc" => Some(self.handle_write_room_doc(args, scope, effects)),
+            _ => None,
+        }
+    }
+}
+
+fn extract_positive_ids(
+    args: &Map<String, Value>,
+    array_key: &str,
+    single_key: &str,
+    max_items: usize,
+) -> Vec<i64> {
+    let mut ids = Vec::new();
+    if let Some(arr) = args.get(array_key).and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Some(id) = item.as_i64().filter(|&n| n > 0) {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+                if ids.len() >= max_items {
+                    break;
+                }
+            }
+        }
+    }
+    if ids.is_empty() {
+        if let Some(id) = args
+            .get(single_key)
+            .and_then(|v| v.as_i64())
+            .filter(|&n| n > 0)
+        {
+            ids.push(id);
+        }
+    }
+    ids
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::infra::sqlite::room_repo::{NewRoomRecord, RoomRepo};
+
+    struct TestNoopEventBus;
+    impl EventBus for TestNoopEventBus {
+        fn emit(&self, _event: DomainEvent) {}
+    }
+
+    #[test]
+    fn room_doc_mcp_tools_create_read_update_and_enforce_room_isolation() {
+        let dir =
+            std::env::temp_dir().join(format!("one-mcp-room-doc-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Database::open(&dir.join("test.sqlite3")).unwrap();
+        let room_repo = RoomRepo::new(db.clone());
+
+        let r1 = room_repo
+            .create(&NewRoomRecord {
+                name: "Room 1".to_string(),
+                kind: "group".to_string(),
+                workspace_id: "ws_default".to_string(),
+                ..Default::default()
+            })
+            .unwrap();
+        let r2 = room_repo
+            .create(&NewRoomRecord {
+                name: "Room 2".to_string(),
+                kind: "group".to_string(),
+                workspace_id: "ws_default".to_string(),
+                ..Default::default()
+            })
+            .unwrap();
+
+        let group = RoomDocToolGroup::new(db.clone(), Arc::new(TestNoopEventBus));
+        let disabled_scope = McpTurnScope {
+            room_id: r1.id.clone(),
+            allow_room_docs: false,
+            ..Default::default()
+        };
+        assert!(group.list_tools(&disabled_scope).is_empty());
+
+        let scope1 = McpTurnScope {
+            room_id: r1.id.clone(),
+            agent_id: "ag_arch".to_string(),
+            agent_name: "方案专家".to_string(),
+            is_group_chat: true,
+            allow_room_docs: true,
+            ..Default::default()
+        };
+        assert_eq!(group.list_tools(&scope1).len(), 3);
+
+        // 1. Create v1 in Room 1
+        let mut effects = McpTurnEffects::default();
+        let mut create_args = Map::new();
+        create_args.insert("title".to_string(), json!("接口加解密方案"));
+        create_args.insert("category".to_string(), json!("design"));
+        create_args.insert("summary".to_string(), json!("AES-GCM + KMS 密钥轮换"));
+        create_args.insert("content".to_string(), json!("# 方案\n第一版正文"));
+        let create_out = group
+            .call_tool("write_room_doc", &create_args, &scope1, &mut effects)
+            .expect("tool exists")
+            .expect("create succeeds");
+        assert!(create_out.contains("v1"));
+        assert_eq!(effects.written_room_docs.len(), 1);
+        let doc_id = effects.written_room_docs[0].id;
+        assert_eq!(effects.written_room_docs[0].action, "created");
+
+        // 2. List and Read in Room 1
+        let list_out = group
+            .call_tool("list_room_docs", &Map::new(), &scope1, &mut effects)
+            .unwrap()
+            .unwrap();
+        assert!(list_out.contains("接口加解密方案"));
+
+        let mut read_args = Map::new();
+        read_args.insert("doc_ids".to_string(), json!([doc_id]));
+        let read_out = group
+            .call_tool("read_room_doc", &read_args, &scope1, &mut effects)
+            .unwrap()
+            .unwrap();
+        assert!(read_out.contains("第一版正文"));
+        assert_eq!(effects.fetched_room_docs.len(), 1);
+
+        // 3. Revise in-place to v2 in Room 1
+        let mut effects2 = McpTurnEffects::default();
+        let mut update_args = Map::new();
+        update_args.insert("doc_id".to_string(), json!(doc_id));
+        update_args.insert("content".to_string(), json!("# 方案\n第二版补充防重放"));
+        let update_out = group
+            .call_tool("write_room_doc", &update_args, &scope1, &mut effects2)
+            .unwrap()
+            .unwrap();
+        assert!(update_out.contains("v2"));
+        assert_eq!(effects2.written_room_docs[0].version, 2);
+        assert_eq!(effects2.written_room_docs[0].action, "updated");
+
+        // 4. Room 2 cannot list, read, or update Room 1's document
+        let scope2 = McpTurnScope {
+            room_id: r2.id.clone(),
+            agent_id: "ag_other".to_string(),
+            agent_name: "他群成员".to_string(),
+            is_group_chat: true,
+            allow_room_docs: true,
+            ..Default::default()
+        };
+        let mut effects_other = McpTurnEffects::default();
+        let list_other = group
+            .call_tool("list_room_docs", &Map::new(), &scope2, &mut effects_other)
+            .unwrap()
+            .unwrap();
+        assert!(!list_other.contains("接口加解密方案"));
+
+        let read_other = group
+            .call_tool("read_room_doc", &read_args, &scope2, &mut effects_other)
+            .unwrap()
+            .unwrap();
+        assert!(read_other.contains("Not found in the current room"));
+        assert!(effects_other.fetched_room_docs.is_empty());
+
+        let write_other = group
+            .call_tool("write_room_doc", &update_args, &scope2, &mut effects_other)
+            .unwrap();
+        assert!(write_other.is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -5,6 +5,7 @@ import { useAppStore } from "@/app/store";
 import { GoalShiftPromptCard } from "@/features/chat/GoalShiftPromptCard";
 import { MessageActionChips, type MessageActionItem } from "@/features/chat/MessageActionChips";
 import { RelayTraceStrip } from "@/features/chat/RelayTraceStrip";
+import { RoomDocCards } from "@/features/chat/RoomDocCards";
 import { ThinkingBlock } from "@/features/chat/ThinkingBlock";
 import { ReferenceChipBar } from "@/shared/mentions/ReferenceChipBar";
 import { ipc } from "@/shared/api/ipcClient";
@@ -18,6 +19,7 @@ import type {
   Memory,
   Message,
   MessageReference,
+  MessageRoomDocRef,
   Room,
   RoomMember,
   WritePermissionRequestMeta,
@@ -94,6 +96,7 @@ export const MessageRow: React.FC<MessageRowProps> = memo(
     const openModal = useAppStore((s) => s.openModal);
     const openMemoryDrawer = useAppStore((s) => s.openMemoryDrawer);
     const openProjectSpaceDrawer = useAppStore((s) => s.openProjectSpaceDrawer);
+    const openRoomDocDock = useAppStore((s) => s.openRoomDocDock);
     const openProjectVault = useAppStore((s) => s.openProjectVault);
     const setTab = useAppStore((s) => s.setTab);
     const setVaultSubTab = useAppStore((s) => s.setVaultSubTab);
@@ -201,6 +204,15 @@ export const MessageRow: React.FC<MessageRowProps> = memo(
       : [];
     const fetchedDocs = Array.isArray(m.meta?.fetched_docs)
       ? (m.meta.fetched_docs as Array<{ id: number; title?: string; version?: number }>)
+      : [];
+    const fetchedRoomDocs = Array.isArray(m.meta?.fetched_room_docs)
+      ? (m.meta.fetched_room_docs as Array<{ id: number; title?: string; version?: number }>)
+      : [];
+    const writtenRoomDocs = Array.isArray(m.meta?.room_docs)
+      ? (m.meta.room_docs as MessageRoomDocRef[]).filter(
+          (item): item is MessageRoomDocRef =>
+            typeof item?.id === "number" && item.id > 0
+        )
       : [];
     const citedDocs = Array.isArray(m.meta?.cited_docs)
       ? (m.meta.cited_docs as Array<{ id: number; title?: string }>).filter(
@@ -376,6 +388,14 @@ export const MessageRow: React.FC<MessageRowProps> = memo(
               </div>
             )}
           </div>
+
+          {!isUser && writtenRoomDocs.length > 0 && (
+            <RoomDocCards
+              roomId={roomId}
+              refs={writtenRoomDocs}
+              isRoomDissolved={isRoomDissolved}
+            />
+          )}
 
           {isUser && totalTraceCount > 0 && (
             <RelayTraceStrip
@@ -675,6 +695,19 @@ export const MessageRow: React.FC<MessageRowProps> = memo(
                   >
                     📄{" "}
                     {t("chat:message.fetchedDoc", {
+                      title: doc.title ? `#${doc.id} ${doc.title}` : `#${doc.id}`,
+                    })}
+                  </button>
+                ))}
+                {fetchedRoomDocs.map((doc) => (
+                  <button
+                    key={`rdoc-fetch-${doc.id}`}
+                    type="button"
+                    className="chip-btn chip-btn-doc"
+                    onClick={() => openRoomDocDock(roomId, doc.id)}
+                  >
+                    📝{" "}
+                    {t("chat:roomDocs.fetchedChip", {
                       title: doc.title ? `#${doc.id} ${doc.title}` : `#${doc.id}`,
                     })}
                   </button>

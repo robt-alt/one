@@ -9,6 +9,7 @@ pub mod orchestrator;
 pub mod project_doc_service;
 pub mod provider_setup_service;
 pub mod references;
+pub mod room_doc_service;
 pub mod room_service;
 pub mod runtime_interaction_hub;
 pub mod settings_service;
@@ -31,6 +32,7 @@ use crate::application::{
     orchestrator::OrchestratorService,
     project_doc_service::ProjectDocService,
     provider_setup_service::ProviderSetupService,
+    room_doc_service::RoomDocService,
     room_service::RoomService,
     runtime_interaction_hub::RuntimeInteractionHub,
     settings_service::SettingsService,
@@ -53,6 +55,7 @@ pub struct AppServices {
     pub db: Database,
     pub workspaces: WorkspaceService,
     pub project_docs: ProjectDocService,
+    pub room_docs: RoomDocService,
     pub agents: AgentService,
     pub rooms: RoomService,
     pub vault: VaultService,
@@ -136,6 +139,8 @@ impl AppServices {
         work.set_provider_activity(provider_activity.clone());
         work.set_experience_distiller(experience_distiller.clone());
         work.set_handoff_sink(Arc::new(orchestrator.clone()));
+        let project_docs = ProjectDocService::new(db.clone(), events.clone());
+        let room_docs = RoomDocService::new(db.clone(), project_docs.clone(), events.clone());
         Self {
             local_runtime,
             provider_setup,
@@ -152,7 +157,8 @@ impl AppServices {
             work,
             paths,
             workspaces: WorkspaceService::new(db.clone(), events.clone()),
-            project_docs: ProjectDocService::new(db.clone(), events.clone()),
+            project_docs,
+            room_docs,
             agents: AgentService::new(db.clone(), events.clone()),
             rooms: RoomService::new(db.clone(), events.clone()),
             vault: VaultService::new(db.clone(), events.clone()),

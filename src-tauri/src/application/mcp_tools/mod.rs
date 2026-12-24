@@ -1,5 +1,6 @@
 pub mod knowledge_tools;
 pub mod profile_tools;
+pub mod room_doc_tools;
 pub mod workbench_tools;
 
 use std::sync::Arc;
@@ -7,6 +8,7 @@ use std::sync::Arc;
 use crate::application::mcp_tools::{
     knowledge_tools::KnowledgeToolGroup,
     profile_tools::ProfileToolGroup,
+    room_doc_tools::RoomDocToolGroup,
     workbench_tools::WorkbenchToolGroup,
 };
 use crate::application::work::WorkService;
@@ -23,8 +25,9 @@ pub fn build_default_platform_tool_groups(
     work: WorkService,
 ) -> Vec<Arc<dyn PlatformToolGroup>> {
     vec![
-        Arc::new(ProfileToolGroup::new(db.clone(), events)),
-        Arc::new(KnowledgeToolGroup::new(db)),
+        Arc::new(ProfileToolGroup::new(db.clone(), events.clone())),
+        Arc::new(KnowledgeToolGroup::new(db.clone())),
+        Arc::new(RoomDocToolGroup::new(db, events)),
         Arc::new(WorkbenchToolGroup::new(work)),
     ]
 }

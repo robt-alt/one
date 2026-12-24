@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
@@ -29,9 +30,26 @@ export const ChatView: React.FC<ChatViewProps> = ({ renderFloatingWorkBar }) => 
   const openMemoryDrawer = useAppStore((s) => s.openMemoryDrawer);
   const closeMemoryDrawer = useAppStore((s) => s.closeMemoryDrawer);
   const openModal = useAppStore((s) => s.openModal);
+  const setRoomDocs = useAppStore((s) => s.setRoomDocs);
   const toast = useAppStore((s) => s.toast);
 
   const room = rooms.find((r) => r.id === activeRoomId) || null;
+
+  useEffect(() => {
+    if (!room || room.kind !== "group") return;
+    let cancelled = false;
+    void ipc
+      .listRoomDocs(room.id)
+      .then((docs) => {
+        if (!cancelled) setRoomDocs(room.id, docs);
+      })
+      .catch(() => {
+        // Non-fatal; drawer or next event will retry cleanly.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [room?.id, room?.kind, setRoomDocs]);
   if (!room) {
     return (
       <div className="chat-empty-view">

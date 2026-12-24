@@ -11,6 +11,7 @@ pub mod project_doc;
 pub mod provider;
 pub mod reference;
 pub mod room;
+pub mod room_doc;
 pub mod runtime_interaction;
 pub mod settings;
 pub mod updater;

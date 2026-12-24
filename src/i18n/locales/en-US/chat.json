@@ -352,6 +352,7 @@
     "title": "Group Digest",
     "tabs": {
       "milestones": "Tasks",
+      "docs": "Room Docs",
       "journals": "Stage Reports",
       "experiences": "Experiences"
     },
@@ -417,6 +418,56 @@
       "linkedStageReportsShort": "{{count}} stage report(s)",
       "rangeChip": "Messages {{range}}",
       "viewSummaryBtn": "View Summary"
+    }
+  },
+  "roomDocs": {
+    "actionCreated": "Created",
+    "actionUpdated": "Updated",
+    "statusRoomOnly": "Room Only",
+    "statusPromoted": "In Project Space",
+    "statusPendingSync": "Update Pending Sync",
+    "statusDeleted": "Deleted",
+    "clickToPreview": "Click to read or edit side-by-side",
+    "promoteToProjectSpace": "Save to Project Space",
+    "syncToProjectSpace": "Sync Update",
+    "viewProjectDoc": "Project Doc",
+    "viewProjectDocTip": "Open the promoted formal document in Project Space",
+    "fetchedChip": "Read Room Doc {{title}}",
+    "byAuthor": "By {{author}}",
+    "locateSourceMsg": "Jump to #{{id}}",
+    "deleteTitle": "Delete Room Document",
+    "deleteConfirm": "Delete room document \"{{title}}\"? This only removes it from this group chat (any already-promoted Project Space copy stays intact).",
+    "deletedToast": "Deleted room document \"{{title}}\"",
+    "searchPlaceholder": "Search room docs by title, summary, or author…",
+    "scopeHint": "Room docs stay strictly inside this group until you explicitly save them to Project Space",
+    "newDocBtn": "New Room Doc",
+    "emptyTitle": "No Room Documents Yet",
+    "emptyDesc": "When members deliver a structured design, contract, or report—or when you ask them to write a doc—the full text lands here as an interactive card without flooding chat. Nothing enters Project Space until you confirm.",
+    "emptySearchTitle": "No Matching Room Docs",
+    "emptySearchDesc": "Try a different keyword.",
+    "dock": {
+      "headerTitle": "Room Document",
+      "autoSavedShort": "Saved · {{time}}",
+      "allDocsCount": "All Room Docs ({{count}})",
+      "listBtn": "Room Docs ({{count}})",
+      "notFound": "This room document no longer exists."
+    },
+    "promote": {
+      "modalTitle": "Save to Project Space",
+      "syncModalTitle": "Sync Update to Project Space",
+      "submitCreate": "Save to Project Space",
+      "submitSync": "Sync to Project Space",
+      "sourceMeta": "{{count}} chars · Last edited by {{author}}",
+      "publishHint": "Once confirmed, this document is published formally to the selected Project Space and becomes visible across chats and Workbench.",
+      "spaceLabel": "Target Project Space",
+      "modeLabel": "Action",
+      "modeCreate": "Save as New Document",
+      "modeUpdate": "Update Existing Document",
+      "targetDocLabel": "Existing Project Document",
+      "noSpace": "Please select a target Project Space",
+      "selectTargetDoc": "Please select a project document to update",
+      "createdToast": "Saved \"{{title}}\" to \"{{space}}\" Project Space",
+      "syncedToast": "Synced updates to \"{{title}}\" (v{{version}}) in Project Space"
     }
   }
 }

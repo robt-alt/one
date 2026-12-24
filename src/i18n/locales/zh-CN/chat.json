@@ -352,6 +352,7 @@
     "title": "群纪要",
     "tabs": {
       "milestones": "任务",
+      "docs": "群文档",
       "journals": "阶段报告",
       "experiences": "关联经验"
     },
@@ -417,6 +418,56 @@
       "linkedStageReportsShort": "{{count}} 份阶段报告",
       "rangeChip": "对话区间 {{range}}",
       "viewSummaryBtn": "查看纪要"
+    }
+  },
+  "roomDocs": {
+    "actionCreated": "新建",
+    "actionUpdated": "更新",
+    "statusRoomOnly": "仅本群可见",
+    "statusPromoted": "已入项目空间",
+    "statusPendingSync": "有新版待同步",
+    "statusDeleted": "已删除",
+    "clickToPreview": "点击在左侧边看边聊或在线编辑",
+    "promoteToProjectSpace": "存入项目空间",
+    "syncToProjectSpace": "同步更新",
+    "viewProjectDoc": "项目文档",
+    "viewProjectDocTip": "打开已存入项目空间的正式文档",
+    "fetchedChip": "已阅群文档 {{title}}",
+    "byAuthor": "作者：{{author}}",
+    "locateSourceMsg": "定位消息 #{{id}}",
+    "deleteTitle": "删除群内文档",
+    "deleteConfirm": "确定删除群内文档「{{title}}」吗？删除后仅影响本群文档（已存入项目空间的正式文档不受影响）。",
+    "deletedToast": "已删除群内文档「{{title}}」",
+    "searchPlaceholder": "搜索群文档标题、摘要或作者…",
+    "scopeHint": "群内文档仅本群成员可见，确认存入后才进入项目空间",
+    "newDocBtn": "新建群文档",
+    "emptyTitle": "暂无群内文档",
+    "emptyDesc": "当成员交付设计方案、接口契约或评审报告，或你要求整理文档时，正文会自动写入这里并在聊天中展示卡片；群内文档仅本群可见，确认「存入项目空间」后才正式对外公开。",
+    "emptySearchTitle": "未找到匹配的群内文档",
+    "emptySearchDesc": "试试更换关键词搜索。",
+    "dock": {
+      "headerTitle": "群内文档",
+      "autoSavedShort": "已保存 · {{time}}",
+      "allDocsCount": "全部群文档（{{count}}）",
+      "listBtn": "群文档（{{count}}）",
+      "notFound": "该群内文档已不存在或已被删除"
+    },
+    "promote": {
+      "modalTitle": "存入项目空间",
+      "syncModalTitle": "同步更新到项目空间",
+      "submitCreate": "确认存入项目空间",
+      "submitSync": "确认同步更新",
+      "sourceMeta": "{{count}} 字 · 最近编辑：{{author}}",
+      "publishHint": "确认后将作为正式文档发布到项目空间，同项目其他群聊与工作台均可调阅。",
+      "spaceLabel": "目标项目空间",
+      "modeLabel": "存入方式",
+      "modeCreate": "存入为新文档",
+      "modeUpdate": "同步更新已有文档",
+      "targetDocLabel": "要更新的项目文档",
+      "noSpace": "请先选择目标项目空间",
+      "selectTargetDoc": "请选择要更新的项目文档",
+      "createdToast": "已将「{{title}}」正式存入「{{space}}」项目空间",
+      "syncedToast": "已同步更新项目空间文档「{{title}}」（v{{version}}）"
     }
   }
 }
