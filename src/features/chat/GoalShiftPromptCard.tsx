@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
 import { ipc } from "@/shared/api/ipcClient";
 import type { GoalShiftMeta } from "@/shared/types/domain";
+import { TargetIcon } from "@/shared/ui/Icons";
 
 interface GoalShiftPromptCardProps {
   roomId: string;
@@ -28,9 +29,10 @@ export const GoalShiftPromptCard: React.FC<GoalShiftPromptCardProps> = ({
   const oldGoal = (goalShift.old_goal || "").trim();
   const newGoal = (goalShift.new_goal || "").trim();
   const reason = (goalShift.reason || "").trim();
+  const detectedBy = (goalShift.detected_by_name || "").trim();
 
-  // When switching also emitted the full horizontal Milestone divider right below, collapse
-  // this prompt cleanly so the timeline shows a single crisp phase boundary.
+  // When switching also emitted the full horizontal task-archive divider right below, collapse
+  // this prompt cleanly so the timeline shows a single crisp boundary.
   if (status === "switched" && goalShift.milestone_created) {
     return null;
   }
@@ -75,31 +77,63 @@ export const GoalShiftPromptCard: React.FC<GoalShiftPromptCardProps> = ({
       data-msg-id={msgId}
       className={`msg-goal-shift-card ${isHighlighted ? "is-jump-highlight" : ""}`}
     >
-      <div className="msg-goal-shift-head">
-        <span className="msg-goal-shift-badge">{t("chat:goalShift.badge")}</span>
-        <span className="msg-goal-shift-title">
-          {newGoal ? (
-            <>
-              {t("chat:goalShift.detectedNewPrefix")}
-              <strong className="msg-goal-shift-highlight">「{newGoal}」</strong>
-              {oldGoal
-                ? t("chat:goalShift.diffFromOldSuffix", { oldGoal })
-                : ""}
-            </>
-          ) : (
-            <>
-              {t("chat:goalShift.detectedEndPrefix")}
-              <strong className="msg-goal-shift-highlight">「{oldGoal}」</strong>
-              {t("chat:goalShift.detectedEndSuffix")}
-            </>
-          )}
+      <div className="msg-goal-shift-header">
+        <span className="msg-goal-shift-header-left">
+          <TargetIcon size={13} className="msg-goal-shift-icon" />
+          <span className="msg-goal-shift-label">{t("chat:goalShift.badge")}</span>
         </span>
+        {detectedBy && (
+          <span className="msg-goal-shift-detector">
+            {t("chat:goalShift.detectedBy", { name: detectedBy })}
+          </span>
+        )}
       </div>
 
-      {reason && <div className="msg-goal-shift-reason">{reason}</div>}
+      <div className="msg-goal-shift-body">
+        {newGoal ? (
+          <div className="msg-goal-shift-flow">
+            {oldGoal && (
+              <>
+                <span className="msg-goal-shift-chip is-old" title={oldGoal}>
+                  {oldGoal}
+                </span>
+                <span className="msg-goal-shift-arrow" aria-hidden="true">
+                  →
+                </span>
+              </>
+            )}
+            <span className="msg-goal-shift-chip is-new" title={newGoal}>
+              {newGoal}
+            </span>
+          </div>
+        ) : (
+          <div className="msg-goal-shift-flow">
+            <span className="msg-goal-shift-end-text">
+              {t("chat:goalShift.detectedEndPrefix")}
+            </span>
+            {oldGoal && (
+              <span className="msg-goal-shift-chip is-old" title={oldGoal}>
+                {oldGoal}
+              </span>
+            )}
+          </div>
+        )}
+
+        {reason && <div className="msg-goal-shift-reason">{reason}</div>}
+      </div>
 
       {!isRoomDissolved && (
-        <div className="msg-goal-shift-actions">
+        <div className="msg-goal-shift-footer">
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={resolving !== null}
+            onClick={() => void handleResolve("keep")}
+          >
+            {resolving === "keep"
+              ? t("chat:goalShift.keeping")
+              : t("chat:goalShift.keepBtn")}
+          </button>
           <button
             type="button"
             className="btn btn-primary btn-sm"
@@ -111,16 +145,6 @@ export const GoalShiftPromptCard: React.FC<GoalShiftPromptCardProps> = ({
               : newGoal
                 ? t("chat:goalShift.switchBtn")
                 : t("chat:goalShift.archiveClearBtn")}
-          </button>
-          <button
-            type="button"
-            className="btn btn-sm"
-            disabled={resolving !== null}
-            onClick={() => void handleResolve("keep")}
-          >
-            {resolving === "keep"
-              ? t("chat:goalShift.keeping")
-              : t("chat:goalShift.keepBtn")}
           </button>
         </div>
       )}

@@ -337,14 +337,15 @@
   },
   "goalShift": {
     "badge": "切换任务确认",
+    "detectedBy": "由 {{name}} 识别",
     "detectedNewPrefix": "检测到新任务",
     "diffFromOldSuffix": "，与当前任务「{{oldGoal}}」不同",
-    "detectedEndPrefix": "检测到准备结束当前任务",
+    "detectedEndPrefix": "准备结束并归档当前任务",
     "detectedEndSuffix": "，是否归档并开启新任务？",
     "switchBtn": "归档旧任务并切换",
     "archiveClearBtn": "归档当前任务",
     "switching": "归档切换中…",
-    "keepBtn": "仍属当前任务，继续",
+    "keepBtn": "仍属当前任务",
     "keeping": "继续处理中…"
   },
   "memoryDrawer": {

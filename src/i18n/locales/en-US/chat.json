@@ -336,15 +336,16 @@
     "goal_shift_kept": "Keeping current task \"{{old_goal}}\" and continuing."
   },
   "goalShift": {
-    "badge": "Task Switch",
+    "badge": "Switch Task",
+    "detectedBy": "Detected by {{name}}",
     "detectedNewPrefix": "New task detected ",
     "diffFromOldSuffix": ", separate from current task \"{{oldGoal}}\"",
-    "detectedEndPrefix": "Ready to wrap up current task ",
+    "detectedEndPrefix": "Archive current task",
     "detectedEndSuffix": " and start fresh?",
-    "switchBtn": "Archive & Switch Task",
-    "archiveClearBtn": "Archive Current Task",
+    "switchBtn": "Archive & Switch",
+    "archiveClearBtn": "Archive Task",
     "switching": "Switching…",
-    "keepBtn": "Keep Current Task",
+    "keepBtn": "Keep Current",
     "keeping": "Continuing…"
   },
   "memoryDrawer": {
