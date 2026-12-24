@@ -134,7 +134,7 @@ impl ProviderAdapter for AgyAdapter {
             supports_json_schema: false,
             cache_model_catalog: true,
             uses_managed_models: false,
-            supports_platform_mcp: false,
+            supports_platform_mcp: true,
         }
     }
 
