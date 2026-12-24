@@ -31,7 +31,6 @@ import {
   buildDocChildrenMap,
   countReadableDocs,
   getDocAncestors,
-  getDocDisplayTitle,
   isDocDraftOnly,
   isDocFolder,
   planDocMovePatches,
@@ -159,38 +158,6 @@ export const ProjectSpaceDock: React.FC<ProjectSpaceDockProps> = ({ room, onColl
       workspaceId: room.workspace_id || rootId,
       initialParentId: parentId,
       initialNodeType: nodeType,
-    });
-  };
-
-  const handleDiscardDraft = (doc: ProjectDoc) => {
-    const isUnpublished = isDocDraftOnly(doc);
-    const displayTitle = getDocDisplayTitle(doc);
-    openModal({
-      type: "confirm",
-      title: isUnpublished
-        ? t("projectSpace:inline.deleteDraftTitle")
-        : t("projectSpace:inline.discardDraftTitle"),
-      message: isUnpublished
-        ? t("projectSpace:inline.deleteDraftConfirm", { title: displayTitle })
-        : t("projectSpace:inline.discardDraftConfirm", { title: doc.title }),
-      danger: true,
-      confirmLabel: isUnpublished
-        ? t("projectSpace:inline.deleteDraftBtn")
-        : t("projectSpace:inline.discardDraftBtn"),
-      onConfirm: async () => {
-        const remaining = await ipc.discardProjectDocDraft(doc.id);
-        if (remaining) {
-          upsertProjectDoc(remaining);
-          toast(t("projectSpace:toast.draftDiscarded"));
-        } else {
-          if (selectedDocId === doc.id) {
-            selectProjectSpaceDoc(null);
-          }
-          setEditingDocId(null);
-          setJustCreatedDocId(null);
-          toast(t("projectSpace:toast.draftDeleted", { title: displayTitle }));
-        }
-      },
     });
   };
 
@@ -375,38 +342,6 @@ export const ProjectSpaceDock: React.FC<ProjectSpaceDockProps> = ({ room, onColl
 
             <h3 className="pspace-drawer-doc-title">{viewingDoc.title}</h3>
 
-            {!isDocFolder(viewingDoc) && viewingDoc.has_draft && (
-              <div className="pdoc-draft-notice-bar" style={{ marginBottom: 10 }}>
-                <div className="pdoc-draft-notice-text">
-                  <span className="pdoc-draft-notice-dot" aria-hidden="true" />
-                  <span>
-                    {t("projectSpace:inline.pendingDraftNotice", {
-                      time: viewingDoc.draft_updated_at
-                        ? formatFullDateTime(viewingDoc.draft_updated_at)
-                        : formatFullDateTime(viewingDoc.updated_at),
-                      version: viewingDoc.version,
-                    })}
-                  </span>
-                </div>
-                <div className="pdoc-draft-notice-actions">
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm"
-                    onClick={() => setEditingDocId(viewingDoc.id)}
-                  >
-                    {t("projectSpace:inline.continueDraftBtn")}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() => handleDiscardDraft(viewingDoc)}
-                  >
-                    {t("projectSpace:inline.discardDraftBtn")}
-                  </button>
-                </div>
-              </div>
-            )}
-
             {viewingPresence && (
               <DocPresenceBanner
                 summary={viewingPresence}
@@ -488,6 +423,22 @@ export const ProjectSpaceDock: React.FC<ProjectSpaceDockProps> = ({ room, onColl
                   <span className="pspace-meta-chip">
                     {t("projectSpace:versionBadge", { version: viewingDoc.version })}
                   </span>
+                  {viewingDoc.has_draft && (
+                    <button
+                      type="button"
+                      className="pinline-status-pill is-dirty is-clickable"
+                      title={t("projectSpace:inline.pendingDraftNotice", {
+                        time: viewingDoc.draft_updated_at
+                          ? formatFullDateTime(viewingDoc.draft_updated_at)
+                          : formatFullDateTime(viewingDoc.updated_at),
+                        version: viewingDoc.version,
+                      })}
+                      onClick={() => setEditingDocId(viewingDoc.id)}
+                    >
+                      <span className="pinline-status-dot" />
+                      {t("projectSpace:inline.hasDraftBadge")}
+                    </button>
+                  )}
                   <span className="pspace-meta-text">
                     {t("projectSpace:authorBy", {
                       author: formatDocContributors(

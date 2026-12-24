@@ -233,38 +233,6 @@ export const ProjectSpaceView: React.FC<ProjectSpaceViewProps> = ({ rootWorkspac
     }
   };
 
-  const handleDiscardDraft = (doc: ProjectDoc) => {
-    const isUnpublished = isDocDraftOnly(doc);
-    const displayTitle = getDocDisplayTitle(doc);
-    openModal({
-      type: "confirm",
-      title: isUnpublished
-        ? t("projectSpace:inline.deleteDraftTitle")
-        : t("projectSpace:inline.discardDraftTitle"),
-      message: isUnpublished
-        ? t("projectSpace:inline.deleteDraftConfirm", { title: displayTitle })
-        : t("projectSpace:inline.discardDraftConfirm", { title: doc.title }),
-      danger: true,
-      confirmLabel: isUnpublished
-        ? t("projectSpace:inline.deleteDraftBtn")
-        : t("projectSpace:inline.discardDraftBtn"),
-      onConfirm: async () => {
-        const remaining = await ipc.discardProjectDocDraft(doc.id);
-        if (remaining) {
-          upsertProjectDoc(remaining);
-          toast(t("projectSpace:toast.draftDiscarded"));
-        } else {
-          if (selectedDocId === doc.id) {
-            selectProjectSpaceDoc(doc.parent_id ?? null);
-          }
-          setEditingDocId(null);
-          setJustCreatedDocId(null);
-          toast(t("projectSpace:toast.draftDeleted", { title: displayTitle }));
-        }
-      },
-    });
-  };
-
   const handleDelete = (doc: ProjectDoc) => {
     const directChildren = childrenMap.get(doc.id) || [];
     const folder = isDocFolder(doc);
@@ -524,7 +492,6 @@ export const ProjectSpaceView: React.FC<ProjectSpaceViewProps> = ({ rootWorkspac
                   })
                 }
                 onEdit={setEditingDocId}
-                onDiscardDraft={handleDiscardDraft}
                 onDelete={handleDelete}
                 onDismissCitation={dismissDocCitation}
                 onJumpToMessage={(roomId, msgId) => void jumpToMessage(roomId, msgId)}

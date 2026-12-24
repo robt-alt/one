@@ -32,7 +32,6 @@ export interface ProjectDocReaderStageProps {
   onCopyMarkdown: (doc: ProjectDoc) => void;
   onSendToWork: (doc: ProjectDoc, rootWorkspaceId: string) => void;
   onEdit: (docId: number) => void;
-  onDiscardDraft?: (doc: ProjectDoc) => void;
   onDelete: (doc: ProjectDoc) => void;
   onDismissCitation: (docId: number, roomId?: string | null) => void;
   onJumpToMessage: (roomId: string, msgId?: number | null) => void;
@@ -58,7 +57,6 @@ export const ProjectDocReaderStage: React.FC<ProjectDocReaderStageProps> = ({
   onCopyMarkdown,
   onSendToWork,
   onEdit,
-  onDiscardDraft,
   onDelete,
   onDismissCitation,
   onJumpToMessage,
@@ -124,6 +122,22 @@ export const ProjectDocReaderStage: React.FC<ProjectDocReaderStageProps> = ({
             {t("projectSpace:docIdBadge", { id: doc.id })} ·{" "}
             {t("projectSpace:versionBadge", { version: doc.version })}
           </span>
+          {doc.has_draft && (
+            <button
+              type="button"
+              className="pinline-status-pill is-dirty is-clickable"
+              title={t("projectSpace:inline.pendingDraftNotice", {
+                time: doc.draft_updated_at
+                  ? formatFullDateTime(doc.draft_updated_at)
+                  : formatFullDateTime(doc.updated_at),
+                version: doc.version,
+              })}
+              onClick={() => onEdit(doc.id)}
+            >
+              <span className="pinline-status-dot" />
+              {t("projectSpace:inline.hasDraftBadge")}
+            </button>
+          )}
         </div>
 
         <div className="pdoc-stage-topbar-right">
@@ -174,40 +188,6 @@ export const ProjectDocReaderStage: React.FC<ProjectDocReaderStageProps> = ({
       <div className="pdoc-stage-main">
         <div className="pdoc-paper-scroll" ref={readPaperRef}>
           <article className="pdoc-paper-sheet">
-            {doc.has_draft && (
-              <div className="pdoc-draft-notice-bar">
-                <div className="pdoc-draft-notice-text">
-                  <span className="pdoc-draft-notice-dot" aria-hidden="true" />
-                  <span>
-                    {t("projectSpace:inline.pendingDraftNotice", {
-                      time: doc.draft_updated_at
-                        ? formatFullDateTime(doc.draft_updated_at)
-                        : formatFullDateTime(doc.updated_at),
-                      version: doc.version,
-                    })}
-                  </span>
-                </div>
-                <div className="pdoc-draft-notice-actions">
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm"
-                    onClick={() => onEdit(doc.id)}
-                  >
-                    {t("projectSpace:inline.continueDraftBtn")}
-                  </button>
-                  {onDiscardDraft && (
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => onDiscardDraft(doc)}
-                    >
-                      {t("projectSpace:inline.discardDraftBtn")}
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
-
             <h1 className="pdoc-paper-title">{doc.title}</h1>
 
             <div className="pdoc-paper-meta">
