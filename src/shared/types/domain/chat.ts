@@ -181,6 +181,7 @@ export interface AgentJournal {
   end_msg_id: number;
   milestone_id: string;
   milestone_ids?: string[];
+  room_doc_ids?: number[];
   milestone_seq: number;
   summary: string;
   responsibilities: string;

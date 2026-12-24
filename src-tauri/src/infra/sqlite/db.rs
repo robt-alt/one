@@ -210,6 +210,7 @@ impl Database {
                 end_msg_id INTEGER NOT NULL DEFAULT 0,
                 milestone_id TEXT NOT NULL DEFAULT '',
                 milestone_ids_json TEXT NOT NULL DEFAULT '[]',
+                room_doc_ids_json TEXT NOT NULL DEFAULT '[]',
                 milestone_seq INTEGER NOT NULL DEFAULT 0,
                 summary TEXT NOT NULL DEFAULT '',
                 responsibilities TEXT NOT NULL DEFAULT '',
@@ -708,6 +709,12 @@ impl Database {
         if !jrn_cols.contains("milestone_ids_json") {
             conn.execute(
                 "ALTER TABLE agent_journals ADD COLUMN milestone_ids_json TEXT NOT NULL DEFAULT '[]'",
+                [],
+            )?;
+        }
+        if !jrn_cols.contains("room_doc_ids_json") {
+            conn.execute(
+                "ALTER TABLE agent_journals ADD COLUMN room_doc_ids_json TEXT NOT NULL DEFAULT '[]'",
                 [],
             )?;
         }

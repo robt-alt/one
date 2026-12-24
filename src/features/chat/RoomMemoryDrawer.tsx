@@ -28,6 +28,7 @@ export const RoomMemoryDrawer: React.FC<RoomMemoryDrawerProps> = ({ room, onClos
   const { t } = useTranslation(["chat", "common"]);
   const memoryDrawerTab = useAppStore((s) => s.memoryDrawerTab);
   const openMemoryDrawer = useAppStore((s) => s.openMemoryDrawer);
+  const openRoomDocDock = useAppStore((s) => s.openRoomDocDock);
   const jumpToMessage = useAppStore((s) => s.jumpToMessage);
   const setRoomDocs = useAppStore((s) => s.setRoomDocs);
   const roomDocs = useAppStore((s) => s.roomDocsByRoom[room.id] || EMPTY_ROOM_DOCS);
@@ -94,6 +95,14 @@ export const RoomMemoryDrawer: React.FC<RoomMemoryDrawerProps> = ({ room, onClos
       void jumpToMessage(room.id, msgId);
     },
     [jumpToMessage, onClose, room.id]
+  );
+
+  const handleOpenRoomDoc = useCallback(
+    (docId: number) => {
+      onClose();
+      openRoomDocDock(room.id, docId);
+    },
+    [onClose, openRoomDocDock, room.id]
   );
 
   const handleViewTaskJournals = useCallback(
@@ -194,12 +203,14 @@ export const RoomMemoryDrawer: React.FC<RoomMemoryDrawerProps> = ({ room, onClos
             room={room}
             milestones={milestones}
             journals={journals}
+            roomDocs={roomDocs}
             loading={loading}
             taskFilterId={journalTaskFilterId}
             onSelectTaskFilter={setJournalTaskFilterId}
             onClearTaskFilter={() => setJournalTaskFilterId(null)}
             onRefresh={loadMemoryData}
             onJumpToRange={handleJumpToRange}
+            onOpenRoomDoc={handleOpenRoomDoc}
           />
         )}
 

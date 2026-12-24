@@ -9,7 +9,7 @@ use crate::infra::mcp::{
 };
 use crate::infra::sqlite::{
     journal_repo::JournalRepo, message_repo::MessageRepo, milestone_repo::MilestoneRepo,
-    project_doc_repo::ProjectDocRepo, topic_repo::TopicRepo, Database,
+    project_doc_repo::ProjectDocRepo, room_doc_repo::RoomDocRepo, topic_repo::TopicRepo, Database,
 };
 use crate::shared::text::take_chars;
 use crate::shared::time::now_epoch;
@@ -278,6 +278,7 @@ impl KnowledgeToolGroup {
                     "range": format!("#{}..#{}", j.start_msg_id, j.end_msg_id),
                     "summary": take_chars(&j.summary, 180),
                     "deliverables": j.deliverables,
+                    "room_doc_ids": j.room_doc_ids,
                 })
             })
             .collect();
@@ -326,6 +327,21 @@ impl KnowledgeToolGroup {
         }
         if !j.open_items.trim().is_empty() {
             out.push_str(&format!("\n\nOpen Items:\n{}", j.open_items));
+        }
+        if !j.room_doc_ids.is_empty() {
+            let rdoc_repo = RoomDocRepo::new(self.db.clone());
+            let doc_lines: Vec<String> = j
+                .room_doc_ids
+                .iter()
+                .map(|&did| match rdoc_repo.get_in_room(&scope.room_id, did) {
+                    Ok(Some(d)) => format!(
+                        "- Room Doc #{} \"{}\" (v{}) — call read_room_doc([{}]) for full text",
+                        d.id, d.title, d.version, d.id
+                    ),
+                    _ => format!("- Room Doc #{did}"),
+                })
+                .collect();
+            out.push_str(&format!("\n\nLinked Room Docs:\n{}", doc_lines.join("\n")));
         }
         if !j.source_stage_ids.is_empty() {
             out.push_str(&format!(
@@ -637,6 +653,7 @@ mod tests {
                 end_msg_id: m2.id,
                 milestone_id: String::new(),
                 milestone_ids: vec![],
+                room_doc_ids: vec![],
                 milestone_seq: 1,
                 summary: "敲定 FSRS 与 RRF 方案".to_string(),
                 responsibilities: "架构设计".to_string(),
@@ -659,6 +676,7 @@ mod tests {
                 end_msg_id: m_other.id,
                 milestone_id: String::new(),
                 milestone_ids: vec![],
+                room_doc_ids: vec![],
                 milestone_seq: 0,
                 summary: "绝密跨群阶段报告".to_string(),
                 responsibilities: String::new(),

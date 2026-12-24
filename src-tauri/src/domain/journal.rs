@@ -53,6 +53,8 @@ pub struct AgentJournal {
     pub milestone_id: String,
     #[serde(default)]
     pub milestone_ids: Vec<String>,
+    #[serde(default)]
+    pub room_doc_ids: Vec<i64>,
     pub milestone_seq: i32,
     pub summary: String,
     pub responsibilities: String,
@@ -105,6 +107,29 @@ pub struct StageReportDraft {
     pub critique_lessons: Vec<PiggybackLesson>,
 }
 
+/// Extract unique positive room-document IDs created, revised, or read by `agent_id` inside
+/// a stage window (`meta.room_docs` and `meta.fetched_room_docs`).
+pub fn extract_room_doc_ids_for_journal(agent_id: &str, window_msgs: &[Message]) -> Vec<i64> {
+    let mut ids: Vec<i64> = Vec::new();
+    for m in window_msgs
+        .iter()
+        .filter(|m| m.sender_type == "agent" && m.sender_id == agent_id)
+    {
+        for key in ["room_docs", "fetched_room_docs"] {
+            if let Some(arr) = m.meta.get(key).and_then(|v| v.as_array()) {
+                for item in arr {
+                    if let Some(id) = item.get("id").and_then(|v| v.as_i64()).filter(|&n| n > 0) {
+                        if !ids.contains(&id) {
+                            ids.push(id);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    ids
+}
+
 /// Format an epoch timestamp as local calendar day key `YYYY-MM-DD`.
 pub fn local_day_key(epoch_secs: f64) -> String {
     let dt = DateTime::from_timestamp(epoch_secs.floor() as i64, 0)
@@ -151,6 +176,18 @@ fn has_structural_work_signal(msg: &Message) -> bool {
         || msg
             .meta
             .get("fetched_docs")
+            .and_then(|v| v.as_array())
+            .map(|a| !a.is_empty())
+            .unwrap_or(false)
+        || msg
+            .meta
+            .get("room_docs")
+            .and_then(|v| v.as_array())
+            .map(|a| !a.is_empty())
+            .unwrap_or(false)
+        || msg
+            .meta
+            .get("fetched_room_docs")
             .and_then(|v| v.as_array())
             .map(|a| !a.is_empty())
             .unwrap_or(false);
@@ -314,6 +351,36 @@ pub fn build_rule_based_stage_report(
                         if !deliverables.contains(&tag) && deliverables.len() < 8 {
                             deliverables.push(tag);
                         }
+                    }
+                }
+            }
+        }
+        if let Some(arr) = m.meta.get("room_docs").and_then(|v| v.as_array()) {
+            for item in arr {
+                if let Some(id) = item.get("id").and_then(|v| v.as_i64()).filter(|&n| n > 0) {
+                    let title = item
+                        .get("title")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .unwrap_or("");
+                    let tag = match locale {
+                        PromptLocale::ZhCn => {
+                            if title.is_empty() {
+                                format!("群文档 #{id}")
+                            } else {
+                                format!("群文档 #{id}《{}》", take_chars(title, 24))
+                            }
+                        }
+                        PromptLocale::EnUs => {
+                            if title.is_empty() {
+                                format!("Room Doc #{id}")
+                            } else {
+                                format!("Room Doc #{id} \"{}\"", take_chars(title, 24))
+                            }
+                        }
+                    };
+                    if !deliverables.contains(&tag) && deliverables.len() < 8 {
+                        deliverables.push(tag);
                     }
                 }
             }
@@ -687,6 +754,24 @@ pub fn build_journal_handover_section(
                 PromptLocale::EnUs => format!(" | Deliverables: {joined}"),
             }
         };
+        let rdocs = if j.room_doc_ids.is_empty() {
+            String::new()
+        } else {
+            let joined = j
+                .room_doc_ids
+                .iter()
+                .take(4)
+                .map(|id| format!("#{id}"))
+                .collect::<Vec<_>>()
+                .join(match locale {
+                    PromptLocale::ZhCn => "、",
+                    PromptLocale::EnUs => ", ",
+                });
+            match locale {
+                PromptLocale::ZhCn => format!("｜群文档：{joined}"),
+                PromptLocale::EnUs => format!(" | Room Docs: {joined}"),
+            }
+        };
         let open = if j.open_items.trim().is_empty() {
             String::new()
         } else {
@@ -696,13 +781,14 @@ pub fn build_journal_handover_section(
             }
         };
         lines.push(format!(
-            "- [{} {} · {} · {}] {}{}{}",
+            "- [{} {} · {} · {}] {}{}{}{}",
             kind_label,
             j.period_key,
             range,
             j.id,
             take_chars(j.summary.trim(), 220),
             deliv,
+            rdocs,
             open
         ));
     }
@@ -755,6 +841,7 @@ mod tests {
             end_msg_id: 20,
             milestone_id: String::new(),
             milestone_ids: vec![],
+            room_doc_ids: vec![],
             milestone_seq,
             summary: "完成了登录鉴权服务改造，落地 JWT 签发与 Refresh Token 单次轮换防重放机制，补充并发刷新锁与单元测试。".to_string(),
             responsibilities: "负责鉴权网关与会话刷新模块编码实现".to_string(),

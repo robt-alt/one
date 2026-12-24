@@ -33,6 +33,7 @@ pub struct NewJournalRecord {
     pub end_msg_id: i64,
     pub milestone_id: String,
     pub milestone_ids: Vec<String>,
+    pub room_doc_ids: Vec<i64>,
     pub milestone_seq: i32,
     pub summary: String,
     pub responsibilities: String,
@@ -63,6 +64,16 @@ impl JournalRepo {
         out
     }
 
+    fn normalize_room_doc_ids(list: &[i64]) -> Vec<i64> {
+        let mut out: Vec<i64> = Vec::new();
+        for &id in list {
+            if id > 0 && !out.contains(&id) {
+                out.push(id);
+            }
+        }
+        out
+    }
+
     fn decode(row: &Row<'_>) -> rusqlite::Result<AgentJournal> {
         let deliv_raw: String = row.get("deliverables_json")?;
         let src_raw: String = row.get("source_stage_ids_json")?;
@@ -70,6 +81,9 @@ impl JournalRepo {
         let ms_ids_raw: String = row.get("milestone_ids_json").unwrap_or_else(|_| "[]".to_string());
         let parsed_ms_ids: Vec<String> = serde_json::from_str(&ms_ids_raw).unwrap_or_default();
         let milestone_ids = Self::normalize_milestone_ids(&ms_id, &parsed_ms_ids);
+        let rdoc_ids_raw: String = row.get("room_doc_ids_json").unwrap_or_else(|_| "[]".to_string());
+        let parsed_rdoc_ids: Vec<i64> = serde_json::from_str(&rdoc_ids_raw).unwrap_or_default();
+        let room_doc_ids = Self::normalize_room_doc_ids(&parsed_rdoc_ids);
         Ok(AgentJournal {
             id: row.get("id")?,
             room_id: row.get("room_id")?,
@@ -82,6 +96,7 @@ impl JournalRepo {
             end_msg_id: row.get("end_msg_id")?,
             milestone_id: ms_id,
             milestone_ids,
+            room_doc_ids,
             milestone_seq: row.get("milestone_seq")?,
             summary: row.get("summary")?,
             responsibilities: row.get("responsibilities")?,
@@ -309,21 +324,24 @@ impl JournalRepo {
             serde_json::to_string(&rec.deliverables).unwrap_or_else(|_| "[]".to_string());
         let src_json =
             serde_json::to_string(&rec.source_stage_ids).unwrap_or_else(|_| "[]".to_string());
+        let room_doc_ids = Self::normalize_room_doc_ids(&rec.room_doc_ids);
+        let rdoc_ids_json =
+            serde_json::to_string(&room_doc_ids).unwrap_or_else(|_| "[]".to_string());
         let conn = self.db.lock();
         conn.execute(
             r#"
             INSERT INTO agent_journals (
                 id, room_id, agent_id, agent_name, role_key, kind, period_key,
-                start_msg_id, end_msg_id, milestone_id, milestone_ids_json, milestone_seq,
+                start_msg_id, end_msg_id, milestone_id, milestone_ids_json, room_doc_ids_json, milestone_seq,
                 summary, responsibilities, deliverables_json, open_items,
                 source_stage_ids_json, author_mode, author_agent_name,
                 access_count, created_at, updated_at
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7,
-                ?8, ?9, ?10, ?11, ?12,
-                ?13, ?14, ?15, ?16,
-                ?17, ?18, ?19,
-                0, ?20, ?20
+                ?8, ?9, ?10, ?11, ?12, ?13,
+                ?14, ?15, ?16, ?17,
+                ?18, ?19, ?20,
+                0, ?21, ?21
             )
             "#,
             params![
@@ -338,6 +356,7 @@ impl JournalRepo {
                 rec.end_msg_id,
                 primary_ms_id,
                 ms_ids_json,
+                rdoc_ids_json,
                 rec.milestone_seq,
                 rec.summary,
                 rec.responsibilities,
@@ -361,6 +380,7 @@ impl JournalRepo {
             end_msg_id: rec.end_msg_id,
             milestone_id: primary_ms_id,
             milestone_ids,
+            room_doc_ids,
             milestone_seq: rec.milestone_seq,
             summary: rec.summary.clone(),
             responsibilities: rec.responsibilities.clone(),
@@ -526,6 +546,9 @@ impl JournalRepo {
             let milestone_ids = Self::normalize_milestone_ids(&rec.milestone_id, &rec.milestone_ids);
             let ms_ids_json =
                 serde_json::to_string(&milestone_ids).unwrap_or_else(|_| "[]".to_string());
+            let room_doc_ids = Self::normalize_room_doc_ids(&rec.room_doc_ids);
+            let rdoc_ids_json =
+                serde_json::to_string(&room_doc_ids).unwrap_or_else(|_| "[]".to_string());
             let primary_ms_id = if !rec.milestone_id.trim().is_empty() {
                 rec.milestone_id.trim().to_string()
             } else {
@@ -544,22 +567,24 @@ impl JournalRepo {
                         end_msg_id = ?2,
                         milestone_id = ?3,
                         milestone_ids_json = ?4,
-                        milestone_seq = ?5,
-                        summary = ?6,
-                        responsibilities = ?7,
-                        deliverables_json = ?8,
-                        open_items = ?9,
-                        source_stage_ids_json = ?10,
-                        author_mode = ?11,
-                        author_agent_name = ?12,
-                        updated_at = ?13
-                    WHERE id = ?14
+                        room_doc_ids_json = ?5,
+                        milestone_seq = ?6,
+                        summary = ?7,
+                        responsibilities = ?8,
+                        deliverables_json = ?9,
+                        open_items = ?10,
+                        source_stage_ids_json = ?11,
+                        author_mode = ?12,
+                        author_agent_name = ?13,
+                        updated_at = ?14
+                    WHERE id = ?15
                     "#,
                     params![
                         rec.start_msg_id,
                         rec.end_msg_id,
                         primary_ms_id,
                         ms_ids_json,
+                        rdoc_ids_json,
                         rec.milestone_seq,
                         rec.summary,
                         rec.responsibilities,
@@ -578,6 +603,29 @@ impl JournalRepo {
             }
         }
         self.create(rec)
+    }
+
+    /// Remove a deleted room document ID from all journals in `room_id`.
+    /// Returns how many journal rows were updated.
+    pub fn unlink_room_doc(&self, room_id: &str, doc_id: i64) -> AppResult<usize> {
+        if doc_id <= 0 {
+            return Ok(0);
+        }
+        let all = self.list_by_room(room_id, None, None, 100)?;
+        let mut updated = 0usize;
+        let conn = self.db.lock();
+        for j in all {
+            if j.room_doc_ids.contains(&doc_id) {
+                let next: Vec<i64> = j.room_doc_ids.into_iter().filter(|&id| id != doc_id).collect();
+                let json_str = serde_json::to_string(&next).unwrap_or_else(|_| "[]".to_string());
+                conn.execute(
+                    "UPDATE agent_journals SET room_doc_ids_json = ?1 WHERE id = ?2",
+                    params![json_str, j.id],
+                )?;
+                updated += 1;
+            }
+        }
+        Ok(updated)
     }
 
     pub fn delete(&self, id: &str) -> AppResult<Option<String>> {
@@ -633,6 +681,7 @@ mod tests {
                 end_msg_id: 20,
                 milestone_id: String::new(),
                 milestone_ids: vec![],
+                room_doc_ids: vec![],
                 milestone_seq: 1,
                 summary: "完成登录鉴权".to_string(),
                 responsibilities: "后端编码".to_string(),
@@ -666,6 +715,7 @@ mod tests {
                 end_msg_id: 28,
                 milestone_id: String::new(),
                 milestone_ids: vec![],
+                room_doc_ids: vec![],
                 milestone_seq: 1,
                 summary: "周报 v1".to_string(),
                 responsibilities: "后端编码".to_string(),
@@ -688,6 +738,7 @@ mod tests {
                 end_msg_id: 40,
                 milestone_id: String::new(),
                 milestone_ids: vec![],
+                room_doc_ids: vec![],
                 milestone_seq: 1,
                 summary: "周报 v2".to_string(),
                 responsibilities: "后端编码".to_string(),
@@ -754,6 +805,7 @@ mod tests {
             end_msg_id: end,
             milestone_id: String::new(),
             milestone_ids: vec![],
+            room_doc_ids: vec![],
             milestone_seq: 1,
             summary: format!("阶段产出 {day}"),
             responsibilities: "后端实现".to_string(),
@@ -792,6 +844,7 @@ mod tests {
                 end_msg_id: 29,
                 milestone_id: String::new(),
                 milestone_ids: vec![],
+                room_doc_ids: vec![],
                 milestone_seq: 1,
                 summary: "W51 精炼周报".to_string(),
                 responsibilities: "后端实现".to_string(),

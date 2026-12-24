@@ -93,7 +93,34 @@ pub fn build_compact_transcript(
                 .filter(|s| !s.is_empty())
                 .map(|s| take_chars(s, summary_chars))
                 .unwrap_or_else(|| clean_short(m.content.trim(), body_chars, code_marker));
-            format!("- {head}: {gist}")
+            let rdoc_tag = m
+                .meta
+                .get("room_docs")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|item| {
+                            let id = item.get("id")?.as_i64().filter(|&n| n > 0)?;
+                            let title = item
+                                .get("title")
+                                .and_then(|v| v.as_str())
+                                .map(str::trim)
+                                .unwrap_or("");
+                            let ver = item.get("version").and_then(|v| v.as_i64()).unwrap_or(1);
+                            Some(match locale {
+                                PromptLocale::ZhCn => format!("[群文档 #{id}《{}》v{ver}]", take_chars(title, 28)),
+                                PromptLocale::EnUs => format!("[Room Doc #{id} \"{}\" v{ver}]", take_chars(title, 28)),
+                            })
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .unwrap_or_default();
+            if rdoc_tag.is_empty() {
+                format!("- {head}: {gist}")
+            } else {
+                format!("- {head}: {gist} {rdoc_tag}")
+            }
         })
         .collect::<Vec<_>>()
         .join("\n")

@@ -9,9 +9,9 @@ use crate::application::memory::experience_distiller::ExperienceDistiller;
 use crate::application::memory::provider_activity::{BackgroundCancelToken, ProviderActivityHub};
 use crate::domain::agent::{normalize_role_key, role_label};
 use crate::domain::journal::{
-    build_rule_based_stage_report, build_weekly_rollup_draft, format_stages_for_weekly_prompt,
-    local_day_key, local_iso_week_key, parse_stage_report_output, passes_min_activity_guard,
-    should_extend_previous_stage_report, AgentJournal, StageReportDraft,
+    build_rule_based_stage_report, build_weekly_rollup_draft, extract_room_doc_ids_for_journal,
+    format_stages_for_weekly_prompt, local_day_key, local_iso_week_key, parse_stage_report_output,
+    passes_min_activity_guard, should_extend_previous_stage_report, AgentJournal, StageReportDraft,
 };
 use crate::domain::message::Message;
 use crate::domain::milestone::{
@@ -30,6 +30,7 @@ use crate::infra::sqlite::{
     journal_repo::{JournalRepo, NewJournalRecord},
     message_repo::MessageRepo,
     milestone_repo::MilestoneRepo,
+    room_doc_repo::RoomDocRepo,
     room_repo::RoomRepo,
     settings_repo::SettingsRepo,
     Database,
@@ -295,6 +296,13 @@ impl JournalService {
             resolve_tasks_for_stage_report(start_msg_id, end_msg_id, &authored_ids, &milestones);
         let matched_milestone_ids: Vec<String> =
             matched_tasks.iter().map(|m| m.id.clone()).collect();
+        let matched_room_doc_ids = resolve_room_doc_ids_for_window(
+            &self.db,
+            room_id,
+            agent_id,
+            &window_msgs,
+            &authored_ids,
+        );
         let primary_ms_id = matched_tasks
             .last()
             .map(|m| m.id.clone())
@@ -388,6 +396,7 @@ impl JournalService {
             end_msg_id,
             milestone_id: primary_ms_id,
             milestone_ids: matched_milestone_ids,
+            room_doc_ids: matched_room_doc_ids,
             milestone_seq: primary_ms_seq,
             summary: draft.summary,
             responsibilities: draft.responsibilities,
@@ -592,10 +601,16 @@ impl JournalService {
         }
 
         let mut weekly_milestone_ids: Vec<String> = Vec::new();
+        let mut weekly_room_doc_ids: Vec<i64> = Vec::new();
         for s in &stages {
             for mid in s.effective_milestone_ids() {
                 if !weekly_milestone_ids.iter().any(|x| x == &mid) {
                     weekly_milestone_ids.push(mid);
+                }
+            }
+            for &did in &s.room_doc_ids {
+                if did > 0 && !weekly_room_doc_ids.contains(&did) {
+                    weekly_room_doc_ids.push(did);
                 }
             }
         }
@@ -616,6 +631,7 @@ impl JournalService {
             end_msg_id: max_end,
             milestone_id: weekly_primary_ms_id,
             milestone_ids: weekly_milestone_ids,
+            room_doc_ids: weekly_room_doc_ids,
             milestone_seq: last.map(|s| s.milestone_seq).unwrap_or(0),
             summary: draft.summary,
             responsibilities: draft.responsibilities,
@@ -1114,6 +1130,28 @@ impl JournalService {
     }
 }
 
+fn resolve_room_doc_ids_for_window(
+    db: &Database,
+    room_id: &str,
+    agent_id: &str,
+    window_msgs: &[Message],
+    authored_ids: &[i64],
+) -> Vec<i64> {
+    let mut ids = extract_room_doc_ids_for_journal(agent_id, window_msgs);
+    if !authored_ids.is_empty() {
+        if let Ok(room_docs) = RoomDocRepo::new(db.clone()).list_by_room(room_id, 100) {
+            for doc in room_docs {
+                if let Some(src_id) = doc.source_msg_id {
+                    if authored_ids.contains(&src_id) && !ids.contains(&doc.id) {
+                        ids.push(doc.id);
+                    }
+                }
+            }
+        }
+    }
+    ids
+}
+
 /// Zero-latency (0 CLI calls) continuity snapshot invoked right before a 25-turn auto-rollover
 /// when a member chatted nonstop without hitting the 30m quiet threshold yet.
 /// Ensures the freshly rolled-over CLI session always receives a structured handover Stage Report.
@@ -1158,6 +1196,8 @@ pub fn ensure_rollover_handover_snapshot(
         resolve_tasks_for_stage_report(start_msg_id, end_msg_id, &authored_ids, milestones);
     let matched_milestone_ids: Vec<String> =
         matched_tasks.iter().map(|m| m.id.clone()).collect();
+    let matched_room_doc_ids =
+        resolve_room_doc_ids_for_window(db, room_id, &member.agent.id, &window_msgs, &authored_ids);
     let primary_ms_id = matched_tasks
         .last()
         .map(|m| m.id.clone())
@@ -1209,6 +1249,7 @@ pub fn ensure_rollover_handover_snapshot(
             end_msg_id,
             milestone_id: primary_ms_id,
             milestone_ids: matched_milestone_ids,
+            room_doc_ids: matched_room_doc_ids,
             milestone_seq: primary_ms_seq,
             summary: draft.summary,
             responsibilities: draft.responsibilities,
@@ -1547,6 +1588,7 @@ mod tests {
                 end_msg_id: m1.id,
                 milestone_id: String::new(),
                 milestone_ids: vec![],
+                room_doc_ids: vec![],
                 milestone_seq: 0,
                 summary: "完成了登录鉴权 JWT 与 Refresh Token 单次轮换防重放机制及并发刷新锁单元测试。".to_string(),
                 responsibilities: "负责鉴权后端实现".to_string(),
@@ -1780,6 +1822,112 @@ mod tests {
         assert_eq!(weeklies.len(), 1);
         assert_eq!(weeklies[0].source_stage_ids, vec![journal.id]);
         assert_eq!(weeklies[0].milestone_ids, vec![task_a.id, task_b.id]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn stage_report_and_weekly_rollup_bind_room_docs_and_unlink_on_delete() {
+        use crate::application::project_doc_service::ProjectDocService;
+        use crate::application::room_doc_service::RoomDocService;
+        use crate::domain::agent::CreateAgentInput;
+        use crate::domain::room_doc::CreateRoomDocInput;
+        use crate::infra::sqlite::agent_repo::AgentRepo;
+        use crate::infra::sqlite::room_repo::NewRoomRecord;
+        use serde_json::{json, Map};
+
+        let dir =
+            std::env::temp_dir().join(format!("one-jrn-rdoc-link-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let paths = crate::shared::paths::AppPaths::from_data_dir(dir.clone());
+        let db = Database::open(&dir.join("test.sqlite3")).unwrap();
+        let agent_repo = AgentRepo::new(db.clone());
+        let room_repo = RoomRepo::new(db.clone());
+        let msg_repo = MessageRepo::new(db.clone());
+        let jrn_repo = JournalRepo::new(db.clone());
+        let events: Arc<dyn EventBus> = Arc::new(DummyBus {
+            events: std::sync::Mutex::new(Vec::new()),
+        });
+        let pdoc_svc = ProjectDocService::new(db.clone(), events.clone());
+        let rdoc_svc = RoomDocService::new(db.clone(), pdoc_svc, events.clone());
+        let svc = JournalService::new(
+            db.clone(),
+            BuiltinSidecarManager::new(paths),
+            ProviderActivityHub::new(),
+            events,
+        );
+
+        let arch = agent_repo
+            .create(&CreateAgentInput {
+                name: "方案专家".to_string(),
+                provider: "ollama".to_string(),
+                title: "planning".to_string(),
+                personality: String::new(),
+                avatar_emoji: "🧠".to_string(),
+                avatar_color: "#2563eb".to_string(),
+                model: "nonexistent-local-model".to_string(),
+                reasoning_effort: String::new(),
+                role_prompt: String::new(),
+                default_cwd: String::new(),
+                sandbox_mode: "readonly".to_string(),
+                enabled_skills: vec![],
+            })
+            .unwrap();
+        let room = room_repo
+            .create(&NewRoomRecord {
+                name: "Doc Link Room".to_string(),
+                kind: "group".to_string(),
+                workspace_id: "ws_default".to_string(),
+                member_ids: vec![arch.id.clone()],
+                ..Default::default()
+            })
+            .unwrap();
+
+        let doc1 = rdoc_svc
+            .create(
+                &room.id,
+                &CreateRoomDocInput {
+                    title: "接口国密安全方案".to_string(),
+                    category: "design".to_string(),
+                    summary: "SM4-GCM 方案".to_string(),
+                    content: "# 方案正文".to_string(),
+                    author_agent_id: arch.id.clone(),
+                    author_name: "方案专家".to_string(),
+                    source_msg_id: None,
+                },
+            )
+            .unwrap();
+        let mut meta = Map::new();
+        meta.insert(
+            "room_docs".to_string(),
+            json!([{ "id": doc1.id, "title": doc1.title, "version": 1, "action": "created" }]),
+        );
+        // Short chat prose alone (<80 chars) would fail Min-Activity Guard without room_docs signal!
+        let m1 = msg_repo
+            .add(&room.id, "agent", &arch.id, "方案专家", "已整理方案文档。", &[], &[], &meta, None)
+            .unwrap();
+        let _ = RoomDocRepo::new(db.clone()).bind_source_msg_id(&room.id, &[doc1.id], m1.id);
+
+        let outcome = svc
+            .generate_stage_report(&room.id, &arch.id, false, None)
+            .await
+            .unwrap();
+        let StageGenerationOutcome::Created { journal, .. } = outcome else {
+            panic!("expected Created stage report triggered by room_doc artifact");
+        };
+        assert_eq!(journal.room_doc_ids, vec![doc1.id]);
+
+        let weeklies = svc
+            .generate_weekly_rollup(&room.id, Some(&arch.id))
+            .await
+            .unwrap();
+        assert_eq!(weeklies.len(), 1);
+        assert_eq!(weeklies[0].room_doc_ids, vec![doc1.id]);
+
+        // Deleting the room doc cleanly prunes its ID from both stage report and weekly rollup.
+        rdoc_svc.delete(&room.id, doc1.id).unwrap();
+        assert!(jrn_repo.get(&journal.id).unwrap().unwrap().room_doc_ids.is_empty());
+        assert!(jrn_repo.get(&weeklies[0].id).unwrap().unwrap().room_doc_ids.is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

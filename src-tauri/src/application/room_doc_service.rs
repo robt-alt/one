@@ -6,7 +6,8 @@ use crate::domain::room_doc::{
     CreateRoomDocInput, PromoteRoomDocInput, PromoteRoomDocResult, RoomDoc, UpdateRoomDocInput,
 };
 use crate::infra::sqlite::{
-    project_doc_repo::ProjectDocRepo, room_doc_repo::RoomDocRepo, room_repo::RoomRepo, Database,
+    journal_repo::JournalRepo, project_doc_repo::ProjectDocRepo, room_doc_repo::RoomDocRepo,
+    room_repo::RoomRepo, Database,
 };
 use crate::shared::error::{AppError, AppResult};
 use crate::shared::events::{DomainEvent, EventBus};
@@ -16,6 +17,7 @@ pub struct RoomDocService {
     doc_repo: RoomDocRepo,
     room_repo: RoomRepo,
     project_doc_repo: ProjectDocRepo,
+    journal_repo: JournalRepo,
     project_docs: ProjectDocService,
     events: Arc<dyn EventBus>,
 }
@@ -25,7 +27,8 @@ impl RoomDocService {
         Self {
             doc_repo: RoomDocRepo::new(db.clone()),
             room_repo: RoomRepo::new(db.clone()),
-            project_doc_repo: ProjectDocRepo::new(db),
+            project_doc_repo: ProjectDocRepo::new(db.clone()),
+            journal_repo: JournalRepo::new(db),
             project_docs,
             events,
         }
@@ -70,6 +73,11 @@ impl RoomDocService {
         let deleted = self.doc_repo.delete(room_id, doc_id)?;
         if !deleted {
             return Err(AppError::not_found("room_doc.not_found"));
+        }
+        if self.journal_repo.unlink_room_doc(room_id, doc_id).unwrap_or(0) > 0 {
+            self.events.emit(DomainEvent::RoomMemoryChanged {
+                room_id: room_id.to_string(),
+            });
         }
         self.emit_room_docs_changed(room_id)?;
         Ok(true)

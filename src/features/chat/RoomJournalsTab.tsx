@@ -4,8 +4,8 @@ import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
 import { journalMatchesTask } from "@/features/chat/RoomMilestonesTab";
 import { ipc } from "@/shared/api/ipcClient";
-import type { AgentJournal, Room, RoomMilestone } from "@/shared/types/domain";
-import { ChevronRightIcon } from "@/shared/ui/Icons";
+import type { AgentJournal, Room, RoomDoc, RoomMilestone } from "@/shared/types/domain";
+import { ChevronRightIcon, FileTextIcon } from "@/shared/ui/Icons";
 import { Select } from "@/shared/ui/Select";
 import { formatTimestamp } from "@/shared/utils/formatters";
 
@@ -13,12 +13,14 @@ interface RoomJournalsTabProps {
   room: Room;
   milestones: RoomMilestone[];
   journals: AgentJournal[];
+  roomDocs: RoomDoc[];
   loading: boolean;
   taskFilterId: string | null;
   onSelectTaskFilter: (taskId: string) => void;
   onClearTaskFilter: () => void;
   onRefresh: () => Promise<void>;
   onJumpToRange: (msgId: number) => void;
+  onOpenRoomDoc: (docId: number) => void;
 }
 
 type KindFilter = "all" | "stage" | "weekly";
@@ -27,12 +29,14 @@ export const RoomJournalsTab: React.FC<RoomJournalsTabProps> = ({
   room,
   milestones,
   journals,
+  roomDocs,
   loading,
   taskFilterId,
   onSelectTaskFilter,
   onClearTaskFilter,
   onRefresh,
   onJumpToRange,
+  onOpenRoomDoc,
 }) => {
   const { t } = useTranslation(["chat", "common"]);
   const openModal = useAppStore((s) => s.openModal);
@@ -66,6 +70,18 @@ export const RoomJournalsTab: React.FC<RoomJournalsTabProps> = ({
     () => new Map(journals.map((j) => [j.id, j])),
     [journals]
   );
+  const roomDocById = useMemo(
+    () => new Map(roomDocs.map((d) => [d.id, d])),
+    [roomDocs]
+  );
+  const resolveRoomDocsForJournal = (j: AgentJournal): RoomDoc[] => {
+    const out: RoomDoc[] = [];
+    for (const id of j.room_doc_ids || []) {
+      const found = roomDocById.get(id);
+      if (found) out.push(found);
+    }
+    return out;
+  };
   const activeTaskFilter = taskFilterId ? taskById.get(taskFilterId) || null : null;
 
   const resolveTasksForJournal = (j: AgentJournal): RoomMilestone[] => {
@@ -348,6 +364,19 @@ export const RoomJournalsTab: React.FC<RoomJournalsTabProps> = ({
                                 : j.milestone_seq > 0 && (
                                     <span className="journal-ms-tag">#{j.milestone_seq}</span>
                                   )}
+                              {(() => {
+                                const linkedDocs = resolveRoomDocsForJournal(j);
+                                if (linkedDocs.length === 0) return null;
+                                return (
+                                  <span
+                                    className="journal-doc-count-tag"
+                                    title={linkedDocs.map((d) => d.title).join("、")}
+                                  >
+                                    <FileTextIcon size={10.5} />
+                                    <span>{linkedDocs.length}</span>
+                                  </span>
+                                );
+                              })()}
                             </div>
                             <div className="journal-tl-head-right">
                               <span className="journal-tl-time">
@@ -414,6 +443,30 @@ export const RoomJournalsTab: React.FC<RoomJournalsTabProps> = ({
                                 <span>{j.open_items}</span>
                               </div>
                             )}
+
+                            {(() => {
+                              const linkedDocs = resolveRoomDocsForJournal(j);
+                              if (linkedDocs.length === 0) return null;
+                              return (
+                                <div className="journal-doc-chips">
+                                  {linkedDocs.map((doc) => (
+                                    <button
+                                      key={`${j.id}-rdoc-${doc.id}`}
+                                      type="button"
+                                      className="journal-doc-chip"
+                                      title={t("chat:memoryDrawer.journals.openRoomDocTip", {
+                                        title: doc.title,
+                                      })}
+                                      onClick={() => onOpenRoomDoc(doc.id)}
+                                    >
+                                      <FileTextIcon size={12} />
+                                      <span className="journal-doc-chip-title">{doc.title}</span>
+                                      <span className="journal-doc-chip-ver">v{doc.version}</span>
+                                    </button>
+                                  ))}
+                                </div>
+                              );
+                            })()}
 
                             {j.deliverables.length > 0 && (
                               <div className="milestone-deliverables">

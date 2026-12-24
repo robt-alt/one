@@ -389,6 +389,7 @@
       "locateRangeTip": "Jump to and highlight the start of this report's message range",
       "sourceStages": "Rolled up from {{count}} stage report(s)",
       "sourceStagesDeleted": "Linked stage reports are no longer present.",
+      "openRoomDocTip": "Click to open room document \"{{title}}\" in side dock",
       "filterByTaskLabel": "Task filter: #{{seq}} {{title}}",
       "filterByTaskTip": "Click to filter reports linked to \"{{title}}\"",
       "clearTaskFilter": "Show all",
