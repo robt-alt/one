@@ -252,7 +252,17 @@ export const ProjectDocReaderStage: React.FC<ProjectDocReaderStageProps> = ({
             )}
 
             <div className="pdoc-paper-body">
-              <MarkdownView content={doc.content} />
+              {doc.content.trim() ? (
+                <MarkdownView content={doc.content} />
+              ) : (
+                <button
+                  type="button"
+                  className="pdoc-empty-body-cta"
+                  onClick={() => onEdit(doc.id)}
+                >
+                  {t("projectSpace:inline.emptyBodyPlaceholder")}
+                </button>
+              )}
             </div>
 
             {childrenList.length > 0 && (

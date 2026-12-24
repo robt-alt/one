@@ -1,8 +1,6 @@
 use std::sync::Arc;
 
-use crate::domain::project_doc::{
-    normalize_doc_node_type, CreateProjectDocInput, ProjectDoc, UpdateProjectDocInput,
-};
+use crate::domain::project_doc::{CreateProjectDocInput, ProjectDoc, UpdateProjectDocInput};
 use crate::infra::sqlite::{
     project_doc_repo::ProjectDocRepo, workspace_repo::WorkspaceRepo, Database,
 };
@@ -45,10 +43,6 @@ impl ProjectDocService {
         if input.title.trim().is_empty() {
             return Err(AppError::invalid("project_doc.title_required"));
         }
-        let is_folder = normalize_doc_node_type(&input.node_type) == "folder";
-        if !is_folder && input.content.trim().is_empty() {
-            return Err(AppError::invalid("project_doc.content_required"));
-        }
 
         let target_ws_id = input.workspace_id.trim();
         let (root_id, source_ws_id, source_ws_name) = if !target_ws_id.is_empty() {
@@ -78,19 +72,12 @@ impl ProjectDocService {
     }
 
     pub fn update(&self, doc_id: i64, patch: &UpdateProjectDocInput) -> AppResult<ProjectDoc> {
-        let Some(existing) = self.doc_repo.get(doc_id)? else {
+        let Some(_existing) = self.doc_repo.get(doc_id)? else {
             return Err(AppError::not_found("project_doc.not_found"));
         };
         if let Some(ref t) = patch.title {
             if t.trim().is_empty() {
                 return Err(AppError::invalid("project_doc.title_required"));
-            }
-        }
-        if !existing.is_folder() {
-            if let Some(ref c) = patch.content {
-                if c.trim().is_empty() {
-                    return Err(AppError::invalid("project_doc.content_required"));
-                }
             }
         }
         let Some(updated) = self.doc_repo.update(doc_id, patch)? else {
@@ -111,5 +98,68 @@ impl ProjectDocService {
             docs: self.doc_repo.list_all()?,
         });
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shared::events::DomainEvent;
+
+    struct NoopBus;
+    impl EventBus for NoopBus {
+        fn emit(&self, _event: DomainEvent) {}
+    }
+
+    #[test]
+    fn instant_empty_doc_create_and_silent_autosave_preserve_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(&dir.path().join("test.sqlite3")).unwrap();
+        let svc = ProjectDocService::new(db, Arc::new(NoopBus));
+
+        let created = svc
+            .create(&CreateProjectDocInput {
+                workspace_id: String::new(),
+                parent_id: None,
+                node_type: "doc".to_string(),
+                title: "未命名文档".to_string(),
+                category: "design".to_string(),
+                summary: String::new(),
+                content: String::new(),
+                source_room_id: String::new(),
+                source_room_name: String::new(),
+                source_msg_id: None,
+                author_name: "我".to_string(),
+            })
+            .unwrap();
+        assert_eq!(created.version, 1);
+        assert_eq!(created.content, "");
+
+        let autosaved = svc
+            .update(
+                created.id,
+                &UpdateProjectDocInput {
+                    title: Some("DevOps 发布规范".to_string()),
+                    content: Some("## 第一节\n自动保存正文".to_string()),
+                    bump_version: Some(false),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(autosaved.title, "DevOps 发布规范");
+        assert_eq!(autosaved.content, "## 第一节\n自动保存正文");
+        assert_eq!(autosaved.version, 1);
+
+        let finalized = svc
+            .update(
+                created.id,
+                &UpdateProjectDocInput {
+                    content: Some("## 第一节\n自动保存正文".to_string()),
+                    bump_version: Some(true),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(finalized.version, 2);
     }
 }

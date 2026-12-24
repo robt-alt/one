@@ -15,77 +15,116 @@ import type { DocOutlineHeading } from "@/features/projectSpace/editor/types";
 import { ipc } from "@/shared/api/ipcClient";
 import type { ProjectDoc, ProjectDocCategory } from "@/shared/types/domain";
 import { FolderIcon, OutlineIcon } from "@/shared/ui/Icons";
-import { formatDocContributors, resolveSelfNickname } from "@/shared/utils/formatters";
 import { flattenDocParentOptions, isDocFolder } from "@/shared/utils/projectDocTree";
 
-export interface ProjectDocCreateContext {
-  workspaceId: string;
-  rootName: string;
-  initialParentId: number | null;
-  sourceRoomId?: string;
-  sourceRoomName?: string;
-  draftNonce: number;
+const AUTO_SAVE_DEBOUNCE_MS = 600;
+
+interface DocSnapshot {
+  title: string;
+  category: ProjectDocCategory;
+  parentId: number | null;
+  summary: string;
+  content: string;
+}
+
+type SaveMode = "auto" | "manual" | "finish";
+type SaveStatus = "idle" | "saving" | "saved" | "error";
+
+function formatClockHHMMSS(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+function snapshotsEqual(a: DocSnapshot, b: DocSnapshot, isFolder: boolean): boolean {
+  if (a.title !== b.title || a.parentId !== b.parentId || a.summary !== b.summary) {
+    return false;
+  }
+  if (!isFolder && (a.category !== b.category || a.content !== b.content)) {
+    return false;
+  }
+  return true;
+}
+
+function hasSubstantiveDocChange(a: DocSnapshot, b: DocSnapshot): boolean {
+  return (
+    a.title !== b.title ||
+    a.category !== b.category ||
+    a.summary !== b.summary ||
+    a.content !== b.content
+  );
 }
 
 interface ProjectDocInlineEditorProps {
-  doc?: ProjectDoc | null;
-  createContext?: ProjectDocCreateContext | null;
+  doc: ProjectDoc;
+  isNewlyCreated?: boolean;
   rootDocs: ProjectDoc[];
   presence?: DocPresenceSummary | null;
   compact?: boolean;
   breadcrumb?: React.ReactNode;
   showToc?: boolean;
   onToggleToc?: () => void;
-  onDraftMetaChange?: (patch: { parentId: number | null; title: string }) => void;
-  onCancel: () => void;
-  onSaved: (updated: ProjectDoc) => void;
+  onDone: (latest: ProjectDoc) => void;
 }
 
 /**
- * Yuque-inspired extensible in-place WYSIWYG document & folder editor:
- * - Full-bleed sticky doc topbar (status, Properties popover, MD source toggle,
- *   Outline toggle, Cancel & Save New Version ⌘S)
- * - Slim full-width formatting ribbon powered by `EDITOR_BLOCK_PLUGINS`
- * - Pure white centered writing canvas (Title + Rich WYSIWYG Markdown prose)
- * - Collapsible right-hand live Outline (TOC) + subtle bottom-left word count
+ * Yuque/Feishu-style in-place WYSIWYG document & folder editor with continuous auto-save:
+ * - Single-flight debounced auto-save (600ms) + trailing-edit queue + unmount/hide flush
+ * - Never recreates TipTap on own auto-save (`docKey = String(doc.id)`), preserving cursor & undo stack
+ * - Silent auto-saves keep `version` stable (`bump_version: false`); clicking Done bumps once for edited existing docs
+ * - `⌘S` immediately flushes save in place without leaving the editor
  */
 export const ProjectDocInlineEditor: React.FC<ProjectDocInlineEditorProps> = ({
-  doc = null,
-  createContext = null,
+  doc,
+  isNewlyCreated = false,
   rootDocs,
   presence,
   compact = false,
   breadcrumb,
   showToc = true,
   onToggleToc,
-  onDraftMetaChange,
-  onCancel,
-  onSaved,
+  onDone,
 }) => {
   const { t } = useTranslation(["projectSpace", "common"]);
-  const rooms = useAppStore((s) => s.rooms);
-  const activeRoomId = useAppStore((s) => s.activeRoomId);
   const toast = useAppStore((s) => s.toast);
+  const upsertProjectDoc = useAppStore((s) => s.upsertProjectDoc);
 
-  const isCreating = !doc;
-  const isFolder = Boolean(doc && isDocFolder(doc));
-  const initialParentId = doc ? doc.parent_id : createContext?.initialParentId ?? null;
+  const isFolder = isDocFolder(doc);
+  const untitledFallback = t("projectSpace:inline.untitledDoc");
 
-  const [title, setTitle] = useState(doc?.title ?? "");
-  const [category, setCategory] = useState<ProjectDocCategory>(
-    ((doc?.category as ProjectDocCategory) || "design")
+  const initialSnap = useMemo<DocSnapshot>(
+    () => ({
+      title: doc.title,
+      category: (doc.category as ProjectDocCategory) || "design",
+      parentId: doc.parent_id ?? null,
+      summary: doc.summary,
+      content: doc.content.trim(),
+    }),
+    // Capture once per mounted doc id (parent mounts with `key={doc.id}`).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [doc.id]
   );
+
+  // Start with a blank title input when a brand-new untitled doc opens so users can type directly.
+  const [title, setTitle] = useState(() =>
+    isNewlyCreated && !isFolder && doc.title === untitledFallback ? "" : doc.title
+  );
+  const [category, setCategory] = useState<ProjectDocCategory>(initialSnap.category);
   const [parentIdStr, setParentIdStr] = useState(
-    initialParentId !== null && initialParentId > 0 ? String(initialParentId) : ""
+    initialSnap.parentId !== null && initialSnap.parentId > 0 ? String(initialSnap.parentId) : ""
   );
-  const [summary, setSummary] = useState(doc?.summary ?? "");
-  const [content, setContent] = useState(doc?.content ?? "");
+  const [summary, setSummary] = useState(initialSnap.summary);
+  const [content, setContent] = useState(doc.content);
   const [sourceMode, setSourceMode] = useState(false);
-  const [saving, setSaving] = useState(false);
+
+  const [savedSnap, setSavedSnap] = useState<DocSnapshot>(initialSnap);
+  const [saveStatus, setSaveStatus] = useState<SaveStatus>("idle");
+  const [savedTimeText, setSavedTimeText] = useState<string>("");
+  const [lastSaveMode, setLastSaveMode] = useState<SaveMode>("auto");
+  const [finishing, setFinishing] = useState(false);
 
   const [editorInstance, setEditorInstance] = useState<Editor | null>(null);
   const [liveHeadings, setLiveHeadings] = useState<DocOutlineHeading[]>(() =>
-    extractOutlineFromMarkdown(doc?.content ?? "")
+    extractOutlineFromMarkdown(doc.content)
   );
   const [activeHeadingIdx, setActiveHeadingIdx] = useState(0);
 
@@ -94,42 +133,23 @@ export const ProjectDocInlineEditor: React.FC<ProjectDocInlineEditorProps> = ({
   const titleInputRef = useRef<HTMLInputElement>(null);
   const sourceTextareaRef = useRef<HTMLTextAreaElement>(null);
 
-  const draftNonce = createContext?.draftNonce ?? 0;
+  const initialSnapRef = useRef<DocSnapshot>(initialSnap);
+  const savedSnapRef = useRef<DocSnapshot>(initialSnap);
+  const latestDocRef = useRef<ProjectDoc>(doc);
+  latestDocRef.current = doc;
 
-  const initialParentIdRef = useRef(initialParentId);
-  initialParentIdRef.current = initialParentId;
+  const composingRef = useRef(false);
+  const unmountedRef = useRef(false);
+  const debounceTimerRef = useRef<number | null>(null);
+  const inFlightRef = useRef<Promise<ProjectDoc | null> | null>(null);
+  const queuedAutoSaveRef = useRef(false);
 
+  // Focus title input right away when opening a newly created document or editing a folder.
   useEffect(() => {
-    if (doc) {
-      setTitle(doc.title);
-      setCategory((doc.category as ProjectDocCategory) || "design");
-      setParentIdStr(doc.parent_id ? String(doc.parent_id) : "");
-      setSummary(doc.summary);
-      setContent(doc.content);
-      setLiveHeadings(extractOutlineFromMarkdown(doc.content));
-      setActiveHeadingIdx(0);
-      return;
+    if (isNewlyCreated || isFolder) {
+      window.setTimeout(() => titleInputRef.current?.focus(), 0);
     }
-    const nextPid = initialParentIdRef.current;
-    setTitle("");
-    setCategory("design");
-    setParentIdStr(nextPid !== null && nextPid > 0 ? String(nextPid) : "");
-    setSummary("");
-    setContent("");
-    setSourceMode(false);
-    setLiveHeadings([]);
-    setActiveHeadingIdx(0);
-    window.setTimeout(() => titleInputRef.current?.focus(), 0);
-  }, [
-    doc?.id,
-    doc?.updated_at,
-    doc?.title,
-    doc?.category,
-    doc?.parent_id,
-    doc?.summary,
-    doc?.content,
-    draftNonce,
-  ]);
+  }, [doc.id, isNewlyCreated, isFolder]);
 
   // Auto-grow raw Markdown source textarea when user switches to MD source mode.
   useEffect(() => {
@@ -147,12 +167,12 @@ export const ProjectDocInlineEditor: React.FC<ProjectDocInlineEditorProps> = ({
   }, [content, sourceMode]);
 
   const parentSelectOptions = useMemo(() => {
-    const treeOpts = flattenDocParentOptions(rootDocs, doc?.id ?? null);
+    const treeOpts = flattenDocParentOptions(rootDocs, doc.id);
     return [
       { value: "", label: t("projectSpace:parentRoot") },
       ...treeOpts.map((o) => ({ value: String(o.id), label: o.label })),
     ];
-  }, [rootDocs, doc?.id, t]);
+  }, [rootDocs, doc.id, t]);
 
   const parsedParentId = useMemo(() => {
     if (!parentIdStr) return null;
@@ -160,141 +180,217 @@ export const ProjectDocInlineEditor: React.FC<ProjectDocInlineEditorProps> = ({
     return Number.isFinite(id) && rootDocs.some((d) => d.id === id) ? id : null;
   }, [parentIdStr, rootDocs]);
 
-  const isDirty = isCreating
-    ? Boolean(title.trim() || summary.trim() || content.trim())
-    : title.trim() !== doc.title ||
-      summary.trim() !== doc.summary ||
-      parsedParentId !== doc.parent_id ||
-      (!isFolder && (category !== doc.category || content.trim() !== doc.content.trim()));
+  const currentSnap = useMemo<DocSnapshot>(
+    () => ({
+      title: title.trim() || (isFolder ? latestDocRef.current.title : untitledFallback),
+      category,
+      parentId: parsedParentId,
+      summary: summary.trim(),
+      content: content.trim(),
+    }),
+    [title, isFolder, untitledFallback, category, parsedParentId, summary, content]
+  );
 
+  const latestRef = useRef({
+    docId: doc.id,
+    isFolder,
+    isNewlyCreated,
+    snap: currentSnap,
+  });
+  latestRef.current = {
+    docId: doc.id,
+    isFolder,
+    isNewlyCreated,
+    snap: currentSnap,
+  };
+
+  const isDirty = !snapshotsEqual(currentSnap, savedSnap, isFolder);
   const charCount = useMemo(() => content.replace(/\s+/g, "").length, [content]);
 
-  const handleTitleChange = (nextTitle: string) => {
-    setTitle(nextTitle);
-    if (isCreating) {
-      onDraftMetaChange?.({ parentId: parsedParentId, title: nextTitle });
+  const clearDebounceTimer = useCallback(() => {
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
     }
-  };
+  }, []);
 
-  const handleParentChange = (nextParentStr: string) => {
-    setParentIdStr(nextParentStr);
-    if (isCreating) {
-      onDraftMetaChange?.({
-        parentId: nextParentStr ? Number(nextParentStr) : null,
-        title,
-      });
-    }
-  };
+  const performSave = useCallback(
+    async (opts: { bumpVersion: boolean; mode: SaveMode }): Promise<ProjectDoc | null> => {
+      clearDebounceTimer();
 
-  const handleSave = useCallback(async () => {
-    if (saving) return;
-    const cleanTitle = title.trim();
-    const cleanContent = content.trim();
-    if (!cleanTitle) {
-      toast(t("projectSpace:toast.titleRequired"));
-      titleInputRef.current?.focus();
-      return;
-    }
-    if (!isFolder && !cleanContent) {
-      toast(t("projectSpace:toast.contentRequired"));
-      if (sourceMode) {
-        sourceTextareaRef.current?.focus();
-      } else {
-        editorInstance?.commands.focus("end");
+      if (inFlightRef.current) {
+        if (opts.mode === "auto") {
+          queuedAutoSaveRef.current = true;
+          return null;
+        }
+        await inFlightRef.current;
       }
-      return;
-    }
 
-    setSaving(true);
-    try {
-      if (isCreating) {
-        const selfName = resolveSelfNickname(
-          rooms,
-          createContext?.sourceRoomId || activeRoomId,
-          t("common:labels.meShort")
-        );
-        const authors = formatDocContributors(undefined, selfName, t("common:labels.meShort"));
-        const created = await ipc.createProjectDoc({
-          workspace_id: createContext?.workspaceId || "",
-          parent_id: parsedParentId,
-          node_type: "doc",
-          title: cleanTitle,
-          category,
-          summary: summary.trim(),
-          content: cleanContent,
-          source_room_id: createContext?.sourceRoomId || "",
-          source_room_name: createContext?.sourceRoomName || "",
-          source_msg_id: null,
-          author_name: authors,
-        });
-        toast(
-          t("projectSpace:toast.created", {
-            root: createContext?.rootName || t("common:labels.defaultWorkspace"),
+      const { docId, isFolder: folderMode, snap } = latestRef.current;
+      const dirtyNow = !snapshotsEqual(snap, savedSnapRef.current, folderMode);
+      const needsBump = opts.bumpVersion && !folderMode;
+
+      if (!dirtyNow && !needsBump) {
+        return latestDocRef.current;
+      }
+
+      if (!unmountedRef.current) {
+        setSaveStatus("saving");
+      }
+
+      const task = (async (): Promise<ProjectDoc | null> => {
+        try {
+          const updated = await ipc.updateProjectDoc(docId, {
+            parent_id: snap.parentId,
+            title: snap.title,
+            category: folderMode ? undefined : snap.category,
+            summary: snap.summary,
+            content: folderMode ? undefined : snap.content,
+            bump_version: opts.bumpVersion,
+          });
+          savedSnapRef.current = snap;
+          latestDocRef.current = updated;
+          upsertProjectDoc(updated);
+          if (!unmountedRef.current) {
+            setSavedSnap(snap);
+            setSaveStatus("saved");
+            setSavedTimeText(formatClockHHMMSS(new Date()));
+            setLastSaveMode(opts.mode);
+          }
+          return updated;
+        } catch (e) {
+          if (!unmountedRef.current) {
+            setSaveStatus("error");
+            if (opts.mode !== "auto") {
+              toast((e as Error).message);
+            }
+          }
+          return null;
+        } finally {
+          inFlightRef.current = null;
+          if (queuedAutoSaveRef.current && !unmountedRef.current) {
+            queuedAutoSaveRef.current = false;
+            const stillDirty = !snapshotsEqual(
+              latestRef.current.snap,
+              savedSnapRef.current,
+              latestRef.current.isFolder
+            );
+            if (stillDirty) {
+              void performSave({ bumpVersion: false, mode: "auto" });
+            }
+          }
+        }
+      })();
+
+      inFlightRef.current = task;
+      return task;
+    },
+    [clearDebounceTimer, toast, upsertProjectDoc]
+  );
+
+  // Debounced continuous auto-save whenever local fields differ from the last persisted snapshot.
+  useEffect(() => {
+    if (!isDirty) return;
+    setSaveStatus((prev) => (prev === "error" ? "idle" : prev));
+    clearDebounceTimer();
+    const schedule = (delayMs: number) => {
+      debounceTimerRef.current = window.setTimeout(() => {
+        debounceTimerRef.current = null;
+        if (composingRef.current) {
+          schedule(350);
+          return;
+        }
+        void performSave({ bumpVersion: false, mode: "auto" });
+      }, delayMs);
+    };
+    schedule(AUTO_SAVE_DEBOUNCE_MS);
+    return clearDebounceTimer;
+  }, [currentSnap, isDirty, clearDebounceTimer, performSave]);
+
+  // Flush any pending unsaved edits when switching tabs/windows or closing the app.
+  useEffect(() => {
+    const flushNow = () => {
+      const { isFolder: folderMode, snap } = latestRef.current;
+      if (!snapshotsEqual(snap, savedSnapRef.current, folderMode)) {
+        void performSave({ bumpVersion: false, mode: "auto" });
+      }
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") flushNow();
+    };
+    window.addEventListener("pagehide", flushNow);
+    window.addEventListener("beforeunload", flushNow);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      window.removeEventListener("pagehide", flushNow);
+      window.removeEventListener("beforeunload", flushNow);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [performSave]);
+
+  // Safety-net flush on unmount (e.g., user clicks another doc in the tree without waiting 600ms).
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+      clearDebounceTimer();
+      const { docId, isFolder: folderMode, snap } = latestRef.current;
+      if (!snapshotsEqual(snap, savedSnapRef.current, folderMode)) {
+        void ipc
+          .updateProjectDoc(docId, {
+            parent_id: snap.parentId,
+            title: snap.title,
+            category: folderMode ? undefined : snap.category,
+            summary: snap.summary,
+            content: folderMode ? undefined : snap.content,
+            bump_version: false,
           })
-        );
-        onSaved(created);
-      } else {
-        const updated = await ipc.updateProjectDoc(doc.id, {
-          parent_id: parsedParentId,
-          title: cleanTitle,
-          category: isFolder ? undefined : category,
-          summary: summary.trim(),
-          content: isFolder ? undefined : cleanContent,
-        });
-        toast(
-          isFolder
-            ? t("projectSpace:toast.folderUpdated", { title: updated.title })
-            : t("projectSpace:toast.updated", {
-                title: updated.title,
-                version: updated.version,
-              })
-        );
-        onSaved(updated);
+          .then((updated) => upsertProjectDoc(updated))
+          .catch(() => {
+            // ignore unmount background flush failure
+          });
       }
-    } catch (e) {
-      toast((e as Error).message);
-    } finally {
-      setSaving(false);
-    }
-  }, [
-    saving,
-    title,
-    content,
-    isFolder,
-    isCreating,
-    sourceMode,
-    editorInstance,
-    rooms,
-    activeRoomId,
-    createContext,
-    doc,
-    parsedParentId,
-    category,
-    summary,
-    toast,
-    t,
-    onSaved,
-  ]);
+    };
+  }, [clearDebounceTimer, upsertProjectDoc]);
 
-  // Global Cmd+S / Ctrl+S save shortcut while editing.
+  const handleDone = useCallback(async () => {
+    if (finishing) return;
+    setFinishing(true);
+    try {
+      const { isFolder: folderMode, isNewlyCreated: newDoc, snap } = latestRef.current;
+      const shouldBumpVersion =
+        !newDoc && !folderMode && hasSubstantiveDocChange(snap, initialSnapRef.current);
+      const saved = await performSave({ bumpVersion: shouldBumpVersion, mode: "finish" });
+      if (saved === null && !snapshotsEqual(snap, savedSnapRef.current, folderMode)) {
+        return;
+      }
+      onDone(saved ?? latestDocRef.current);
+    } finally {
+      if (!unmountedRef.current) {
+        setFinishing(false);
+      }
+    }
+  }, [finishing, performSave, onDone]);
+
+  // Global Cmd+S / Ctrl+S flushes save immediately in place without leaving the editor.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
         e.preventDefault();
-        void handleSave();
-      } else if (e.key === "Escape" && !isDirty) {
-        onCancel();
+        void performSave({ bumpVersion: false, mode: "manual" });
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleSave, isDirty, onCancel]);
+  }, [performSave]);
 
   const handleJumpHeading = useCallback((heading: DocOutlineHeading) => {
     setActiveHeadingIdx(heading.index);
     const root = paperScrollRef.current;
     if (!root) return;
-    const nodes = root.querySelectorAll<HTMLElement>(".pdoc-prosemirror h1, .pdoc-prosemirror h2, .pdoc-prosemirror h3");
+    const nodes = root.querySelectorAll<HTMLElement>(
+      ".pdoc-prosemirror h1, .pdoc-prosemirror h2, .pdoc-prosemirror h3"
+    );
     const target = nodes[heading.index];
     if (target) {
       target.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -327,31 +423,78 @@ export const ProjectDocInlineEditor: React.FC<ProjectDocInlineEditorProps> = ({
   }, [isFolder, showToc, sourceMode, liveHeadings.length]);
 
   const renderTocPane = !isFolder && Boolean(onToggleToc);
-  const docKey = doc ? `${doc.id}:${doc.updated_at}` : `new:${draftNonce}`;
+  // Key TipTap strictly by `doc.id` so own auto-saves never reset cursor position or undo stack.
+  const docKey = String(doc.id);
+
+  const renderStatusPill = () => {
+    if (saveStatus === "error") {
+      return (
+        <button
+          type="button"
+          className="pinline-status-pill is-error"
+          onClick={() => void performSave({ bumpVersion: false, mode: "manual" })}
+        >
+          <span className="pinline-status-dot" />
+          {t("projectSpace:inline.saveFailed")}
+        </button>
+      );
+    }
+    if (saveStatus === "saving") {
+      return (
+        <span className="pinline-status-pill is-saving">
+          <span className="pinline-status-dot" />
+          {t("projectSpace:inline.saving")}
+        </span>
+      );
+    }
+    if (isDirty) {
+      return (
+        <span className="pinline-status-pill is-dirty">
+          <span className="pinline-status-dot" />
+          {t("projectSpace:inline.unsaved")}
+        </span>
+      );
+    }
+    if (savedTimeText) {
+      return (
+        <span className="pinline-status-pill">
+          <span className="pinline-status-dot" />
+          {lastSaveMode === "manual"
+            ? t("projectSpace:inline.savedAt", { time: savedTimeText })
+            : t("projectSpace:inline.autoSavedAt", { time: savedTimeText })}
+        </span>
+      );
+    }
+    return (
+      <span className="pinline-status-pill">
+        <span className="pinline-status-dot" />
+        {!isFolder
+          ? `${t("projectSpace:versionBadge", { version: doc.version })} · ${t("projectSpace:inline.saved")}`
+          : t("projectSpace:editFolder")}
+      </span>
+    );
+  };
 
   return (
-    <div className={`pdoc-editor-stage ${compact ? "is-compact" : ""}`}>
+    <div
+      className={`pdoc-editor-stage ${compact ? "is-compact" : ""}`}
+      onCompositionStart={() => {
+        composingRef.current = true;
+      }}
+      onCompositionEnd={() => {
+        composingRef.current = false;
+      }}
+    >
       <div className="pdoc-stage-topbar">
         <div className="pdoc-stage-topbar-left">
           {breadcrumb ? (
             <div className="pinline-topbar-crumb">{breadcrumb}</div>
           ) : (
             <span className="pdoc-stage-mini-title">
-              {title || doc?.title || t("projectSpace:inline.untitledDoc")}
+              {title.trim() || doc.title || untitledFallback}
             </span>
           )}
-          <span className={`pinline-status-pill ${isDirty ? "is-dirty" : ""}`}>
-            <span className="pinline-status-dot" />
-            {isCreating
-              ? isDirty
-                ? t("projectSpace:inline.unsaved")
-                : t("projectSpace:inline.newDraft")
-              : isDirty
-                ? t("projectSpace:inline.unsaved")
-                : !isFolder
-                  ? `${t("projectSpace:versionBadge", { version: doc.version })} · ${t("projectSpace:inline.saved")}`
-                  : t("projectSpace:editFolder")}
-          </span>
+          {renderStatusPill()}
         </div>
 
         <div className="pdoc-stage-topbar-right">
@@ -362,7 +505,7 @@ export const ProjectDocInlineEditor: React.FC<ProjectDocInlineEditorProps> = ({
             parentOptions={parentSelectOptions}
             summary={summary}
             onCategoryChange={setCategory}
-            onParentChange={handleParentChange}
+            onParentChange={setParentIdStr}
             onSummaryChange={setSummary}
           />
 
@@ -377,7 +520,9 @@ export const ProjectDocInlineEditor: React.FC<ProjectDocInlineEditorProps> = ({
                   : t("projectSpace:editor.sourceMode")
               }
             >
-              {sourceMode ? t("projectSpace:editor.visualMode") : t("projectSpace:editor.sourceMode")}
+              {sourceMode
+                ? t("projectSpace:editor.visualMode")
+                : t("projectSpace:editor.sourceMode")}
             </button>
           )}
 
@@ -396,21 +541,13 @@ export const ProjectDocInlineEditor: React.FC<ProjectDocInlineEditorProps> = ({
             </button>
           )}
 
-          <button type="button" className="btn btn-sm" disabled={saving} onClick={onCancel}>
-            {t("common:actions.cancel")}
-          </button>
           <button
             type="button"
             className="btn btn-primary btn-sm"
-            disabled={saving}
-            onClick={() => void handleSave()}
+            disabled={finishing}
+            onClick={() => void handleDone()}
           >
-            {isCreating
-              ? t("projectSpace:submitCreateInline")
-              : isFolder
-                ? t("projectSpace:submitUpdateFolder")
-                : t("projectSpace:submitUpdate")}
-            <span className="pinline-kbd">⌘S</span>
+            {t("projectSpace:inline.doneBtn")}
           </button>
         </div>
       </div>
@@ -432,7 +569,7 @@ export const ProjectDocInlineEditor: React.FC<ProjectDocInlineEditorProps> = ({
                 compact={compact}
               />
             )}
-            {!isFolder && doc && presence && (
+            {!isFolder && presence && (
               <DocPresenceBanner
                 summary={presence}
                 currentVersion={doc.version}
@@ -451,13 +588,13 @@ export const ProjectDocInlineEditor: React.FC<ProjectDocInlineEditorProps> = ({
                 type="text"
                 className="pdoc-paper-title-input"
                 value={title}
-                autoFocus={isFolder || isCreating}
+                autoFocus={isFolder || isNewlyCreated}
                 placeholder={
                   isFolder
                     ? t("projectSpace:fields.folderTitlePlaceholder")
                     : t("projectSpace:fields.titlePlaceholder")
                 }
-                onChange={(e) => handleTitleChange(e.target.value)}
+                onChange={(e) => setTitle(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !isFolder && !e.nativeEvent.isComposing) {
                     e.preventDefault();

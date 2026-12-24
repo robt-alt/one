@@ -50,11 +50,15 @@
     "tabPreview": "预览"
   },
   "inline": {
-    "newDraft": "新建草稿",
     "untitledDoc": "未命名文档",
-    "draftBadge": "草稿",
-    "unsaved": "有未保存修改",
-    "saved": "已加载最新版本",
+    "unsaved": "编辑中…",
+    "saving": "保存中…",
+    "autoSavedAt": "已自动保存 {{time}}",
+    "savedAt": "已保存 {{time}}",
+    "saveFailed": "自动保存失败，点击重试",
+    "saved": "已保存",
+    "doneBtn": "完成",
+    "emptyBodyPlaceholder": "暂无正文内容，点击此处或右上角「编辑」开始撰写…",
     "catProp": "分类",
     "parentProp": "目录",
     "charCount": "{{count}} 字"

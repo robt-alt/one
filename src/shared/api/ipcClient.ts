@@ -153,6 +153,7 @@ export const ipc = {
       source_room_name?: string;
       source_msg_id?: number | null;
       author_name?: string;
+      bump_version?: boolean;
     }
   ) => call<ProjectDoc>("cmd_update_project_doc", { docId, patch }),
   deleteProjectDoc: (docId: number) => call<boolean>("cmd_delete_project_doc", { docId }),

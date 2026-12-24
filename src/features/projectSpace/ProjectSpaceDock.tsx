@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
@@ -53,6 +53,7 @@ export const ProjectSpaceDock: React.FC<ProjectSpaceDockProps> = ({ room, onColl
   const projectDocs = useAppStore((s) => s.projectDocs);
   const selectedDocId = useAppStore((s) => s.projectSpaceSelectedDocId);
   const selectProjectSpaceDoc = useAppStore((s) => s.selectProjectSpaceDoc);
+  const upsertProjectDoc = useAppStore((s) => s.upsertProjectDoc);
   const openProjectSpace = useAppStore((s) => s.openProjectSpace);
   const dismissDocCitation = useAppStore((s) => s.dismissDocCitation);
   const jumpToMessage = useAppStore((s) => s.jumpToMessage);
@@ -62,10 +63,8 @@ export const ProjectSpaceDock: React.FC<ProjectSpaceDockProps> = ({ room, onColl
   const [query, setQuery] = useState("");
   const [catFilter, setCatFilter] = useState<"all" | ProjectDocCategory>("all");
   const [editingDocId, setEditingDocId] = useState<number | null>(null);
-  const [creatingDraft, setCreatingDraft] = useState<{
-    parentId: number | null;
-    nonce: number;
-  } | null>(null);
+  const [justCreatedDocId, setJustCreatedDocId] = useState<number | null>(null);
+  const creatingDocRef = useRef(false);
   const [dockShowToc, setDockShowToc] = useState(false);
 
   const rootWs = useMemo(
@@ -92,12 +91,13 @@ export const ProjectSpaceDock: React.FC<ProjectSpaceDockProps> = ({ room, onColl
   useEffect(() => {
     if (editingDocId !== null && viewingDoc?.id !== editingDocId) {
       setEditingDocId(null);
+      setJustCreatedDocId(null);
     }
   }, [viewingDoc?.id, editingDocId]);
 
   useEffect(() => {
-    setCreatingDraft(null);
     setEditingDocId(null);
+    setJustCreatedDocId(null);
   }, [rootId]);
   const viewingSourceRoom = viewingDoc?.source_room_id
     ? rooms.find((r) => r.id === viewingDoc.source_room_id) || null
@@ -114,10 +114,39 @@ export const ProjectSpaceDock: React.FC<ProjectSpaceDockProps> = ({ room, onColl
     [childrenMap, viewingDoc]
   );
 
+  const handleCreateDocImmediate = async (parentId: number | null) => {
+    if (creatingDocRef.current) return;
+    creatingDocRef.current = true;
+    try {
+      const selfName = resolveSelfNickname(rooms, room.id, t("common:labels.meShort"));
+      const authors = formatDocContributors(undefined, selfName, t("common:labels.meShort"));
+      const created = await ipc.createProjectDoc({
+        workspace_id: room.workspace_id || rootId,
+        parent_id: parentId,
+        node_type: "doc",
+        title: t("projectSpace:inline.untitledDoc"),
+        category: "design",
+        summary: "",
+        content: "",
+        source_room_id: room.id,
+        source_room_name: room.name,
+        source_msg_id: null,
+        author_name: authors,
+      });
+      upsertProjectDoc(created);
+      setJustCreatedDocId(created.id);
+      selectProjectSpaceDoc(created.id);
+      setEditingDocId(created.id);
+    } catch (e) {
+      toast((e as Error).message);
+    } finally {
+      creatingDocRef.current = false;
+    }
+  };
+
   const openCreateNode = (parentId: number | null, nodeType: ProjectDocNodeType) => {
     if (nodeType === "doc") {
-      setEditingDocId(null);
-      setCreatingDraft({ parentId, nonce: Date.now() });
+      void handleCreateDocImmediate(parentId);
       return;
     }
     openModal({
@@ -205,48 +234,23 @@ export const ProjectSpaceDock: React.FC<ProjectSpaceDockProps> = ({ room, onColl
         </div>
       </div>
 
-      <div
-        className={`pspace-dock-body ${isEditingViewing || creatingDraft ? "is-editing-dock" : ""}`}
-      >
-        {creatingDraft ? (
-          <div className="pspace-drawer-detail is-editing-dock">
-            <ProjectDocInlineEditor
-              key={`dock-create-${creatingDraft.nonce}`}
-              createContext={{
-                workspaceId: room.workspace_id || rootId,
-                rootName,
-                initialParentId: creatingDraft.parentId,
-                sourceRoomId: room.id,
-                sourceRoomName: room.name,
-                draftNonce: creatingDraft.nonce,
-              }}
-              rootDocs={rootDocs}
-              compact
-              showToc={dockShowToc}
-              onToggleToc={() => setDockShowToc((v) => !v)}
-              onCancel={() => setCreatingDraft(null)}
-              onSaved={(created) => {
-                setCreatingDraft(null);
-                setEditingDocId(null);
-                selectProjectSpaceDoc(created.id);
-              }}
-            />
-          </div>
-        ) : viewingDoc ? (
+      <div className={`pspace-dock-body ${isEditingViewing ? "is-editing-dock" : ""}`}>
+        {viewingDoc ? (
           <div className={`pspace-drawer-detail ${isEditingViewing ? "is-editing-dock" : ""}`}>
             {isEditingViewing ? (
               <ProjectDocInlineEditor
-                key={`dock-edit-${viewingDoc.id}`}
+                key={viewingDoc.id}
                 doc={viewingDoc}
+                isNewlyCreated={justCreatedDocId === viewingDoc.id}
                 rootDocs={rootDocs}
                 presence={viewingPresence}
                 compact
                 showToc={dockShowToc}
                 onToggleToc={() => setDockShowToc((v) => !v)}
-                onCancel={() => setEditingDocId(null)}
-                onSaved={(updated) => {
+                onDone={(updated) => {
                   selectProjectSpaceDoc(updated.id);
                   setEditingDocId(null);
+                  setJustCreatedDocId(null);
                 }}
               />
             ) : (
@@ -466,7 +470,17 @@ export const ProjectSpaceDock: React.FC<ProjectSpaceDockProps> = ({ room, onColl
                 )}
 
                 <div className="pspace-drawer-md">
-                  <MarkdownView content={viewingDoc.content} />
+                  {viewingDoc.content.trim() ? (
+                    <MarkdownView content={viewingDoc.content} />
+                  ) : (
+                    <button
+                      type="button"
+                      className="pdoc-empty-body-cta"
+                      onClick={() => setEditingDocId(viewingDoc.id)}
+                    >
+                      {t("projectSpace:inline.emptyBodyPlaceholder")}
+                    </button>
+                  )}
                 </div>
               </>
             )}
@@ -533,13 +547,13 @@ export const ProjectSpaceDock: React.FC<ProjectSpaceDockProps> = ({ room, onColl
                   }
                   compact
                   onSelect={(doc) => {
-                    setCreatingDraft(null);
                     setEditingDocId(null);
+                    setJustCreatedDocId(null);
                     selectProjectSpaceDoc(doc.id);
                   }}
                   onCreateChild={(parentId, nodeType) => openCreateNode(parentId, nodeType)}
                   onEdit={(doc) => {
-                    setCreatingDraft(null);
+                    setJustCreatedDocId(null);
                     selectProjectSpaceDoc(doc.id);
                     setEditingDocId(doc.id);
                   }}

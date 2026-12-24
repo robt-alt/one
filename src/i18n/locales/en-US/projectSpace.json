@@ -50,11 +50,15 @@
     "tabPreview": "Preview"
   },
   "inline": {
-    "newDraft": "New draft",
     "untitledDoc": "Untitled document",
-    "draftBadge": "Draft",
-    "unsaved": "Unsaved changes",
-    "saved": "Latest version",
+    "unsaved": "Editing…",
+    "saving": "Saving…",
+    "autoSavedAt": "Auto-saved {{time}}",
+    "savedAt": "Saved {{time}}",
+    "saveFailed": "Auto-save failed — click to retry",
+    "saved": "Saved",
+    "doneBtn": "Done",
+    "emptyBodyPlaceholder": "No content yet — click here or \"Edit\" to start writing…",
     "catProp": "Category",
     "parentProp": "Folder",
     "charCount": "{{count}} chars"

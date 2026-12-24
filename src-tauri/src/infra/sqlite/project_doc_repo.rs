@@ -294,10 +294,17 @@ impl ProjectDocRepo {
                 || next_category != existing.category
                 || next_summary != existing.summary
                 || next_content != existing.content);
-        let next_version = if content_changed {
-            existing.version + 1
-        } else {
-            existing.version
+        let next_version = match patch.bump_version {
+            Some(false) => existing.version,
+            Some(true) if !is_folder => existing.version + 1,
+            Some(true) => existing.version,
+            None => {
+                if content_changed {
+                    existing.version + 1
+                } else {
+                    existing.version
+                }
+            }
         };
         let ts = now_epoch();
 

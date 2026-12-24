@@ -73,6 +73,16 @@ export const createProjectSpaceSlice: AppSliceCreator<ProjectSpaceSlice> = (set)
 
   closeProjectSpaceDrawer: () => set({ projectSpaceDrawerOpen: false }),
   selectProjectSpaceDoc: (docId) => set({ projectSpaceSelectedDocId: docId }),
+  upsertProjectDoc: (doc) =>
+    set((s) => {
+      const idx = s.projectDocs.findIndex((d) => d.id === doc.id);
+      if (idx >= 0) {
+        const next = s.projectDocs.slice();
+        next[idx] = doc;
+        return { projectDocs: next };
+      }
+      return { projectDocs: [...s.projectDocs, doc] };
+    }),
 
   openLocalFileDock: (href, baseCwd = "", pushHistory = false) =>
     set((s) => {

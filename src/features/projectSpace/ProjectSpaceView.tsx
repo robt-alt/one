@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
@@ -16,6 +16,7 @@ import type {
 } from "@/shared/types/domain";
 import { BookOpenIcon, FileTextIcon, FolderPlusIcon } from "@/shared/ui/Icons";
 import { copyTextToClipboard } from "@/shared/utils/clipboard";
+import { formatDocContributors, resolveSelfNickname } from "@/shared/utils/formatters";
 import {
   buildDocChildrenMap,
   countReadableDocs,
@@ -48,6 +49,7 @@ export const ProjectSpaceView: React.FC<ProjectSpaceViewProps> = ({ rootWorkspac
   const selectedDocId = useAppStore((s) => s.projectSpaceSelectedDocId);
 
   const selectProjectSpaceDoc = useAppStore((s) => s.selectProjectSpaceDoc);
+  const upsertProjectDoc = useAppStore((s) => s.upsertProjectDoc);
   const backToProjectSpaceHome = useAppStore((s) => s.backToProjectSpaceHome);
   const dismissDocCitation = useAppStore((s) => s.dismissDocCitation);
   const jumpToMessage = useAppStore((s) => s.jumpToMessage);
@@ -57,12 +59,8 @@ export const ProjectSpaceView: React.FC<ProjectSpaceViewProps> = ({ rootWorkspac
   const [query, setQuery] = useState("");
   const [catFilter, setCatFilter] = useState<"all" | ProjectDocCategory>("all");
   const [editingDocId, setEditingDocId] = useState<number | null>(null);
-  const [creatingDraft, setCreatingDraft] = useState<{
-    initialParentId: number | null;
-    parentId: number | null;
-    title: string;
-    nonce: number;
-  } | null>(null);
+  const [justCreatedDocId, setJustCreatedDocId] = useState<number | null>(null);
+  const creatingDocRef = useRef(false);
   const [showToc, setShowToc] = useState<boolean>(() => {
     try {
       return localStorage.getItem("one_pspace_show_toc") !== "0";
@@ -126,12 +124,13 @@ export const ProjectSpaceView: React.FC<ProjectSpaceViewProps> = ({ rootWorkspac
   useEffect(() => {
     if (editingDocId !== null && activeDoc?.id !== editingDocId) {
       setEditingDocId(null);
+      setJustCreatedDocId(null);
     }
   }, [activeDoc?.id, editingDocId]);
 
   useEffect(() => {
-    setCreatingDraft(null);
     setEditingDocId(null);
+    setJustCreatedDocId(null);
   }, [effectiveRootId]);
 
   const activeAncestors = useMemo(
@@ -160,8 +159,8 @@ export const ProjectSpaceView: React.FC<ProjectSpaceViewProps> = ({ rootWorkspac
               type="button"
               className="pspace-crumb-btn"
               onClick={() => {
-                setCreatingDraft(null);
                 setEditingDocId(null);
+                setJustCreatedDocId(null);
                 selectProjectSpaceDoc(anc.id);
               }}
             >
@@ -176,45 +175,41 @@ export const ProjectSpaceView: React.FC<ProjectSpaceViewProps> = ({ rootWorkspac
       </nav>
     ) : null;
 
-  const renderCreateBreadcrumb = (parentId: number | null, draftTitle: string) => {
-    const parentNode = parentId !== null ? rootDocs.find((d) => d.id === parentId) || null : null;
-    const chain = parentNode ? [...getDocAncestors(rootDocs, parentNode.id), parentNode] : [];
-    const label = draftTitle.trim() || t("projectSpace:inline.untitledDoc");
-    return (
-      <nav className="pspace-breadcrumb in-topbar" aria-label="Breadcrumb">
-        <button type="button" className="pspace-crumb-btn" onClick={backToProjectSpaceHome}>
-          {rootName}
-        </button>
-        {chain.map((anc) => (
-          <span key={anc.id} className="pspace-crumb-seg">
-            <span className="pspace-crumb-sep">/</span>
-            <button
-              type="button"
-              className="pspace-crumb-btn"
-              onClick={() => {
-                setCreatingDraft(null);
-                setEditingDocId(null);
-                selectProjectSpaceDoc(anc.id);
-              }}
-            >
-              {anc.title}
-            </button>
-          </span>
-        ))}
-        <span className="pspace-crumb-seg">
-          <span className="pspace-crumb-sep">/</span>
-          <span className="pspace-crumb-cur">{label}</span>
-        </span>
-      </nav>
-    );
+  const handleCreateDocImmediate = async (parentId: number | null) => {
+    if (creatingDocRef.current) return;
+    creatingDocRef.current = true;
+    try {
+      if (query) setQuery("");
+      if (catFilter !== "all") setCatFilter("all");
+      const selfName = resolveSelfNickname(rooms, activeRoomId, t("common:labels.meShort"));
+      const authors = formatDocContributors(undefined, selfName, t("common:labels.meShort"));
+      const created = await ipc.createProjectDoc({
+        workspace_id: effectiveRootId,
+        parent_id: parentId,
+        node_type: "doc",
+        title: t("projectSpace:inline.untitledDoc"),
+        category: "design",
+        summary: "",
+        content: "",
+        source_room_id: "",
+        source_room_name: "",
+        source_msg_id: null,
+        author_name: authors,
+      });
+      upsertProjectDoc(created);
+      setJustCreatedDocId(created.id);
+      selectProjectSpaceDoc(created.id);
+      setEditingDocId(created.id);
+    } catch (e) {
+      toast((e as Error).message);
+    } finally {
+      creatingDocRef.current = false;
+    }
   };
 
   const openCreateNode = (parentId: number | null, nodeType: ProjectDocNodeType) => {
     if (nodeType === "doc") {
-      if (query) setQuery("");
-      if (catFilter !== "all") setCatFilter("all");
-      setEditingDocId(null);
-      setCreatingDraft({ initialParentId: parentId, parentId, title: "", nonce: Date.now() });
+      void handleCreateDocImmediate(parentId);
       return;
     }
     openModal({
@@ -252,9 +247,6 @@ export const ProjectSpaceView: React.FC<ProjectSpaceViewProps> = ({ rootWorkspac
         if (selectedDocId === doc.id) {
           selectProjectSpaceDoc(doc.parent_id ?? null);
         }
-        setCreatingDraft((prev) =>
-          prev && prev.parentId === doc.id ? { ...prev, parentId: doc.parent_id ?? null } : prev
-        );
         toast(t("projectSpace:toast.deleted", { title: doc.title }));
       },
     });
@@ -316,7 +308,7 @@ export const ProjectSpaceView: React.FC<ProjectSpaceViewProps> = ({ rootWorkspac
           </button>
           <button
             type="button"
-            className={`btn btn-sm ${activeDoc || creatingDraft ? "" : "btn-primary"}`}
+            className={`btn btn-sm ${activeDoc ? "" : "btn-primary"}`}
             onClick={() => openCreateNode(null, "doc")}
           >
             ＋ {t("projectSpace:newDoc")}
@@ -324,7 +316,7 @@ export const ProjectSpaceView: React.FC<ProjectSpaceViewProps> = ({ rootWorkspac
         </div>
       </header>
 
-      {rootDocs.length === 0 && !creatingDraft ? (
+      {rootDocs.length === 0 ? (
         <div className="pspace-empty-stage">
           <div className="pspace-empty-icon">
             <BookOpenIcon size={28} />
@@ -398,24 +390,19 @@ export const ProjectSpaceView: React.FC<ProjectSpaceViewProps> = ({ rootWorkspac
             <div className="pspace-tree-scroll">
               <ProjectDocTree
                 docs={rootDocs}
-                selectedId={creatingDraft ? null : (activeDoc?.id ?? null)}
-                draftNode={
-                  creatingDraft
-                    ? { parentId: creatingDraft.parentId, title: creatingDraft.title }
-                    : null
-                }
+                selectedId={activeDoc?.id ?? null}
                 query={query}
                 catFilter={catFilter}
                 presenceMap={presenceMap}
                 onDismissCitation={(doc, roomId) => dismissDocCitation(doc.id, roomId)}
                 onSelect={(doc) => {
-                  setCreatingDraft(null);
                   setEditingDocId(null);
+                  setJustCreatedDocId(null);
                   selectProjectSpaceDoc(doc.id);
                 }}
                 onCreateChild={(parentId, nodeType) => openCreateNode(parentId, nodeType)}
                 onEdit={(doc) => {
-                  setCreatingDraft(null);
+                  setJustCreatedDocId(null);
                   selectProjectSpaceDoc(doc.id);
                   setEditingDocId(doc.id);
                 }}
@@ -433,48 +420,24 @@ export const ProjectSpaceView: React.FC<ProjectSpaceViewProps> = ({ rootWorkspac
           </aside>
 
           <section className="pspace-reader-pane is-stage">
-            {creatingDraft ? (
-              <ProjectDocInlineEditor
-                key={`create-${creatingDraft.nonce}`}
-                createContext={{
-                  workspaceId: effectiveRootId,
-                  rootName,
-                  initialParentId: creatingDraft.initialParentId,
-                  draftNonce: creatingDraft.nonce,
-                }}
-                rootDocs={rootDocs}
-                breadcrumb={renderCreateBreadcrumb(creatingDraft.parentId, creatingDraft.title)}
-                showToc={showToc}
-                onToggleToc={toggleToc}
-                onDraftMetaChange={(patch) =>
-                  setCreatingDraft((prev) =>
-                    prev ? { ...prev, parentId: patch.parentId, title: patch.title } : prev
-                  )
-                }
-                onCancel={() => setCreatingDraft(null)}
-                onSaved={(created) => {
-                  setCreatingDraft(null);
-                  setEditingDocId(null);
-                  selectProjectSpaceDoc(created.id);
-                }}
-              />
-            ) : !activeDoc ? (
+            {!activeDoc ? (
               <div className="pspace-empty-stage">
                 <div className="empty-inline">{t("projectSpace:selectToRead")}</div>
               </div>
             ) : isEditingActive ? (
               <ProjectDocInlineEditor
-                key={`edit-${activeDoc.id}`}
+                key={activeDoc.id}
                 doc={activeDoc}
+                isNewlyCreated={justCreatedDocId === activeDoc.id}
                 rootDocs={rootDocs}
                 presence={activePresence}
                 breadcrumb={renderBreadcrumb(true)}
                 showToc={showToc}
                 onToggleToc={toggleToc}
-                onCancel={() => setEditingDocId(null)}
-                onSaved={(updated) => {
+                onDone={(updated) => {
                   selectProjectSpaceDoc(updated.id);
                   setEditingDocId(null);
+                  setJustCreatedDocId(null);
                 }}
               />
             ) : isDocFolder(activeDoc) ? (

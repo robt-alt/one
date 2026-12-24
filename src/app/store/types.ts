@@ -190,6 +190,7 @@ export interface ProjectSpaceSlice {
   openProjectSpaceDrawer: (docId?: number | null) => void;
   closeProjectSpaceDrawer: () => void;
   selectProjectSpaceDoc: (docId: number | null) => void;
+  upsertProjectDoc: (doc: ProjectDoc) => void;
   openLocalFileDock: (href: string, baseCwd?: string, pushHistory?: boolean) => void;
   goBackLocalFileDock: () => void;
   closeLocalFileDock: () => void;

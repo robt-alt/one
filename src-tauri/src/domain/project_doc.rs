@@ -116,4 +116,10 @@ pub struct UpdateProjectDocInput {
     pub source_room_name: Option<String>,
     pub source_msg_id: Option<i64>,
     pub author_name: Option<String>,
+    /// Controls version increment behavior:
+    /// - `None` (default): bump version automatically when substantive doc content changes.
+    /// - `Some(false)`: persist silently without bumping version (used by inline auto-save).
+    /// - `Some(true)`: explicitly bump version once when finalizing an edit session.
+    #[serde(default)]
+    pub bump_version: Option<bool>,
 }

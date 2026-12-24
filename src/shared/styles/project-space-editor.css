@@ -493,6 +493,47 @@
   background: #f59e0b;
 }
 
+.pinline-status-pill.is-saving {
+  background: rgba(51, 112, 255, 0.1);
+  color: var(--primary);
+}
+
+.pinline-status-pill.is-saving .pinline-status-dot {
+  background: var(--primary);
+}
+
+.pinline-status-pill.is-error {
+  border: none;
+  cursor: pointer;
+  background: rgba(239, 68, 68, 0.12);
+  color: #dc2626;
+  font-weight: 600;
+}
+
+.pinline-status-pill.is-error .pinline-status-dot {
+  background: #ef4444;
+}
+
+.pdoc-empty-body-cta {
+  width: 100%;
+  padding: 28px 18px;
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 13.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+
+.pdoc-empty-body-cta:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+  background: rgba(51, 112, 255, 0.03);
+}
+
 .pinline-kbd {
   margin-left: 5px;
   font-size: 10.5px;
