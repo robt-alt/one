@@ -408,12 +408,13 @@
       "deleteTitle": "Delete Archived Task",
       "deleteConfirm": "Delete archived task #{{seq}} \"{{title}}\"? Chat messages are preserved; only the task archive boundary is removed.",
       "deletedToast": "Archived task deleted",
-      "emptyTitle": "No Archived Tasks Yet",
-      "emptyDesc": "When you naturally pivot to a new task in chat and confirm, the previous task is summarized and archived here automatically.",
+      "emptyTitle": "No Tasks Yet",
+      "emptyDesc": "Send your first substantive request to automatically anchor a task here and archive previous tasks when switching.",
       "noSummary": "No task summary",
       "locateRangeTip": "Jump to and highlight the start of this task",
       "startAnchorChip": "Started at #{{id}}",
       "linkedStageReports": "{{count}} stage report(s) →",
+      "linkedStageReportsShort": "{{count}} stage report(s)",
       "rangeChip": "Messages {{range}}",
       "viewSummaryBtn": "View Summary"
     }

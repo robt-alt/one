@@ -1699,6 +1699,37 @@
   background: #047857;
 }
 
+.journal-timeline-node.is-active-task .journal-timeline-dot {
+  background: var(--primary);
+  box-shadow: 0 0 0 3px rgba(20, 86, 240, 0.18);
+}
+
+.task-tl-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-main);
+  word-break: break-word;
+  min-width: 0;
+}
+
+.task-tl-sub {
+  min-width: 0;
+}
+
+.task-tl-meta-inline {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.task-tl-count-hint {
+  color: var(--primary);
+  font-weight: 500;
+}
+
 .journal-tl-card {
   border-radius: 10px;
   border: 1px solid var(--border);

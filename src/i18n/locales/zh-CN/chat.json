@@ -408,12 +408,13 @@
       "deleteTitle": "删除历史任务",
       "deleteConfirm": "确定删除历史任务 #{{seq}}「{{title}}」吗？删除后不会删除原始聊天消息，仅移除该任务归档边界。",
       "deletedToast": "已删除历史任务",
-      "emptyTitle": "还没有历史任务",
-      "emptyDesc": "当你在群里自然切换到新需求并确认后，旧任务会自动沉淀结项纪要并归档到这里。",
+      "emptyTitle": "暂无任务记录",
+      "emptyDesc": "发出你的第一条实质需求后，群聊会自动锚定当前任务并在切换新需求时归档到这里。",
       "noSummary": "暂无任务纪要",
       "locateRangeTip": "点击跳转并高亮该任务的起始消息",
       "startAnchorChip": "起于 #{{id}}",
       "linkedStageReports": "{{count}} 份阶段报告 →",
+      "linkedStageReportsShort": "{{count}} 份阶段报告",
       "rangeChip": "对话区间 {{range}}",
       "viewSummaryBtn": "查看纪要"
     }
