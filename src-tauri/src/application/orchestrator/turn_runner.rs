@@ -3,7 +3,6 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
-use crate::application::memory::ensure_rollover_handover_snapshot;
 use crate::application::orchestrator::reply_processor::process_agent_reply_with_goal_policy;
 use crate::application::orchestrator::OrchestratorService;
 use crate::application::references::registry::resolve_references;
@@ -16,7 +15,6 @@ use crate::domain::activity::{
 use crate::domain::agent::{normalize_role_key, role_label_zh};
 use crate::domain::journal::{
     build_journal_handover_section, local_iso_week_key, select_tiered_journals_for_recall,
-    AUTO_ROLLOVER_TURN_THRESHOLD,
 };
 use crate::domain::message::attach_sys_msg;
 use crate::domain::milestone::{
@@ -120,20 +118,8 @@ impl OrchestratorService {
         let mut provider_session_id = sess.provider_session_id.clone();
         let fork_from_session_id = sess.fork_from_session_id.clone();
         let is_cloned_dm = room.kind == "dm" && !room.source_kind.is_empty();
-        // Plan 1A auto-rollover: once a group member accumulates >= 25 turns on one native CLI
-        // session, smoothly open a fresh session backed by their personal Stage Reports + current phase.
-        let auto_rolled_over = room.kind == "group"
-            && !provider_session_id.is_empty()
-            && sess.turn_count >= AUTO_ROLLOVER_TURN_THRESHOLD;
-        if auto_rolled_over {
-            tracing::info!(
-                "[journal:rollover] auto-rolling over {}/{} after {} turns",
-                room_id,
-                agent_id,
-                sess.turn_count
-            );
-            provider_session_id.clear();
-        }
+        // Long single-task sessions are delegated to the underlying CLI harness's native context
+        // management & compaction; clean-slate rollovers happen on Task Switch or manual trigger.
         let is_resume = !provider_session_id.is_empty();
         // Acquire foreground provider activity guard so background Stage Report scheduler yields
         // immediately (and cancels any in-flight background report targeting this exact member).
@@ -453,18 +439,6 @@ impl OrchestratorService {
                 }
             };
             let journal_handover_section = if !is_resume && is_group_chat {
-                if auto_rolled_over {
-                    if let Some(member) = member_info {
-                        let _ = ensure_rollover_handover_snapshot(
-                            &self.state.db,
-                            &self.state.events,
-                            &room_id,
-                            member,
-                            &milestones,
-                            prompt_locale,
-                        );
-                    }
-                }
                 let raw_journals = JournalRepo::new(self.state.db.clone())
                     .list_recent_for_member(&room_id, &agent_id, 20)
                     .unwrap_or_default();
@@ -1391,9 +1365,6 @@ impl OrchestratorService {
             out_msg.id.max(read_through_msg_id).max(last_seen)
         };
 
-        if auto_rolled_over {
-            let _ = room_repo.rollover_member_session_keep_memory(&room_id, &agent_id, next_last_seen);
-        }
         let _ = room_repo.update_session(
             &room_id,
             &agent_id,

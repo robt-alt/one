@@ -248,7 +248,7 @@
     "sessionSection": "本群独立会话",
     "sessionStats": "会话 {{sid}} · 已对话 {{turns}} 轮",
     "sessionFresh": "尚未建立会话",
-    "sessionHint": "满 25 轮自动带记忆换新；点「带记忆换新」保留近期阶段报告轻装续接，点「重置」则清空本群会话",
+    "sessionHint": "切换任务归档时会自动换新；点「带记忆换新」保留近期阶段报告轻装续接，点「重置」则清空本群会话",
     "rolloverWithMemory": "带记忆换新",
     "rolloverWithMemoryTip": "开启全新 CLI 会话，并自动注入近期个人阶段报告与历史任务纪要",
     "rolloverDone": "已为「{{name}}」开启带记忆的清爽新会话",

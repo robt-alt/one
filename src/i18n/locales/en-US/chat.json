@@ -248,7 +248,7 @@
     "sessionSection": "Isolated Session",
     "sessionStats": "Session {{sid}} · {{turns}} turns",
     "sessionFresh": "No active session yet",
-    "sessionHint": "Auto-rolls over cleanly at 25 turns; \"Fresh w/ Memory\" starts a clean session carrying recent Stage Reports, while \"Reset\" clears context",
+    "sessionHint": "Task switches auto-start clean sessions; \"Fresh w/ Memory\" starts a clean session carrying recent Stage Reports, while \"Reset\" clears context",
     "rolloverWithMemory": "Fresh w/ Memory",
     "rolloverWithMemoryTip": "Start a clean CLI session while preserving recent Stage Reports and archived task summaries",
     "rolloverDone": "Started a fresh memory-backed session for \"{{name}}\"",
