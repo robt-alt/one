@@ -15,7 +15,7 @@
     "settingsTip": "聊天详情与设置",
     "cwdTip": "代码目录：{{path}}（点击修改）",
     "activeGoalLabel": "当前目标",
-    "activeGoalTip": "当前任务目标：{{goal}}"
+    "activeGoalTip": "当前任务目标：{{goal}}（点击查看里程碑记录）"
   },
   "list": {
     "noMessages": "暂无消息",

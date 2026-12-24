@@ -7,7 +7,7 @@ import { MessageList } from "@/features/chat/MessageList";
 import { RoomMemoryDrawer } from "@/features/chat/RoomMemoryDrawer";
 import { RoomSettingsDrawer } from "@/features/chat/RoomSettingsDrawer";
 import { RoomAvatar } from "@/shared/ui/Avatar";
-import { BrandWatermarkIcon, FolderIcon, MemoryLayersIcon } from "@/shared/ui/Icons";
+import { BrandWatermarkIcon, FolderIcon, MemoryLayersIcon, TargetIcon } from "@/shared/ui/Icons";
 import { RuntimeInteractionBanner } from "@/shared/ui/RuntimeInteractionBanner";
 import { folderBaseName, normalizePath } from "@/shared/utils/media";
 import { buildWorkspacePathMap } from "@/shared/utils/workspaceTree";
@@ -66,54 +66,71 @@ export const ChatView: React.FC<ChatViewProps> = ({ renderFloatingWorkBar }) => 
           >
             <RoomAvatar room={room} />
           </button>
-          <div className="chat-header-title-row">
-            <h1>{room.name}</h1>
-            {isSelfMemo ? (
-              <>
-                <span className="badge primary">{t("chat:selfMemo.badge")}</span>
-                {room.members.length > 0 && (
+          <div className="chat-header-meta">
+            <div className="chat-header-title-row">
+              <h1>{room.name}</h1>
+              {isSelfMemo ? (
+                <>
+                  <span className="badge primary">{t("chat:selfMemo.badge")}</span>
+                  {room.members.length > 0 && (
+                    <span className="badge">
+                      {t("chat:selfMemo.assistantsCount", { count: room.members.length })}
+                    </span>
+                  )}
                   <span className="badge">
-                    {t("chat:selfMemo.assistantsCount", { count: room.members.length })}
+                    {room.members.length > 0
+                      ? t("chat:selfMemo.mentionOnlyBadge")
+                      : t("chat:selfMemo.standaloneHint")}
                   </span>
-                )}
-                <span className="badge">
-                  {room.members.length > 0
-                    ? t("chat:selfMemo.mentionOnlyBadge")
-                    : t("chat:selfMemo.standaloneHint")}
-                </span>
-              </>
-            ) : (
-              <>
-                {room.kind === "group" && (
-                  <span className="badge">
-                    {t("chat:header.membersCount", { count: room.members.length })}
-                  </span>
-                )}
-                {room.source_kind && (
-                  <span className="badge primary">
-                    {t("chat:header.dmBranchBadge", { source: room.source_kind })}
-                  </span>
-                )}
-                {wsPath && <span className="badge">{wsPath}</span>}
-                {showRoomCwdBadge && (
-                  <button
-                    type="button"
-                    className="badge room-cwd-badge"
-                    title={t("chat:header.cwdTip", { path: normRoomCwd })}
-                    onClick={() => {
-                      if (ws) openModal({ type: "workspace", existing: ws });
-                    }}
-                  >
-                    <FolderIcon size={12} />
-                    <span>{folderBaseName(normRoomCwd)}</span>
-                  </button>
-                )}
-                {isDissolved ? (
-                  <span className="badge">{t("chat:header.dissolvedBadge")}</span>
-                ) : (
-                  <span className="badge ok">{t("chat:header.isolatedBadge")}</span>
-                )}
-              </>
+                </>
+              ) : (
+                <>
+                  {room.kind === "group" && (
+                    <span className="badge">
+                      {t("chat:header.membersCount", { count: room.members.length })}
+                    </span>
+                  )}
+                  {room.source_kind && (
+                    <span className="badge primary">
+                      {t("chat:header.dmBranchBadge", { source: room.source_kind })}
+                    </span>
+                  )}
+                  {wsPath && <span className="badge">{wsPath}</span>}
+                  {showRoomCwdBadge && (
+                    <button
+                      type="button"
+                      className="badge room-cwd-badge"
+                      title={t("chat:header.cwdTip", { path: normRoomCwd })}
+                      onClick={() => {
+                        if (ws) openModal({ type: "workspace", existing: ws });
+                      }}
+                    >
+                      <FolderIcon size={12} />
+                      <span>{folderBaseName(normRoomCwd)}</span>
+                    </button>
+                  )}
+                  {isDissolved ? (
+                    <span className="badge">{t("chat:header.dissolvedBadge")}</span>
+                  ) : (
+                    <span className="badge ok">{t("chat:header.isolatedBadge")}</span>
+                  )}
+                </>
+              )}
+            </div>
+            {room.kind === "group" && room.active_goal?.trim() && (
+              <div className="chat-header-goal-row">
+                <button
+                  type="button"
+                  className="chat-goal-pill"
+                  title={t("chat:header.activeGoalTip", { goal: room.active_goal.trim() })}
+                  onClick={() => openMemoryDrawer("milestones")}
+                >
+                  <TargetIcon size={12} className="chat-goal-icon" />
+                  <span className="chat-goal-label">{t("chat:header.activeGoalLabel")}</span>
+                  <span className="chat-goal-sep" aria-hidden="true">·</span>
+                  <span className="chat-goal-text">{room.active_goal.trim()}</span>
+                </button>
+              </div>
             )}
           </div>
         </div>
@@ -167,17 +184,6 @@ export const ChatView: React.FC<ChatViewProps> = ({ renderFloatingWorkBar }) => 
           )}
         </div>
       </header>
-
-      {room.kind === "group" && room.active_goal?.trim() && (
-        <div
-          className="chat-goal-bar"
-          title={t("chat:header.activeGoalTip", { goal: room.active_goal.trim() })}
-        >
-          <span className="chat-goal-dot" aria-hidden="true" />
-          <span className="chat-goal-label">{t("chat:header.activeGoalLabel")}</span>
-          <span className="chat-goal-text">{room.active_goal.trim()}</span>
-        </div>
-      )}
 
       <div className="chat-stage-body">
         {renderFloatingWorkBar?.(room.id)}

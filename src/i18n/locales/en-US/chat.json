@@ -15,7 +15,7 @@
     "settingsTip": "Chat Details & Settings",
     "cwdTip": "Code folder: {{path}} (click to change)",
     "activeGoalLabel": "Current Goal",
-    "activeGoalTip": "Current task goal: {{goal}}"
+    "activeGoalTip": "Current task goal: {{goal}} (click to view milestones)"
   },
   "list": {
     "noMessages": "No messages yet",
