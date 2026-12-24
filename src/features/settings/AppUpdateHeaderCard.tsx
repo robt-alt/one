@@ -231,14 +231,14 @@ export const AppUpdateHeaderCard: React.FC<AppUpdateHeaderCardProps> = ({
             <>
               <button
                 type="button"
-                className="btn secondary"
+                className="btn"
                 onClick={() => setNotesOpen(false)}
               >
                 {t("common:actions.close")}
               </button>
               <button
                 type="button"
-                className="btn primary"
+                className="btn btn-primary"
                 disabled={isBusy}
                 onClick={() => {
                   setNotesOpen(false);
