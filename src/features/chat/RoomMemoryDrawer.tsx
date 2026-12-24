@@ -19,8 +19,6 @@ export const RoomMemoryDrawer: React.FC<RoomMemoryDrawerProps> = ({ room, onClos
   const { t } = useTranslation(["chat", "common"]);
   const memoryDrawerTab = useAppStore((s) => s.memoryDrawerTab);
   const openMemoryDrawer = useAppStore((s) => s.openMemoryDrawer);
-  const milestonePrefill = useAppStore((s) => s.milestonePrefill);
-  const clearMilestonePrefill = useAppStore((s) => s.clearMilestonePrefill);
   const jumpToMessage = useAppStore((s) => s.jumpToMessage);
   const toast = useAppStore((s) => s.toast);
   const workspaces = useAppStore((s) => s.workspaces);
@@ -80,11 +78,12 @@ export const RoomMemoryDrawer: React.FC<RoomMemoryDrawerProps> = ({ room, onClos
     [jumpToMessage, onClose, room.id]
   );
 
+  const taskCount = milestones.length + (room.active_goal?.trim() ? 1 : 0);
   const tabs: Array<{ id: RoomMemoryTab; label: string; count?: number; isPending?: boolean }> = [
     {
       id: "milestones",
       label: t("chat:memoryDrawer.tabs.milestones"),
-      count: milestones.length > 0 ? milestones.length : undefined,
+      count: taskCount > 0 ? taskCount : undefined,
     },
     {
       id: "journals",
@@ -141,8 +140,6 @@ export const RoomMemoryDrawer: React.FC<RoomMemoryDrawerProps> = ({ room, onClos
             room={room}
             milestones={milestones}
             loading={loading}
-            prefill={milestonePrefill}
-            onConsumePrefill={clearMilestonePrefill}
             onRefresh={loadMemoryData}
             onJumpToRange={handleJumpToRange}
           />

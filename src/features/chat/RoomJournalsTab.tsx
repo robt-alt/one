@@ -328,7 +328,7 @@ export const RoomJournalsTab: React.FC<RoomJournalsTabProps> = ({
                                   : t("chat:memoryDrawer.journals.kindStage")}
                               </span>
                               {j.milestone_seq > 0 && (
-                                <span className="journal-ms-tag">M{j.milestone_seq}</span>
+                                <span className="journal-ms-tag">#{j.milestone_seq}</span>
                               )}
                             </div>
                             <div className="journal-tl-head-right">

@@ -160,14 +160,8 @@ impl MilestoneService {
             }),
         );
         let fallback_text = match locale {
-            PromptLocale::ZhCn => format!(
-                "里程碑 M{}「{}」已结项，开启新阶段 M{}",
-                created.seq, created.title, next_seq
-            ),
-            PromptLocale::EnUs => format!(
-                "Milestone M{} \"{}\" closed — entering Phase M{}",
-                created.seq, created.title, next_seq
-            ),
+            PromptLocale::ZhCn => format!("任务「{}」已归档 · 开启新任务", created.title),
+            PromptLocale::EnUs => format!("Task \"{}\" archived · Starting next task", created.title),
         };
         if let Ok(msg) = self.msg_repo.add(
             room_id,

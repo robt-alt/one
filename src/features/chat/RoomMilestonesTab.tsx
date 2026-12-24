@@ -1,18 +1,16 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
 import { ipc } from "@/shared/api/ipcClient";
 import { useImeInput } from "@/shared/hooks/useImeInput";
-import type { MilestonePrefill, Room, RoomMilestone } from "@/shared/types/domain";
+import type { Room, RoomMilestone } from "@/shared/types/domain";
 import { formatTimestamp } from "@/shared/utils/formatters";
 
 interface RoomMilestonesTabProps {
   room: Room;
   milestones: RoomMilestone[];
   loading: boolean;
-  prefill: MilestonePrefill | null;
-  onConsumePrefill: () => void;
   onRefresh: () => Promise<void>;
   onJumpToRange: (msgId: number) => void;
 }
@@ -21,8 +19,6 @@ export const RoomMilestonesTab: React.FC<RoomMilestonesTabProps> = ({
   room,
   milestones,
   loading,
-  prefill,
-  onConsumePrefill,
   onRefresh,
   onJumpToRange,
 }) => {
@@ -31,70 +27,13 @@ export const RoomMilestonesTab: React.FC<RoomMilestonesTabProps> = ({
   const toast = useAppStore((s) => s.toast);
 
   const isDissolved = Boolean(room.dissolved_at);
-  const latestClosed = milestones.length > 0 ? milestones[milestones.length - 1] : null;
-  const currentPhaseSeq = latestClosed ? latestClosed.seq + 1 : 1;
-
   const activeGoal = (room.active_goal || "").trim();
-  const [createOpen, setCreateOpen] = useState(Boolean(prefill));
-  const [title, setTitle] = useState(prefill?.title || activeGoal);
-  const [summary, setSummary] = useState("");
-  const [endMsgId, setEndMsgId] = useState<number | undefined>(prefill?.endMsgId);
-  const [resetSessions, setResetSessions] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState("");
   const [editSummary, setEditSummary] = useState("");
   const [savingEdit, setSavingEdit] = useState(false);
 
-  useEffect(() => {
-    if (!prefill) return;
-    setCreateOpen(true);
-    setTitle(prefill.title || "");
-    setSummary("");
-    setEndMsgId(prefill.endMsgId);
-    setResetSessions(false);
-    onConsumePrefill();
-  }, [prefill, onConsumePrefill]);
-
-  const handleCreate = async () => {
-    if (submitting || isDissolved) return;
-    const finalTitle =
-      title.trim() ||
-      t("chat:memoryDrawer.milestones.defaultTitle", { seq: currentPhaseSeq });
-    setSubmitting(true);
-    try {
-      await ipc.createRoomMilestone(room.id, {
-        title: finalTitle,
-        summary: summary.trim() ? summary.trim() : undefined,
-        end_msg_id: endMsgId,
-        reset_member_sessions: resetSessions,
-      });
-      setTitle("");
-      setSummary("");
-      setEndMsgId(undefined);
-      setResetSessions(false);
-      setCreateOpen(false);
-      toast(
-        resetSessions
-          ? t("chat:memoryDrawer.milestones.createdWithResetToast", {
-              seq: currentPhaseSeq,
-            })
-          : t("chat:memoryDrawer.milestones.createdToast", {
-              seq: currentPhaseSeq,
-            })
-      );
-      await onRefresh();
-    } catch (err) {
-      toast((err as Error).message);
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const titleIme = useImeInput(() => {
-    void handleCreate();
-  });
   const editTitleIme = useImeInput();
 
   const beginEdit = (ms: RoomMilestone) => {
@@ -151,116 +90,22 @@ export const RoomMilestonesTab: React.FC<RoomMilestonesTabProps> = ({
       <div className="memory-phase-banner">
         <div className="memory-phase-banner-top">
           <div className="memory-phase-title-wrap">
-            <span className="memory-phase-pill">M{currentPhaseSeq}</span>
+            <span className={`memory-phase-pill ${activeGoal ? "" : "is-idle"}`}>
+              {activeGoal
+                ? t("chat:memoryDrawer.milestones.activeStatus")
+                : t("chat:memoryDrawer.milestones.idleStatus")}
+            </span>
             <span className="memory-phase-label">
-              {activeGoal || t("chat:memoryDrawer.milestones.activePhaseLabel")}
+              {activeGoal || t("chat:memoryDrawer.milestones.noActiveTask")}
             </span>
           </div>
-          {!isDissolved && (
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              onClick={() => {
-                setCreateOpen((v) => {
-                  const next = !v;
-                  if (next && !title.trim() && activeGoal) {
-                    setTitle(activeGoal);
-                  }
-                  return next;
-                });
-              }}
-            >
-              {createOpen
-                ? t("common:actions.cancel")
-                : t("chat:memoryDrawer.milestones.markBtn")}
-            </button>
-          )}
         </div>
         <p className="memory-phase-hint">
-          {latestClosed
-            ? t("chat:memoryDrawer.milestones.activePhaseAfter", {
-                seq: latestClosed.seq,
-                endId: latestClosed.end_msg_id,
-              })
-            : t("chat:memoryDrawer.milestones.activePhaseInitial")}
+          {activeGoal
+            ? t("chat:memoryDrawer.milestones.activeTaskHint")
+            : t("chat:memoryDrawer.milestones.idleTaskHint")}
         </p>
       </div>
-
-      {createOpen && !isDissolved && (
-        <div className="milestone-form-card">
-          <div className="milestone-form-head">
-            <span>
-              {t("chat:memoryDrawer.milestones.formHeading", { seq: currentPhaseSeq })}
-            </span>
-            {typeof endMsgId === "number" && endMsgId > 0 && (
-              <span className="milestone-anchor-tag">
-                {t("chat:memoryDrawer.milestones.anchoredAt", { id: endMsgId })}
-              </span>
-            )}
-          </div>
-          <label className="milestone-field">
-            <span className="milestone-field-label">
-              {t("chat:memoryDrawer.milestones.titleLabel")}
-            </span>
-            <input
-              type="text"
-              className="input"
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              onCompositionStart={titleIme.onCompositionStart}
-              onCompositionEnd={titleIme.onCompositionEnd}
-              onKeyDown={titleIme.onKeyDown}
-              placeholder={t("chat:memoryDrawer.milestones.titlePlaceholder", {
-                seq: currentPhaseSeq,
-              })}
-              autoFocus
-            />
-          </label>
-          <label className="milestone-field">
-            <span className="milestone-field-label">
-              {t("chat:memoryDrawer.milestones.summaryLabel")}
-            </span>
-            <textarea
-              className="textarea milestone-summary-textarea"
-              rows={3}
-              value={summary}
-              onChange={(e) => setSummary(e.target.value)}
-              placeholder={t("chat:memoryDrawer.milestones.summaryPlaceholder")}
-            />
-          </label>
-          <label className="milestone-rollover-check">
-            <input
-              type="checkbox"
-              checked={resetSessions}
-              onChange={(e) => setResetSessions(e.target.checked)}
-            />
-            <span>{t("chat:memoryDrawer.milestones.resetSessionsLabel")}</span>
-          </label>
-          <div className="milestone-form-actions">
-            <button
-              type="button"
-              className="btn btn-sm"
-              disabled={submitting}
-              onClick={() => {
-                setCreateOpen(false);
-                setEndMsgId(undefined);
-              }}
-            >
-              {t("common:actions.cancel")}
-            </button>
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              disabled={submitting}
-              onClick={() => void handleCreate()}
-            >
-              {submitting
-                ? t("chat:memoryDrawer.milestones.creating")
-                : t("chat:memoryDrawer.milestones.confirmMarkBtn")}
-            </button>
-          </div>
-        </div>
-      )}
 
       {loading && milestones.length === 0 ? (
         <div className="memory-empty-state">{t("common:status.loading")}</div>
@@ -289,7 +134,7 @@ export const RoomMilestonesTab: React.FC<RoomMilestonesTabProps> = ({
               <div key={ms.id} className="milestone-card">
                 <div className="milestone-card-head">
                   <div className="milestone-card-title-row">
-                    <span className="milestone-seq-badge">M{ms.seq}</span>
+                    <span className="milestone-seq-badge">#{ms.seq}</span>
                     {!isEditing && <span className="milestone-card-title">{ms.title}</span>}
                   </div>
                   <div className="milestone-card-meta">
