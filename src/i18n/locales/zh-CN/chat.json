@@ -469,5 +469,12 @@
       "createdToast": "已将「{{title}}」正式存入「{{space}}」项目空间",
       "syncedToast": "已同步更新项目空间文档「{{title}}」（v{{version}}）"
     }
+  },
+  "handoffCard": {
+    "headerTo": "交接给",
+    "taskLabel": "要干什么",
+    "providedLabel": "已提供",
+    "docsLabel": "联动文档",
+    "openDocTip": "点击查看群文档《{{title}}》"
   }
 }

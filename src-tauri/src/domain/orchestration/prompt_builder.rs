@@ -1,4 +1,5 @@
 use crate::domain::agent::{normalize_role_key, role_label, Agent};
+use crate::domain::handoff::{HandoffCard, HandoffDocRef};
 use crate::domain::message::{Attachment, Message, TopicIndexItem};
 use crate::domain::milestone::RoomMilestone;
 use crate::domain::orchestration::context_delta::{
@@ -371,6 +372,149 @@ pub fn compute_static_context_fingerprints(
     }
 }
 
+/// Maximum number of room documents automatically inlined with an incoming Handoff Card.
+pub const HANDOFF_AUTO_LINK_MAX_DOCS: usize = 2;
+/// Maximum total character budget for auto-inlined room documents attached to a Handoff Card.
+pub const HANDOFF_AUTO_LINK_BUDGET_CHARS: usize = 12_000;
+
+/// Render the pinned incoming Handoff Task Card + auto-linked room document full text(s)
+/// so the receiving agent combines the card, linked docs, and chat context to start immediately.
+pub fn build_incoming_handoff_section(
+    from_name: &str,
+    card: &HandoffCard,
+    inlined_docs: &[(RoomDoc, bool)],
+    extra_doc_refs: &[HandoffDocRef],
+    has_platform_mcp: bool,
+    locale: PromptLocale,
+) -> String {
+    let sender = if from_name.trim().is_empty() {
+        match locale {
+            PromptLocale::ZhCn => "队友",
+            PromptLocale::EnUs => "Teammate",
+        }
+    } else {
+        from_name.trim()
+    };
+    let targets = card
+        .to_names
+        .iter()
+        .map(|n| format!("@{n}"))
+        .collect::<Vec<_>>()
+        .join(match locale {
+            PromptLocale::ZhCn => "、",
+            PromptLocale::EnUs => ", ",
+        });
+    let mut lines: Vec<String> = Vec::new();
+    lines.push(match locale {
+        PromptLocale::ZhCn => format!(
+            "【交接任务卡（来自 @{sender} → {targets}｜请结合下方聊天语境直接开工）】"
+        ),
+        PromptLocale::EnUs => format!(
+            "[Incoming Handoff Task Card (from @{sender} -> {targets} | combine with chat context below and proceed)]"
+        ),
+    });
+    lines.push(match locale {
+        PromptLocale::ZhCn => format!("- 要干什么：{}", card.task.trim()),
+        PromptLocale::EnUs => format!("- What to do: {}", card.task.trim()),
+    });
+    if !card.provided.is_empty() {
+        lines.push(match locale {
+            PromptLocale::ZhCn => "- 已提供：".to_string(),
+            PromptLocale::EnUs => "- Provided:".to_string(),
+        });
+        for item in &card.provided {
+            let trimmed = item.trim();
+            if !trimmed.is_empty() {
+                lines.push(format!("  · {trimmed}"));
+            }
+        }
+    }
+
+    if !inlined_docs.is_empty() {
+        lines.push(String::new());
+        lines.push(match locale {
+            PromptLocale::ZhCn => {
+                "【随交接卡自动联动的群内文档正文（已自动加载最新版本，无需重复调阅）】"
+                    .to_string()
+            }
+            PromptLocale::EnUs => {
+                "[Auto-Linked Room Document Content (latest version preloaded with this Handoff Card)]"
+                    .to_string()
+            }
+        });
+        for (doc, was_truncated) in inlined_docs {
+            let cat_label = match locale {
+                PromptLocale::ZhCn => doc_category_label_zh(&doc.category),
+                PromptLocale::EnUs => doc_category_label_en(&doc.category),
+            };
+            let header = match locale {
+                PromptLocale::ZhCn => format!(
+                    "=== 群文档 #{} [{}｜v{}] {} ===",
+                    doc.id, cat_label, doc.version, doc.title
+                ),
+                PromptLocale::EnUs => format!(
+                    "=== Room Doc #{} [{} | v{}] {} ===",
+                    doc.id, cat_label, doc.version, doc.title
+                ),
+            };
+            lines.push(header);
+            lines.push(doc.content.trim().to_string());
+            if *was_truncated {
+                let tail_hint = match (locale, has_platform_mcp) {
+                    (PromptLocale::ZhCn, true) => format!(
+                        "…（正文较长已截断，如需剩余部分请调用 `read_room_doc([{}])`）",
+                        doc.id
+                    ),
+                    (PromptLocale::ZhCn, false) => format!(
+                        "…（正文较长已截断，如需剩余部分请输出 `[READ_ROOM_DOC: #{}]`）",
+                        doc.id
+                    ),
+                    (PromptLocale::EnUs, true) => format!(
+                        "...(truncated due to budget; call `read_room_doc([{}])` for full text)",
+                        doc.id
+                    ),
+                    (PromptLocale::EnUs, false) => format!(
+                        "...(truncated due to budget; output `[READ_ROOM_DOC: #{}]` for full text)",
+                        doc.id
+                    ),
+                };
+                lines.push(tail_hint);
+            }
+        }
+    }
+
+    if !extra_doc_refs.is_empty() {
+        lines.push(String::new());
+        lines.push(match locale {
+            PromptLocale::ZhCn => "- 其他关联群文档（按需调阅）：".to_string(),
+            PromptLocale::EnUs => "- Additional linked room docs (on demand):".to_string(),
+        });
+        for d in extra_doc_refs {
+            let hint = match (locale, has_platform_mcp) {
+                (PromptLocale::ZhCn, true) => format!(
+                    "  · 群文档 #{}《{}》v{}（调用 `read_room_doc([{}])`）",
+                    d.id, d.title, d.version, d.id
+                ),
+                (PromptLocale::ZhCn, false) => format!(
+                    "  · 群文档 #{}《{}》v{}（输出 `[READ_ROOM_DOC: #{}]`）",
+                    d.id, d.title, d.version, d.id
+                ),
+                (PromptLocale::EnUs, true) => format!(
+                    "  · Room Doc #{} \"{}\" v{} (call `read_room_doc([{}])`)",
+                    d.id, d.title, d.version, d.id
+                ),
+                (PromptLocale::EnUs, false) => format!(
+                    "  · Room Doc #{} \"{}\" v{} (output `[READ_ROOM_DOC: #{}]`)",
+                    d.id, d.title, d.version, d.id
+                ),
+            };
+            lines.push(hint);
+        }
+    }
+
+    lines.join("\n")
+}
+
 /// Per-turn goal-anchor instructions policy supplied by `turn_runner`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct GoalTurnPolicy {
@@ -414,6 +558,7 @@ pub fn build_turn_prompt(
         None,
         None,
         None,
+        None,
         ContextDeltaFlags::include_all(),
         GoalTurnPolicy::default(),
     )
@@ -438,6 +583,7 @@ pub fn build_turn_prompt_with_memory(
     locale: PromptLocale,
     milestone_section: Option<&str>,
     journal_handover_section: Option<&str>,
+    incoming_handoff_section: Option<&str>,
     unread_plan: Option<&UnreadContextPlan>,
     delta: ContextDeltaFlags,
     goal_policy: GoalTurnPolicy,
@@ -571,6 +717,28 @@ pub fn build_turn_prompt_with_memory(
             String::new()
         };
 
+        let handoff_rule = if room.kind == "group" {
+            match (locale, has_platform_mcp) {
+                (PromptLocale::ZhCn, true) => format!(
+                    "  - 正文普通 `@某人` 不唤醒对方；仅在当前方案/产物已成型且不缺「{user_label}」关键前提时，调用 `handoff_to_member` 生成轻量交接任务卡（只写要干什么 + 提供了什么，本轮写入的群文档会自动联动附带；勿再手写 `交接: @成员`）。"
+                ),
+                (PromptLocale::EnUs, true) => format!(
+                    "  - Inline `@Name` does not wake members; ONLY when your deliverable is ready and no blocking \"{user_label}\" inputs are missing, call `handoff_to_member` to emit a lightweight Handoff Card (what to do + what you provided; room docs written this turn are auto-linked—do not emit a redundant `交接: @Member` line)."
+                ),
+                (PromptLocale::ZhCn, false) => format!(
+                    "  - 正文普通 `@某人` 不唤醒对方；仅在当前方案/产物已成型且不缺「{user_label}」关键前提时，文末单独一行写 `[HANDOFF: 给=@成员名|任务=一句话说明要干什么|提供=分号分隔已提供项|文档=#编号(可选)]` 正式交接（本轮写入的群文档会自动联动并渲染为交接任务卡）。"
+                ),
+                (PromptLocale::EnUs, false) => format!(
+                    "  - Inline `@Name` does not wake members; ONLY when your deliverable is ready and no blocking \"{user_label}\" inputs are missing, emit a standalone `[HANDOFF: to=@Member|task=concise next step|provided=item1;item2|docs=#1(optional)]` line (room docs written this turn are auto-linked as a Handoff Card)."
+                ),
+            }
+        } else {
+            match locale {
+                PromptLocale::ZhCn => "  - 当前为单聊对话，无需跨成员交接。".to_string(),
+                PromptLocale::EnUs => "  - This is a 1:1 chat; no teammate handoff is needed.".to_string(),
+            }
+        };
+
         let workbench_rule = if room.kind == "group" {
             let pid = if has_platform_mcp {
                 PromptId::MemberWorkbenchMcp
@@ -602,6 +770,7 @@ pub fn build_turn_prompt_with_memory(
                 ("reroute_rule", &reroute_rule),
                 ("goal_rule", &goal_rule),
                 ("room_doc_rule", &room_doc_rule),
+                ("handoff_rule", &handoff_rule),
                 ("workbench_rule", &workbench_rule),
                 ("self_tools_rule", &self_tools_rule),
             ],
@@ -690,6 +859,16 @@ pub fn build_turn_prompt_with_memory(
         } else {
             String::new()
         };
+        let handoff_rule = if room.kind == "group" && room.auto_relay {
+            match (locale, has_platform_mcp) {
+                (PromptLocale::ZhCn, true) => " 需正式交接下一棒且不缺用户前提时，调用 `handoff_to_member` 生成轻量交接任务卡（要干什么+已提供，本轮群文档自动联动）。".to_string(),
+                (PromptLocale::EnUs, true) => " To hand off to the next teammate (when no user blockers remain), call `handoff_to_member` (task + provided; room docs auto-linked).".to_string(),
+                (PromptLocale::ZhCn, false) => " 需正式交接下一棒且不缺用户前提时，文末附 `[HANDOFF: 给=@成员|任务=...|提供=...|文档=#编号]`（本轮群文档自动联动）。".to_string(),
+                (PromptLocale::EnUs, false) => " To hand off (when no user blockers remain), end with `[HANDOFF: to=@Member|task=...|provided=...|docs=#id]` (room docs auto-linked).".to_string(),
+            }
+        } else {
+            String::new()
+        };
         sections.push(render_template(
             PromptId::MemberTurnRulesResume,
             locale,
@@ -698,6 +877,7 @@ pub fn build_turn_prompt_with_memory(
                 ("reroute_rule", &reroute_rule),
                 ("goal_rule", &goal_rule),
                 ("room_doc_rule", &room_doc_rule),
+                ("handoff_rule", &handoff_rule),
             ],
         ));
     }
@@ -934,45 +1114,57 @@ pub fn build_turn_prompt_with_memory(
         sections.push(jrn_sec.to_string());
     }
 
+    let handoff_sec = incoming_handoff_section
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
     if let Some(plan) = unread_plan {
         if let Some(ref minutes) = plan.minutes_section {
             sections.push(minutes.clone());
         }
+        if let Some(hc) = handoff_sec {
+            sections.push(hc.to_string());
+        }
         if let Some(ref trigger) = plan.trigger_section {
             sections.push(trigger.clone());
         }
-    } else if !new_messages.is_empty() {
-        let mut msg_lines = Vec::new();
-        for m in new_messages {
-            if m.sender_type == "system" {
-                continue;
-            }
-            let prefix = format_message_header(m, false, locale);
-            let att_text = format_attachments(&m.attachments, locale);
-            let rdoc_text = format_room_docs_inline(&m.meta, has_platform_mcp, locale);
-            let body = m.content.trim();
-            let mut extras = Vec::new();
-            if !att_text.is_empty() {
-                extras.push(att_text);
-            }
-            if !rdoc_text.is_empty() {
-                extras.push(rdoc_text);
-            }
-            let combined = if extras.is_empty() {
-                body.to_string()
-            } else if body.is_empty() {
-                extras.join("\n  ")
-            } else {
-                format!("{body}\n  {}", extras.join("\n  "))
-            };
-            msg_lines.push(format!("{prefix}: {combined}"));
+    } else {
+        if let Some(hc) = handoff_sec {
+            sections.push(hc.to_string());
         }
-        if !msg_lines.is_empty() {
-            let header = match locale {
-                PromptLocale::ZhCn => "【本轮待处理消息（当前话题原文）】",
-                PromptLocale::EnUs => "[Messages To Handle In This Turn]",
-            };
-            sections.push(format!("{header}\n{}", msg_lines.join("\n\n")));
+        if !new_messages.is_empty() {
+            let mut msg_lines = Vec::new();
+            for m in new_messages {
+                if m.sender_type == "system" {
+                    continue;
+                }
+                let prefix = format_message_header(m, false, locale);
+                let att_text = format_attachments(&m.attachments, locale);
+                let rdoc_text = format_room_docs_inline(&m.meta, has_platform_mcp, locale);
+                let body = m.content.trim();
+                let mut extras = Vec::new();
+                if !att_text.is_empty() {
+                    extras.push(att_text);
+                }
+                if !rdoc_text.is_empty() {
+                    extras.push(rdoc_text);
+                }
+                let combined = if extras.is_empty() {
+                    body.to_string()
+                } else if body.is_empty() {
+                    extras.join("\n  ")
+                } else {
+                    format!("{body}\n  {}", extras.join("\n  "))
+                };
+                msg_lines.push(format!("{prefix}: {combined}"));
+            }
+            if !msg_lines.is_empty() {
+                let header = match locale {
+                    PromptLocale::ZhCn => "【本轮待处理消息（当前话题原文）】",
+                    PromptLocale::EnUs => "[Messages To Handle In This Turn]",
+                };
+                sections.push(format!("{header}\n{}", msg_lines.join("\n\n")));
+            }
         }
     }
 
@@ -1381,4 +1573,68 @@ pub fn build_cloned_dm_prompt(
             ("user_text", &user_text),
         ],
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn incoming_handoff_section_inlines_room_docs_and_pointers_in_zh_and_en() {
+        let card = HandoffCard {
+            to_agent_ids: vec!["ag_rev".to_string()],
+            to_names: vec!["审核专家".to_string()],
+            task: "核查 SM4-GCM 密钥轮换与 nonce 防重放窗口".to_string(),
+            provided: vec!["已完成国密传输层方案".to_string(), "补齐四层 XML 建模".to_string()],
+            room_docs: vec![],
+        };
+        let doc1 = RoomDoc {
+            id: 1,
+            room_id: "r1".to_string(),
+            title: "书库接口国密安全设计方案".to_string(),
+            category: "design".to_string(),
+            summary: "SM4-GCM 方案".to_string(),
+            content: "## 一、算法选型\n采用 SM4-GCM 128位密钥。".to_string(),
+            author_agent_id: "ag_arch".to_string(),
+            author_name: "方案专家".to_string(),
+            source_msg_id: Some(120),
+            version: 2,
+            promoted_project_doc_id: None,
+            promoted_version: 0,
+            created_at: 0.0,
+            updated_at: 0.0,
+        };
+        let extra = vec![HandoffDocRef {
+            id: 3,
+            title: "错误码映射表".to_string(),
+            version: 1,
+        }];
+
+        let zh = build_incoming_handoff_section(
+            "方案专家",
+            &card,
+            &[(doc1.clone(), false)],
+            &extra,
+            true,
+            PromptLocale::ZhCn,
+        );
+        assert!(zh.contains("【交接任务卡（来自 @方案专家 → @审核专家"));
+        assert!(zh.contains("要干什么：核查 SM4-GCM 密钥轮换与 nonce 防重放窗口"));
+        assert!(zh.contains("【随交接卡自动联动的群内文档正文"));
+        assert!(zh.contains("## 一、算法选型"));
+        assert!(zh.contains("read_room_doc([3])"));
+
+        let en = build_incoming_handoff_section(
+            "Architect",
+            &card,
+            &[(doc1, true)],
+            &extra,
+            false,
+            PromptLocale::EnUs,
+        );
+        assert!(en.contains("[Incoming Handoff Task Card"));
+        assert!(en.contains("[Auto-Linked Room Document Content"));
+        assert!(en.contains("[READ_ROOM_DOC: #1]"));
+        assert!(en.contains("[READ_ROOM_DOC: #3]"));
+    }
 }

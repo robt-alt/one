@@ -1,1 +1,1 @@
-{{roster_update_line}}【本群新消息】末尾附 `[SUMMARY: ≤50字结论]` 与 `[NEXT: ...]` 或 `[DONE]`；缺关键前提附 `【结论: NEED_HUMAN】` 停下、勿交接同事。{{reroute_rule}}{{goal_rule}}{{room_doc_rule}}
+{{roster_update_line}}【本群新消息】末尾附 `[SUMMARY: ≤50字结论]` 与 `[NEXT: ...]` 或 `[DONE]`；缺关键前提附 `【结论: NEED_HUMAN】` 停下、勿交接同事。{{reroute_rule}}{{goal_rule}}{{room_doc_rule}}{{handoff_rule}}

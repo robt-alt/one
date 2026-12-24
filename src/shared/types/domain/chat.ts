@@ -141,6 +141,20 @@ export interface GoalShiftMeta {
   milestone_seq?: number;
 }
 
+export interface HandoffDocRef {
+  id: number;
+  title: string;
+  version: number;
+}
+
+export interface HandoffCard {
+  to_agent_ids: string[];
+  to_names: string[];
+  task: string;
+  provided: string[];
+  room_docs: HandoffDocRef[];
+}
+
 export interface RoomMilestone {
   id: string;
   room_id: string;

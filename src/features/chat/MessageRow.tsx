@@ -3,6 +3,7 @@ import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
 import { GoalShiftPromptCard } from "@/features/chat/GoalShiftPromptCard";
+import { HandoffCardView } from "@/features/chat/HandoffCardView";
 import { MessageActionChips, type MessageActionItem } from "@/features/chat/MessageActionChips";
 import { RelayTraceStrip } from "@/features/chat/RelayTraceStrip";
 import { RoomDocCards } from "@/features/chat/RoomDocCards";
@@ -14,6 +15,8 @@ import type {
   ApprovalPolicy,
   ExecutionStep,
   GoalShiftMeta,
+  HandoffCard,
+  HandoffDocRef,
   LiveAdminRoutingEntry,
   LiveThinkingEntry,
   Memory,
@@ -214,6 +217,35 @@ export const MessageRow: React.FC<MessageRowProps> = memo(
             typeof item?.id === "number" && item.id > 0
         )
       : [];
+    const handoffCard: HandoffCard | null = (() => {
+      const raw = m.meta?.handoff_card;
+      if (!raw || typeof raw !== "object") return null;
+      const obj = raw as Record<string, unknown>;
+      const to_agent_ids = Array.isArray(obj.to_agent_ids)
+        ? obj.to_agent_ids.filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+        : [];
+      const to_names = Array.isArray(obj.to_names)
+        ? obj.to_names.filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+        : [];
+      const task = typeof obj.task === "string" ? obj.task.trim() : "";
+      if (to_names.length === 0 || !task) return null;
+      const provided = Array.isArray(obj.provided)
+        ? obj.provided.filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+        : [];
+      const room_docs: HandoffDocRef[] = Array.isArray(obj.room_docs)
+        ? obj.room_docs
+            .filter(
+              (d): d is Record<string, unknown> =>
+                Boolean(d && typeof d === "object" && typeof (d as { id?: unknown }).id === "number")
+            )
+            .map((d) => ({
+              id: Number(d.id),
+              title: typeof d.title === "string" ? d.title : `#${d.id}`,
+              version: typeof d.version === "number" ? d.version : 1,
+            }))
+        : [];
+      return { to_agent_ids, to_names, task, provided, room_docs };
+    })();
     const citedDocs = Array.isArray(m.meta?.cited_docs)
       ? (m.meta.cited_docs as Array<{ id: number; title?: string }>).filter(
           (cd) => !fetchedDocs.some((fd) => fd.id === cd.id)
@@ -395,6 +427,10 @@ export const MessageRow: React.FC<MessageRowProps> = memo(
               refs={writtenRoomDocs}
               isRoomDissolved={isRoomDissolved}
             />
+          )}
+
+          {!isUser && handoffCard && (
+            <HandoffCardView roomId={roomId} card={handoffCard} />
           )}
 
           {isUser && totalTraceCount > 0 && (

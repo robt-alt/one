@@ -773,6 +773,7 @@ pub async fn execute_work_unit(
                     allow_learnings: false,
                     allow_project_docs: has_project_docs,
                     allow_room_docs: false,
+                    allow_handoff: false,
                     allow_room_topics: false,
                     allow_review_verdict: is_review_stage,
                     review_valid_unit_ids: review_valid_unit_ids.clone(),

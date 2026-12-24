@@ -13,6 +13,7 @@ use crate::domain::activity::{
     MAX_LIVE_EXECUTION_STEPS,
 };
 use crate::domain::agent::{normalize_role_key, role_label_zh};
+use crate::domain::handoff::{HandoffCard, HandoffDocRef};
 use crate::domain::journal::{
     build_journal_handover_section, local_iso_week_key, select_tiered_journals_for_recall,
 };
@@ -33,8 +34,9 @@ use crate::domain::orchestration::directives::{
 use crate::domain::orchestration::loop_detector::{extract_trace_nodes, TurnTraceNode};
 use crate::domain::orchestration::prompt_builder::{
     build_cloned_dm_prompt, build_fetched_docs_prompt, build_fetched_room_docs_prompt,
-    build_fetched_topics_prompt, build_room_doc_toc_lines, build_turn_prompt_with_memory,
-    compute_static_context_fingerprints, GoalTurnPolicy,
+    build_fetched_topics_prompt, build_incoming_handoff_section, build_room_doc_toc_lines,
+    build_turn_prompt_with_memory, compute_static_context_fingerprints, GoalTurnPolicy,
+    HANDOFF_AUTO_LINK_BUDGET_CHARS, HANDOFF_AUTO_LINK_MAX_DOCS,
 };
 use crate::domain::orchestration::prompt_templates::{render_template, PromptId, PromptLocale};
 use crate::domain::room_doc::{CreateRoomDocInput, UpdateRoomDocInput};
@@ -304,6 +306,7 @@ impl OrchestratorService {
             allow_learnings: !room.is_dissolved(),
             allow_project_docs: !root_ws_id.is_empty(),
             allow_room_docs: is_group_chat && !room.is_dissolved(),
+            allow_handoff: is_group_chat && !room.is_dissolved() && room.auto_relay,
             allow_room_topics: true,
             ..Default::default()
         });
@@ -352,6 +355,7 @@ impl OrchestratorService {
         let active_work_order_id = active_room_work.as_ref().map(|(oid, _)| oid.clone());
 
         let mut next_context_fingerprints: Option<ContextFingerprints> = None;
+        let mut auto_linked_room_docs: Vec<(i64, String, i64, bool)> = Vec::new();
         let mut prompt = if is_cloned_dm {
             let is_native_cont = is_resume || !fork_from_session_id.is_empty();
             let imported_hist = if is_native_cont {
@@ -467,6 +471,75 @@ impl OrchestratorService {
             } else {
                 None
             };
+            let incoming_handoff_section = if is_group_chat {
+                parent_msg_id
+                    .and_then(|pid| msg_repo.get(pid).ok().flatten())
+                    .filter(|pm| pm.room_id == room_id)
+                    .and_then(|pm| {
+                        let card: HandoffCard = pm
+                            .meta
+                            .get("handoff_card")
+                            .and_then(|v| serde_json::from_value(v.clone()).ok())?;
+                        if !card.is_valid() || !card.targets_agent(&agent_id) {
+                            return None;
+                        }
+                        let mut inlined_docs = Vec::new();
+                        let mut extra_doc_refs = Vec::new();
+                        let mut remaining_chars = HANDOFF_AUTO_LINK_BUDGET_CHARS;
+                        for doc_ref in &card.room_docs {
+                            let Some(mut doc) = room_doc_repo
+                                .get_in_room(&room_id, doc_ref.id)
+                                .ok()
+                                .flatten()
+                            else {
+                                continue;
+                            };
+                            if inlined_docs.len() < HANDOFF_AUTO_LINK_MAX_DOCS
+                                && remaining_chars >= 600
+                            {
+                                let content_len = doc.content.chars().count();
+                                let truncated = content_len > remaining_chars;
+                                if truncated {
+                                    doc.content = take_chars(&doc.content, remaining_chars);
+                                    remaining_chars = 0;
+                                } else {
+                                    remaining_chars = remaining_chars.saturating_sub(content_len);
+                                }
+                                auto_linked_room_docs.push((
+                                    doc.id,
+                                    doc.title.clone(),
+                                    doc.version,
+                                    truncated,
+                                ));
+                                inlined_docs.push((doc, truncated));
+                            } else {
+                                extra_doc_refs.push(HandoffDocRef {
+                                    id: doc.id,
+                                    title: doc.title,
+                                    version: doc.version,
+                                });
+                            }
+                        }
+                        tracing::info!(
+                            "[handoff:auto_link] room={} from={} to={} inlined_docs={} extra_docs={}",
+                            room_id,
+                            pm.sender_name,
+                            display_name,
+                            inlined_docs.len(),
+                            extra_doc_refs.len()
+                        );
+                        Some(build_incoming_handoff_section(
+                            &pm.sender_name,
+                            &card,
+                            &inlined_docs,
+                            &extra_doc_refs,
+                            has_platform_mcp,
+                            prompt_locale,
+                        ))
+                    })
+            } else {
+                None
+            };
             build_turn_prompt_with_memory(
                 &agent,
                 &room,
@@ -485,6 +558,7 @@ impl OrchestratorService {
                 prompt_locale,
                 milestone_section.as_deref(),
                 journal_handover_section.as_deref(),
+                incoming_handoff_section.as_deref(),
                 Some(&unread_plan),
                 delta_flags,
                 goal_policy,
@@ -594,7 +668,11 @@ impl OrchestratorService {
         let mut fetched_docs_used: Vec<(i64, String, i64)> = Vec::new();
         let mut already_fetched_docs: HashSet<i64> = HashSet::new();
         let mut fetched_room_docs_used: Vec<(i64, String, i64)> = Vec::new();
-        let mut already_fetched_room_docs: HashSet<i64> = HashSet::new();
+        let mut already_fetched_room_docs: HashSet<i64> = auto_linked_room_docs
+            .iter()
+            .filter(|(_, _, _, truncated)| !*truncated)
+            .map(|(id, _, _, _)| *id)
+            .collect();
         for fetch_round in 0..2 {
             if !result.error.is_empty() && result.text.is_empty() {
                 break;
@@ -832,6 +910,9 @@ impl OrchestratorService {
 
         // Consume the turn lease and collect all structured side effects executed via One Platform MCP.
         let mut mcp_effects = mcp_lease.map(|lease| lease.finish()).unwrap_or_default();
+        for (doc_id, doc_title, doc_ver, _) in &auto_linked_room_docs {
+            mcp_effects.push_fetched_room_doc(*doc_id, doc_title.clone(), *doc_ver);
+        }
         for (doc_id, doc_title, doc_ver) in &fetched_room_docs_used {
             mcp_effects.push_fetched_room_doc(*doc_id, doc_title.clone(), *doc_ver);
         }
@@ -981,6 +1062,17 @@ impl OrchestratorService {
                 )
             };
             result.error.clear();
+        } else if let Some(ref card) = mcp_effects.handoff_card {
+            if result.text.trim().is_empty() {
+                let at_names = card
+                    .to_names
+                    .iter()
+                    .map(|n| format!("@{n}"))
+                    .collect::<Vec<_>>()
+                    .join("、");
+                result.text = format!("已交接给 {at_names}，详见下方交接任务卡。");
+                result.error.clear();
+            }
         } else if !mcp_effects.self_updates.is_empty() && result.text.trim().is_empty() {
             result.text = format!("已更新资料：{}。", mcp_effects.self_updates.join("、"));
             result.error.clear();
@@ -1191,6 +1283,7 @@ impl OrchestratorService {
             parent_msg_id,
             &triggered_by_name,
             &mcp_effects,
+            &room_docs,
             &agent_repo,
             &room_repo,
             allow_goal_shift_now,
@@ -1438,6 +1531,9 @@ impl OrchestratorService {
                 .meta
                 .insert("handoff_status".to_string(), json!("NEED_HUMAN"));
             processed.mentioned_ids.clear();
+            processed.handoff_card = None;
+            processed.meta.remove("handoff_card");
+            processed.meta.remove("handoff_targets");
             processed.reply_done = false;
         }
 
@@ -1465,6 +1561,8 @@ impl OrchestratorService {
             processed
                 .meta
                 .insert("mcp_work_order_id".to_string(), json!(oid));
+            processed.handoff_card = None;
+            processed.meta.remove("handoff_card");
         }
         if !turn_steps.is_empty() {
             processed.meta.insert(

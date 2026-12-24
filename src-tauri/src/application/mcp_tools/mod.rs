@@ -1,3 +1,4 @@
+pub mod handoff_tools;
 pub mod knowledge_tools;
 pub mod profile_tools;
 pub mod room_doc_tools;
@@ -6,6 +7,7 @@ pub mod workbench_tools;
 use std::sync::Arc;
 
 use crate::application::mcp_tools::{
+    handoff_tools::HandoffToolGroup,
     knowledge_tools::KnowledgeToolGroup,
     profile_tools::ProfileToolGroup,
     room_doc_tools::RoomDocToolGroup,
@@ -27,7 +29,8 @@ pub fn build_default_platform_tool_groups(
     vec![
         Arc::new(ProfileToolGroup::new(db.clone(), events.clone())),
         Arc::new(KnowledgeToolGroup::new(db.clone())),
-        Arc::new(RoomDocToolGroup::new(db, events)),
+        Arc::new(RoomDocToolGroup::new(db.clone(), events)),
+        Arc::new(HandoffToolGroup::new(db)),
         Arc::new(WorkbenchToolGroup::new(work)),
     ]
 }

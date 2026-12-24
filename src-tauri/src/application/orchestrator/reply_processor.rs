@@ -1,17 +1,21 @@
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 
+use crate::application::mcp_tools::handoff_tools::resolve_room_handoff_targets;
 use crate::domain::agent::{normalize_role_key, role_label_zh, Agent, UpdateAgentInput};
+use crate::domain::handoff::{HandoffCard, HandoffDocRef};
 use crate::domain::orchestration::directives::{
     extract_cite_doc_ids, extract_done_flag, extract_fetch_topic_ids, extract_goal_directive,
-    extract_goal_shift_directive, extract_handoff_status, extract_learnings, extract_mentions,
-    extract_next_hint, extract_read_doc_ids, extract_read_room_doc_ids, extract_ready_work,
-    extract_reply_summary, extract_reroute, extract_self_updates, extract_work_order,
-    extract_work_rework, strip_handoff_lines, strip_leading_speaker_prefix, strip_self_directives,
+    extract_goal_shift_directive, extract_handoff_card_directive, extract_handoff_status,
+    extract_learnings, extract_legacy_handoff_note, extract_mentions, extract_next_hint,
+    extract_read_doc_ids, extract_read_room_doc_ids, extract_ready_work, extract_reply_summary,
+    extract_reroute, extract_self_updates, extract_work_order, extract_work_rework,
+    strip_handoff_lines, strip_leading_speaker_prefix, strip_self_directives,
     strip_self_directives_allow_empty, GoalShiftDirective, ReadyWorkDirective, RerouteDirective,
     WorkOrderDirective, WorkReworkDirective,
 };
 use crate::domain::room::Room;
+use crate::domain::room_doc::RoomDoc;
 use crate::domain::work::launch_planner::extract_auto_title;
 use crate::infra::mcp::McpTurnEffects;
 use crate::infra::sqlite::{agent_repo::AgentRepo, room_repo::RoomRepo};
@@ -26,6 +30,7 @@ pub(crate) struct ProcessedReply {
     pub member_names: HashMap<String, String>,
     pub next_hint: String,
     pub handoff_status: String,
+    pub handoff_card: Option<HandoffCard>,
     pub reply_done: bool,
     pub reroute_dir: Option<RerouteDirective>,
     pub goal_dir: Option<String>,
@@ -79,6 +84,7 @@ pub(crate) fn process_agent_reply(
         parent_msg_id,
         triggered_by_name,
         mcp_effects,
+        &[],
         agent_repo,
         room_repo,
         false,
@@ -103,6 +109,7 @@ pub(crate) fn process_agent_reply_with_goal_policy(
     parent_msg_id: Option<i64>,
     triggered_by_name: &str,
     mcp_effects: &McpTurnEffects,
+    room_docs: &[RoomDoc],
     agent_repo: &AgentRepo,
     room_repo: &RoomRepo,
     allow_goal_shift: bool,
@@ -238,6 +245,7 @@ pub(crate) fn process_agent_reply_with_goal_policy(
     let mut mentioned_ids: Vec<String> = Vec::new();
     let mut handoff_targets: Vec<Value> = Vec::new();
     let mut handoff_status = String::new();
+    let mut handoff_card: Option<HandoffCard> = None;
     let mut suggested_learnings: Vec<Value> = mcp_effects
         .suggested_learnings
         .iter()
@@ -286,6 +294,7 @@ pub(crate) fn process_agent_reply_with_goal_policy(
         work_order_dir = extract_work_order(&reply_text);
         work_rework_dir = extract_work_rework(&reply_text);
         handoff_status = extract_handoff_status(&reply_text);
+        let handoff_card_dir = extract_handoff_card_directive(&reply_text);
         let learned_items = extract_learnings(&reply_text);
         let has_directives = self_updates.room_nickname.is_some()
             || !self_updates.profile.is_empty()
@@ -296,6 +305,7 @@ pub(crate) fn process_agent_reply_with_goal_policy(
             || work_order_dir.is_some()
             || work_rework_dir.is_some()
             || !handoff_status.is_empty()
+            || handoff_card_dir.is_some()
             || !learned_items.is_empty()
             || raw_goal.is_some()
             || raw_goal_shift.is_some()
@@ -372,6 +382,8 @@ pub(crate) fn process_agent_reply_with_goal_policy(
             } else {
                 body
             }
+        } else if handoff_card_dir.is_some() || mcp_effects.handoff_card.is_some() {
+            strip_self_directives_allow_empty(&reply_text)
         } else if has_directives {
             strip_self_directives(&reply_text)
         } else {
@@ -390,13 +402,154 @@ pub(crate) fn process_agent_reply_with_goal_policy(
 
         if !has_work_launch && fresh_room.kind == "group" && handoff_status == "NEED_HUMAN" {
             // Hard Priority #1: Explicit `NEED_HUMAN` / `[ASK_USER]` strictly overrides any
-            // conflicting internal `交接: @Member` wake in the same message (language-agnostic).
+            // conflicting internal handoff card or `交接: @Member` wake in the same message.
             reply_done = false;
+            handoff_card = None;
             mentioned_ids.clear();
             handoff_targets.clear();
             let without_handoff = strip_handoff_lines(&stripped);
             if !without_handoff.is_empty() {
                 stripped = without_handoff;
+            }
+        } else if !has_work_launch && fresh_room.kind == "group" {
+            // Priority 1: MCP `handoff_to_member` card
+            // Priority 2: Fallback `[HANDOFF: ...]` directive
+            // Priority 3: Zero-regression auto-synthesis from legacy standalone `交接: @成员`
+            let mut candidate: Option<HandoffCard> = mcp_effects
+                .handoff_card
+                .clone()
+                .filter(|c| c.is_valid());
+
+            if candidate.is_none() {
+                if let Some(ref dir) = handoff_card_dir {
+                    let (to_ids, to_names) = resolve_room_handoff_targets(
+                        &dir.to_raw,
+                        &fresh_room.members,
+                        agent_id,
+                        &fresh_room.admin_agent_id,
+                    );
+                    let task = take_chars(dir.task.trim(), 160);
+                    if !to_ids.is_empty() && !task.is_empty() {
+                        let mut linked_docs: Vec<HandoffDocRef> = Vec::new();
+                        for &did in &dir.room_doc_ids {
+                            if let Some(doc_ref) =
+                                resolve_room_doc_ref(did, mcp_effects, room_docs)
+                            {
+                                if !linked_docs.iter().any(|d| d.id == doc_ref.id) {
+                                    linked_docs.push(doc_ref);
+                                }
+                            }
+                        }
+                        candidate = Some(HandoffCard {
+                            to_agent_ids: to_ids,
+                            to_names,
+                            task,
+                            provided: dir
+                                .provided
+                                .iter()
+                                .take(4)
+                                .map(|s| take_chars(s.trim(), 100))
+                                .filter(|s| !s.is_empty())
+                                .collect(),
+                            room_docs: linked_docs,
+                        });
+                    }
+                }
+            }
+
+            if candidate.is_none() {
+                let legacy_ids = extract_mentions(&stripped, &fresh_room.members, agent_id, true);
+                if !legacy_ids.is_empty() {
+                    let legacy_names: Vec<String> = legacy_ids
+                        .iter()
+                        .filter_map(|mid| member_names.get(mid).cloned())
+                        .collect();
+                    let legacy_note = extract_legacy_handoff_note(&reply_text);
+                    let task = if !legacy_note.is_empty() {
+                        take_chars(&legacy_note, 160)
+                    } else {
+                        let cleaned_next = clean_next_hint_for_task(&next_hint);
+                        if !cleaned_next.is_empty() {
+                            take_chars(&cleaned_next, 160)
+                        } else {
+                            "承接本轮讨论与产出继续推进".to_string()
+                        }
+                    };
+                    let mut provided: Vec<String> = Vec::new();
+                    if !reply_summary.trim().is_empty() {
+                        provided.push(take_chars(reply_summary.trim(), 100));
+                    }
+                    for wd in &mcp_effects.written_room_docs {
+                        if provided.len() >= 4 {
+                            break;
+                        }
+                        let item = format!("群文档《{}》v{}", wd.title, wd.version);
+                        if !provided.contains(&item) {
+                            provided.push(item);
+                        }
+                    }
+                    candidate = Some(HandoffCard {
+                        to_agent_ids: legacy_ids,
+                        to_names: legacy_names,
+                        task,
+                        provided,
+                        room_docs: Vec::new(),
+                    });
+                }
+            }
+
+            if let Some(mut card) = candidate.filter(|c| c.is_valid()) {
+                auto_link_handoff_room_docs(&mut card, mcp_effects);
+                mentioned_ids = card.to_agent_ids.clone();
+                handoff_targets = card
+                    .to_agent_ids
+                    .iter()
+                    .enumerate()
+                    .map(|(i, mid)| {
+                        let name = card
+                            .to_names
+                            .get(i)
+                            .cloned()
+                            .or_else(|| member_names.get(mid).cloned())
+                            .unwrap_or_default();
+                        json!({"id": mid, "name": name})
+                    })
+                    .collect();
+                // Keep chat bubble clean: remove redundant standalone `交接: @...` lines when the
+                // structured Handoff Card is rendered right below the bubble.
+                let without_handoff = strip_handoff_lines(&stripped);
+                if !without_handoff.is_empty() {
+                    stripped = without_handoff;
+                } else {
+                    let at_names = card
+                        .to_names
+                        .iter()
+                        .map(|n| format!("@{n}"))
+                        .collect::<Vec<_>>()
+                        .join("、");
+                    stripped = format!("已交接给 {at_names}，详见下方交接任务卡。");
+                }
+                if reply_summary.is_empty() {
+                    let at_names = card
+                        .to_names
+                        .iter()
+                        .map(|n| format!("@{n}"))
+                        .collect::<Vec<_>>()
+                        .join("、");
+                    reply_summary =
+                        take_chars(&format!("已交接给 {at_names}：{}", card.task), 48);
+                }
+                handoff_card = Some(card);
+            } else {
+                mentioned_ids = extract_mentions(&stripped, &fresh_room.members, agent_id, true);
+                handoff_targets = mentioned_ids
+                    .iter()
+                    .filter_map(|mid| {
+                        member_names
+                            .get(mid)
+                            .map(|name| json!({"id": mid, "name": name}))
+                    })
+                    .collect();
             }
         } else {
             mentioned_ids = extract_mentions(&stripped, &fresh_room.members, agent_id, true);
@@ -470,6 +623,9 @@ pub(crate) fn process_agent_reply_with_goal_policy(
     }
     if !handoff_targets.is_empty() {
         meta.insert("handoff_targets".to_string(), Value::Array(handoff_targets));
+    }
+    if let Some(ref card) = handoff_card {
+        meta.insert("handoff_card".to_string(), json!(card));
     }
     if !next_hint.is_empty() {
         meta.insert("next_hint".to_string(), json!(next_hint));
@@ -572,6 +728,7 @@ pub(crate) fn process_agent_reply_with_goal_policy(
         member_names,
         next_hint,
         handoff_status,
+        handoff_card,
         reply_done,
         reroute_dir,
         goal_dir,
@@ -581,5 +738,306 @@ pub(crate) fn process_agent_reply_with_goal_policy(
         work_rework_dir,
         profile_changed,
         room_nick_changed,
+    }
+}
+
+fn resolve_room_doc_ref(
+    doc_id: i64,
+    mcp_effects: &McpTurnEffects,
+    room_docs: &[RoomDoc],
+) -> Option<HandoffDocRef> {
+    if let Some(wd) = mcp_effects.written_room_docs.iter().find(|d| d.id == doc_id) {
+        return Some(HandoffDocRef {
+            id: wd.id,
+            title: wd.title.clone(),
+            version: wd.version,
+        });
+    }
+    if let Some((id, title, ver)) = mcp_effects
+        .fetched_room_docs
+        .iter()
+        .find(|(id, _, _)| *id == doc_id)
+    {
+        return Some(HandoffDocRef {
+            id: *id,
+            title: title.clone(),
+            version: *ver,
+        });
+    }
+    room_docs.iter().find(|d| d.id == doc_id).map(|d| HandoffDocRef {
+        id: d.id,
+        title: d.title.clone(),
+        version: d.version,
+    })
+}
+
+/// Deterministically auto-link room documents onto every Handoff Card:
+/// 1. Any room doc created/updated in this turn is ALWAYS attached (and version-refreshed).
+/// 2. If the card still has no room docs, attach up to 2 room docs read in this turn (e.g., review passes).
+fn auto_link_handoff_room_docs(card: &mut HandoffCard, mcp_effects: &McpTurnEffects) {
+    const MAX_CARD_DOCS: usize = 4;
+
+    for wd in &mcp_effects.written_room_docs {
+        if let Some(existing) = card.room_docs.iter_mut().find(|d| d.id == wd.id) {
+            existing.title = wd.title.clone();
+            existing.version = wd.version;
+        } else if card.room_docs.len() < MAX_CARD_DOCS {
+            card.room_docs.push(HandoffDocRef {
+                id: wd.id,
+                title: wd.title.clone(),
+                version: wd.version,
+            });
+        }
+    }
+
+    if card.room_docs.is_empty() {
+        for (id, title, version) in mcp_effects.fetched_room_docs.iter().take(2) {
+            if !card.room_docs.iter().any(|d| d.id == *id) {
+                card.room_docs.push(HandoffDocRef {
+                    id: *id,
+                    title: title.clone(),
+                    version: *version,
+                });
+            }
+        }
+    }
+}
+
+fn clean_next_hint_for_task(next_hint: &str) -> String {
+    let trimmed = next_hint.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let after_prefix = trimmed
+        .strip_prefix("请")
+        .or_else(|| trimmed.strip_prefix("由"))
+        .or_else(|| trimmed.strip_prefix("ask "))
+        .or_else(|| trimmed.strip_prefix("Ask "))
+        .unwrap_or(trimmed)
+        .trim();
+    let rest = if after_prefix.starts_with('@') {
+        after_prefix
+            .split_whitespace()
+            .skip_while(|tok| tok.starts_with('@'))
+            .collect::<Vec<_>>()
+            .join(" ")
+    } else {
+        after_prefix.to_string()
+    };
+    let cleaned = rest
+        .trim_start_matches([':', '：', '-', '—', ',', '，', ' '])
+        .trim();
+    if cleaned.is_empty() {
+        trimmed.to_string()
+    } else {
+        cleaned.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::agent::CreateAgentInput;
+    use crate::infra::mcp::McpWrittenRoomDoc;
+    use crate::infra::sqlite::room_repo::NewRoomRecord;
+    use crate::infra::sqlite::Database;
+
+    fn setup_room_fixture() -> (std::path::PathBuf, Database, Agent, Agent, Room) {
+        let dir =
+            std::env::temp_dir().join(format!("one-reply-handoff-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Database::open(&dir.join("test.sqlite3")).unwrap();
+        let agent_repo = AgentRepo::new(db.clone());
+        let room_repo = RoomRepo::new(db.clone());
+        let mk = |name: &str, title: &str| {
+            agent_repo
+                .create(&CreateAgentInput {
+                    name: name.to_string(),
+                    provider: "codex".to_string(),
+                    title: title.to_string(),
+                    personality: String::new(),
+                    avatar_emoji: "🤖".to_string(),
+                    avatar_color: "#2563eb".to_string(),
+                    model: String::new(),
+                    reasoning_effort: String::new(),
+                    role_prompt: String::new(),
+                    default_cwd: String::new(),
+                    sandbox_mode: "readonly".to_string(),
+                    enabled_skills: vec![],
+                })
+                .unwrap()
+        };
+        let arch = mk("方案专家", "planning");
+        let rev = mk("审核专家", "review");
+        let room = room_repo
+            .create(&NewRoomRecord {
+                name: "协议研发群".to_string(),
+                kind: "group".to_string(),
+                workspace_id: "ws_default".to_string(),
+                member_ids: vec![arch.id.clone(), rev.id.clone()],
+                ..Default::default()
+            })
+            .unwrap();
+        (dir, db, arch, rev, room)
+    }
+
+    #[test]
+    fn handoff_card_auto_links_written_and_fetched_docs_and_respects_need_human() {
+        let (dir, db, arch, rev, room) = setup_room_fixture();
+        let agent_repo = AgentRepo::new(db.clone());
+        let room_repo = RoomRepo::new(db.clone());
+
+        // Case 1: MCP HandoffCard auto-links written room doc and strips redundant `交接: @审核专家`
+        let mut mcp_effects = McpTurnEffects::default();
+        mcp_effects.push_written_room_doc(McpWrittenRoomDoc {
+            id: 7,
+            title: "接口国密安全方案".to_string(),
+            category: "design".to_string(),
+            summary: "SM4-GCM+SM3方案".to_string(),
+            version: 2,
+            action: "updated".to_string(),
+        });
+        mcp_effects.handoff_card = Some(HandoffCard {
+            to_agent_ids: vec![rev.id.clone()],
+            to_names: vec!["审核专家".to_string()],
+            task: "评审 nonce 防重放与密钥轮换边界".to_string(),
+            provided: vec!["已更新国密加密架构与数据模型".to_string()],
+            room_docs: vec![],
+        });
+
+        let p1 = process_agent_reply_with_goal_policy(
+            &room.id,
+            &arch.id,
+            arch.clone(),
+            room.clone(),
+            "方案专家".to_string(),
+            "已按审查建议补齐数据模型。\n交接: @审核专家\n[SUMMARY: 补齐数据模型交审核复审]",
+            "",
+            &[],
+            &[],
+            &[],
+            1200,
+            1,
+            Some(10),
+            Some(10),
+            "我",
+            &mcp_effects,
+            &[],
+            &agent_repo,
+            &room_repo,
+            false,
+        );
+        assert_eq!(p1.mentioned_ids, vec![rev.id.clone()]);
+        assert!(!p1.clean_reply.contains("交接:"));
+        let card1 = p1.handoff_card.expect("handoff card present");
+        assert_eq!(card1.room_docs.len(), 1);
+        assert_eq!(card1.room_docs[0].id, 7);
+        assert_eq!(card1.room_docs[0].version, 2);
+        assert!(p1.meta.get("handoff_card").is_some());
+
+        // Case 2: Non-MCP `[HANDOFF: ...]` only (no prose) synthesizes clean bubble and binds room doc
+        let rdocs = vec![RoomDoc {
+            id: 9,
+            room_id: room.id.clone(),
+            title: "接收数据分层模型".to_string(),
+            category: "contract".to_string(),
+            summary: "四层信封定义".to_string(),
+            content: "# Model".to_string(),
+            author_agent_id: arch.id.clone(),
+            author_name: "方案专家".to_string(),
+            source_msg_id: Some(11),
+            version: 3,
+            promoted_project_doc_id: None,
+            promoted_version: 0,
+            created_at: 0.0,
+            updated_at: 0.0,
+        }];
+        let p2 = process_agent_reply_with_goal_policy(
+            &room.id,
+            &arch.id,
+            arch.clone(),
+            room.clone(),
+            "方案专家".to_string(),
+            "[HANDOFF: 给=@审核专家|任务=核查 XML 信封字段校验规则|提供=四层契约已定稿|文档=#9]",
+            "",
+            &[],
+            &[],
+            &[],
+            800,
+            1,
+            Some(12),
+            Some(12),
+            "我",
+            &McpTurnEffects::default(),
+            &rdocs,
+            &agent_repo,
+            &room_repo,
+            false,
+        );
+        assert!(!p2.clean_reply.contains("[HANDOFF"));
+        assert!(p2.clean_reply.contains("@审核专家"));
+        let card2 = p2.handoff_card.expect("fallback directive parsed");
+        assert_eq!(card2.room_docs.len(), 1);
+        assert_eq!(card2.room_docs[0].id, 9);
+        assert_eq!(card2.room_docs[0].version, 3);
+
+        // Case 3: Legacy standalone `交接: @审核专家` auto-synthesizes card & auto-links fetched doc
+        let mut fetched_effects = McpTurnEffects::default();
+        fetched_effects.push_fetched_room_doc(9, "接收数据分层模型".to_string(), 3);
+        let p3 = process_agent_reply_with_goal_policy(
+            &room.id,
+            &arch.id,
+            arch.clone(),
+            room.clone(),
+            "方案专家".to_string(),
+            "我已核对完字段映射。\n交接: @审核专家 复核异常重试逻辑\n[SUMMARY: 字段映射核对完成]",
+            "",
+            &[],
+            &[],
+            &[],
+            900,
+            1,
+            Some(13),
+            Some(13),
+            "我",
+            &fetched_effects,
+            &rdocs,
+            &agent_repo,
+            &room_repo,
+            false,
+        );
+        let card3 = p3.handoff_card.expect("legacy handoff synthesized");
+        assert_eq!(card3.task, "复核异常重试逻辑");
+        assert_eq!(card3.room_docs.len(), 1);
+        assert_eq!(card3.room_docs[0].id, 9);
+
+        // Case 4: Hard Priority #1 — NEED_HUMAN clears any conflicting handoff card & mentions
+        let p4 = process_agent_reply_with_goal_policy(
+            &room.id,
+            &arch.id,
+            arch.clone(),
+            room.clone(),
+            "方案专家".to_string(),
+            "仍需确认对方是否支持国密算法。\n【结论: NEED_HUMAN】",
+            "",
+            &[],
+            &[],
+            &[],
+            600,
+            1,
+            Some(14),
+            Some(14),
+            "我",
+            &mcp_effects,
+            &rdocs,
+            &agent_repo,
+            &room_repo,
+            false,
+        );
+        assert!(p4.handoff_card.is_none());
+        assert!(p4.mentioned_ids.is_empty());
+        assert!(p4.meta.get("handoff_card").is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

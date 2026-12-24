@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use crate::domain::room::RoomMember;
 use crate::shared::text::strip_code;
 
+use super::handoff_directives::HANDOFF_CARD_LINE_RE;
 use super::room_doc_directives::{
     strip_room_doc_blocks, READ_ROOM_DOC_LINE_RE, ROOM_DOC_CLOSE_RE, ROOM_DOC_START_RE,
 };
@@ -37,6 +38,7 @@ pub fn strip_self_directives_allow_empty(text: &str) -> String {
                     && !FETCH_LINE_RE.is_match(line)
                     && !READ_DOC_LINE_RE.is_match(line)
                     && !READ_ROOM_DOC_LINE_RE.is_match(line)
+                    && !HANDOFF_CARD_LINE_RE.is_match(line)
                     && !CITE_DOC_LINE_RE.is_match(line)
                     && !SUMMARY_LINE_RE.is_match(line)
                     && !REROUTE_LINE_RE.is_match(line)
@@ -147,6 +149,7 @@ pub fn sanitize_stream_preview(raw: &str, names: &[&str], role_label: &str) -> S
                 || FETCH_LINE_RE.is_match(line)
                 || READ_DOC_LINE_RE.is_match(line)
                 || READ_ROOM_DOC_LINE_RE.is_match(line)
+                || HANDOFF_CARD_LINE_RE.is_match(line)
                 || ROOM_DOC_CLOSE_RE.is_match(line)
                 || CITE_DOC_LINE_RE.is_match(line)
                 || SUMMARY_LINE_RE.is_match(line)

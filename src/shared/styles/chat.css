@@ -2375,4 +2375,151 @@ div.trace-step-row {
   flex-shrink: 0;
 }
 
+/* Lightweight Task Handoff Card */
+.msg-handoff-card {
+  margin-top: 8px;
+  max-width: 560px;
+  padding: 10px 13px;
+  border: 1px solid rgba(99, 102, 241, 0.24);
+  border-left: 3px solid #6366f1;
+  border-radius: 10px;
+  background: linear-gradient(180deg, rgba(99, 102, 241, 0.045) 0%, #ffffff 100%);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.msg-handoff-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.msg-handoff-icon {
+  color: #4f46e5;
+  flex-shrink: 0;
+}
+
+.msg-handoff-head-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #4f46e5;
+}
+
+.msg-handoff-targets {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.msg-handoff-target-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: rgba(79, 70, 229, 0.1);
+  color: #4338ca;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.msg-handoff-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.msg-handoff-row {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 10px;
+  align-items: baseline;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.msg-handoff-row.is-docs {
+  align-items: center;
+}
+
+.msg-handoff-label {
+  min-width: 54px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.msg-handoff-task {
+  color: var(--text-main);
+  font-weight: 500;
+  word-break: break-word;
+}
+
+.msg-handoff-provided {
+  margin: 0;
+  padding-left: 14px;
+  color: var(--text-sub);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.msg-handoff-provided li {
+  word-break: break-word;
+}
+
+.msg-handoff-docs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.msg-handoff-doc-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 3px 8px;
+  border: 1px solid rgba(20, 86, 240, 0.24);
+  border-radius: 7px;
+  background: rgba(20, 86, 240, 0.055);
+  color: var(--primary);
+  font-size: 12px;
+  font-weight: 500;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.msg-handoff-doc-pill:hover:not(:disabled) {
+  background: rgba(20, 86, 240, 0.12);
+  border-color: rgba(20, 86, 240, 0.44);
+}
+
+.msg-handoff-doc-pill.is-deleted {
+  opacity: 0.55;
+  cursor: default;
+  border-style: dashed;
+}
+
+.msg-handoff-doc-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 240px;
+}
+
+.msg-handoff-doc-ver {
+  font-size: 10.5px;
+  font-weight: 600;
+  opacity: 0.78;
+  flex-shrink: 0;
+}
+
+
 

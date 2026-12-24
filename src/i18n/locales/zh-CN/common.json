@@ -263,6 +263,7 @@
       "list_room_docs": "查看本群文档目录",
       "read_room_doc": "查阅本群内文档",
       "write_room_doc": "写入群内文档",
+      "handoff_to_member": "生成交接任务卡",
       "fetch_room_topic": "回溯本群历史话题",
       "search_room_history": "检索本群历史记录",
       "fetch_message_range": "拉取指定区间消息",

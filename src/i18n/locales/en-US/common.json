@@ -263,6 +263,7 @@
       "list_room_docs": "List room documents",
       "read_room_doc": "Read room document",
       "write_room_doc": "Write room document",
+      "handoff_to_member": "Hand off task card",
       "fetch_room_topic": "Fetch room topic history",
       "search_room_history": "Search room history",
       "fetch_message_range": "Fetch message range",

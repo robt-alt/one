@@ -346,6 +346,47 @@ fn extract_artifact_trail(msg: &Message, locale: PromptLocale) -> Vec<String> {
         }
     }
 
+    if let Some(card) = msg.meta.get("handoff_card").and_then(|v| v.as_object()) {
+        let task = card
+            .get("task")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("");
+        let targets: Vec<String> = card
+            .get("to_names")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()))
+                    .take(3)
+                    .map(|n| format!("@{n}"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !targets.is_empty() {
+            let to_str = targets.join(match locale {
+                PromptLocale::ZhCn => "、",
+                PromptLocale::EnUs => ", ",
+            });
+            tags.push(match locale {
+                PromptLocale::ZhCn => {
+                    if task.is_empty() {
+                        format!("交接给 {to_str}")
+                    } else {
+                        format!("交接给 {to_str}：{}", take_chars(task, 36))
+                    }
+                }
+                PromptLocale::EnUs => {
+                    if task.is_empty() {
+                        format!("Handoff -> {to_str}")
+                    } else {
+                        format!("Handoff -> {to_str}: {}", take_chars(task, 36))
+                    }
+                }
+            });
+        }
+    }
+
     if !msg.attachments.is_empty() {
         let names: Vec<&str> = msg
             .attachments
@@ -404,7 +445,12 @@ fn classify_message_signal(msg: &Message) -> MemorySignalKind {
         .and_then(|v| v.as_str())
         .map(|s| !s.trim().is_empty())
         .unwrap_or(false);
-    if has_docs || !msg.attachments.is_empty() || has_summary {
+    let has_handoff_card = msg
+        .meta
+        .get("handoff_card")
+        .and_then(|v| v.as_object())
+        .is_some();
+    if has_docs || has_handoff_card || !msg.attachments.is_empty() || has_summary {
         return MemorySignalKind::ArtifactOrDoc;
     }
 

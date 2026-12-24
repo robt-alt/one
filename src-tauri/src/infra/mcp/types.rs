@@ -1,5 +1,6 @@
 use serde_json::{Map, Value};
 
+use crate::domain::handoff::HandoffCard;
 use crate::domain::work::WritePermissionRequest;
 
 /// Canonical MCP server name mounted into downstream CLI / ACP harnesses.
@@ -77,6 +78,7 @@ pub struct McpTurnScope {
     pub allow_learnings: bool,
     pub allow_project_docs: bool,
     pub allow_room_docs: bool,
+    pub allow_handoff: bool,
     pub allow_room_topics: bool,
     pub allow_review_verdict: bool,
     pub review_valid_unit_ids: Vec<String>,
@@ -123,6 +125,7 @@ pub struct McpTurnEffects {
     pub fetched_docs: Vec<(i64, String, i64)>,
     pub fetched_room_docs: Vec<(i64, String, i64)>,
     pub written_room_docs: Vec<McpWrittenRoomDoc>,
+    pub handoff_card: Option<HandoffCard>,
     pub fetched_topics: Vec<i64>,
 }
 

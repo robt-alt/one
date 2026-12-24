@@ -469,5 +469,12 @@
       "createdToast": "Saved \"{{title}}\" to \"{{space}}\" Project Space",
       "syncedToast": "Synced updates to \"{{title}}\" (v{{version}}) in Project Space"
     }
+  },
+  "handoffCard": {
+    "headerTo": "Handoff to",
+    "taskLabel": "Task",
+    "providedLabel": "Provided",
+    "docsLabel": "Linked Docs",
+    "openDocTip": "Open room doc \"{{title}}\""
   }
 }
