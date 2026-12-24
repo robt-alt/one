@@ -7,6 +7,7 @@ use crate::domain::room::{Room, RoomMember, RoomSession, UpdateRoomInput};
 use crate::infra::sqlite::db::Database;
 use crate::shared::error::AppResult;
 use crate::shared::id::uid;
+use crate::shared::text::take_chars;
 use crate::shared::time::now_epoch;
 
 #[derive(Clone)]
@@ -171,6 +172,8 @@ impl RoomRepo {
             auto_relay: auto_relay_i != 0,
             max_hops: row.get("max_hops")?,
             blackboard: row.get("blackboard")?,
+            active_goal: row.get("active_goal").unwrap_or_default(),
+            active_goal_since_msg_id: row.get("active_goal_since_msg_id").unwrap_or(0),
             user_nickname: row.get("user_nickname").unwrap_or_default(),
             avatar_emoji: row.get("avatar_emoji").unwrap_or_default(),
             avatar_color: row.get("avatar_color").unwrap_or_default(),
@@ -342,6 +345,16 @@ impl RoomRepo {
         let auto_relay = patch.auto_relay.unwrap_or(existing.auto_relay);
         let max_hops = patch.max_hops.unwrap_or(existing.max_hops).clamp(0, 50);
         let blackboard = patch.blackboard.as_deref().unwrap_or(&existing.blackboard);
+        let active_goal = patch
+            .active_goal
+            .as_deref()
+            .map(|s| take_chars(s.trim(), 60))
+            .unwrap_or_else(|| existing.active_goal.clone());
+        let active_goal_since_msg_id = if active_goal.is_empty() {
+            0
+        } else {
+            existing.active_goal_since_msg_id
+        };
         let user_nickname = patch
             .user_nickname
             .as_deref()
@@ -394,11 +407,12 @@ impl RoomRepo {
                 r#"
                 UPDATE rooms SET
                     name = ?1, cwd = ?2, workspace_id = ?3, auto_relay = ?4, max_hops = ?5,
-                    blackboard = ?6, user_nickname = ?7, avatar_emoji = ?8, avatar_color = ?9,
-                    avatar_url = ?10, admin_enabled = ?11, admin_agent_id = ?12,
-                    admin_provider = ?13, admin_model = ?14, admin_effort = ?15,
-                    pinned = ?16, paused = ?17, updated_at = ?18
-                WHERE id = ?19
+                    blackboard = ?6, active_goal = ?7, active_goal_since_msg_id = ?8,
+                    user_nickname = ?9, avatar_emoji = ?10, avatar_color = ?11,
+                    avatar_url = ?12, admin_enabled = ?13, admin_agent_id = ?14,
+                    admin_provider = ?15, admin_model = ?16, admin_effort = ?17,
+                    pinned = ?18, paused = ?19, updated_at = ?20
+                WHERE id = ?21
                 "#,
                 params![
                     name,
@@ -407,6 +421,8 @@ impl RoomRepo {
                     if auto_relay { 1 } else { 0 },
                     max_hops,
                     blackboard,
+                    active_goal,
+                    active_goal_since_msg_id,
                     user_nickname,
                     avatar_emoji,
                     avatar_color,
@@ -421,6 +437,31 @@ impl RoomRepo {
                     ts,
                     room_id
                 ],
+            )?;
+        }
+        self.get(room_id)
+    }
+
+    /// Atomically update a room's active task goal anchor and starting message ID.
+    /// Passing an empty goal clears the anchor so the next substantive task establishes a fresh one.
+    pub fn set_active_goal(
+        &self,
+        room_id: &str,
+        goal: &str,
+        since_msg_id: i64,
+    ) -> AppResult<Option<Room>> {
+        let clean = take_chars(goal.trim(), 60);
+        let since = if clean.is_empty() {
+            0
+        } else {
+            since_msg_id.max(0)
+        };
+        let ts = now_epoch();
+        {
+            let conn = self.db.lock();
+            conn.execute(
+                "UPDATE rooms SET active_goal = ?1, active_goal_since_msg_id = ?2, updated_at = ?3 WHERE id = ?4",
+                params![clean, since, ts, room_id],
             )?;
         }
         self.get(room_id)

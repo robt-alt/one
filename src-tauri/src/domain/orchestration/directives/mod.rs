@@ -48,6 +48,13 @@ pub(super) static SUMMARY_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
 pub(super) static REROUTE_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?im)^\s*\[(?:REROUTE|转交|退回|身份不符)\s*[:：]\s*([^\]]+?)\s*\]\s*$").unwrap()
 });
+pub(super) static GOAL_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?im)^\s*\[(?:GOAL|当前目标|任务目标)\s*[:：]\s*([^\]]+?)\s*\]\s*$").unwrap()
+});
+pub(super) static GOAL_SHIFT_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?im)^\s*\[(?:GOAL_SHIFT|切换目标|目标偏离|目标变更)(?:\s*[:：]\s*([^\]]*))?\]\s*$")
+        .unwrap()
+});
 static WAIT_USER_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(等[待候]?用户|需[要]?用户|由用户|请用户|待用户|待确认|需确认|等[待候]?确认|待拍板|需拍板|用户拍板|用户确认|暂停等待)",
@@ -78,12 +85,16 @@ pub(super) static CODE_SPLIT_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r
 pub(super) static MULTI_NL_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\n{3,}").unwrap());
 pub(super) static STREAM_DIRECTIVE_START_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)^\s*(?:\[(?:SUMMARY|摘要|总结|DONE|END|结束|本轮结束|无需后续|NEXT|下一步|建议下一步|推进建议|FETCH|调阅|查阅|查看话题|READ_DOC|FETCH_DOC|DOC|查阅文档|调阅文档|读取文档|CITE_DOC|CITE|引用文档|参考文档|REROUTE|转交|退回|身份不符|READY_WORK|可启动执行|方案就绪|WORK_ORDER|协作工单|发起工单|WORK_REWORK|工单返工|继续修复|ASK_USER|NEED_HUMAN|NICK|本群昵称|群昵称|PROFILE|资料|自我资料|LEARN)\b|\[$|【\s*结论)",
+        r"(?i)^\s*(?:\[(?:SUMMARY|摘要|总结|DONE|END|结束|本轮结束|无需后续|NEXT|下一步|建议下一步|推进建议|FETCH|调阅|查阅|查看话题|READ_DOC|FETCH_DOC|DOC|查阅文档|调阅文档|读取文档|CITE_DOC|CITE|引用文档|参考文档|REROUTE|转交|退回|身份不符|GOAL_SHIFT|GOAL|当前目标|任务目标|切换目标|目标偏离|目标变更|READY_WORK|可启动执行|方案就绪|WORK_ORDER|协作工单|发起工单|WORK_REWORK|工单返工|继续修复|ASK_USER|NEED_HUMAN|NICK|本群昵称|群昵称|PROFILE|资料|自我资料|LEARN)\b|\[$|【\s*结论)",
     )
     .unwrap()
 });
 
 const CLEAR_NICK_TOKENS: &[&str] = &["清除", "清空", "恢复", "恢复原名", "重置", "none", "clear", "reset"];
+const EMPTY_GOAL_TOKENS: &[&str] = &[
+    "无", "暂无", "空", "待定", "未定", "未指定", "none", "null", "n/a", "na", "tbd", "empty",
+    "-", "—", "...",
+];
 
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -101,6 +112,12 @@ pub struct SelfUpdateDirectives {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RerouteDirective {
     pub suggested_role: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GoalShiftDirective {
+    pub new_goal: String,
     pub reason: String,
 }
 
@@ -374,6 +391,110 @@ pub fn extract_reroute(text: &str) -> Option<RerouteDirective> {
     })
 }
 
+fn clean_goal_title(raw: &str) -> String {
+    let trimmed = raw
+        .trim()
+        .trim_matches(['"', '\'', '「', '」', '《', '》', '<', '>'])
+        .trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if EMPTY_GOAL_TOKENS.contains(&trimmed) || EMPTY_GOAL_TOKENS.contains(&lower.as_str()) {
+        return String::new();
+    }
+    take_chars(trimmed, 48)
+}
+
+pub fn extract_goal_directive(text: &str) -> Option<String> {
+    let cleaned = strip_code(text);
+    let raw = GOAL_LINE_RE
+        .captures_iter(&cleaned)
+        .filter_map(|c| c.get(1).map(|m| m.as_str().trim().to_string()))
+        .last()?;
+    let candidate = if let Some((k, v)) = raw
+        .split_once('=')
+        .or_else(|| raw.split_once(':'))
+        .or_else(|| raw.split_once('：'))
+    {
+        match k.trim().to_ascii_lowercase().as_str() {
+            "goal" | "title" | "task" | "目标" | "当前目标" | "任务目标" => v,
+            _ => raw.as_str(),
+        }
+    } else {
+        raw.as_str()
+    };
+    let clean = clean_goal_title(candidate);
+    if clean.is_empty() {
+        None
+    } else {
+        Some(clean)
+    }
+}
+
+pub fn extract_goal_shift_directive(text: &str) -> Option<GoalShiftDirective> {
+    let cleaned = strip_code(text);
+    let caps = GOAL_SHIFT_LINE_RE.captures_iter(&cleaned).last()?;
+    let body = caps
+        .get(1)
+        .map(|m| m.as_str().trim())
+        .unwrap_or_default();
+    if body.is_empty() {
+        return None;
+    }
+
+    let mut new_goal = String::new();
+    let mut new_goal_seen = false;
+    let mut reason_parts: Vec<String> = Vec::new();
+    for seg in body.split(['|', '｜', ';', '；']) {
+        let part = seg.trim();
+        if part.is_empty() {
+            continue;
+        }
+        let kv = part
+            .split_once('=')
+            .or_else(|| part.split_once(':'))
+            .or_else(|| part.split_once('：'));
+        if let Some((raw_k, raw_v)) = kv {
+            let k = raw_k.trim().to_ascii_lowercase();
+            let v = raw_v
+                .trim()
+                .trim_matches(['"', '\'', '「', '」', '《', '》', '<', '>'])
+                .trim();
+            match k.as_str() {
+                "new_goal" | "goal" | "next_goal" | "title" | "新目标" | "目标" | "新任务" => {
+                    new_goal_seen = true;
+                    new_goal = clean_goal_title(v);
+                }
+                "reason" | "原因" | "理由" | "说明" => {
+                    if !v.is_empty() {
+                        reason_parts.push(take_chars(v, 120));
+                    }
+                }
+                _ => {
+                    if !new_goal_seen {
+                        new_goal_seen = true;
+                        new_goal = clean_goal_title(part);
+                    } else {
+                        reason_parts.push(take_chars(part, 120));
+                    }
+                }
+            }
+        } else if !new_goal_seen {
+            new_goal_seen = true;
+            new_goal = clean_goal_title(part);
+        } else {
+            reason_parts.push(take_chars(part, 120));
+        }
+    }
+
+    let reason = take_chars(&reason_parts.join("；"), 120);
+    if new_goal.is_empty() && reason.is_empty() {
+        return None;
+    }
+    Some(GoalShiftDirective { new_goal, reason })
+}
+
 pub fn is_waiting_for_user_hint(hint: &str) -> bool {
     if hint.is_empty() {
         return false;
@@ -440,4 +561,93 @@ pub fn strip_handoff_lines(text: &str) -> String {
     out.push_str(&filter_plain(&text[last_end..]));
 
     MULTI_NL_RE.replace_all(&out, "\n\n").trim().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_goal_directive_handles_zh_en_fences_and_placeholders() {
+        let reply = "好的，我先梳理分页 XML 拉取方案。\n[GOAL: 政府书库 XML 同步与 Word 导出]";
+        assert_eq!(
+            extract_goal_directive(reply).as_deref(),
+            Some("政府书库 XML 同步与 Word 导出")
+        );
+
+        let keyed = "开始设计。\n[任务目标: 目标=登录页权限控制]";
+        assert_eq!(
+            extract_goal_directive(keyed).as_deref(),
+            Some("登录页权限控制")
+        );
+
+        let fenced = "示例：\n```\n[GOAL: 假目标不应被提取]\n```\n正文而已。";
+        assert_eq!(extract_goal_directive(fenced), None);
+
+        assert_eq!(extract_goal_directive("[GOAL: 无]"), None);
+        assert_eq!(extract_goal_directive("[GOAL: none]"), None);
+        assert_eq!(extract_goal_directive("[GOAL: 待定]"), None);
+    }
+
+    #[test]
+    fn extract_goal_shift_directive_supports_kv_positional_and_empty_new_goal() {
+        let kv_zh = "[GOAL_SHIFT: 新目标=登录页权限控制 | 原因=与当前书库同步脚本无关]";
+        assert_eq!(
+            extract_goal_shift_directive(kv_zh),
+            Some(GoalShiftDirective {
+                new_goal: "登录页权限控制".to_string(),
+                reason: "与当前书库同步脚本无关".to_string(),
+            })
+        );
+
+        let kv_en = "[GOAL_SHIFT: new_goal=Auth RBAC | reason=Unrelated to XML sync]";
+        assert_eq!(
+            extract_goal_shift_directive(kv_en),
+            Some(GoalShiftDirective {
+                new_goal: "Auth RBAC".to_string(),
+                reason: "Unrelated to XML sync".to_string(),
+            })
+        );
+
+        let positional = "[GOAL_SHIFT: 支付对账模块 | 用户切换到全新的结算需求]";
+        assert_eq!(
+            extract_goal_shift_directive(positional),
+            Some(GoalShiftDirective {
+                new_goal: "支付对账模块".to_string(),
+                reason: "用户切换到全新的结算需求".to_string(),
+            })
+        );
+
+        let abandon_unfinished = "[GOAL_SHIFT: 新目标= | 原因=用户决定暂停当前需求另起方向]";
+        assert_eq!(
+            extract_goal_shift_directive(abandon_unfinished),
+            Some(GoalShiftDirective {
+                new_goal: String::new(),
+                reason: "用户决定暂停当前需求另起方向".to_string(),
+            })
+        );
+
+        let fenced = "```\n[GOAL_SHIFT: 新目标=X | 原因=Y]\n```";
+        assert_eq!(extract_goal_shift_directive(fenced), None);
+    }
+
+    #[test]
+    fn goal_directives_are_stripped_from_final_and_streaming_text() {
+        let with_goal = "正文第一行。\n[GOAL: 书库同步脚本]\n[SUMMARY: 已定稿]";
+        assert_eq!(strip_self_directives_allow_empty(with_goal), "正文第一行。");
+
+        let only_shift = "[GOAL_SHIFT: 新目标=登录页 | 原因=独立新任务]";
+        assert_eq!(strip_self_directives_allow_empty(only_shift), "");
+        assert_eq!(sanitize_stream_preview(only_shift, &["方案专家"], "规划与方案"), "");
+
+        // Half-typed streaming tokens must not flicker raw brackets to UI
+        assert_eq!(
+            sanitize_stream_preview("[GOAL_SHIFT: 新目标=登录页", &["方案专家"], "规划与方案"),
+            ""
+        );
+        assert_eq!(
+            sanitize_stream_preview("正文内容。\n[GOAL: 书库同步", &["方案专家"], "规划与方案"),
+            "正文内容。"
+        );
+    }
 }

@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::AbortHandle;
 
-use crate::application::memory::{ExperienceDistiller, ProviderActivityHub};
+use crate::application::memory::{ExperienceDistiller, MilestoneService, ProviderActivityHub};
 use crate::application::runtime_interaction_hub::RuntimeInteractionHub;
 use crate::application::work::WorkService;
 use crate::domain::orchestration::prompt_templates::PromptLocale;
@@ -45,10 +45,12 @@ pub(crate) struct OrchestratorState {
     pub interactions: OnceLock<Arc<RuntimeInteractionHub>>,
     pub provider_activity: OnceLock<ProviderActivityHub>,
     pub experience_distiller: OnceLock<ExperienceDistiller>,
+    pub milestones: OnceLock<MilestoneService>,
     session_locks: StdMutex<HashMap<(String, String), Arc<AsyncMutex<()>>>>,
     wave_locks: StdMutex<HashMap<i64, Arc<AsyncMutex<()>>>>,
     waves: StdMutex<HashMap<(i64, i32), WaveState>>,
     trace_required: StdMutex<HashMap<i64, HashSet<String>>>,
+    goal_shift_paused_traces: StdMutex<HashSet<i64>>,
     active_handles: StdMutex<HashMap<String, Vec<AbortHandle>>>,
 }
 
@@ -69,10 +71,12 @@ impl OrchestratorState {
             interactions: OnceLock::new(),
             provider_activity: OnceLock::new(),
             experience_distiller: OnceLock::new(),
+            milestones: OnceLock::new(),
             session_locks: StdMutex::new(HashMap::new()),
             wave_locks: StdMutex::new(HashMap::new()),
             waves: StdMutex::new(HashMap::new()),
             trace_required: StdMutex::new(HashMap::new()),
+            goal_shift_paused_traces: StdMutex::new(HashSet::new()),
             active_handles: StdMutex::new(HashMap::new()),
         }
     }
@@ -164,6 +168,39 @@ impl OrchestratorState {
 
     pub fn has_pending_required(&self, trace_id: i64) -> bool {
         self.trace_required.lock().unwrap().contains_key(&trace_id)
+    }
+
+    /// Pause `trace_id` while awaiting user confirmation on a `[GOAL_SHIFT]` prompt.
+    /// Returns `true` if newly paused (caller owns creating the confirmation card), `false` if
+    /// another parallel member already paused this trace. Also clears pending wave/required entries
+    /// so no auto-relay fires before the user decides.
+    pub fn pause_trace_for_goal_shift(&self, trace_id: i64) -> bool {
+        let inserted = {
+            let mut paused = self.goal_shift_paused_traces.lock().unwrap();
+            paused.insert(trace_id)
+        };
+        if inserted {
+            self.trace_required.lock().unwrap().remove(&trace_id);
+            self.waves
+                .lock()
+                .unwrap()
+                .retain(|(tid, _), _| *tid != trace_id);
+        }
+        inserted
+    }
+
+    pub fn is_trace_paused_for_goal_shift(&self, trace_id: Option<i64>) -> bool {
+        let Some(tid) = trace_id else {
+            return false;
+        };
+        self.goal_shift_paused_traces.lock().unwrap().contains(&tid)
+    }
+
+    pub fn clear_trace_goal_shift_pause(&self, trace_id: i64) {
+        self.goal_shift_paused_traces
+            .lock()
+            .unwrap()
+            .remove(&trace_id);
     }
 
     pub fn discard_wave_member(&self, trace_id: Option<i64>, hop: i32, agent_id: &str) {

@@ -132,6 +132,7 @@ impl AppServices {
         orchestrator.set_interactions(interactions.clone());
         orchestrator.set_provider_activity(provider_activity.clone());
         orchestrator.set_experience_distiller(experience_distiller.clone());
+        orchestrator.set_milestones(milestones.clone());
         work.set_provider_activity(provider_activity.clone());
         work.set_experience_distiller(experience_distiller.clone());
         work.set_handoff_sink(Arc::new(orchestrator.clone()));

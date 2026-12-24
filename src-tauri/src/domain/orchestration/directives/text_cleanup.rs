@@ -10,9 +10,9 @@ use super::work_directives::{
 };
 use super::{
     ASK_USER_TAG_RE, CITE_DOC_LINE_RE, CODE_SPLIT_RE, DONE_LINE_RE, EXPLICIT_TAG_RE,
-    FETCH_LINE_RE, HANDOFF_LINE_RE, LEARN_RE, MULTI_NL_RE, NEXT_HINT_RE, NICK_LINE_RE,
-    PROFILE_LINE_RE, READ_DOC_LINE_RE, REROUTE_LINE_RE, STATUS_LINE_RE, STREAM_DIRECTIVE_START_RE,
-    SUMMARY_LINE_RE, VERDICT_LINE_RE,
+    FETCH_LINE_RE, GOAL_LINE_RE, GOAL_SHIFT_LINE_RE, HANDOFF_LINE_RE, LEARN_RE, MULTI_NL_RE,
+    NEXT_HINT_RE, NICK_LINE_RE, PROFILE_LINE_RE, READ_DOC_LINE_RE, REROUTE_LINE_RE,
+    STATUS_LINE_RE, STREAM_DIRECTIVE_START_RE, SUMMARY_LINE_RE, VERDICT_LINE_RE,
 };
 
 /// Strip internal directive lines (`[SUMMARY]`, `[NEXT]`, `[WORK_ORDER]`, `[WORK_REWORK]`, etc.)
@@ -35,6 +35,8 @@ pub fn strip_self_directives_allow_empty(text: &str) -> String {
                     && !CITE_DOC_LINE_RE.is_match(line)
                     && !SUMMARY_LINE_RE.is_match(line)
                     && !REROUTE_LINE_RE.is_match(line)
+                    && !GOAL_LINE_RE.is_match(line)
+                    && !GOAL_SHIFT_LINE_RE.is_match(line)
                     && !READY_WORK_LINE_RE.is_match(line)
                     && !WORK_ORDER_LINE_RE.is_match(line)
                     && !WORK_REWORK_LINE_RE.is_match(line)
@@ -137,6 +139,8 @@ pub fn sanitize_stream_preview(raw: &str, names: &[&str], role_label: &str) -> S
                 || CITE_DOC_LINE_RE.is_match(line)
                 || SUMMARY_LINE_RE.is_match(line)
                 || REROUTE_LINE_RE.is_match(line)
+                || GOAL_LINE_RE.is_match(line)
+                || GOAL_SHIFT_LINE_RE.is_match(line)
                 || READY_WORK_LINE_RE.is_match(line)
                 || WORK_ORDER_LINE_RE.is_match(line)
                 || WORK_REWORK_LINE_RE.is_match(line)

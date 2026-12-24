@@ -98,6 +98,31 @@
   max-width: 360px;
 }
 
+.chat-goal-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 240px;
+  background: rgba(20, 86, 240, 0.07);
+  border: 1px solid rgba(20, 86, 240, 0.16);
+  color: var(--primary);
+  font-weight: 500;
+}
+
+.chat-goal-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--primary);
+  flex-shrink: 0;
+}
+
+.chat-goal-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .chat-header-right {
   display: flex;
   align-items: center;
@@ -141,30 +166,61 @@
   text-align: center;
 }
 
-.msg-system-with-action {
+.msg-goal-shift-card {
+  align-self: center;
+  width: min(560px, 88%);
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: #f8faff;
+  border: 1px solid rgba(20, 86, 240, 0.18);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.msg-goal-shift-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-main);
+}
+
+.msg-goal-shift-badge {
   display: inline-flex;
   align-items: center;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 8px;
-  padding: 6px 12px 6px 14px;
-}
-
-.msg-system-split-btn {
-  border: 1px solid rgba(20, 86, 240, 0.25);
-  background: #fff;
-  color: var(--primary);
-  font-size: 11.5px;
-  font-weight: 500;
-  padding: 2px 9px;
+  padding: 1px 7px;
   border-radius: 999px;
-  cursor: pointer;
-  transition: background 0.14s ease, border-color 0.14s ease;
+  background: rgba(20, 86, 240, 0.1);
+  color: var(--primary);
+  font-size: 11px;
+  font-weight: 600;
+  flex-shrink: 0;
 }
 
-.msg-system-split-btn:hover {
-  background: var(--bg-active);
-  border-color: var(--primary);
+.msg-goal-shift-title {
+  color: var(--text-main);
+}
+
+.msg-goal-shift-highlight {
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.msg-goal-shift-reason {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-sub);
+}
+
+.msg-goal-shift-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 2px;
 }
 
 .msg-milestone-divider {

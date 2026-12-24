@@ -150,6 +150,7 @@ pub fn run() {
             ipc::memory::cmd_generate_room_weekly_rollup,
             ipc::memory::cmd_delete_room_journal,
             ipc::memory::cmd_rollover_member_session_with_memory,
+            ipc::memory::cmd_resolve_goal_shift,
             ipc::messages::cmd_list_messages,
             ipc::messages::cmd_send_message,
             ipc::messages::cmd_list_room_topics,

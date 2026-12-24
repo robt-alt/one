@@ -3,12 +3,13 @@ use std::collections::HashMap;
 
 use crate::domain::agent::{normalize_role_key, role_label_zh, Agent, UpdateAgentInput};
 use crate::domain::orchestration::directives::{
-    extract_cite_doc_ids, extract_done_flag, extract_fetch_topic_ids, extract_handoff_status,
-    extract_learnings, extract_mentions, extract_next_hint, extract_read_doc_ids,
-    extract_ready_work, extract_reply_summary, extract_reroute, extract_self_updates,
-    extract_work_order, extract_work_rework, strip_handoff_lines, strip_leading_speaker_prefix,
-    strip_self_directives, strip_self_directives_allow_empty, ReadyWorkDirective,
-    RerouteDirective, WorkOrderDirective, WorkReworkDirective,
+    extract_cite_doc_ids, extract_done_flag, extract_fetch_topic_ids, extract_goal_directive,
+    extract_goal_shift_directive, extract_handoff_status, extract_learnings, extract_mentions,
+    extract_next_hint, extract_read_doc_ids, extract_ready_work, extract_reply_summary,
+    extract_reroute, extract_self_updates, extract_work_order, extract_work_rework,
+    strip_handoff_lines, strip_leading_speaker_prefix, strip_self_directives,
+    strip_self_directives_allow_empty, GoalShiftDirective, ReadyWorkDirective, RerouteDirective,
+    WorkOrderDirective, WorkReworkDirective,
 };
 use crate::domain::room::Room;
 use crate::domain::work::launch_planner::extract_auto_title;
@@ -27,6 +28,8 @@ pub(crate) struct ProcessedReply {
     pub handoff_status: String,
     pub reply_done: bool,
     pub reroute_dir: Option<RerouteDirective>,
+    pub goal_dir: Option<String>,
+    pub goal_shift_dir: Option<GoalShiftDirective>,
     pub ready_work_dir: Option<ReadyWorkDirective>,
     pub work_order_dir: Option<WorkOrderDirective>,
     pub work_rework_dir: Option<WorkReworkDirective>,
@@ -37,8 +40,53 @@ pub(crate) struct ProcessedReply {
 /// Process a raw provider reply: apply self-service `[NICK]`/`[PROFILE]` edits, handle `[REROUTE]`,
 /// strip internal directives & speaker prefixes, surface `[LEARN]` as user-confirmed suggestions,
 /// and build message `meta`.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn process_agent_reply(
+    room_id: &str,
+    agent_id: &str,
+    agent: Agent,
+    room: Room,
+    display_name: String,
+    raw_reply: &str,
+    thinking_text: &str,
+    fetched_topics_used: &[i64],
+    fetched_docs_used: &[(i64, String, i64)],
+    cited_docs_used: &[(i64, String)],
+    duration_ms: i64,
+    hop: i32,
+    trace_id: Option<i64>,
+    parent_msg_id: Option<i64>,
+    triggered_by_name: &str,
+    mcp_effects: &McpTurnEffects,
+    agent_repo: &AgentRepo,
+    room_repo: &RoomRepo,
+) -> ProcessedReply {
+    process_agent_reply_with_goal_policy(
+        room_id,
+        agent_id,
+        agent,
+        room,
+        display_name,
+        raw_reply,
+        thinking_text,
+        fetched_topics_used,
+        fetched_docs_used,
+        cited_docs_used,
+        duration_ms,
+        hop,
+        trace_id,
+        parent_msg_id,
+        triggered_by_name,
+        mcp_effects,
+        agent_repo,
+        room_repo,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn process_agent_reply_with_goal_policy(
     room_id: &str,
     agent_id: &str,
     mut agent: Agent,
@@ -57,6 +105,7 @@ pub(crate) fn process_agent_reply(
     mcp_effects: &McpTurnEffects,
     agent_repo: &AgentRepo,
     room_repo: &RoomRepo,
+    allow_goal_shift: bool,
 ) -> ProcessedReply {
     let reply_text = if raw_reply.trim().is_empty() {
         "（已完成执行，无文本输出）".to_string()
@@ -145,8 +194,37 @@ pub(crate) fn process_agent_reply(
             .unwrap_or_else(|| agent.name.clone());
     }
 
-    let reroute_dir = if fresh_room.kind == "group" && fresh_room.admin_enabled {
+    let raw_goal_shift = extract_goal_shift_directive(&reply_text);
+    let raw_goal = extract_goal_directive(&reply_text);
+
+    let goal_shift_dir = if allow_goal_shift
+        && fresh_room.kind == "group"
+        && !fresh_room.active_goal.trim().is_empty()
+    {
+        raw_goal_shift.clone().filter(|gs| {
+            let new_norm = gs.new_goal.trim().to_ascii_lowercase();
+            let old_norm = fresh_room.active_goal.trim().to_ascii_lowercase();
+            new_norm.is_empty() || new_norm != old_norm
+        })
+    } else {
+        None
+    };
+
+    let reroute_dir = if goal_shift_dir.is_none()
+        && fresh_room.kind == "group"
+        && fresh_room.admin_enabled
+    {
         extract_reroute(&reply_text)
+    } else {
+        None
+    };
+
+    let goal_dir = if goal_shift_dir.is_none()
+        && reroute_dir.is_none()
+        && fresh_room.kind == "group"
+        && fresh_room.active_goal.trim().is_empty()
+    {
+        raw_goal.clone()
     } else {
         None
     };
@@ -176,7 +254,10 @@ pub(crate) fn process_agent_reply(
         .map(|m| (m.agent.id.clone(), m.effective_name().to_string()))
         .collect();
 
-    let clean_reply = if let Some(ref rr) = reroute_dir {
+    let clean_reply = if goal_shift_dir.is_some() {
+        reply_summary = String::new();
+        String::new()
+    } else if let Some(ref rr) = reroute_dir {
         let role_label = if rr.suggested_role.is_empty() {
             String::new()
         } else {
@@ -216,6 +297,8 @@ pub(crate) fn process_agent_reply(
             || work_rework_dir.is_some()
             || !handoff_status.is_empty()
             || !learned_items.is_empty()
+            || raw_goal.is_some()
+            || raw_goal_shift.is_some()
             || !extract_fetch_topic_ids(&reply_text, 5).is_empty()
             || !extract_read_doc_ids(&reply_text, 5).is_empty()
             || !extract_cite_doc_ids(&reply_text, 6).is_empty();
@@ -408,6 +491,8 @@ pub(crate) fn process_agent_reply(
         handoff_status,
         reply_done,
         reroute_dir,
+        goal_dir,
+        goal_shift_dir,
         ready_work_dir,
         work_order_dir,
         work_rework_dir,

@@ -6,18 +6,19 @@ mod turn_runner;
 use serde_json::{json, Map};
 use std::sync::Arc;
 
-use crate::application::memory::{ExperienceDistiller, ProviderActivityHub};
+use crate::application::memory::{ExperienceDistiller, MilestoneService, ProviderActivityHub};
 use crate::application::orchestrator::runtime_state::{spawn_background, OrchestratorState};
 use crate::application::runtime_interaction_hub::RuntimeInteractionHub;
 use crate::application::work::{ChatHandoffSink, WorkService};
-use crate::domain::message::{sys_meta, Attachment, Message};
+use crate::domain::message::{attach_sys_msg, sys_meta, Attachment, Message};
+use crate::domain::milestone::CreateMilestoneInput;
 use crate::domain::orchestration::directives::extract_mentions;
 use crate::domain::orchestration::routing_pipeline::{
     evaluate_ingress_routing, IngressAction, IngressContext,
 };
 use crate::domain::orchestration::routing_rules::RerouteHint;
 use crate::domain::reference::MessageReference;
-use crate::domain::room::UpdateRoomInput;
+use crate::domain::room::{Room, UpdateRoomInput};
 use crate::infra::local_runtime::sidecar::BuiltinSidecarManager;
 use crate::infra::mcp::OnePlatformMcpServer;
 use crate::infra::sqlite::{
@@ -63,6 +64,10 @@ impl OrchestratorService {
 
     pub fn set_experience_distiller(&self, distiller: ExperienceDistiller) {
         let _ = self.state.experience_distiller.set(distiller);
+    }
+
+    pub fn set_milestones(&self, milestones: MilestoneService) {
+        let _ = self.state.milestones.set(milestones);
     }
 
     /// Abort all active orchestration handles for a room and emit idle agent/admin statuses
@@ -402,6 +407,321 @@ impl OrchestratorService {
         Ok(())
     }
 
+    /// Resolve a pending inline `[GOAL_SHIFT]` confirmation card:
+    /// - `"switch"`: archive messages strictly before `trigger_msg_id` into a Milestone titled
+    ///   with the old goal, reset all non-admin CLI sessions to a clean slate, update the room's
+    ///   `active_goal` to the new goal (or clear if empty), and immediately answer `trigger_msg_id`.
+    /// - `"keep"`: preserve the current goal and all CLI sessions, mark `trigger_msg_id` with
+    ///   `suppress_goal_shift = true`, and immediately answer `trigger_msg_id`.
+    pub fn resolve_goal_shift(
+        &self,
+        room_id: &str,
+        prompt_msg_id: i64,
+        action: &str,
+    ) -> AppResult<Room> {
+        let norm_action = action.trim().to_ascii_lowercase();
+        if norm_action != "switch" && norm_action != "keep" {
+            return Err(AppError::invalid("goal_shift.invalid_action"));
+        }
+
+        let room_repo = RoomRepo::new(self.state.db.clone());
+        let msg_repo = MessageRepo::new(self.state.db.clone());
+        let room = room_repo
+            .get(room_id)?
+            .ok_or_else(|| AppError::not_found("room.not_found"))?;
+        if room.is_dissolved() {
+            return Err(AppError::forbidden("room.dissolved"));
+        }
+
+        let prompt_msg = msg_repo
+            .get(prompt_msg_id)?
+            .filter(|m| m.room_id == room_id && m.sender_type == "system")
+            .ok_or_else(|| AppError::not_found("message.not_found"))?;
+        let gs_obj = prompt_msg
+            .meta
+            .get("goal_shift")
+            .and_then(|v| v.as_object())
+            .ok_or_else(|| AppError::invalid("goal_shift.not_prompt"))?;
+
+        let status = gs_obj
+            .get("status")
+            .and_then(|v| v.as_str())
+            .unwrap_or("pending");
+        if status != "pending" {
+            return Ok(room);
+        }
+
+        let old_goal = gs_obj
+            .get("old_goal")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| room.active_goal.trim())
+            .to_string();
+        let new_goal = gs_obj
+            .get("new_goal")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string();
+        let trigger_msg_id = gs_obj
+            .get("trigger_msg_id")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        let target_agent_id = gs_obj
+            .get("target_agent_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string();
+
+        if norm_action == "switch" {
+            let seal_end = trigger_msg_id.saturating_sub(1);
+            let milestone_title = if !old_goal.is_empty() {
+                old_goal.clone()
+            } else {
+                "阶段归档".to_string()
+            };
+            let mut milestone_created = false;
+            let mut milestone_seq: i32 = 0;
+
+            if let Some(ms_svc) = self.state.milestones.get() {
+                match ms_svc.create_milestone(
+                    room_id,
+                    &CreateMilestoneInput {
+                        title: milestone_title,
+                        summary: None,
+                        end_msg_id: (seal_end > 0).then_some(seal_end),
+                        reset_member_sessions: true,
+                    },
+                ) {
+                    Ok(ms) => {
+                        milestone_created = true;
+                        milestone_seq = ms.seq;
+                    }
+                    Err(err) => {
+                        tracing::info!(
+                            "[goal:switch] room={} milestone skipped ({}), resetting sessions directly",
+                            room_id,
+                            err.code
+                        );
+                        let admin_exclude = if room.admin_agent_id.trim().is_empty() {
+                            None
+                        } else {
+                            Some(room.admin_agent_id.trim())
+                        };
+                        let _ = room_repo.reset_all_member_sessions_for_phase(
+                            room_id,
+                            seal_end,
+                            admin_exclude,
+                        );
+                    }
+                }
+            } else {
+                let admin_exclude = if room.admin_agent_id.trim().is_empty() {
+                    None
+                } else {
+                    Some(room.admin_agent_id.trim())
+                };
+                let _ = room_repo.reset_all_member_sessions_for_phase(
+                    room_id,
+                    seal_end,
+                    admin_exclude,
+                );
+            }
+
+            if let Some(hub) = self.state.interactions.get() {
+                for m in &room.members {
+                    if room.admin_agent_id.is_empty() || m.agent.id != room.admin_agent_id {
+                        hub.clear_room_agent_grants(room_id, &m.agent.id);
+                    }
+                }
+            }
+
+            let updated_room = room_repo
+                .set_active_goal(room_id, &new_goal, trigger_msg_id)?
+                .unwrap_or(room);
+
+            let mut next_meta = prompt_msg.meta.clone();
+            if let Some(obj) = next_meta
+                .get_mut("goal_shift")
+                .and_then(|v| v.as_object_mut())
+            {
+                obj.insert("status".to_string(), json!("switched"));
+                obj.insert("milestone_created".to_string(), json!(milestone_created));
+                obj.insert("milestone_seq".to_string(), json!(milestone_seq));
+            }
+            let (sys_code, fallback_text) = if new_goal.is_empty() {
+                (
+                    "goal_shift_cleared",
+                    format!("已归档旧目标「{}」，等待确立新目标。", old_goal),
+                )
+            } else {
+                (
+                    "goal_shift_switched",
+                    format!("已归档「{}」，切换至新目标「{}」。", old_goal, new_goal),
+                )
+            };
+            attach_sys_msg(
+                &mut next_meta,
+                sys_code,
+                json!({
+                    "old_goal": old_goal,
+                    "new_goal": new_goal,
+                    "milestone_seq": milestone_seq,
+                }),
+            );
+            if let Ok(updated_msg) = msg_repo.update_meta_in_place(
+                room_id,
+                prompt_msg_id,
+                Some(&fallback_text),
+                &next_meta,
+            ) {
+                self.state
+                    .events
+                    .emit(DomainEvent::MessageUpdated { message: updated_msg });
+            }
+
+            // Prevent the freshly switched session from immediately re-triggering `[GOAL_SHIFT]`
+            // on the exact same triggering message.
+            if trigger_msg_id > 0 && !new_goal.is_empty() {
+                if let Ok(Some(tmsg)) = msg_repo.get(trigger_msg_id) {
+                    if tmsg.room_id == room_id {
+                        let mut tmeta = tmsg.meta.clone();
+                        tmeta.insert("suppress_goal_shift".to_string(), json!(true));
+                        let _ = msg_repo.update_meta_in_place(room_id, trigger_msg_id, None, &tmeta);
+                    }
+                }
+            }
+
+            self.state
+                .events
+                .emit(DomainEvent::RoomUpdated { room: updated_room.clone() });
+
+            if trigger_msg_id > 0 {
+                self.state.clear_trace_goal_shift_pause(trigger_msg_id);
+                self.resume_after_goal_decision(room_id, trigger_msg_id, &target_agent_id);
+            }
+            return Ok(updated_room);
+        }
+
+        // action == "keep"
+        let mut next_meta = prompt_msg.meta.clone();
+        if let Some(obj) = next_meta
+            .get_mut("goal_shift")
+            .and_then(|v| v.as_object_mut())
+        {
+            obj.insert("status".to_string(), json!("kept"));
+        }
+        attach_sys_msg(
+            &mut next_meta,
+            "goal_shift_kept",
+            json!({ "old_goal": old_goal }),
+        );
+        let fallback_text = format!("已保留当前目标「{}」继续讨论。", old_goal);
+        if let Ok(updated_msg) = msg_repo.update_meta_in_place(
+            room_id,
+            prompt_msg_id,
+            Some(&fallback_text),
+            &next_meta,
+        ) {
+            self.state
+                .events
+                .emit(DomainEvent::MessageUpdated { message: updated_msg });
+        }
+
+        if trigger_msg_id > 0 {
+            if let Ok(Some(tmsg)) = msg_repo.get(trigger_msg_id) {
+                if tmsg.room_id == room_id {
+                    let mut tmeta = tmsg.meta.clone();
+                    tmeta.insert("suppress_goal_shift".to_string(), json!(true));
+                    let _ = msg_repo.update_meta_in_place(room_id, trigger_msg_id, None, &tmeta);
+                }
+            }
+            self.state.clear_trace_goal_shift_pause(trigger_msg_id);
+            self.resume_after_goal_decision(room_id, trigger_msg_id, &target_agent_id);
+        }
+        Ok(room)
+    }
+
+    fn resume_after_goal_decision(
+        &self,
+        room_id: &str,
+        trigger_msg_id: i64,
+        preferred_agent_id: &str,
+    ) {
+        let room_repo = RoomRepo::new(self.state.db.clone());
+        let msg_repo = MessageRepo::new(self.state.db.clone());
+        let Ok(Some(mut room)) = room_repo.get(room_id) else {
+            return;
+        };
+        if room.is_dissolved() || room.members.is_empty() {
+            return;
+        }
+        let Ok(Some(trigger_msg)) = msg_repo.get(trigger_msg_id) else {
+            return;
+        };
+        if trigger_msg.room_id != room_id {
+            return;
+        }
+        if room.paused {
+            if let Ok(Some(resumed)) = room_repo.update(
+                room_id,
+                &UpdateRoomInput {
+                    paused: Some(false),
+                    ..Default::default()
+                },
+            ) {
+                room = resumed.clone();
+                self.state
+                    .events
+                    .emit(DomainEvent::RoomUpdated { room: resumed });
+            }
+        }
+
+        let explicit_targets: Vec<String> = if trigger_msg.mentions.len() > 1 {
+            trigger_msg
+                .mentions
+                .iter()
+                .filter(|mid| room.members.iter().any(|m| m.agent.id == **mid))
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let target_ids = if !explicit_targets.is_empty() {
+            explicit_targets
+        } else if !preferred_agent_id.is_empty()
+            && room.members.iter().any(|m| m.agent.id == preferred_agent_id)
+        {
+            vec![preferred_agent_id.to_string()]
+        } else {
+            Vec::new()
+        };
+
+        if !target_ids.is_empty() {
+            let user_display = room.effective_user_label("我").to_string();
+            let admin_managed = room.kind == "group" && room.admin_enabled && room.auto_relay;
+            self.dispatch_wave(
+                room_id,
+                target_ids,
+                1,
+                Some(trigger_msg.id),
+                Some(trigger_msg.id),
+                "user",
+                &user_display,
+                admin_managed,
+            );
+        } else {
+            let svc = self.clone();
+            let rid = room_id.to_string();
+            let handle = spawn_background(async move {
+                svc.handle_user_message(&rid, &trigger_msg, false).await;
+            });
+            self.state.track_handle(room_id, handle);
+        }
+    }
+
     pub async fn handle_user_message(&self, room_id: &str, msg: &Message, trigger_all: bool) {
         let room_repo = RoomRepo::new(self.state.db.clone());
         let Ok(Some(mut room)) = room_repo.get(room_id) else {
@@ -603,6 +923,259 @@ impl ChatHandoffSink for OrchestratorService {
             trigger_context,
             hints,
             Vec::new(),
+        );
+    }
+}
+
+#[cfg(test)]
+mod goal_shift_tests {
+    use super::*;
+    use crate::application::memory::MilestoneService;
+    use crate::domain::agent::CreateAgentInput;
+    use crate::infra::local_runtime::sidecar::BuiltinSidecarManager;
+    use crate::infra::sqlite::{
+        agent_repo::AgentRepo, milestone_repo::MilestoneRepo, room_repo::NewRoomRecord,
+    };
+    use crate::shared::paths::AppPaths;
+    use tempfile::tempdir;
+
+    struct TestNoopBus;
+    impl EventBus for TestNoopBus {
+        fn emit(&self, _event: DomainEvent) {}
+    }
+
+    fn setup_goal_test_fixture() -> (
+        tempfile::TempDir,
+        Database,
+        OrchestratorService,
+        String,
+        String,
+        i64,
+        i64,
+    ) {
+        let dir = tempdir().unwrap();
+        let paths = AppPaths::from_data_dir(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        let db = Database::open(&paths.db_path).unwrap();
+        let events: Arc<dyn EventBus> = Arc::new(TestNoopBus);
+        let sidecar = BuiltinSidecarManager::new(paths.clone());
+        let work = WorkService::new(paths, db.clone(), events.clone(), sidecar.clone());
+        let milestones = MilestoneService::new(db.clone(), sidecar.clone(), events.clone());
+        let orch = OrchestratorService::new(db.clone(), events, sidecar, work, None);
+        orch.set_milestones(milestones);
+
+        let agent_repo = AgentRepo::new(db.clone());
+        let a1 = agent_repo
+            .create(&CreateAgentInput {
+                name: "方案专家".to_string(),
+                title: "planning".to_string(),
+                personality: String::new(),
+                avatar_emoji: "🧠".to_string(),
+                avatar_color: "#1456f0".to_string(),
+                provider: "test_noop".to_string(),
+                model: String::new(),
+                reasoning_effort: String::new(),
+                role_prompt: String::new(),
+                default_cwd: String::new(),
+                sandbox_mode: "readonly".to_string(),
+                enabled_skills: Vec::new(),
+            })
+            .unwrap();
+        let a2 = agent_repo
+            .create(&CreateAgentInput {
+                name: "开发专家".to_string(),
+                title: "execution".to_string(),
+                personality: String::new(),
+                avatar_emoji: "🛠".to_string(),
+                avatar_color: "#1456f0".to_string(),
+                provider: "test_noop".to_string(),
+                model: String::new(),
+                reasoning_effort: String::new(),
+                role_prompt: String::new(),
+                default_cwd: String::new(),
+                sandbox_mode: "readonly".to_string(),
+                enabled_skills: Vec::new(),
+            })
+            .unwrap();
+
+        let room_repo = RoomRepo::new(db.clone());
+        let room = room_repo
+            .create(&NewRoomRecord {
+                name: "测试协作群".to_string(),
+                kind: "group".to_string(),
+                member_ids: vec![a1.id.clone(), a2.id.clone()],
+                auto_relay: true,
+                admin_enabled: false,
+                ..Default::default()
+            })
+            .unwrap();
+        room_repo
+            .set_active_goal(&room.id, "政府书库 XML 同步脚本", 1)
+            .unwrap();
+
+        let msg_repo = MessageRepo::new(db.clone());
+        let m1 = msg_repo
+            .add(&room.id, "user", "user", "我", "做个书库 XML 同步脚本", &[], &[], &Map::new(), None)
+            .unwrap();
+        let _m2 = msg_repo
+            .add(&room.id, "agent", &a1.id, "方案专家", "方案已定稿。", &[], &[], &Map::new(), None)
+            .unwrap();
+
+        // Simulate existing active native CLI sessions before the pivot.
+        for aid in [&a1.id, &a2.id] {
+            room_repo
+                .update_session(
+                    &room.id,
+                    aid,
+                    &SessionPatch {
+                        provider_session_id: Some(format!("sess_{aid}")),
+                        increment_turn: true,
+                        last_seen_msg_id: Some(m1.id + 1),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+        }
+
+        let trigger_msg = msg_repo
+            .add(
+                &room.id,
+                "user",
+                "user",
+                "我",
+                "接下来我们做一个全新的登录页权限控制模块",
+                &[],
+                &[],
+                &Map::new(),
+                None,
+            )
+            .unwrap();
+
+        let mut gs_meta = Map::new();
+        gs_meta.insert("is_goal_shift_prompt".to_string(), json!(true));
+        gs_meta.insert("trace_id".to_string(), json!(trigger_msg.id));
+        gs_meta.insert(
+            "goal_shift".to_string(),
+            json!({
+                "status": "pending",
+                "old_goal": "政府书库 XML 同步脚本",
+                "new_goal": "登录页权限控制模块",
+                "reason": "与当前书库同步脚本无关的新需求",
+                "trigger_msg_id": trigger_msg.id,
+                "target_agent_id": a1.id,
+                "detected_by_name": "方案专家",
+                "milestone_created": false,
+                "milestone_seq": 0,
+            }),
+        );
+        let prompt_msg = msg_repo
+            .add(
+                &room.id,
+                "system",
+                "goal_shift",
+                "系统",
+                "检测到新目标",
+                &[],
+                &[],
+                &gs_meta,
+                None,
+            )
+            .unwrap();
+
+        (dir, db, orch, room.id, a1.id, trigger_msg.id, prompt_msg.id)
+    }
+
+    #[tokio::test]
+    async fn resolve_goal_shift_switch_archives_milestone_resets_sessions_and_updates_goal() {
+        let (_dir, db, orch, room_id, a1_id, trigger_msg_id, prompt_msg_id) =
+            setup_goal_test_fixture();
+
+        let updated_room = orch
+            .resolve_goal_shift(&room_id, prompt_msg_id, "switch")
+            .unwrap();
+        orch.abort_room_tasks_silently(&room_id);
+
+        assert_eq!(updated_room.active_goal, "登录页权限控制模块");
+        assert_eq!(updated_room.active_goal_since_msg_id, trigger_msg_id);
+
+        let milestones = MilestoneRepo::new(db.clone())
+            .list_by_room(&room_id)
+            .unwrap();
+        assert_eq!(milestones.len(), 1);
+        assert_eq!(milestones[0].title, "政府书库 XML 同步脚本");
+        assert_eq!(milestones[0].end_msg_id, trigger_msg_id - 1);
+
+        let room_repo = RoomRepo::new(db.clone());
+        let sess = room_repo.get_session(&room_id, &a1_id).unwrap();
+        assert!(sess.provider_session_id.is_empty());
+        assert_eq!(sess.turn_count, 0);
+
+        let msg_repo = MessageRepo::new(db.clone());
+        let prompt_after = msg_repo.get(prompt_msg_id).unwrap().unwrap();
+        let gs = prompt_after.meta.get("goal_shift").unwrap();
+        assert_eq!(gs.get("status").and_then(|v| v.as_str()), Some("switched"));
+        assert_eq!(gs.get("milestone_created").and_then(|v| v.as_bool()), Some(true));
+        assert_eq!(gs.get("milestone_seq").and_then(|v| v.as_i64()), Some(1));
+
+        let trigger_after = msg_repo.get(trigger_msg_id).unwrap().unwrap();
+        assert_eq!(
+            trigger_after
+                .meta
+                .get("suppress_goal_shift")
+                .and_then(|v| v.as_bool()),
+            Some(true)
+        );
+
+        // Idempotent second click must not create a second milestone.
+        let _ = orch
+            .resolve_goal_shift(&room_id, prompt_msg_id, "switch")
+            .unwrap();
+        assert_eq!(
+            MilestoneRepo::new(db).list_by_room(&room_id).unwrap().len(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn resolve_goal_shift_keep_preserves_goal_sessions_and_suppresses_retrigger() {
+        let (_dir, db, orch, room_id, a1_id, trigger_msg_id, prompt_msg_id) =
+            setup_goal_test_fixture();
+
+        let room_after = orch
+            .resolve_goal_shift(&room_id, prompt_msg_id, "keep")
+            .unwrap();
+        orch.abort_room_tasks_silently(&room_id);
+
+        assert_eq!(room_after.active_goal, "政府书库 XML 同步脚本");
+        assert!(MilestoneRepo::new(db.clone())
+            .list_by_room(&room_id)
+            .unwrap()
+            .is_empty());
+
+        let sess = RoomRepo::new(db.clone())
+            .get_session(&room_id, &a1_id)
+            .unwrap();
+        assert_eq!(sess.provider_session_id, format!("sess_{a1_id}"));
+        assert_eq!(sess.turn_count, 1);
+
+        let msg_repo = MessageRepo::new(db.clone());
+        let prompt_after = msg_repo.get(prompt_msg_id).unwrap().unwrap();
+        assert_eq!(
+            prompt_after
+                .meta
+                .get("goal_shift")
+                .and_then(|g| g.get("status"))
+                .and_then(|v| v.as_str()),
+            Some("kept")
+        );
+
+        let trigger_after = msg_repo.get(trigger_msg_id).unwrap().unwrap();
+        assert_eq!(
+            trigger_after
+                .meta
+                .get("suppress_goal_shift")
+                .and_then(|v| v.as_bool()),
+            Some(true)
         );
     }
 }

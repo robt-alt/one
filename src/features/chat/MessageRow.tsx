@@ -2,6 +2,7 @@ import { memo, useMemo, useRef } from "react";
 import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
+import { GoalShiftPromptCard } from "@/features/chat/GoalShiftPromptCard";
 import { MessageActionChips, type MessageActionItem } from "@/features/chat/MessageActionChips";
 import { RelayTraceStrip } from "@/features/chat/RelayTraceStrip";
 import { ThinkingBlock } from "@/features/chat/ThinkingBlock";
@@ -11,6 +12,7 @@ import { FEATURE_FLAGS } from "@/shared/config/features";
 import type {
   ApprovalPolicy,
   ExecutionStep,
+  GoalShiftMeta,
   LiveAdminRoutingEntry,
   LiveThinkingEntry,
   Memory,
@@ -145,33 +147,15 @@ export const MessageRow: React.FC<MessageRowProps> = memo(
           </div>
         );
       }
-      const isWorkDelivered =
-        Boolean(m.meta?.is_work_milestone) && m.meta?.work_milestone === "delivered";
-      if (isWorkDelivered && !isRoomDissolved && roomKind === "group") {
-        const sysParams =
-          m.meta?.sys_params && typeof m.meta.sys_params === "object"
-            ? (m.meta.sys_params as Record<string, unknown>)
-            : null;
-        const workTitle = typeof sysParams?.title === "string" ? sysParams.title.trim() : "";
+      if (Boolean(m.meta?.is_goal_shift_prompt) && m.meta?.goal_shift && typeof m.meta.goal_shift === "object") {
         return (
-          <div
-            data-msg-id={m.id}
-            className={`msg-system msg-system-with-action ${isHighlighted ? "is-jump-highlight" : ""}`}
-          >
-            <span>{renderedText}</span>
-            <button
-              type="button"
-              className="msg-system-split-btn"
-              onClick={() =>
-                openMemoryDrawer("milestones", {
-                  title: workTitle || undefined,
-                  endMsgId: m.id,
-                })
-              }
-            >
-              {t("chat:memoryDrawer.milestones.splitFromDeliveryBtn")}
-            </button>
-          </div>
+          <GoalShiftPromptCard
+            roomId={roomId}
+            msgId={m.id}
+            goalShift={m.meta.goal_shift as GoalShiftMeta}
+            isRoomDissolved={isRoomDissolved}
+            isHighlighted={isHighlighted}
+          />
         );
       }
       return (

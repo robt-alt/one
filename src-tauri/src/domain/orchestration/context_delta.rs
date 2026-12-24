@@ -13,6 +13,8 @@ pub struct ContextFingerprints {
     #[serde(default)]
     pub blackboard: String,
     #[serde(default)]
+    pub active_goal: String,
+    #[serde(default)]
     pub docs_toc: String,
     #[serde(default)]
     pub memories: String,
@@ -44,6 +46,8 @@ pub struct ContextDeltaFlags {
     pub updated_roster: bool,
     pub include_blackboard: bool,
     pub updated_blackboard: bool,
+    pub include_active_goal: bool,
+    pub updated_active_goal: bool,
     pub include_docs_toc: bool,
     pub updated_docs_toc: bool,
     pub include_memories: bool,
@@ -69,6 +73,8 @@ impl ContextDeltaFlags {
             updated_roster: false,
             include_blackboard: true,
             updated_blackboard: false,
+            include_active_goal: true,
+            updated_active_goal: false,
             include_docs_toc: true,
             updated_docs_toc: false,
             include_memories: true,
@@ -112,6 +118,8 @@ pub fn compute_context_delta(
             updated_roster: false,
             include_blackboard: !curr.blackboard.is_empty(),
             updated_blackboard: false,
+            include_active_goal: !curr.active_goal.is_empty(),
+            updated_active_goal: false,
             include_docs_toc: !curr.docs_toc.is_empty(),
             updated_docs_toc: false,
             include_memories: !curr.memories.is_empty(),
@@ -135,6 +143,7 @@ pub fn compute_context_delta(
 
     let (include_roster, updated_roster) = check(&prev.roster, &curr.roster);
     let (include_blackboard, updated_blackboard) = check(&prev.blackboard, &curr.blackboard);
+    let (include_active_goal, updated_active_goal) = check(&prev.active_goal, &curr.active_goal);
     let (include_docs_toc, updated_docs_toc) = check(&prev.docs_toc, &curr.docs_toc);
     let (include_memories, updated_memories) = check(&prev.memories, &curr.memories);
     let (include_skills, updated_skills) = check(&prev.skills, &curr.skills);
@@ -151,6 +160,8 @@ pub fn compute_context_delta(
         updated_roster,
         include_blackboard,
         updated_blackboard,
+        include_active_goal,
+        updated_active_goal,
         include_docs_toc,
         updated_docs_toc,
         include_memories,
@@ -173,6 +184,7 @@ mod tests {
         let v1 = ContextFingerprints {
             roster: fingerprint_text("群A|老大|开发|冷静|@方案、@开发"),
             blackboard: fingerprint_text("规则 A"),
+            active_goal: fingerprint_text("书库同步脚本"),
             docs_toc: fingerprint_text("Doc #1 v1"),
             memories: fingerprint_text("经验 1"),
             skills: String::new(),
@@ -184,6 +196,7 @@ mod tests {
         let fresh = compute_context_delta(&ContextFingerprints::default(), &v1, false);
         assert!(fresh.include_roster && !fresh.updated_roster);
         assert!(fresh.include_blackboard && !fresh.updated_blackboard);
+        assert!(fresh.include_active_goal && !fresh.updated_active_goal);
         assert!(fresh.include_docs_toc && !fresh.updated_docs_toc);
         assert!(fresh.include_memories && !fresh.updated_memories);
         assert!(fresh.include_topics && !fresh.updated_topics);
@@ -194,6 +207,7 @@ mod tests {
         let same = compute_context_delta(&v1, &v1, true);
         assert!(!same.include_roster);
         assert!(!same.include_blackboard);
+        assert!(!same.include_active_goal);
         assert!(!same.include_docs_toc);
         assert!(!same.include_memories);
         assert!(!same.include_skills);
@@ -203,6 +217,7 @@ mod tests {
         // Resumed turn where roster + docs_toc + milestones + topics changed includes ONLY those with updated=true
         let v2 = ContextFingerprints {
             roster: fingerprint_text("群A|老大|开发|冷静|@方案、@审核、@开发"),
+            active_goal: fingerprint_text("登录页权限控制"),
             docs_toc: fingerprint_text("Doc #1 v2\nDoc #2 v1"),
             milestones: fingerprint_text("M1:鉴权交付:50"),
             topics: fingerprint_text("#1|read|4|接口规范\n#2|unread|3|缓存设计"),
@@ -211,6 +226,7 @@ mod tests {
         let changed = compute_context_delta(&v1, &v2, true);
         assert!(changed.include_roster && changed.updated_roster);
         assert!(!changed.include_blackboard);
+        assert!(changed.include_active_goal && changed.updated_active_goal);
         assert!(changed.include_docs_toc && changed.updated_docs_toc);
         assert!(changed.include_milestones && changed.updated_milestones);
         assert!(changed.include_topics && changed.updated_topics);

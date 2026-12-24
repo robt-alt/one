@@ -150,6 +150,93 @@ impl MessageRepo {
         Ok(msg)
     }
 
+    /// Update only a message's metadata (and optionally its content) without altering its timestamp.
+    pub fn update_meta_in_place(
+        &self,
+        room_id: &str,
+        msg_id: i64,
+        content: Option<&str>,
+        meta: &Map<String, Value>,
+    ) -> AppResult<Message> {
+        let meta_json = serde_json::to_string(meta)?;
+        let conn = self.db.lock();
+        let dissolved_at: Option<f64> = conn
+            .query_row(
+                "SELECT dissolved_at FROM rooms WHERE id = ?1",
+                params![room_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        if dissolved_at.is_some() {
+            return Err(AppError::forbidden("room.dissolved"));
+        }
+        let changed = if let Some(new_content) = content {
+            conn.execute(
+                "UPDATE messages SET content = ?1, meta_json = ?2 WHERE id = ?3 AND room_id = ?4",
+                params![new_content, meta_json, msg_id, room_id],
+            )?
+        } else {
+            conn.execute(
+                "UPDATE messages SET meta_json = ?1 WHERE id = ?2 AND room_id = ?3",
+                params![meta_json, msg_id, room_id],
+            )?
+        };
+        if changed == 0 {
+            return Err(AppError::not_found("message.not_found"));
+        }
+        let msg = conn.query_row(
+            "SELECT * FROM messages WHERE id = ?1",
+            params![msg_id],
+            Database::decode_message,
+        )?;
+        Ok(msg)
+    }
+
+    /// True when at least one substantive (non-reroute, non-error) agent reply has already been
+    /// persisted for `trace_id` in `room_id`.
+    pub fn has_substantive_agent_reply_for_trace(
+        &self,
+        room_id: &str,
+        trace_id: i64,
+    ) -> AppResult<bool> {
+        let conn = self.db.lock();
+        let count: i64 = conn.query_row(
+            r#"
+            SELECT COUNT(*) FROM messages
+            WHERE room_id = ?1
+              AND sender_type = 'agent'
+              AND CAST(COALESCE(json_extract(meta_json, '$.trace_id'), 0) AS INTEGER) = ?2
+              AND COALESCE(json_extract(meta_json, '$.is_reroute'), 0) = 0
+              AND COALESCE(json_extract(meta_json, '$.is_error'), 0) = 0
+            "#,
+            params![room_id, trace_id],
+            |r| r.get(0),
+        )?;
+        Ok(count > 0)
+    }
+
+    /// True when a goal-shift confirmation prompt has already been created for `trigger_msg_id`.
+    pub fn has_goal_shift_prompt_for_trace(
+        &self,
+        room_id: &str,
+        trigger_msg_id: i64,
+    ) -> AppResult<bool> {
+        let conn = self.db.lock();
+        let count: i64 = conn.query_row(
+            r#"
+            SELECT COUNT(*) FROM messages
+            WHERE room_id = ?1
+              AND sender_type = 'system'
+              AND COALESCE(json_extract(meta_json, '$.is_goal_shift_prompt'), 0) = 1
+              AND CAST(COALESCE(json_extract(meta_json, '$.goal_shift.trigger_msg_id'), 0) AS INTEGER) = ?2
+            "#,
+            params![room_id, trigger_msg_id],
+            |r| r.get(0),
+        )?;
+        Ok(count > 0)
+    }
+
     /// Append the single read-only archive tombstone notice to a dissolved room and keep
     /// `last_read_msg_id` caught up so the notice never produces unread badges.
     pub fn add_dissolution_notice(

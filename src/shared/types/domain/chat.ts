@@ -78,6 +78,8 @@ export interface Room {
   auto_relay: boolean;
   max_hops: number;
   blackboard: string;
+  active_goal?: string;
+  active_goal_since_msg_id?: number;
   user_nickname: string;
   avatar_emoji: string;
   avatar_color: string;
@@ -125,6 +127,18 @@ export type RoomMemoryTab = "milestones" | "journals" | "experiences";
 export interface MilestonePrefill {
   title?: string;
   endMsgId?: number;
+}
+
+export interface GoalShiftMeta {
+  status: "pending" | "switched" | "kept" | string;
+  old_goal: string;
+  new_goal: string;
+  reason?: string;
+  trigger_msg_id: number;
+  target_agent_id?: string;
+  detected_by_name?: string;
+  milestone_created?: boolean;
+  milestone_seq?: number;
 }
 
 export interface RoomMilestone {

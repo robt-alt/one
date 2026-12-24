@@ -1,1 +1,1 @@
-{{roster_update_line}}[Group Update] End with `[SUMMARY: concise takeaway]` plus `[NEXT: ...]` or `[DONE]`; if blocking inputs are missing, emit `【结论: NEED_HUMAN】` and stop without handing off.{{reroute_rule}}
+{{roster_update_line}}[Group Update] End with `[SUMMARY: concise takeaway]` plus `[NEXT: ...]` or `[DONE]`; if blocking inputs are missing, emit `【结论: NEED_HUMAN】` and stop without handing off.{{reroute_rule}}{{goal_rule}}

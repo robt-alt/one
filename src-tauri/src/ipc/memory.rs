@@ -112,3 +112,14 @@ pub async fn cmd_rollover_member_session_with_memory(
     })
     .await
 }
+
+#[tauri::command]
+pub async fn cmd_resolve_goal_shift(
+    services: State<'_, AppServices>,
+    room_id: String,
+    prompt_msg_id: i64,
+    action: String,
+) -> AppResult<Room> {
+    let orch = services.orchestrator.clone();
+    run_blocking(move || orch.resolve_goal_shift(&room_id, prompt_msg_id, &action)).await
+}

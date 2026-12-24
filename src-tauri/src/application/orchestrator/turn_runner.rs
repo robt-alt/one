@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
 use crate::application::memory::ensure_rollover_handover_snapshot;
-use crate::application::orchestrator::reply_processor::process_agent_reply;
+use crate::application::orchestrator::reply_processor::process_agent_reply_with_goal_policy;
 use crate::application::orchestrator::OrchestratorService;
 use crate::application::references::registry::resolve_references;
 use crate::application::references::resolver::ResolveContext;
@@ -26,12 +26,13 @@ use crate::domain::work::ReworkWorkOrderInput;
 use crate::domain::reference::{extract_message_references, MessageReference};
 use crate::domain::orchestration::context_delta::{compute_context_delta, ContextFingerprints};
 use crate::domain::orchestration::directives::{
-    extract_cite_doc_ids, extract_fetch_topic_ids, extract_read_doc_ids, sanitize_stream_preview,
+    extract_cite_doc_ids, extract_fetch_topic_ids, extract_goal_shift_directive,
+    extract_read_doc_ids, sanitize_stream_preview, strip_self_directives_allow_empty,
 };
 use crate::domain::orchestration::loop_detector::{extract_trace_nodes, TurnTraceNode};
 use crate::domain::orchestration::prompt_builder::{
     build_cloned_dm_prompt, build_fetched_docs_prompt, build_fetched_topics_prompt,
-    build_turn_prompt_with_memory, compute_static_context_fingerprints,
+    build_turn_prompt_with_memory, compute_static_context_fingerprints, GoalTurnPolicy,
 };
 use crate::domain::orchestration::prompt_templates::{render_template, PromptId};
 use crate::domain::orchestration::routing_pipeline::{
@@ -232,6 +233,39 @@ impl OrchestratorService {
             }
         }
         let read_through_msg_id = new_messages.last().map(|m| m.id).unwrap_or(last_seen);
+        let trigger_msg = trace_id.and_then(|tid| msg_repo.get(tid).ok().flatten());
+        let suppress_goal_shift = trigger_msg
+            .as_ref()
+            .and_then(|m| m.meta.get("suppress_goal_shift"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if suppress_goal_shift {
+            if let Some(ref tm) = trigger_msg {
+                if !new_messages.iter().any(|m| m.id == tm.id) {
+                    new_messages.push(tm.clone());
+                    new_messages.sort_by_key(|m| m.id);
+                }
+            }
+        }
+        let allow_goal_shift = room.kind == "group"
+            && !room.active_goal.trim().is_empty()
+            && !suppress_goal_shift
+            && replace_msg_id.is_none()
+            && trace_id
+                .map(|tid| {
+                    !self.state.is_trace_paused_for_goal_shift(Some(tid))
+                        && !msg_repo
+                            .has_substantive_agent_reply_for_trace(&room_id, tid)
+                            .unwrap_or(false)
+                        && !msg_repo
+                            .has_goal_shift_prompt_for_trace(&room_id, tid)
+                            .unwrap_or(false)
+                })
+                .unwrap_or(false);
+        let goal_policy = GoalTurnPolicy {
+            allow_goal_shift,
+            suppress_goal_shift,
+        };
 
         let (root_ws_id, root_ws_name) = ws_repo
             .resolve_root_workspace(&room.workspace_id)
@@ -460,6 +494,7 @@ impl OrchestratorService {
                 journal_handover_section.as_deref(),
                 Some(&unread_plan),
                 delta_flags,
+                goal_policy,
             )
         };
         if let Some((_, ref work_ctx_block)) = active_room_work {
@@ -935,9 +970,55 @@ impl OrchestratorService {
             }
         }
 
+        // If a parallel sibling in this wave already paused the trace for a user-confirmed
+        // goal shift while we were running, silently discard this turn without advancing watermarks.
+        if self.state.is_trace_paused_for_goal_shift(trace_id) {
+            let _ = room_repo.update_session(
+                &room_id,
+                &agent_id,
+                &SessionPatch {
+                    status: Some("idle".to_string()),
+                    ..Default::default()
+                },
+            );
+            self.state.events.emit(DomainEvent::AgentStatus {
+                room_id: room_id.clone(),
+                agent_id: agent_id.clone(),
+                agent_name: display_name,
+                avatar_emoji: agent.avatar_emoji,
+                avatar_color: agent.avatar_color,
+                status: "idle".to_string(),
+                trace_id,
+                parent_msg_id,
+                hop: Some(hop),
+                replace_msg_id,
+                triggered_by_name: String::new(),
+                session_id: String::new(),
+                error: String::new(),
+                status_code: String::new(),
+                status_params: Map::new(),
+            });
+            self.state.discard_wave_member(trace_id, hop, &agent_id);
+            return;
+        }
+
+        let allow_goal_shift_now = allow_goal_shift
+            && trace_id
+                .map(|tid| {
+                    !self.state.is_trace_paused_for_goal_shift(Some(tid))
+                        && !msg_repo
+                            .has_substantive_agent_reply_for_trace(&room_id, tid)
+                            .unwrap_or(false)
+                        && !msg_repo
+                            .has_goal_shift_prompt_for_trace(&room_id, tid)
+                            .unwrap_or(false)
+                })
+                .unwrap_or(false);
+
         let room_name_for_distill = room.name.clone();
         let room_dissolved = room.is_dissolved();
-        let mut processed = process_agent_reply(
+        let room_active_goal_snapshot = room.active_goal.clone();
+        let mut processed = process_agent_reply_with_goal_policy(
             &room_id,
             &agent_id,
             agent,
@@ -956,7 +1037,164 @@ impl OrchestratorService {
             &mcp_effects,
             &agent_repo,
             &room_repo,
+            allow_goal_shift_now,
         );
+
+        // Fast-bounce interception for strong-model `[GOAL_SHIFT: ...]` directives:
+        // Do NOT save an agent prose bubble and do NOT advance `last_seen_msg_id` so either
+        // "archive & switch" (fresh sessions) or "keep current goal" (continue cleanly) works smoothly.
+        if let Some(ref gs) = processed.goal_shift_dir {
+            if let Some(tid) = trace_id {
+                let wlock = self.state.wave_lock(tid);
+                let _wguard = wlock.lock().await;
+                let already_replied = msg_repo
+                    .has_substantive_agent_reply_for_trace(&room_id, tid)
+                    .unwrap_or(false);
+                let already_prompted = msg_repo
+                    .has_goal_shift_prompt_for_trace(&room_id, tid)
+                    .unwrap_or(false);
+                if !already_replied
+                    && !already_prompted
+                    && self.state.pause_trace_for_goal_shift(tid)
+                {
+                    let old_goal = room_repo
+                        .get(&room_id)
+                        .ok()
+                        .flatten()
+                        .map(|r| r.active_goal)
+                        .filter(|g| !g.trim().is_empty())
+                        .unwrap_or_else(|| room_active_goal_snapshot.clone());
+                    let mut gs_meta = Map::new();
+                    gs_meta.insert("is_goal_shift_prompt".to_string(), json!(true));
+                    gs_meta.insert("trace_id".to_string(), json!(tid));
+                    gs_meta.insert(
+                        "goal_shift".to_string(),
+                        json!({
+                            "status": "pending",
+                            "old_goal": old_goal,
+                            "new_goal": gs.new_goal,
+                            "reason": gs.reason,
+                            "trigger_msg_id": tid,
+                            "target_agent_id": agent_id,
+                            "detected_by_name": processed.display_name,
+                            "milestone_created": false,
+                            "milestone_seq": 0,
+                        }),
+                    );
+                    let sys_code = if gs.new_goal.trim().is_empty() {
+                        "goal_shift_pending_clear"
+                    } else {
+                        "goal_shift_pending"
+                    };
+                    attach_sys_msg(
+                        &mut gs_meta,
+                        sys_code,
+                        json!({
+                            "old_goal": old_goal,
+                            "new_goal": gs.new_goal,
+                            "reason": gs.reason,
+                        }),
+                    );
+                    let fallback_text = if gs.new_goal.trim().is_empty() {
+                        format!(
+                            "检测到准备结束当前目标「{}」，是否归档并开启新阶段？",
+                            old_goal
+                        )
+                    } else {
+                        format!(
+                            "检测到新目标「{}」（与当前目标「{}」不同），是否归档旧目标并切换？",
+                            gs.new_goal, old_goal
+                        )
+                    };
+                    if let Ok(prompt_msg) = msg_repo.add(
+                        &room_id,
+                        "system",
+                        "goal_shift",
+                        "系统",
+                        &fallback_text,
+                        &[],
+                        &[],
+                        &gs_meta,
+                        None,
+                    ) {
+                        tracing::info!(
+                            "[goal:shift_prompt] room={} trace={} agent={} old=\"{}\" new=\"{}\"",
+                            room_id,
+                            tid,
+                            agent_id,
+                            old_goal,
+                            gs.new_goal
+                        );
+                        self.state
+                            .events
+                            .emit(DomainEvent::MessageCreated { message: prompt_msg });
+                    }
+                }
+            }
+            let _ = room_repo.update_session(
+                &room_id,
+                &agent_id,
+                &SessionPatch {
+                    status: Some("idle".to_string()),
+                    last_error: Some(String::new()),
+                    ..Default::default()
+                },
+            );
+            self.state.events.emit(DomainEvent::AgentStatus {
+                room_id: room_id.clone(),
+                agent_id: agent_id.clone(),
+                agent_name: processed.display_name,
+                avatar_emoji: processed.agent.avatar_emoji,
+                avatar_color: processed.agent.avatar_color,
+                status: "idle".to_string(),
+                trace_id,
+                parent_msg_id,
+                hop: Some(hop),
+                replace_msg_id,
+                triggered_by_name: String::new(),
+                session_id: String::new(),
+                error: String::new(),
+                status_code: String::new(),
+                status_params: Map::new(),
+            });
+            self.state.discard_wave_member(trace_id, hop, &agent_id);
+            return;
+        }
+
+        // Defensive guard: if a suppressed/raced turn emitted ONLY `[GOAL_SHIFT: ...]` with no
+        // substantive prose, discard silently rather than leaking raw directive text into chat.
+        if processed.goal_shift_dir.is_none()
+            && extract_goal_shift_directive(&result.text).is_some()
+            && strip_self_directives_allow_empty(&result.text).is_empty()
+        {
+            let _ = room_repo.update_session(
+                &room_id,
+                &agent_id,
+                &SessionPatch {
+                    status: Some("idle".to_string()),
+                    ..Default::default()
+                },
+            );
+            self.state.events.emit(DomainEvent::AgentStatus {
+                room_id: room_id.clone(),
+                agent_id: agent_id.clone(),
+                agent_name: processed.display_name,
+                avatar_emoji: processed.agent.avatar_emoji,
+                avatar_color: processed.agent.avatar_color,
+                status: "idle".to_string(),
+                trace_id,
+                parent_msg_id,
+                hop: Some(hop),
+                replace_msg_id,
+                triggered_by_name: String::new(),
+                session_id: String::new(),
+                error: String::new(),
+                status_code: String::new(),
+                status_params: Map::new(),
+            });
+            self.state.discard_wave_member(trace_id, hop, &agent_id);
+            return;
+        }
 
         let had_fallback_work_order = processed.work_order_dir.is_some();
 
@@ -1217,6 +1455,31 @@ impl OrchestratorService {
             status_params: Map::new(),
         });
 
+        // Auto-pin the room's active goal anchor when a strong-model specialist establishes one on
+        // the first substantive turn (`[GOAL: ...]`). Only writes if still empty (first writer wins).
+        let mut goal_changed = false;
+        if let Some(ref extracted_goal) = processed.goal_dir {
+            if !room_dissolved {
+                if let Ok(Some(cur_room)) = room_repo.get(&room_id) {
+                    if cur_room.active_goal.trim().is_empty() {
+                        let since_id = trace_id.unwrap_or(out_msg.id);
+                        if room_repo
+                            .set_active_goal(&room_id, extracted_goal, since_id)
+                            .is_ok()
+                        {
+                            tracing::info!(
+                                "[goal:anchor] room={} goal=\"{}\" since_msg={}",
+                                room_id,
+                                extracted_goal,
+                                since_id
+                            );
+                            goal_changed = true;
+                        }
+                    }
+                }
+            }
+        }
+
         if processed.profile_changed {
             if let Ok(agents) = agent_repo.list() {
                 self.state
@@ -1228,7 +1491,7 @@ impl OrchestratorService {
                     .events
                     .emit(DomainEvent::RoomsChanged { rooms });
             }
-        } else if processed.room_nick_changed {
+        } else if processed.room_nick_changed || goal_changed {
             if let Ok(Some(r)) = room_repo.get(&room_id) {
                 self.state
                     .events

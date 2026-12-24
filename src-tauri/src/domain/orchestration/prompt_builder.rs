@@ -302,12 +302,20 @@ pub fn compute_static_context_fingerprints(
     ContextFingerprints {
         roster: fingerprint_text(&roster_blob),
         blackboard: fingerprint_text(&room.blackboard),
+        active_goal: fingerprint_text(&room.active_goal),
         docs_toc: fingerprint_text(&doc_toc),
         memories: fingerprint_text(&mem_blob),
         skills: fingerprint_text(&skill_blob),
         milestones: fingerprint_text(&ms_blob),
         topics: fingerprint_text(&topics_blob),
     }
+}
+
+/// Per-turn goal-anchor instructions policy supplied by `turn_runner`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GoalTurnPolicy {
+    pub allow_goal_shift: bool,
+    pub suppress_goal_shift: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -346,6 +354,7 @@ pub fn build_turn_prompt(
         None,
         None,
         ContextDeltaFlags::include_all(),
+        GoalTurnPolicy::default(),
     )
 }
 
@@ -369,6 +378,7 @@ pub fn build_turn_prompt_with_memory(
     journal_handover_section: Option<&str>,
     unread_plan: Option<&UnreadContextPlan>,
     delta: ContextDeltaFlags,
+    goal_policy: GoalTurnPolicy,
 ) -> String {
     let my_name = room
         .members
@@ -479,6 +489,15 @@ pub fn build_turn_prompt_with_memory(
             String::new()
         };
 
+        let goal_rule = if room.kind == "group" && room.active_goal.trim().is_empty() {
+            match locale {
+                PromptLocale::ZhCn => "- **当前目标锚点**：本群尚未确立当前任务目标。若本轮对话确立了具体的实质性任务目标（排除纯粹打招呼/寒暄/测试），请在正常回复最末尾另起一行附 `[GOAL: 8~20字简短目标]`（平台会自动隐藏并钉在顶栏作为全群锚点）。\n".to_string(),
+                PromptLocale::EnUs => "- **Task Goal Anchor**: No active goal is set yet. If this turn establishes a concrete substantive task goal (skip greetings/small talk/tests), append `[GOAL: concise 4–10 word goal]` on a final line after your normal reply (auto-hidden and pinned to the header).\n".to_string(),
+            }
+        } else {
+            String::new()
+        };
+
         let workbench_rule = if room.kind == "group" {
             let pid = if has_platform_mcp {
                 PromptId::MemberWorkbenchMcp
@@ -508,6 +527,7 @@ pub fn build_turn_prompt_with_memory(
                 ("members_desc", &members_desc),
                 ("cwd_display", cwd_display),
                 ("reroute_rule", &reroute_rule),
+                ("goal_rule", &goal_rule),
                 ("workbench_rule", &workbench_rule),
                 ("self_tools_rule", &self_tools_rule),
             ],
@@ -554,14 +574,71 @@ pub fn build_turn_prompt_with_memory(
         } else {
             String::new()
         };
+        let active_goal_trimmed = room.active_goal.trim();
+        let goal_rule = if room.kind != "group" {
+            String::new()
+        } else if active_goal_trimmed.is_empty() {
+            match locale {
+                PromptLocale::ZhCn => " 若本轮确立具体新任务目标，文末附 `[GOAL: 简短目标]`。".to_string(),
+                PromptLocale::EnUs => " If this turn establishes a concrete task goal, append `[GOAL: brief goal]` on the final line.".to_string(),
+            }
+        } else if delta.include_active_goal {
+            // Full active-goal block is injected right below; avoid duplicating on this line.
+            String::new()
+        } else if goal_policy.suppress_goal_shift {
+            match locale {
+                PromptLocale::ZhCn => format!(
+                    " 用户已确认本条仍属当前目标「{active_goal_trimmed}」，请直接回答，勿输出 `[GOAL_SHIFT]`。"
+                ),
+                PromptLocale::EnUs => format!(
+                    " User confirmed this message belongs to current goal \"{active_goal_trimmed}\"; reply directly without `[GOAL_SHIFT]`."
+                ),
+            }
+        } else if goal_policy.allow_goal_shift {
+            match locale {
+                PromptLocale::ZhCn => format!(
+                    " 当前目标「{active_goal_trimmed}」：同目标追问/细化/修 bug 正常回复；仅明显换无关新任务或明确放弃当前目标时，只输出一行 `[GOAL_SHIFT: 新目标=...|原因=...]`。"
+                ),
+                PromptLocale::EnUs => format!(
+                    " Current goal \"{active_goal_trimmed}\": reply normally for same-goal follow-ups/fixes; ONLY if clearly pivoting to an unrelated new task or abandoning the current goal, output only `[GOAL_SHIFT: new_goal=...|reason=...]`."
+                ),
+            }
+        } else {
+            String::new()
+        };
         sections.push(render_template(
             PromptId::MemberTurnRulesResume,
             locale,
             &[
                 ("roster_update_line", &roster_update_line),
                 ("reroute_rule", &reroute_rule),
+                ("goal_rule", &goal_rule),
             ],
         ));
+    }
+
+    if room.kind == "group" && delta.include_active_goal && !room.active_goal.trim().is_empty() {
+        let active_goal = room.active_goal.trim();
+        let header = match (locale, delta.updated_active_goal) {
+            (PromptLocale::ZhCn, true) => "【当前任务目标（已更新）】",
+            (PromptLocale::ZhCn, false) => "【当前任务目标】",
+            (PromptLocale::EnUs, true) => "[Current Task Goal (Updated)]",
+            (PromptLocale::EnUs, false) => "[Current Task Goal]",
+        };
+        let guidance = if goal_policy.suppress_goal_shift {
+            match locale {
+                PromptLocale::ZhCn => "\n说明：用户已确认本轮消息仍属于上述当前目标，请直接正常作答，不要再触发目标切换。",
+                PromptLocale::EnUs => "\nNote: The user confirmed this message belongs to the current goal above—reply directly and do not emit `[GOAL_SHIFT]`.",
+            }
+        } else if goal_policy.allow_goal_shift {
+            match locale {
+                PromptLocale::ZhCn => "\n说明：围绕上述目标协作推进；追问、细化、审查、修 bug、补充信息、插曲闲聊均属同一目标，直接正常回复。仅当用户明显转向一个与当前目标无关的新任务，或明确表示暂停/放弃当前目标另起方向时，不要展开回答，只输出一行 `[GOAL_SHIFT: 新目标=简短新目标(未指明新方向可留空)|原因=一句话原因]` 交平台确认归档后再切换。",
+                PromptLocale::EnUs => "\nNote: Stay aligned with this goal; follow-ups, refinements, reviews, bugfixes, clarifications, and brief side remarks belong to the same goal—reply normally. ONLY if the user clearly pivots to an unrelated new task or explicitly pauses/abandons the current goal for a new direction, do NOT write a full reply—output ONLY one line `[GOAL_SHIFT: new_goal=brief new goal (leave empty if unspecified)|reason=one-line reason]` so the platform confirms archival before switching.",
+            }
+        } else {
+            ""
+        };
+        sections.push(format!("{header}\n{active_goal}{guidance}"));
     }
 
     if delta.include_memories && !memories.is_empty() {

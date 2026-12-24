@@ -78,6 +78,8 @@ impl Database {
                 auto_relay INTEGER NOT NULL DEFAULT 0,
                 max_hops INTEGER NOT NULL DEFAULT 0,
                 blackboard TEXT NOT NULL DEFAULT '',
+                active_goal TEXT NOT NULL DEFAULT '',
+                active_goal_since_msg_id INTEGER NOT NULL DEFAULT 0,
                 user_nickname TEXT NOT NULL DEFAULT '',
                 avatar_emoji TEXT NOT NULL DEFAULT '',
                 avatar_color TEXT NOT NULL DEFAULT '',
@@ -461,10 +463,17 @@ impl Database {
             "source_kind",
             "source_session_id",
             "workspace_id",
+            "active_goal",
         ] {
             if !room_cols.contains(col) {
                 conn.execute(&format!("ALTER TABLE rooms ADD COLUMN {col} TEXT NOT NULL DEFAULT ''"), [])?;
             }
+        }
+        if !room_cols.contains("active_goal_since_msg_id") {
+            conn.execute(
+                "ALTER TABLE rooms ADD COLUMN active_goal_since_msg_id INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
         }
         if !room_cols.contains("admin_enabled") {
             conn.execute("ALTER TABLE rooms ADD COLUMN admin_enabled INTEGER NOT NULL DEFAULT 0", [])?;

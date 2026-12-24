@@ -13,7 +13,8 @@
     "pause": "暂停",
     "paused": "已暂停",
     "settingsTip": "聊天详情与设置",
-    "cwdTip": "代码目录：{{path}}（点击修改）"
+    "cwdTip": "代码目录：{{path}}（点击修改）",
+    "activeGoalTip": "当前任务目标：{{goal}}"
   },
   "list": {
     "noMessages": "暂无消息",
@@ -326,7 +327,24 @@
     "work_review_gate": "实施工单「{{title}}」审查阶段需要你人工裁定是否通过或打回返工。",
     "work_failed": "实施工单「{{title}}」执行中断，请在右侧交付面板查看详情并重试。",
     "work_delivered": "实施工单「{{title}}」已正式交付完成。",
-    "room_milestone_split": "里程碑 M{{seq}}「{{title}}」已结项 · 开启新阶段 M{{next_seq}}"
+    "room_milestone_split": "里程碑 M{{seq}}「{{title}}」已结项 · 开启新阶段 M{{next_seq}}",
+    "goal_shift_pending": "检测到新目标「{{new_goal}}」（与当前目标「{{old_goal}}」不同），待确认是否归档并切换。",
+    "goal_shift_pending_clear": "检测到准备结束当前目标「{{old_goal}}」，待确认是否归档并开启新阶段。",
+    "goal_shift_switched": "已归档「{{old_goal}}」，切换至新目标「{{new_goal}}」。",
+    "goal_shift_cleared": "已归档旧目标「{{old_goal}}」，等待确立新目标。",
+    "goal_shift_kept": "已保留当前目标「{{old_goal}}」继续讨论。"
+  },
+  "goalShift": {
+    "badge": "目标切换确认",
+    "detectedNewPrefix": "检测到新目标",
+    "diffFromOldSuffix": "，与当前目标「{{oldGoal}}」不同",
+    "detectedEndPrefix": "检测到准备结束当前目标",
+    "detectedEndSuffix": "，是否归档并开启新阶段？",
+    "switchBtn": "归档旧目标并切换",
+    "archiveClearBtn": "归档旧目标并开启新阶段",
+    "switching": "归档切换中…",
+    "keepBtn": "仍属当前目标，继续",
+    "keeping": "继续处理中…"
   },
   "memoryDrawer": {
     "title": "群记忆",
@@ -377,7 +395,7 @@
       "activePhaseLabel": "当前活跃阶段",
       "markBtn": "标记里程碑",
       "activePhaseAfter": "自 M{{seq}}（#{{endId}}）之后的对话保持满权重；旧里程碑已自动降权，提及关键词时仍可按需召回。",
-      "activePhaseInitial": "尚未切分里程碑。完成一个阶段目标后可在此封口结项，让后续讨论聚焦当前阶段。",
+      "activePhaseInitial": "尚未切分里程碑。群聊会自动锚定当前任务目标；当你切换到新需求时，确认后会自动归档为里程碑并开启清爽新会话。",
       "formHeading": "封口 M{{seq}} 并开启下一阶段",
       "anchoredAt": "截止至消息 #{{id}}",
       "titleLabel": "里程碑标题",
@@ -396,7 +414,7 @@
       "deleteConfirm": "确定删除里程碑 M{{seq}}「{{title}}」吗？删除后不会删除原始聊天消息，仅移除该阶段边界。",
       "deletedToast": "已删除里程碑",
       "emptyTitle": "还没有历史里程碑",
-      "emptyDesc": "在完成设计定稿或工作台任务交付后，点击上方「标记里程碑」即可封口结项并降低旧阶段上下文噪音。",
+      "emptyDesc": "当你在一个群里自然切换到新需求并确认后，旧目标会自动归档沉淀到这里；也可以随时手动补充标记里程碑。",
       "noSummary": "暂无结项纪要",
       "locateRangeTip": "点击跳转并高亮该里程碑起始消息",
       "rangeChip": "对话区间 {{range}}",

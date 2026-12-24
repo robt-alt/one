@@ -220,6 +220,8 @@ export const ipc = {
     call<boolean>("cmd_delete_room_journal", { journalId }),
   rolloverMemberSessionWithMemory: (roomId: string, agentId: string) =>
     call<Room>("cmd_rollover_member_session_with_memory", { roomId, agentId }),
+  resolveGoalShift: (roomId: string, promptMsgId: number, action: "switch" | "keep") =>
+    call<Room>("cmd_resolve_goal_shift", { roomId, promptMsgId, action }),
 
   // Messages & Topics
   listMessages: (roomId: string, afterId = 0, limit = 200) =>

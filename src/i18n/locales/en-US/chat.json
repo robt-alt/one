@@ -13,7 +13,8 @@
     "pause": "Pause",
     "paused": "Paused",
     "settingsTip": "Chat Details & Settings",
-    "cwdTip": "Code folder: {{path}} (click to change)"
+    "cwdTip": "Code folder: {{path}} (click to change)",
+    "activeGoalTip": "Current task goal: {{goal}}"
   },
   "list": {
     "noMessages": "No messages yet",
@@ -326,7 +327,24 @@
     "work_review_gate": "WorkOrder \"{{title}}\" review needs your decision to approve or request rework.",
     "work_failed": "WorkOrder \"{{title}}\" encountered an error — inspect details in the delivery panel.",
     "work_delivered": "WorkOrder \"{{title}}\" has been delivered.",
-    "room_milestone_split": "Milestone M{{seq}} \"{{title}}\" closed · Entering Phase M{{next_seq}}"
+    "room_milestone_split": "Milestone M{{seq}} \"{{title}}\" closed · Entering Phase M{{next_seq}}",
+    "goal_shift_pending": "Detected new goal \"{{new_goal}}\" (different from \"{{old_goal}}\") — awaiting confirmation.",
+    "goal_shift_pending_clear": "Detected end of current goal \"{{old_goal}}\" — awaiting confirmation to archive.",
+    "goal_shift_switched": "Archived \"{{old_goal}}\" and switched to new goal \"{{new_goal}}\".",
+    "goal_shift_cleared": "Archived \"{{old_goal}}\" — ready for the next task goal.",
+    "goal_shift_kept": "Keeping current goal \"{{old_goal}}\" and continuing."
+  },
+  "goalShift": {
+    "badge": "Goal Shift",
+    "detectedNewPrefix": "New goal detected ",
+    "diffFromOldSuffix": ", separate from current goal \"{{oldGoal}}\"",
+    "detectedEndPrefix": "Ready to wrap up current goal ",
+    "detectedEndSuffix": " and start a fresh phase?",
+    "switchBtn": "Archive & Switch Goal",
+    "archiveClearBtn": "Archive & Start Fresh",
+    "switching": "Switching…",
+    "keepBtn": "Keep Current Goal",
+    "keeping": "Continuing…"
   },
   "memoryDrawer": {
     "title": "Group Memory",
@@ -377,7 +395,7 @@
       "activePhaseLabel": "Current Active Phase",
       "markBtn": "Mark Milestone",
       "activePhaseAfter": "Messages after M{{seq}} (#{{endId}}) keep full priority; earlier phases are automatically down-weighted while remaining searchable on demand.",
-      "activePhaseInitial": "No milestones sealed yet. Close a phase once a goal ships so future turns stay focused on the active phase.",
+      "activePhaseInitial": "No milestones sealed yet. The chat automatically anchors your active goal and offers to archive it as a milestone with clean sessions when you pivot to a new goal.",
       "formHeading": "Close M{{seq}} & Start Next Phase",
       "anchoredAt": "Anchored at #{{id}}",
       "titleLabel": "Milestone Title",
@@ -396,7 +414,7 @@
       "deleteConfirm": "Delete Milestone M{{seq}} \"{{title}}\"? Chat messages are preserved; only the phase boundary is removed.",
       "deletedToast": "Milestone deleted",
       "emptyTitle": "No Closed Milestones Yet",
-      "emptyDesc": "After signing off a design or delivering a Workbench order, click \"Mark Milestone\" above to seal the phase and keep context lean.",
+      "emptyDesc": "When you naturally pivot to a new task in chat and confirm, the previous goal is archived here automatically; you can also seal a milestone manually anytime.",
       "noSummary": "No closing summary",
       "locateRangeTip": "Jump to and highlight the start of this milestone",
       "rangeChip": "Messages {{range}}",

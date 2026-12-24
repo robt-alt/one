@@ -34,8 +34,9 @@ export const RoomMilestonesTab: React.FC<RoomMilestonesTabProps> = ({
   const latestClosed = milestones.length > 0 ? milestones[milestones.length - 1] : null;
   const currentPhaseSeq = latestClosed ? latestClosed.seq + 1 : 1;
 
+  const activeGoal = (room.active_goal || "").trim();
   const [createOpen, setCreateOpen] = useState(Boolean(prefill));
-  const [title, setTitle] = useState(prefill?.title || "");
+  const [title, setTitle] = useState(prefill?.title || activeGoal);
   const [summary, setSummary] = useState("");
   const [endMsgId, setEndMsgId] = useState<number | undefined>(prefill?.endMsgId);
   const [resetSessions, setResetSessions] = useState(false);
@@ -152,14 +153,22 @@ export const RoomMilestonesTab: React.FC<RoomMilestonesTabProps> = ({
           <div className="memory-phase-title-wrap">
             <span className="memory-phase-pill">M{currentPhaseSeq}</span>
             <span className="memory-phase-label">
-              {t("chat:memoryDrawer.milestones.activePhaseLabel")}
+              {activeGoal || t("chat:memoryDrawer.milestones.activePhaseLabel")}
             </span>
           </div>
           {!isDissolved && (
             <button
               type="button"
               className="btn btn-primary btn-sm"
-              onClick={() => setCreateOpen((v) => !v)}
+              onClick={() => {
+                setCreateOpen((v) => {
+                  const next = !v;
+                  if (next && !title.trim() && activeGoal) {
+                    setTitle(activeGoal);
+                  }
+                  return next;
+                });
+              }}
             >
               {createOpen
                 ? t("common:actions.cancel")

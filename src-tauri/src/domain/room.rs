@@ -44,6 +44,10 @@ pub struct Room {
     pub auto_relay: bool,
     pub max_hops: i32,
     pub blackboard: String,
+    #[serde(default)]
+    pub active_goal: String,
+    #[serde(default)]
+    pub active_goal_since_msg_id: i64,
     pub user_nickname: String,
     pub avatar_emoji: String,
     pub avatar_color: String,
@@ -140,6 +144,7 @@ pub struct UpdateRoomInput {
     pub auto_relay: Option<bool>,
     pub max_hops: Option<i32>,
     pub blackboard: Option<String>,
+    pub active_goal: Option<String>,
     pub user_nickname: Option<String>,
     pub avatar_emoji: Option<String>,
     pub avatar_color: Option<String>,
