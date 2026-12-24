@@ -9,9 +9,9 @@ use crate::domain::room::RoomMember;
 use crate::shared::text::take_chars;
 
 use super::admin_guards::{
-    is_all_subject_token, is_explicit_no_reply_text, is_others_subject_token,
-    is_stop_subject_token, match_grounded_subject_members, match_members_by_subject,
-    match_members_in_text,
+    is_explicit_no_reply_text, is_stop_subject_token, match_grounded_subject_members,
+    match_members_by_subject, match_members_in_text, should_promote_all_subject,
+    should_promote_others_subject,
 };
 use super::TWO_STAGE_CANDIDATE_THRESHOLD;
 
@@ -210,9 +210,14 @@ pub fn apply_coarse_role_decision(
     let (mut route, declared_subject_owned) = extract_canonical_route_and_subject(payload);
     let declared_subject = declared_subject_owned.as_str();
 
-    if is_all_subject_token(declared_subject)
-        && !(route == "none" && is_explicit_no_reply_text(round_root_text))
-    {
+    if should_promote_all_subject(
+        declared_subject,
+        &route,
+        round_root_text,
+        prev_convo_partner,
+        &[],
+        candidates,
+    ) {
         route = "all".to_string();
     } else if is_stop_subject_token(declared_subject) {
         return CoarseRoleOutcome::Handled(
@@ -223,7 +228,7 @@ pub fn apply_coarse_role_decision(
             },
             format!("stop_subject={declared_subject}"),
         );
-    } else if is_others_subject_token(declared_subject) && route != "none" {
+    } else if should_promote_others_subject(declared_subject, &route, round_root_text) {
         route = "others".to_string();
     }
 

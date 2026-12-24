@@ -385,53 +385,25 @@ pub(super) fn match_members_in_text<'a>(members: &'a [RoomMember], text: &str) -
         .collect()
 }
 
-/// Pure structural grounding check: returns true if `member` is explicitly referenced in
-/// `root_text` by any full alias OR by a unique 2-char contiguous substring of its name
-/// (e.g. `"老王"` in `"开发老王"`, `"小甜"` in `"气氛组小甜"`) that does NOT match any other member.
-pub(super) fn is_member_uniquely_mentioned_in_msg(
-    member: &RoomMember,
-    all_members: &[RoomMember],
-    root_text: &str,
-) -> bool {
+/// Strict literal grounding check: returns true if any full alias of `member` appears verbatim
+/// inside `root_text` (does NOT split multi-word role names like `"方案专家"` into generic
+/// 2-char object nouns like `"方案"`, which caused false overrides on `"挑挑这个方案的漏洞"`).
+fn is_member_alias_literally_in_msg(member: &RoomMember, root_text: &str) -> bool {
     let lower_root = root_text.to_lowercase();
     if lower_root.trim().is_empty() {
         return false;
     }
-    let aliases = member_short_aliases(member);
-    if aliases
+    member_short_aliases(member)
         .iter()
         .any(|alias| lower_root.contains(&alias.to_lowercase()))
-    {
-        return true;
-    }
-    for alias in &aliases {
-        let chars: Vec<char> = alias.to_lowercase().chars().collect();
-        if chars.len() < 2 {
-            continue;
-        }
-        for win in chars.windows(2) {
-            let gram: String = win.iter().collect();
-            if lower_root.contains(&gram) {
-                let others_hit = all_members.iter().any(|other| {
-                    other.agent.id != member.agent.id
-                        && member_short_aliases(other)
-                            .iter()
-                            .any(|oa| oa.to_lowercase().contains(&gram))
-                });
-                if !others_hit {
-                    return true;
-                }
-            }
-        }
-    }
-    false
 }
 
 /// Resolve an LLM-extracted grammatical `subject` against eligible room members while requiring
-/// grounding in `root_text` so hallucinated/prior-turn names never hijack a role switch:
-/// 1. Full/alias names inside `subj` that are uniquely grounded in `root_text`.
-/// 2. Candidate key (`ag_x`) emitted in `subj` ONLY when uniquely grounded in `root_text`.
-/// 3. Unique >=2-char nickname substring in `subj` literally present in `root_text`.
+/// strict grounding in `root_text` so hallucinated/prior-turn names or generic object nouns
+/// never hijack a role switch:
+/// 1. Full/alias names inside `subj` that literally appear in `root_text`.
+/// 2. Candidate key (`ag_x`) emitted in `subj` ONLY when that member's full alias appears in `root_text`.
+/// 3. Exact unique >=2-char nickname token in `subj` literally present in `root_text` (e.g. `"老王"`).
 pub(super) fn match_grounded_subject_members<'a>(
     members: &'a [RoomMember],
     subj: &str,
@@ -453,7 +425,7 @@ pub(super) fn match_grounded_subject_members<'a>(
     if !direct.is_empty() {
         let grounded: Vec<&RoomMember> = direct
             .into_iter()
-            .filter(|m| is_member_uniquely_mentioned_in_msg(m, members, root_text))
+            .filter(|m| is_member_alias_literally_in_msg(m, root_text))
             .collect();
         if !grounded.is_empty() {
             return grounded;
@@ -463,7 +435,7 @@ pub(super) fn match_grounded_subject_members<'a>(
         .iter()
         .find(|m| m.agent.id.eq_ignore_ascii_case(clean))
     {
-        if is_member_uniquely_mentioned_in_msg(by_id, members, root_text) {
+        if is_member_alias_literally_in_msg(by_id, root_text) {
             return vec![by_id];
         }
     }
@@ -549,6 +521,83 @@ pub(super) fn is_others_subject_token(subj: &str) -> bool {
             | "other specialists"
             | "everyone else"
     )
+}
+
+const OTHERS_GROUNDING_TOKENS: &[&str] = &["其他", "别人", "其余", "别的", "other", "else"];
+
+/// Structural grounding check for `"others"` subjects:
+/// - Never overrides `route == "none"` (`work_type == "stop"`).
+/// - Under non-specialist routes, promotes cleanly.
+/// - Under specialist worker roles (e.g. `companion`, `review`), requires an actual `"others"`
+///   cue in `root_text` so a hallucinated `subject="其他人"` never hijacks a specialist turn.
+pub(super) fn should_promote_others_subject(subj: &str, route: &str, root_text: &str) -> bool {
+    if !is_others_subject_token(subj) || route == "none" {
+        return false;
+    }
+    if !is_canonical_worker_role(route) {
+        return true;
+    }
+    let lower_root = root_text.to_lowercase();
+    OTHERS_GROUNDING_TOKENS
+        .iter()
+        .any(|tok| lower_root.contains(tok))
+}
+
+const COLLECTIVE_ALL_GROUNDING_TOKENS: &[&str] = &[
+    "全体",
+    "全员",
+    "所有人",
+    "各位",
+    "大家",
+    "全群",
+    "everyone",
+    "everybody",
+    "all members",
+];
+
+/// Structural grounding check for collective `"all"` subjects:
+/// - Never resurrects an explicit `route == "none"` (`work_type == "stop"`).
+/// - Under non-specialist routes (`follow_up`, `chat`, `all`, `""`), promotes cleanly to whole-group
+///   broadcast (e.g. greetings/check-ins without needing keywords).
+/// - Under a concrete specialist worker role (`planning`, `execution`, `review`, etc.), ONLY
+///   promote `"all"` if the message literally contains a collective addressing token OR (on a
+///   fresh room with no active 1-on-1 `prev_convo_partner`, e.g. `"先各自介绍一下"`) the model's
+///   own `agents` selection spans multiple distinct roles / full pool.
+pub(super) fn should_promote_all_subject(
+    subj: &str,
+    route: &str,
+    root_text: &str,
+    prev_convo_partner: &str,
+    picked_ids: &[String],
+    all_eligible: &[RoomMember],
+) -> bool {
+    if !is_all_subject_token(subj) || route == "none" {
+        return false;
+    }
+    if !is_canonical_worker_role(route) {
+        return true;
+    }
+    let lower_root = root_text.to_lowercase();
+    if COLLECTIVE_ALL_GROUNDING_TOKENS
+        .iter()
+        .any(|tok| lower_root.contains(tok))
+    {
+        return true;
+    }
+    if prev_convo_partner.trim().is_empty() && picked_ids.len() >= 2 {
+        if all_eligible.len() >= 2 && picked_ids.len() >= all_eligible.len() {
+            return true;
+        }
+        let distinct_roles: HashSet<&'static str> = all_eligible
+            .iter()
+            .filter(|m| picked_ids.contains(&m.agent.id))
+            .map(|m| normalize_role_key(&m.agent.title))
+            .collect();
+        if distinct_roles.len() >= 2 {
+            return true;
+        }
+    }
+    false
 }
 
 pub(super) fn is_all_subject_token(subj: &str) -> bool {
@@ -690,10 +739,16 @@ impl AdminPostRule for RouteAlignmentGuardRule {
             ));
         }
 
-        // Pure 2-axis subject precedence (Axis 1 collective/stop signals take priority cleanly):
-        if is_all_subject_token(subj)
-            && !(route == "none" && is_explicit_no_reply_text(input.round_root_text))
-        {
+        // Pure 2-axis subject precedence (Axis 1 collective/stop signals take priority cleanly,
+        // with cross-field grounding preventing specialist tasks from accidentally broadcasting):
+        if should_promote_all_subject(
+            subj,
+            &route,
+            input.round_root_text,
+            input.prev_convo_partner,
+            &decision.next_ids,
+            input.all_eligible,
+        ) {
             route = "all".to_string();
         } else if is_stop_subject_token(subj) {
             if !decision.next_ids.is_empty() || !decision.done {
@@ -704,7 +759,7 @@ impl AdminPostRule for RouteAlignmentGuardRule {
                 return Some(format!("stop_subject={subj}, [{prev}] -> []"));
             }
             return None;
-        } else if is_others_subject_token(subj) && route != "none" {
+        } else if should_promote_others_subject(subj, &route, input.round_root_text) {
             route = "others".to_string();
         }
 
@@ -1570,6 +1625,129 @@ mod tests {
             &mut trace9,
         );
         assert_eq!(dec_fu.next_ids, vec!["ag_5".to_string()]);
+    }
+
+    #[test]
+    fn ungrounded_all_subject_on_specialist_work_type_does_not_broadcast() {
+        use crate::domain::orchestration::routing_rules::{
+            extract_json_object, parse_admin_decision,
+        };
+
+        let members = vec![
+            mk_member("ag_2", "方案专家", "planning"),
+            mk_member("ag_3", "审核专家", "review"),
+            mk_member("ag_4", "开发专家", "execution"),
+            mk_member("ag_5", "开发老王", "execution"),
+        ];
+        let room = mk_room(&members);
+
+        // Real regression (#123/#124 on Qwen 3B): unaddressed 3-point confirmation produced
+        // subject="全体" + work_type="planning" + agents=["ag_3"]. Must NOT broadcast to all 4;
+        // instead honors work_type="planning" -> ag_2 (方案专家).
+        let p_conflict = extract_json_object(
+            r#"{"subject":"全体","work_type":"planning","agents":["ag_3"]}"#,
+        )
+        .unwrap();
+        let mut dec_conflict = parse_admin_decision(&p_conflict, &members, String::new(), false);
+        let mut trace1 = RoutingTrace::default();
+        run_admin_post_pipeline(
+            &AdminPostInput {
+                room: &room,
+                round_root_text: "1. 对方政府单位已确认配合部署该国密协议；\n2. 加密模式统一采用 SM4-GCM；\n3. nonce 防重放先按单机有界 TTL 缓存落地。",
+                last_speakers: &[],
+                prev_convo_partner: "方案专家",
+                wave_hints: &[],
+                reroute_hints: &[],
+                required_ids: &[],
+                all_eligible: &members,
+                hop: 1,
+                last_handoff_status: "",
+                trace_nodes: &[],
+                locale: PromptLocale::ZhCn,
+            },
+            &mut dec_conflict,
+            &mut trace1,
+        );
+        assert_eq!(dec_conflict.next_ids, vec!["ag_2".to_string()]);
+        assert_eq!(dec_conflict.next_names, vec!["方案专家".to_string()]);
+
+        // Legitimate collective addressing ("大家一起讨论下方案") still broadcasts cleanly.
+        let mut dec_legit = parse_admin_decision(&p_conflict, &members, String::new(), false);
+        let mut trace2 = RoutingTrace::default();
+        run_admin_post_pipeline(
+            &AdminPostInput {
+                room: &room,
+                round_root_text: "大家一起讨论下这个方案架构",
+                last_speakers: &[],
+                prev_convo_partner: "方案专家",
+                wave_hints: &[],
+                reroute_hints: &[],
+                required_ids: &[],
+                all_eligible: &members,
+                hop: 1,
+                last_handoff_status: "",
+                trace_nodes: &[],
+                locale: PromptLocale::ZhCn,
+            },
+            &mut dec_legit,
+            &mut trace2,
+        );
+        assert_eq!(dec_legit.next_ids.len(), 4);
+
+        // 3B real-machine regression: work_type="stop" with subject="全体" must stay stopped (never broadcast).
+        let p_stop_all = extract_json_object(
+            r#"{"subject":"全体","work_type":"stop","agents":[]}"#,
+        )
+        .unwrap();
+        let mut dec_stop_all = parse_admin_decision(&p_stop_all, &members, String::new(), false);
+        let mut trace3 = RoutingTrace::default();
+        run_admin_post_pipeline(
+            &AdminPostInput {
+                room: &room,
+                round_root_text: "先这样吧，今天不用回复了",
+                last_speakers: &[],
+                prev_convo_partner: "方案专家",
+                wave_hints: &[],
+                reroute_hints: &[],
+                required_ids: &[],
+                all_eligible: &members,
+                hop: 1,
+                last_handoff_status: "",
+                trace_nodes: &[],
+                locale: PromptLocale::ZhCn,
+            },
+            &mut dec_stop_all,
+            &mut trace3,
+        );
+        assert!(dec_stop_all.next_ids.is_empty() && dec_stop_all.done);
+
+        // 3B real-machine regression: generic object noun "方案" inside "挑挑这个方案的漏洞"
+        // must NOT ground a leaked subject="方案专家" over work_type="review".
+        let p_rev = extract_json_object(
+            r#"{"subject":"方案专家","work_type":"review","agents":["ag_3"]}"#,
+        )
+        .unwrap();
+        let mut dec_rev = parse_admin_decision(&p_rev, &members, String::new(), false);
+        let mut trace4 = RoutingTrace::default();
+        run_admin_post_pipeline(
+            &AdminPostInput {
+                room: &room,
+                round_root_text: "帮忙挑挑这个方案有没有并发漏洞和边界风险",
+                last_speakers: &[],
+                prev_convo_partner: "方案专家",
+                wave_hints: &[],
+                reroute_hints: &[],
+                required_ids: &[],
+                all_eligible: &members,
+                hop: 1,
+                last_handoff_status: "",
+                trace_nodes: &[],
+                locale: PromptLocale::ZhCn,
+            },
+            &mut dec_rev,
+            &mut trace4,
+        );
+        assert_eq!(dec_rev.next_ids, vec!["ag_3".to_string()]);
     }
 }
 

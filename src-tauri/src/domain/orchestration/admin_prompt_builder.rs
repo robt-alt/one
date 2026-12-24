@@ -58,6 +58,9 @@ fn format_clean_hop1_prior_line(msg: &Message, pending_hint: Option<&str>) -> St
 /// Collect up to `max_lines` clean prior-context lines for Hop 1:
 /// - Stops scanning backwards at any `relay_paused` boundary so terminated threads never pollute new topics;
 /// - Skips `system`, `is_reroute`, `is_error`, and `is_admin_intervention` noise messages;
+/// - Slices the trailing `max_lines` window before the current user message and drops any prior
+///   `user` messages inside that window so older user turns (e.g. `"你们整理成文档"`) never leak
+///   stale pronouns or verbs into the current turn's routing;
 /// - Preserves the active waiting-for-user `next_hint` ONLY on the immediately preceding agent turn
 ///   when that turn paused awaiting user input (`is_admin_intervention`, `NEED_HUMAN`, or waiting-for-user hint);
 /// - Omits trailing duplicate of the current `round_root_text`.
@@ -143,8 +146,9 @@ pub fn collect_hop1_prior_lines_for_room(
     visible
         .iter()
         .enumerate()
+        .filter(|(_, (m, _))| m.sender_type != "user")
         .map(|(i, (m, followed_by_admin_pause))| {
-            let pending_hint = if i == last_visible_idx && m.sender_type == "agent" {
+            let pending_hint = if i == last_visible_idx {
                 let nh = m
                     .meta
                     .get("next_hint")
