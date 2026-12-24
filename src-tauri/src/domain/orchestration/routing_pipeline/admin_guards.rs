@@ -584,17 +584,22 @@ pub(super) fn should_promote_all_subject(
     {
         return true;
     }
-    if prev_convo_partner.trim().is_empty() && picked_ids.len() >= 2 {
-        if all_eligible.len() >= 2 && picked_ids.len() >= all_eligible.len() {
+    if prev_convo_partner.trim().is_empty() {
+        if picked_ids.is_empty() {
             return true;
         }
-        let distinct_roles: HashSet<&'static str> = all_eligible
-            .iter()
-            .filter(|m| picked_ids.contains(&m.agent.id))
-            .map(|m| normalize_role_key(&m.agent.title))
-            .collect();
-        if distinct_roles.len() >= 2 {
-            return true;
+        if picked_ids.len() >= 2 {
+            if all_eligible.len() >= 2 && picked_ids.len() >= all_eligible.len() {
+                return true;
+            }
+            let distinct_roles: HashSet<&'static str> = all_eligible
+                .iter()
+                .filter(|m| picked_ids.contains(&m.agent.id))
+                .map(|m| normalize_role_key(&m.agent.title))
+                .collect();
+            if distinct_roles.len() >= 2 {
+                return true;
+            }
         }
     }
     false
@@ -750,7 +755,7 @@ impl AdminPostRule for RouteAlignmentGuardRule {
             input.all_eligible,
         ) {
             route = "all".to_string();
-        } else if is_stop_subject_token(subj) {
+        } else if is_stop_subject_token(subj) && is_explicit_no_reply_text(input.round_root_text) {
             if !decision.next_ids.is_empty() || !decision.done {
                 let prev = decision.next_ids.join(",");
                 decision.next_ids.clear();
@@ -1748,6 +1753,35 @@ mod tests {
             &mut trace4,
         );
         assert_eq!(dec_rev.next_ids, vec!["ag_3".to_string()]);
+
+        // 1.5B real-machine regression: ungrounded subject="无需回复" on a real question/review
+        // must NOT drop the turn; preserves work_type="review" / "follow_up".
+        let p_false_stop = extract_json_object(
+            r#"{"subject":"无需回复","work_type":"review","agents":[]}"#,
+        )
+        .unwrap();
+        let mut dec_false_stop =
+            parse_admin_decision(&p_false_stop, &members, String::new(), false);
+        let mut trace5 = RoutingTrace::default();
+        run_admin_post_pipeline(
+            &AdminPostInput {
+                room: &room,
+                round_root_text: "帮忙看看这个重构方案有没有回归风险",
+                last_speakers: &[],
+                prev_convo_partner: "方案专家",
+                wave_hints: &[],
+                reroute_hints: &[],
+                required_ids: &[],
+                all_eligible: &members,
+                hop: 1,
+                last_handoff_status: "",
+                trace_nodes: &[],
+                locale: PromptLocale::ZhCn,
+            },
+            &mut dec_false_stop,
+            &mut trace5,
+        );
+        assert_eq!(dec_false_stop.next_ids, vec!["ag_3".to_string()]);
     }
 }
 

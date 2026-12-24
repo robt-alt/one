@@ -219,7 +219,9 @@ pub fn apply_coarse_role_decision(
         candidates,
     ) {
         route = "all".to_string();
-    } else if is_stop_subject_token(declared_subject) {
+    } else if is_stop_subject_token(declared_subject)
+        && is_explicit_no_reply_text(round_root_text)
+    {
         return CoarseRoleOutcome::Handled(
             AdminDecision {
                 done: true,
