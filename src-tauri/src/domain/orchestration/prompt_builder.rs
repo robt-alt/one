@@ -560,10 +560,12 @@ pub fn build_turn_prompt_with_memory(
             String::new()
         };
 
-        let room_doc_rule = if room.kind == "group" && has_platform_mcp {
-            match locale {
-                PromptLocale::ZhCn => "- **群内文档（防刷屏）**：交付完整结构化方案/设计/契约/评审报告，或用户明确要求沉淀/修订文档时，用 `write_room_doc` 写入群内文档（修订已有文档时传 `doc_id` 原位升版本，勿重复新建），群内只回 3~5 行核心结论或变更要点，不重复粘贴全文；普通问答、追问前提或简短确认直接回复，不要建文档。\n".to_string(),
-                PromptLocale::EnUs => "- **Room Documents (Keep Chat Concise)**: when delivering a complete structured design, plan, contract, or review report—or when asked to write/update a doc—save the full Markdown via `write_room_doc` (pass `doc_id` to revise an existing doc in place instead of creating duplicates) and post only a 3–5 line summary of key conclusions/changes in chat; do NOT create docs for normal Q&A, clarifying questions, or brief acknowledgments.\n".to_string(),
+        let room_doc_rule = if room.kind == "group" {
+            match (locale, has_platform_mcp) {
+                (PromptLocale::ZhCn, true) => "- **群内文档（防刷屏）**：交付完整结构化方案/设计/契约/评审报告，或用户明确要求沉淀/修订文档时，用 `write_room_doc` 写入群内文档（修订已有文档时传 `doc_id` 原位升版本，勿重复新建），群内只回 3~5 行核心结论或变更要点，不重复粘贴全文；普通问答、追问前提或简短确认直接回复，不要建文档。\n".to_string(),
+                (PromptLocale::EnUs, true) => "- **Room Documents (Keep Chat Concise)**: when delivering a complete structured design, plan, contract, or review report—or when asked to write/update a doc—save the full Markdown via `write_room_doc` (pass `doc_id` to revise an existing doc in place instead of creating duplicates) and post only a 3–5 line summary of key conclusions/changes in chat; do NOT create docs for normal Q&A, clarifying questions, or brief acknowledgments.\n".to_string(),
+                (PromptLocale::ZhCn, false) => "- **群内文档（防刷屏）**：交付完整结构化方案/设计/契约/评审报告，或用户明确要求沉淀/修订文档时，群内只回 3~5 行核心结论或变更要点，完整 Markdown 正文用独立块 `[ROOM_DOC: 标题=简短标题|分类=design|摘要=一句话摘要]` 换行写正文并以 `[/ROOM_DOC]` 结尾（修订已有群文档加 `id=编号` 原位升版本，平台会自动隐藏块并生成文档卡片）；普通问答、追问前提或简短确认直接回复，不要建文档。\n".to_string(),
+                (PromptLocale::EnUs, false) => "- **Room Documents (Keep Chat Concise)**: when delivering a complete structured design, plan, contract, or review report—or when asked to write/update a doc—keep chat prose to a 3–5 line summary and place the full Markdown in a standalone `[ROOM_DOC: title=Short Title|category=design|summary=One-line summary]` ... `[/ROOM_DOC]` block (add `id=N` to revise an existing room doc in place; auto-converted into a card); do NOT create docs for normal Q&A or clarifying questions.\n".to_string(),
             }
         } else {
             String::new()
@@ -678,6 +680,16 @@ pub fn build_turn_prompt_with_memory(
         } else {
             String::new()
         };
+        let room_doc_rule = if room.kind == "group" {
+            match (locale, has_platform_mcp) {
+                (PromptLocale::ZhCn, true) => " 交付完整方案/设计/契约/报告或被要求整理文档时，正文写入 `write_room_doc`（修订传 `doc_id` 升版本），群内仅回 3~5 行核心要点，勿贴全文。".to_string(),
+                (PromptLocale::EnUs, true) => " For complete designs/plans/contracts/reports (or doc requests), write the full Markdown via `write_room_doc` (pass `doc_id` to revise) and keep chat to 3–5 lines.".to_string(),
+                (PromptLocale::ZhCn, false) => " 交付完整方案/设计/契约/报告或被要求整理文档时，群内仅回 3~5 行核心要点，正文放 `[ROOM_DOC: 标题=...|分类=design|摘要=...]` ... `[/ROOM_DOC]` 块内（修订加 `id=编号`），勿把长文直接贴进群聊。".to_string(),
+                (PromptLocale::EnUs, false) => " For complete designs/plans/contracts/reports (or doc requests), keep chat to 3–5 lines and put full Markdown in `[ROOM_DOC: title=...|category=design|summary=...]` ... `[/ROOM_DOC]` (add `id=N` to revise).".to_string(),
+            }
+        } else {
+            String::new()
+        };
         sections.push(render_template(
             PromptId::MemberTurnRulesResume,
             locale,
@@ -685,6 +697,7 @@ pub fn build_turn_prompt_with_memory(
                 ("roster_update_line", &roster_update_line),
                 ("reroute_rule", &reroute_rule),
                 ("goal_rule", &goal_rule),
+                ("room_doc_rule", &room_doc_rule),
             ],
         ));
     }
@@ -813,7 +826,7 @@ pub fn build_turn_prompt_with_memory(
         }
     }
 
-    let room_doc_lines = if room.kind == "group" && has_platform_mcp && delta.include_room_docs {
+    let room_doc_lines = if room.kind == "group" && delta.include_room_docs {
         build_room_doc_toc_lines(room_docs, locale)
     } else {
         Vec::new()
@@ -821,15 +834,25 @@ pub fn build_turn_prompt_with_memory(
     if !room_doc_lines.is_empty() {
         let upd_zh = if delta.updated_room_docs { "｜已更新" } else { "" };
         let upd_en = if delta.updated_room_docs { " | Updated" } else { "" };
-        match locale {
-            PromptLocale::ZhCn => sections.push(format!(
+        match (locale, has_platform_mcp) {
+            (PromptLocale::ZhCn, true) => sections.push(format!(
                 "【本群内文档目录（仅本群可见｜按需调阅{upd_zh}）】\n{}\n\
                 如需全文请调用 `read_room_doc`；修订已有文档请调用 `write_room_doc` 并传 `doc_id` 原位更新版本。",
                 room_doc_lines.join("\n")
             )),
-            PromptLocale::EnUs => sections.push(format!(
+            (PromptLocale::EnUs, true) => sections.push(format!(
                 "[Room Document Index (Room-Scoped | On-Demand{upd_en})]\n{}\n\
                 Call `read_room_doc` for full text; pass `doc_id` to `write_room_doc` to revise an existing room doc in place.",
+                room_doc_lines.join("\n")
+            )),
+            (PromptLocale::ZhCn, false) => sections.push(format!(
+                "【本群内文档目录（仅本群可见｜按需调阅{upd_zh}）】\n{}\n\
+                如需查阅某篇群文档全文，请**仅输出一行** `[READ_ROOM_DOC: #文档编号]`，平台会立刻把全文发给你；修订已有群文档请在 `[ROOM_DOC: id=编号|标题=...|摘要=...]` 块中写入新版正文。",
+                room_doc_lines.join("\n")
+            )),
+            (PromptLocale::EnUs, false) => sections.push(format!(
+                "[Room Document Index (Room-Scoped | On-Demand{upd_en})]\n{}\n\
+                To read full text, output **only one line** `[READ_ROOM_DOC: #ID]`; to revise an existing room doc in place, include `id=N` in `[ROOM_DOC: id=N|title=...|summary=...]`.",
                 room_doc_lines.join("\n")
             )),
         }
@@ -926,7 +949,7 @@ pub fn build_turn_prompt_with_memory(
             }
             let prefix = format_message_header(m, false, locale);
             let att_text = format_attachments(&m.attachments, locale);
-            let rdoc_text = format_room_docs_inline(&m.meta, locale);
+            let rdoc_text = format_room_docs_inline(&m.meta, has_platform_mcp, locale);
             let body = m.content.trim();
             let mut extras = Vec::new();
             if !att_text.is_empty() {
@@ -1053,7 +1076,7 @@ pub fn build_fetched_topics_prompt(
         for m in msgs {
             let prefix = format_message_header(m, true, locale);
             let att_text = format_attachments(&m.attachments, locale);
-            let rdoc_text = format_room_docs_inline(&m.meta, locale);
+            let rdoc_text = format_room_docs_inline(&m.meta, false, locale);
             let body = m.content.trim();
             let mut extras = Vec::new();
             if !att_text.is_empty() {
@@ -1206,6 +1229,76 @@ pub fn build_fetched_docs_prompt(
             ("closing_instruction", &closing_instruction),
         ],
     )
+}
+
+pub fn build_fetched_room_docs_prompt(
+    agent_name: &str,
+    room_name: &str,
+    fetched_docs: &[RoomDoc],
+    missing_ids: &[i64],
+    allow_more_fetch: bool,
+    locale: PromptLocale,
+) -> String {
+    let mut doc_blocks = Vec::new();
+    for doc in fetched_docs {
+        let cat_label = match locale {
+            PromptLocale::ZhCn => doc_category_label_zh(&doc.category),
+            PromptLocale::EnUs => doc_category_label_en(&doc.category),
+        };
+        let author_part = if doc.author_name.trim().is_empty() {
+            String::new()
+        } else {
+            match locale {
+                PromptLocale::ZhCn => format!("｜@{}", doc.author_name.trim()),
+                PromptLocale::EnUs => format!(" | @{}", doc.author_name.trim()),
+            }
+        };
+        let header = match locale {
+            PromptLocale::ZhCn => format!(
+                "=== 群内文档 #{} [{}｜v{}{}] {} ===",
+                doc.id, cat_label, doc.version, author_part, doc.title
+            ),
+            PromptLocale::EnUs => format!(
+                "=== Room Doc #{} [{} | v{}{}] {} ===",
+                doc.id, cat_label, doc.version, author_part, doc.title
+            ),
+        };
+        doc_blocks.push(format!("{header}\n{}", doc.content.trim()));
+    }
+
+    let missing_block = if missing_ids.is_empty() {
+        String::new()
+    } else {
+        let miss = missing_ids
+            .iter()
+            .map(|id| format!("#{id}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        match locale {
+            PromptLocale::ZhCn => format!("\n\n（注：未在本群找到群文档 {miss}。）"),
+            PromptLocale::EnUs => format!("\n\n(Note: room document(s) {miss} were not found in this group.)"),
+        }
+    };
+
+    let intro = match locale {
+        PromptLocale::ZhCn => format!("【本群《{room_name}》群内文档调阅结果】"),
+        PromptLocale::EnUs => format!("[Fetched Room Documents from \"{room_name}\"]"),
+    };
+    let closing = match (locale, allow_more_fetch) {
+        (PromptLocale::ZhCn, true) => format!(
+            "\n\n请结合以上群内文档全文与本轮消息，以「{agent_name}」身份直接回复正文（修订群文档时请用 `[ROOM_DOC: id=编号|...]` 原位更新；若确需继续查阅，最多还可再输出一次 `[READ_ROOM_DOC: #编号]`）："
+        ),
+        (PromptLocale::ZhCn, false) => format!(
+            "\n\n以上为全部调阅结果，请以「{agent_name}」身份直接回复正文（勿再输出 `[READ_ROOM_DOC]`）："
+        ),
+        (PromptLocale::EnUs, true) => format!(
+            "\n\nReply directly as \"{agent_name}\" using the room documents above (revise in place with `[ROOM_DOC: id=N|...]`; at most one more `[READ_ROOM_DOC: #ID]` if essential):"
+        ),
+        (PromptLocale::EnUs, false) => format!(
+            "\n\nEnd of fetched room documents. Reply directly as \"{agent_name}\" now (no more `[READ_ROOM_DOC]`):"
+        ),
+    };
+    format!("{intro}\n\n{}{missing_block}{closing}", doc_blocks.join("\n\n"))
 }
 
 pub fn build_cloned_dm_prompt(

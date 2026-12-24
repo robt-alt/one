@@ -100,8 +100,12 @@ pub fn build_compact_transcript(
 }
 
 /// Format room-scoped documents written/updated in a message as compact handoff pointers
-/// so downstream agents immediately know which room doc ID & version to read via `read_room_doc`.
-pub fn format_room_docs_inline(meta: &Map<String, Value>, locale: PromptLocale) -> String {
+/// so downstream agents immediately know which room doc ID & version to read.
+pub fn format_room_docs_inline(
+    meta: &Map<String, Value>,
+    has_platform_mcp: bool,
+    locale: PromptLocale,
+) -> String {
     let Some(arr) = meta.get("room_docs").and_then(|v| v.as_array()) else {
         return String::new();
     };
@@ -125,8 +129,8 @@ pub fn format_room_docs_inline(meta: &Map<String, Value>, locale: PromptLocale) 
             .and_then(|v| v.as_str())
             .map(str::trim)
             .unwrap_or("");
-        let line = match locale {
-            PromptLocale::ZhCn => {
+        let line = match (locale, has_platform_mcp) {
+            (PromptLocale::ZhCn, true) => {
                 let act_label = if action == "updated" { "更新" } else { "新建" };
                 let sum_part = if summary.is_empty() {
                     String::new()
@@ -137,7 +141,18 @@ pub fn format_room_docs_inline(meta: &Map<String, Value>, locale: PromptLocale) 
                     "[群文档 #{id}《{title}》v{version}（{act_label}）{sum_part}｜调用 read_room_doc([{id}]) 查全文]"
                 )
             }
-            PromptLocale::EnUs => {
+            (PromptLocale::ZhCn, false) => {
+                let act_label = if action == "updated" { "更新" } else { "新建" };
+                let sum_part = if summary.is_empty() {
+                    String::new()
+                } else {
+                    format!("｜摘要：{}", take_chars(summary, 72))
+                };
+                format!(
+                    "[群文档 #{id}《{title}》v{version}（{act_label}）{sum_part}｜输出 [READ_ROOM_DOC: #{id}] 查全文]"
+                )
+            }
+            (PromptLocale::EnUs, true) => {
                 let act_label = if action == "updated" {
                     "updated"
                 } else {
@@ -150,6 +165,21 @@ pub fn format_room_docs_inline(meta: &Map<String, Value>, locale: PromptLocale) 
                 };
                 format!(
                     "[Room Doc #{id} \"{title}\" v{version} ({act_label}){sum_part} | call read_room_doc([{id}]) for full text]"
+                )
+            }
+            (PromptLocale::EnUs, false) => {
+                let act_label = if action == "updated" {
+                    "updated"
+                } else {
+                    "created"
+                };
+                let sum_part = if summary.is_empty() {
+                    String::new()
+                } else {
+                    format!(" | summary: {}", take_chars(summary, 72))
+                };
+                format!(
+                    "[Room Doc #{id} \"{title}\" v{version} ({act_label}){sum_part} | output [READ_ROOM_DOC: #{id}] for full text]"
                 )
             }
         };
@@ -423,10 +453,10 @@ fn format_compact_line(msg: &Message, locale: PromptLocale) -> String {
 }
 
 /// Format one triggering message 100% verbatim with timestamp, attachments, and room doc pointers.
-fn format_verbatim_message(msg: &Message, locale: PromptLocale) -> String {
+fn format_verbatim_message(msg: &Message, has_platform_mcp: bool, locale: PromptLocale) -> String {
     let header = format_message_header(msg, true, locale);
     let att_text = format_attachments_inline(&msg.attachments, locale);
-    let rdoc_text = format_room_docs_inline(&msg.meta, locale);
+    let rdoc_text = format_room_docs_inline(&msg.meta, has_platform_mcp, locale);
     let body = msg.content.trim();
     let mut extras: Vec<String> = Vec::new();
     if !att_text.is_empty() {
@@ -611,7 +641,7 @@ pub fn build_unread_context_plan(
     for m in &filtered {
         match tier_map.get(&m.id).copied().unwrap_or(MemoryTier::Cold) {
             MemoryTier::Pinned => {
-                trigger_blocks.push(format_verbatim_message(m, locale));
+                trigger_blocks.push(format_verbatim_message(m, has_platform_mcp, locale));
             }
             MemoryTier::DetailedMinute => {
                 if let Some(line) = detailed_map.get(&m.id) {

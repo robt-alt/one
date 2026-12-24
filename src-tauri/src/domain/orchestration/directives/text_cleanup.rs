@@ -4,6 +4,9 @@ use std::collections::{HashMap, HashSet};
 use crate::domain::room::RoomMember;
 use crate::shared::text::strip_code;
 
+use super::room_doc_directives::{
+    strip_room_doc_blocks, READ_ROOM_DOC_LINE_RE, ROOM_DOC_CLOSE_RE, ROOM_DOC_START_RE,
+};
 use super::work_directives::{
     strip_balanced_json_directives, READY_WORK_LINE_RE, WORK_ORDER_LINE_RE, WORK_ORDER_START_RE,
     WORK_REWORK_LINE_RE, WORK_REWORK_START_RE,
@@ -18,6 +21,7 @@ use super::{
 /// Strip internal directive lines (`[SUMMARY]`, `[NEXT]`, `[WORK_ORDER]`, `[WORK_REWORK]`, etc.)
 /// outside fenced code blocks, returning empty string if the message contained only directives.
 pub fn strip_self_directives_allow_empty(text: &str) -> String {
+    let without_room_docs = strip_room_doc_blocks(text);
     let mut out = String::new();
     let mut last_end = 0usize;
 
@@ -32,6 +36,7 @@ pub fn strip_self_directives_allow_empty(text: &str) -> String {
                     && !DONE_LINE_RE.is_match(line)
                     && !FETCH_LINE_RE.is_match(line)
                     && !READ_DOC_LINE_RE.is_match(line)
+                    && !READ_ROOM_DOC_LINE_RE.is_match(line)
                     && !CITE_DOC_LINE_RE.is_match(line)
                     && !SUMMARY_LINE_RE.is_match(line)
                     && !REROUTE_LINE_RE.is_match(line)
@@ -47,12 +52,12 @@ pub fn strip_self_directives_allow_empty(text: &str) -> String {
             .join("\n")
     };
 
-    for m in CODE_SPLIT_RE.find_iter(text) {
-        out.push_str(&filter_plain(&text[last_end..m.start()]));
+    for m in CODE_SPLIT_RE.find_iter(&without_room_docs) {
+        out.push_str(&filter_plain(&without_room_docs[last_end..m.start()]));
         out.push_str(m.as_str());
         last_end = m.end();
     }
-    out.push_str(&filter_plain(&text[last_end..]));
+    out.push_str(&filter_plain(&without_room_docs[last_end..]));
 
     MULTI_NL_RE.replace_all(&out, "\n\n").trim().to_string()
 }
@@ -106,15 +111,17 @@ pub fn sanitize_stream_preview(raw: &str, names: &[&str], role_label: &str) -> S
     if trimmed_start.is_empty() {
         return String::new();
     }
-    let mut without_completed_blocks = String::with_capacity(trimmed_start.len());
+    let without_closed_rdocs = strip_room_doc_blocks(trimmed_start);
+    let mut without_completed_blocks = String::with_capacity(without_closed_rdocs.len());
     let mut last_end = 0usize;
-    for m in CODE_SPLIT_RE.find_iter(trimmed_start) {
+    for m in CODE_SPLIT_RE.find_iter(&without_closed_rdocs) {
         without_completed_blocks
-            .push_str(&strip_balanced_json_directives(&trimmed_start[last_end..m.start()]));
+            .push_str(&strip_balanced_json_directives(&without_closed_rdocs[last_end..m.start()]));
         without_completed_blocks.push_str(m.as_str());
         last_end = m.end();
     }
-    without_completed_blocks.push_str(&strip_balanced_json_directives(&trimmed_start[last_end..]));
+    without_completed_blocks
+        .push_str(&strip_balanced_json_directives(&without_closed_rdocs[last_end..]));
 
     let mut kept_lines: Vec<&str> = Vec::new();
     let mut in_fence = false;
@@ -124,9 +131,12 @@ pub fn sanitize_stream_preview(raw: &str, names: &[&str], role_label: &str) -> S
             kept_lines.push(line);
             continue;
         }
-        if !in_fence && (WORK_ORDER_START_RE.is_match(line) || WORK_REWORK_START_RE.is_match(line))
+        if !in_fence
+            && (WORK_ORDER_START_RE.is_match(line)
+                || WORK_REWORK_START_RE.is_match(line)
+                || ROOM_DOC_START_RE.is_match(line))
         {
-            // Hide an in-progress unclosed multi-line JSON directive tail while streaming.
+            // Hide an in-progress unclosed multi-line JSON or `[ROOM_DOC]` block tail while streaming.
             break;
         }
         if !in_fence
@@ -136,6 +146,8 @@ pub fn sanitize_stream_preview(raw: &str, names: &[&str], role_label: &str) -> S
                 || DONE_LINE_RE.is_match(line)
                 || FETCH_LINE_RE.is_match(line)
                 || READ_DOC_LINE_RE.is_match(line)
+                || READ_ROOM_DOC_LINE_RE.is_match(line)
+                || ROOM_DOC_CLOSE_RE.is_match(line)
                 || CITE_DOC_LINE_RE.is_match(line)
                 || SUMMARY_LINE_RE.is_match(line)
                 || REROUTE_LINE_RE.is_match(line)

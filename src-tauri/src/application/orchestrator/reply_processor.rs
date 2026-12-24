@@ -5,9 +5,9 @@ use crate::domain::agent::{normalize_role_key, role_label_zh, Agent, UpdateAgent
 use crate::domain::orchestration::directives::{
     extract_cite_doc_ids, extract_done_flag, extract_fetch_topic_ids, extract_goal_directive,
     extract_goal_shift_directive, extract_handoff_status, extract_learnings, extract_mentions,
-    extract_next_hint, extract_read_doc_ids, extract_ready_work, extract_reply_summary,
-    extract_reroute, extract_self_updates, extract_work_order, extract_work_rework,
-    strip_handoff_lines, strip_leading_speaker_prefix, strip_self_directives,
+    extract_next_hint, extract_read_doc_ids, extract_read_room_doc_ids, extract_ready_work,
+    extract_reply_summary, extract_reroute, extract_self_updates, extract_work_order,
+    extract_work_rework, strip_handoff_lines, strip_leading_speaker_prefix, strip_self_directives,
     strip_self_directives_allow_empty, GoalShiftDirective, ReadyWorkDirective, RerouteDirective,
     WorkOrderDirective, WorkReworkDirective,
 };
@@ -301,7 +301,9 @@ pub(crate) fn process_agent_reply_with_goal_policy(
             || raw_goal_shift.is_some()
             || !extract_fetch_topic_ids(&reply_text, 5).is_empty()
             || !extract_read_doc_ids(&reply_text, 5).is_empty()
-            || !extract_cite_doc_ids(&reply_text, 6).is_empty();
+            || !extract_read_room_doc_ids(&reply_text, 5).is_empty()
+            || !extract_cite_doc_ids(&reply_text, 6).is_empty()
+            || !mcp_effects.written_room_docs.is_empty();
         let mut stripped = if work_order_dir.is_some() || work_rework_dir.is_some() {
             let body = strip_self_directives_allow_empty(&reply_text);
             if body.is_empty() {
@@ -336,6 +338,36 @@ pub(crate) fn process_agent_reply_with_goal_policy(
                     line
                 } else {
                     body
+                }
+            } else {
+                body
+            }
+        } else if !mcp_effects.written_room_docs.is_empty() {
+            let body = strip_self_directives_allow_empty(&reply_text);
+            if body.is_empty() {
+                if mcp_effects.written_room_docs.len() == 1 {
+                    let d = &mcp_effects.written_room_docs[0];
+                    let verb = if d.action == "updated" {
+                        "已更新"
+                    } else {
+                        "已生成"
+                    };
+                    format!(
+                        "{verb}群内文档《{}》（v{}），点击下方卡片查看完整内容。",
+                        d.title, d.version
+                    )
+                } else {
+                    let titles: Vec<String> = mcp_effects
+                        .written_room_docs
+                        .iter()
+                        .take(3)
+                        .map(|d| format!("《{}》", d.title))
+                        .collect();
+                    format!(
+                        "已整理 {} 篇群内文档（{}），点击下方卡片查看完整内容。",
+                        mcp_effects.written_room_docs.len(),
+                        titles.join("、")
+                    )
                 }
             } else {
                 body

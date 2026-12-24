@@ -1,3 +1,4 @@
+mod room_doc_directives;
 mod text_cleanup;
 mod work_directives;
 
@@ -8,6 +9,10 @@ use std::sync::LazyLock;
 use crate::domain::agent::parse_role_enum;
 use crate::shared::text::{strip_code, take_chars};
 
+pub use room_doc_directives::{
+    extract_read_room_doc_ids, extract_room_doc_directives, has_streaming_room_doc_block,
+    strip_room_doc_blocks, RoomDocDirective,
+};
 pub use text_cleanup::{
     extract_mentions, sanitize_stream_preview, sanitize_work_brief, strip_leading_speaker_prefix,
     strip_self_directives, strip_self_directives_allow_empty,
@@ -85,7 +90,7 @@ pub(super) static CODE_SPLIT_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r
 pub(super) static MULTI_NL_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\n{3,}").unwrap());
 pub(super) static STREAM_DIRECTIVE_START_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)^\s*(?:\[(?:SUMMARY|摘要|总结|DONE|END|结束|本轮结束|无需后续|NEXT|下一步|建议下一步|推进建议|FETCH|调阅|查阅|查看话题|READ_DOC|FETCH_DOC|DOC|查阅文档|调阅文档|读取文档|CITE_DOC|CITE|引用文档|参考文档|REROUTE|转交|退回|身份不符|GOAL_SHIFT|GOAL|当前目标|任务目标|切换目标|目标偏离|目标变更|READY_WORK|可启动执行|方案就绪|WORK_ORDER|协作工单|发起工单|WORK_REWORK|工单返工|继续修复|ASK_USER|NEED_HUMAN|NICK|本群昵称|群昵称|PROFILE|资料|自我资料|LEARN)\b|\[$|【\s*结论)",
+        r"(?i)^\s*(?:\[(?:SUMMARY|摘要|总结|DONE|END|结束|本轮结束|无需后续|NEXT|下一步|建议下一步|推进建议|FETCH|调阅|查阅|查看话题|READ_DOC|FETCH_DOC|DOC|查阅文档|调阅文档|读取文档|READ_ROOM_DOC|FETCH_ROOM_DOC|查阅群文档|调阅群文档|读取群文档|ROOM_DOC|群文档|写入群文档|CITE_DOC|CITE|引用文档|参考文档|REROUTE|转交|退回|身份不符|GOAL_SHIFT|GOAL|当前目标|任务目标|切换目标|目标偏离|目标变更|READY_WORK|可启动执行|方案就绪|WORK_ORDER|协作工单|发起工单|WORK_REWORK|工单返工|继续修复|ASK_USER|NEED_HUMAN|NICK|本群昵称|群昵称|PROFILE|资料|自我资料|LEARN)\b|\[$|【\s*结论)",
     )
     .unwrap()
 });

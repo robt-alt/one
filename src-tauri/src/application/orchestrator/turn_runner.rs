@@ -27,15 +27,17 @@ use crate::domain::orchestration::context_delta::{
 };
 use crate::domain::orchestration::directives::{
     extract_cite_doc_ids, extract_fetch_topic_ids, extract_goal_shift_directive,
-    extract_read_doc_ids, sanitize_stream_preview, strip_self_directives_allow_empty,
+    extract_read_doc_ids, extract_read_room_doc_ids, extract_room_doc_directives,
+    has_streaming_room_doc_block, sanitize_stream_preview, strip_self_directives_allow_empty,
 };
 use crate::domain::orchestration::loop_detector::{extract_trace_nodes, TurnTraceNode};
 use crate::domain::orchestration::prompt_builder::{
-    build_cloned_dm_prompt, build_fetched_docs_prompt, build_fetched_topics_prompt,
-    build_room_doc_toc_lines, build_turn_prompt_with_memory, compute_static_context_fingerprints,
-    GoalTurnPolicy,
+    build_cloned_dm_prompt, build_fetched_docs_prompt, build_fetched_room_docs_prompt,
+    build_fetched_topics_prompt, build_room_doc_toc_lines, build_turn_prompt_with_memory,
+    compute_static_context_fingerprints, GoalTurnPolicy,
 };
-use crate::domain::orchestration::prompt_templates::{render_template, PromptId};
+use crate::domain::orchestration::prompt_templates::{render_template, PromptId, PromptLocale};
+use crate::domain::room_doc::{CreateRoomDocInput, UpdateRoomDocInput};
 use crate::domain::orchestration::routing_pipeline::{
     evaluate_relay_routing, RelayAction, RelayContext,
 };
@@ -44,7 +46,7 @@ use crate::domain::orchestration::topic_summarizer::build_topic_summary;
 use crate::domain::orchestration::unread_minutes::{
     build_unread_context_plan, extract_trigger_query,
 };
-use crate::infra::mcp::McpTurnScope;
+use crate::infra::mcp::{McpTurnScope, McpWrittenRoomDoc};
 use crate::infra::providers::output_parser::has_explicit_write_denial;
 use crate::infra::providers::process_runner::{run_provider_turn, DEFAULT_TIMEOUT_SECS};
 use crate::infra::providers::{StreamCallback, StreamProgress};
@@ -510,7 +512,13 @@ impl OrchestratorService {
                 let clean =
                     sanitize_stream_preview(&prog.text, &[disp.as_str(), raw_name.as_str()], &role_zh);
                 let th = prog.thinking.trim().to_string();
-                let act = prog.activity.trim().to_string();
+                let mut act = prog.activity.trim().to_string();
+                if act.is_empty() && has_streaming_room_doc_block(&prog.text) {
+                    act = match prompt_locale {
+                        PromptLocale::ZhCn => "正在写入群内文档…".to_string(),
+                        PromptLocale::EnUs => "Writing room document…".to_string(),
+                    };
+                }
                 let step_update = prog.step_update.map(|mut s| {
                     if sub_turn > 0 {
                         s.id = format!("t{sub_turn}:{}", s.id);
@@ -580,10 +588,13 @@ impl OrchestratorService {
         // Silent on-demand retrieval loop (max 2 pulls):
         // - `[FETCH: #topic_id]` (strictly per-room)
         // - `[READ_DOC: #doc_id]` (strictly scoped to current root project's Project Space)
+        // - `[READ_ROOM_DOC: #doc_id]` (strictly scoped to the current room)
         let mut fetched_topics_used: Vec<i64> = Vec::new();
         let mut already_fetched_topics: HashSet<i64> = HashSet::new();
         let mut fetched_docs_used: Vec<(i64, String, i64)> = Vec::new();
         let mut already_fetched_docs: HashSet<i64> = HashSet::new();
+        let mut fetched_room_docs_used: Vec<(i64, String, i64)> = Vec::new();
+        let mut already_fetched_room_docs: HashSet<i64> = HashSet::new();
         for fetch_round in 0..2 {
             if !result.error.is_empty() && result.text.is_empty() {
                 break;
@@ -596,7 +607,15 @@ impl OrchestratorService {
                 .into_iter()
                 .filter(|id| !already_fetched_docs.contains(id))
                 .collect();
-            if req_topic_ids.is_empty() && req_doc_ids.is_empty() {
+            let req_room_doc_ids: Vec<i64> = if is_group_chat {
+                extract_read_room_doc_ids(&result.text, 5)
+                    .into_iter()
+                    .filter(|id| !already_fetched_room_docs.contains(id))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            if req_topic_ids.is_empty() && req_doc_ids.is_empty() && req_room_doc_ids.is_empty() {
                 break;
             }
             for &id in &req_topic_ids {
@@ -605,13 +624,20 @@ impl OrchestratorService {
             for &id in &req_doc_ids {
                 already_fetched_docs.insert(id);
             }
+            for &id in &req_room_doc_ids {
+                already_fetched_room_docs.insert(id);
+            }
 
-            if !req_doc_ids.is_empty() {
-                let tag_list = req_doc_ids
-                    .iter()
-                    .map(|id| format!("#{id}"))
-                    .collect::<Vec<_>>()
-                    .join("、");
+            if !req_doc_ids.is_empty() || !req_room_doc_ids.is_empty() {
+                let tag_list = if !req_doc_ids.is_empty() {
+                    &req_doc_ids
+                } else {
+                    &req_room_doc_ids
+                }
+                .iter()
+                .map(|id| format!("#{id}"))
+                .collect::<Vec<_>>()
+                .join("、");
                 let mut sp = Map::new();
                 sp.insert("docs".to_string(), json!(tag_list));
                 self.state.events.emit(DomainEvent::AgentStatus {
@@ -676,6 +702,27 @@ impl OrchestratorService {
                     &root_ws_name,
                     &fetched_docs,
                     &missing_docs,
+                    fetch_round == 0,
+                    prompt_locale,
+                ));
+            }
+            if !req_room_doc_ids.is_empty() {
+                let mut fetched_rdocs = Vec::new();
+                let mut missing_rdocs = Vec::new();
+                for did in req_room_doc_ids {
+                    match room_doc_repo.get_in_room(&room_id, did).ok().flatten() {
+                        Some(doc) => {
+                            fetched_room_docs_used.push((doc.id, doc.title.clone(), doc.version));
+                            fetched_rdocs.push(doc);
+                        }
+                        None => missing_rdocs.push(did),
+                    }
+                }
+                follow_parts.push(build_fetched_room_docs_prompt(
+                    &display_name,
+                    &room.name,
+                    &fetched_rdocs,
+                    &missing_rdocs,
                     fetch_round == 0,
                     prompt_locale,
                 ));
@@ -784,7 +831,95 @@ impl OrchestratorService {
         }
 
         // Consume the turn lease and collect all structured side effects executed via One Platform MCP.
-        let mcp_effects = mcp_lease.map(|lease| lease.finish()).unwrap_or_default();
+        let mut mcp_effects = mcp_lease.map(|lease| lease.finish()).unwrap_or_default();
+        for (doc_id, doc_title, doc_ver) in &fetched_room_docs_used {
+            mcp_effects.push_fetched_room_doc(*doc_id, doc_title.clone(), *doc_ver);
+        }
+        // Fallback `[ROOM_DOC: ...]...[/ROOM_DOC]` ingestion for non-MCP providers (e.g. `agy`,
+        // `deepseek`, `ollama`, generic `acp`): strictly scoped to `room_id`, identical card &
+        // event pipeline as `write_room_doc`.
+        if is_group_chat && !room.is_dissolved() {
+            let text_room_docs = extract_room_doc_directives(&result.text);
+            for rd in text_room_docs {
+                let saved_pair = if let Some(did) = rd.doc_id {
+                    match room_doc_repo.update(
+                        &room_id,
+                        did,
+                        &UpdateRoomDocInput {
+                            title: (!rd.title.trim().is_empty()).then(|| rd.title.clone()),
+                            category: rd.category.clone(),
+                            summary: rd.summary.clone(),
+                            content: Some(rd.content.clone()),
+                            author_agent_id: Some(agent_id.clone()),
+                            author_name: Some(display_name.clone()),
+                            bump_version: None,
+                        },
+                    ) {
+                        Ok(Some(updated)) => Some((updated, "updated")),
+                        _ => room_doc_repo
+                            .create(
+                                &room_id,
+                                &CreateRoomDocInput {
+                                    title: if rd.title.trim().is_empty() {
+                                        format!("群文档 #{did}")
+                                    } else {
+                                        rd.title.clone()
+                                    },
+                                    category: rd
+                                        .category
+                                        .clone()
+                                        .unwrap_or_else(|| "design".to_string()),
+                                    summary: rd.summary.clone().unwrap_or_default(),
+                                    content: rd.content.clone(),
+                                    author_agent_id: agent_id.clone(),
+                                    author_name: display_name.clone(),
+                                    source_msg_id: None,
+                                },
+                            )
+                            .ok()
+                            .map(|created| (created, "created")),
+                    }
+                } else {
+                    room_doc_repo
+                        .create(
+                            &room_id,
+                            &CreateRoomDocInput {
+                                title: rd.title.clone(),
+                                category: rd
+                                    .category
+                                    .clone()
+                                    .unwrap_or_else(|| "design".to_string()),
+                                summary: rd.summary.clone().unwrap_or_default(),
+                                content: rd.content.clone(),
+                                author_agent_id: agent_id.clone(),
+                                author_name: display_name.clone(),
+                                source_msg_id: None,
+                            },
+                        )
+                        .ok()
+                        .map(|created| (created, "created"))
+                };
+                if let Some((saved, action)) = saved_pair {
+                    tracing::info!(
+                        "[room_doc:fallback] room={} agent={} action={} doc_id={} version={} title=\"{}\"",
+                        room_id,
+                        agent_id,
+                        action,
+                        saved.id,
+                        saved.version,
+                        saved.title
+                    );
+                    mcp_effects.push_written_room_doc(McpWrittenRoomDoc {
+                        id: saved.id,
+                        title: saved.title,
+                        category: saved.category,
+                        summary: saved.summary,
+                        version: saved.version,
+                        action: action.to_string(),
+                    });
+                }
+            }
+        }
         let mut mcp_launched_order_id = mcp_effects.launched_work_order_id.clone();
         let mut pending_write_perm = mcp_effects.write_permission_request.clone();
         for (doc_id, doc_title, doc_ver) in &mcp_effects.fetched_docs {
