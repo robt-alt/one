@@ -2156,6 +2156,10 @@ div.trace-step-row {
   margin-bottom: 10px;
 }
 
+.room-docs-toolbar.is-end {
+  justify-content: flex-end;
+}
+
 .room-docs-search {
   flex: 1;
   min-width: 0;
@@ -2168,10 +2172,50 @@ div.trace-step-row {
   font-family: inherit;
 }
 
-.room-docs-scope-hint {
+.room-docs-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 56px 20px 44px;
+  gap: 6px;
+}
+
+.room-docs-empty-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  background: rgba(20, 86, 240, 0.06);
+  color: var(--primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 4px;
+}
+
+.room-docs-empty-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.room-docs-empty-sub {
   font-size: 12px;
   color: var(--text-muted);
-  line-height: 1.4;
+  line-height: 1.5;
+}
+
+.room-docs-empty-btn {
+  margin-top: 10px;
+  color: var(--primary);
+  border-color: rgba(20, 86, 240, 0.26);
+  background: rgba(20, 86, 240, 0.04);
+}
+
+.room-docs-empty-btn:hover {
+  background: rgba(20, 86, 240, 0.1);
+  border-color: rgba(20, 86, 240, 0.4);
 }
 
 .room-docs-list {

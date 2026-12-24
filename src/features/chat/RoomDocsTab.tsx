@@ -89,47 +89,58 @@ export const RoomDocsTab: React.FC<RoomDocsTabProps> = ({
     });
   };
 
+  const showToolbar = docs.length > 0 && (docs.length > 2 || !isDissolved);
+
   return (
     <div className="memory-tab-body room-docs-tab">
-      <div className="room-docs-toolbar">
-        {docs.length > 2 ? (
-          <input
-            type="text"
-            className="room-docs-search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder={t("chat:roomDocs.searchPlaceholder")}
-          />
-        ) : (
-          <span className="room-docs-scope-hint">
-            {t("chat:roomDocs.scopeHint")}
-          </span>
-        )}
-        {!isDissolved && (
-          <button
-            type="button"
-            className="btn btn-sm"
-            onClick={() => void handleCreateDoc()}
-          >
-            + {t("chat:roomDocs.newDocBtn")}
-          </button>
-        )}
-      </div>
+      {showToolbar && (
+        <div className={`room-docs-toolbar ${docs.length <= 2 ? "is-end" : ""}`}>
+          {docs.length > 2 && (
+            <input
+              type="text"
+              className="room-docs-search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder={t("chat:roomDocs.searchPlaceholder")}
+            />
+          )}
+          {!isDissolved && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => void handleCreateDoc()}
+            >
+              + {t("chat:roomDocs.newDocBtn")}
+            </button>
+          )}
+        </div>
+      )}
 
       {loading && docs.length === 0 ? (
-        <div className="memory-empty-state">{t("common:status.loading")}</div>
+        <div className="room-docs-empty">
+          <div className="room-docs-empty-sub">{t("common:status.loading")}</div>
+        </div>
+      ) : docs.length === 0 ? (
+        <div className="room-docs-empty">
+          <div className="room-docs-empty-icon" aria-hidden="true">
+            <FileTextIcon size={20} />
+          </div>
+          <div className="room-docs-empty-title">{t("chat:roomDocs.emptyTitle")}</div>
+          <div className="room-docs-empty-sub">{t("chat:roomDocs.emptySub")}</div>
+          {!isDissolved && (
+            <button
+              type="button"
+              className="btn btn-sm room-docs-empty-btn"
+              onClick={() => void handleCreateDoc()}
+            >
+              + {t("chat:roomDocs.newDocBtn")}
+            </button>
+          )}
+        </div>
       ) : filtered.length === 0 ? (
-        <div className="memory-empty-state">
-          <div className="memory-empty-title">
-            {query.trim()
-              ? t("chat:roomDocs.emptySearchTitle")
-              : t("chat:roomDocs.emptyTitle")}
-          </div>
-          <div className="memory-empty-desc">
-            {query.trim()
-              ? t("chat:roomDocs.emptySearchDesc")
-              : t("chat:roomDocs.emptyDesc")}
-          </div>
+        <div className="room-docs-empty">
+          <div className="room-docs-empty-title">{t("chat:roomDocs.emptySearchTitle")}</div>
+          <div className="room-docs-empty-sub">{t("chat:roomDocs.emptySearchDesc")}</div>
         </div>
       ) : (
         <div className="room-docs-list">
