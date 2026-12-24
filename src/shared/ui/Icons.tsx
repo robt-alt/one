@@ -160,6 +160,35 @@ export const TargetIcon: React.FC<IconProps> = ({ size = 13, className }) => (
   </svg>
 );
 
+export const GlobeIcon: React.FC<IconProps> = ({ size = 16, className }) => (
+  <svg viewBox="0 0 24 24" width={size} height={size} className={className} fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <circle cx="12" cy="12" r="9.5" />
+    <ellipse cx="12" cy="12" rx="4.2" ry="9.5" />
+    <line x1="2.8" y1="9.2" x2="21.2" y2="9.2" />
+    <line x1="2.8" y1="14.8" x2="21.2" y2="14.8" />
+  </svg>
+);
+
+export const PuzzleIcon: React.FC<IconProps> = ({ size = 16, className }) => (
+  <svg viewBox="0 0 24 24" width={size} height={size} className={className} fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M19.4 13a1.6 1.6 0 0 0 1.6-1.6v-1.8a1.6 1.6 0 0 0-1.6-1.6H17V5.6A1.6 1.6 0 0 0 15.4 4h-2.1a2.3 2.3 0 1 0-4.6 0H6.6A1.6 1.6 0 0 0 5 5.6V8h-.4A1.6 1.6 0 0 0 3 9.6v1.8A1.6 1.6 0 0 0 4.6 13H5v5.4A1.6 1.6 0 0 0 6.6 20h10.8a1.6 1.6 0 0 0 1.6-1.6V13h.4z" />
+  </svg>
+);
+
+export const PlusIcon: React.FC<IconProps> = ({ size = 14, className }) => (
+  <svg viewBox="0 0 24 24" width={size} height={size} className={className} fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <line x1="12" y1="5" x2="12" y2="19" />
+    <line x1="5" y1="12" x2="19" y2="12" />
+  </svg>
+);
+
+export const ArrowUpRightIcon: React.FC<IconProps> = ({ size = 12, className }) => (
+  <svg viewBox="0 0 24 24" width={size} height={size} className={className} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <line x1="7" y1="17" x2="17" y2="7" />
+    <polyline points="8 7 17 7 17 16" />
+  </svg>
+);
+
 export const BrandWatermarkIcon: React.FC = () => (
   <img
     src={oneLogo}

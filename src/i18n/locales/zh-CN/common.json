@@ -33,6 +33,8 @@
   },
   "search": {
     "sidePlaceholder": "搜索群聊或好友…",
+    "contactsPlaceholder": "搜索好友名称、职责或底座…",
+    "vaultPlaceholder": "搜索经验标题、内容或技能…",
     "emptyMatch": "未找到匹配内容"
   },
   "sandbox": {

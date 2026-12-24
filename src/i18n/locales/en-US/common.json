@@ -33,6 +33,8 @@
   },
   "search": {
     "sidePlaceholder": "Search chats or agents…",
+    "contactsPlaceholder": "Search agents by name, role, or engine…",
+    "vaultPlaceholder": "Search experiences or skills…",
     "emptyMatch": "No matching items"
   },
   "sandbox": {

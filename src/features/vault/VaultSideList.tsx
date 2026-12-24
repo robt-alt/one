@@ -2,7 +2,7 @@ import { useMemo } from "react";
 import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
-import { FolderIcon } from "@/shared/ui/Icons";
+import { FolderIcon, GlobeIcon, PuzzleIcon } from "@/shared/ui/Icons";
 
 export const VaultSideList: React.FC = () => {
   const { t } = useTranslation("vault");
@@ -93,7 +93,9 @@ export const VaultSideList: React.FC = () => {
         className={`list-item vault-side-item ${vaultSelection.kind === "global" ? "active" : ""}`}
         onClick={() => setVaultSelection({ kind: "global" })}
       >
-        <div className="avatar vault-side-avatar is-global">🌐</div>
+        <div className="vault-side-avatar is-global">
+          <GlobeIcon size={17} />
+        </div>
         <div className="list-item-body">
           <div className="list-item-top">
             <span className="list-item-name">{t("sidebar.globalItem")}</span>
@@ -103,7 +105,9 @@ export const VaultSideList: React.FC = () => {
                   {t("sidebar.pendingBadge", { count: globalPendingCount })}
                 </span>
               )}
-              <span className="badge">{globalApprovedCount}</span>
+              {globalApprovedCount > 0 && (
+                <span className="vault-side-count">{globalApprovedCount}</span>
+              )}
             </div>
           </div>
           <div className="list-item-sub">{t("sidebar.globalDesc")}</div>
@@ -121,7 +125,7 @@ export const VaultSideList: React.FC = () => {
             className={`list-item vault-side-item ${isActive ? "active" : ""}`}
             onClick={() => setVaultSelection({ kind: "project", rootWorkspaceId: ws.id })}
           >
-            <div className="avatar vault-side-avatar is-project">
+            <div className="vault-side-avatar is-project">
               <FolderIcon size={17} />
             </div>
             <div className="list-item-body">
@@ -133,7 +137,9 @@ export const VaultSideList: React.FC = () => {
                       {t("sidebar.pendingBadge", { count: st.pending })}
                     </span>
                   )}
-                  <span className="badge">{st.approved}</span>
+                  {st.approved > 0 && (
+                    <span className="vault-side-count">{st.approved}</span>
+                  )}
                 </div>
               </div>
               <div className="list-item-sub">
@@ -156,11 +162,15 @@ export const VaultSideList: React.FC = () => {
         className={`list-item vault-side-item ${vaultSelection.kind === "skills" ? "active" : ""}`}
         onClick={() => setVaultSelection({ kind: "skills" })}
       >
-        <div className="avatar vault-side-avatar is-skills">🧩</div>
+        <div className="vault-side-avatar is-skills">
+          <PuzzleIcon size={17} />
+        </div>
         <div className="list-item-body">
           <div className="list-item-top">
             <span className="list-item-name">{t("tabs.skills")}</span>
-            <span className="badge">{matchingSkillsCount}</span>
+            {matchingSkillsCount > 0 && (
+              <span className="vault-side-count">{matchingSkillsCount}</span>
+            )}
           </div>
           <div className="list-item-sub">{t("tabs.skillsDesc")}</div>
         </div>

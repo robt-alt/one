@@ -364,7 +364,13 @@ export const AppShell: React.FC = () => {
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={t("common:search.sidePlaceholder")}
+              placeholder={
+                tab === "vault"
+                  ? t("common:search.vaultPlaceholder")
+                  : tab === "contacts"
+                    ? t("common:search.contactsPlaceholder")
+                    : t("common:search.sidePlaceholder")
+              }
             />
           </div>
 
