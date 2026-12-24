@@ -308,9 +308,9 @@
 .msg-goal-shift-footer {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-  padding: 9px 14px;
+  justify-content: center;
+  gap: 10px;
+  padding: 10px 14px;
   background: #fafbfc;
   border-top: 1px solid #f0f2f5;
 }
