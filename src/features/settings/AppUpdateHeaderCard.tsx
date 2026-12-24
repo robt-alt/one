@@ -49,6 +49,12 @@ export const AppUpdateHeaderCard: React.FC<AppUpdateHeaderCardProps> = ({
     }
   }, [appUpdateState, refreshAppUpdateState]);
 
+  // Silently trigger a wall-clock-gated catch-up check when opening Settings
+  // (no-op on Rust side if checked within 30 minutes or inside 60s cooldown).
+  useEffect(() => {
+    void ipc.checkAppUpdate(true).catch(() => {});
+  }, []);
+
   const status = appUpdateState?.status || "idle";
   const currentVersion = appUpdateState?.current_version || "";
   const versionDisplay = currentVersion ? `v${currentVersion}` : "—";

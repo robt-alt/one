@@ -346,7 +346,8 @@ export const ipc = {
 
   // Desktop App Auto-Updater
   getAppUpdateState: () => call<AppUpdateState>("cmd_get_app_update_state"),
-  checkAppUpdate: () => call<AppUpdateState>("cmd_check_app_update"),
+  checkAppUpdate: (silent?: boolean) =>
+    call<AppUpdateState>("cmd_check_app_update", silent ? { silent: true } : undefined),
   installAppUpdate: () => call<AppUpdateState>("cmd_install_app_update"),
 
   // P2 Universal Work Execution Layer

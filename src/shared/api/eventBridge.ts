@@ -1,5 +1,6 @@
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useAppStore } from "@/app/store";
+import { ipc } from "@/shared/api/ipcClient";
 import type { DomainEventPayload } from "@/shared/types/domain";
 
 let activeTeardown: (() => void) | null = null;
@@ -23,6 +24,12 @@ export async function attachEventBridge(): Promise<() => void> {
     return () => {};
   }
 
+  const triggerStaleUpdateCatchup = () => {
+    // Wall-clock-gated on Rust side (no-op if checked within 30 min or 60s cooldown);
+    // ensures macOS sleep / App Nap never leaves scheduled checks stuck in idle.
+    void ipc.checkAppUpdate(true).catch(() => {});
+  };
+
   const onVisibilityChange = () => {
     if (!document.hidden) {
       const s = useAppStore.getState();
@@ -32,9 +39,14 @@ export async function attachEventBridge(): Promise<() => void> {
           void s.markRoomRead(active.id);
         }
       }
+      triggerStaleUpdateCatchup();
     }
   };
+  const onWindowFocus = () => {
+    triggerStaleUpdateCatchup();
+  };
   document.addEventListener("visibilitychange", onVisibilityChange);
+  window.addEventListener("focus", onWindowFocus);
 
   let disposed = false;
   const teardown = () => {
@@ -42,6 +54,7 @@ export async function attachEventBridge(): Promise<() => void> {
     disposed = true;
     unlisten();
     document.removeEventListener("visibilitychange", onVisibilityChange);
+    window.removeEventListener("focus", onWindowFocus);
     if (activeTeardown === teardown) {
       activeTeardown = null;
     }

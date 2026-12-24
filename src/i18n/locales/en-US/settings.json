@@ -227,7 +227,7 @@
     "platformLabel": "Platform Target",
     "lastCheckedLabel": "Last Checked",
     "neverChecked": "Never checked",
-    "cadenceHint": "Runs one silent background check 5 minutes after launch, then once every hour without interrupting active tasks.",
+    "cadenceHint": "Runs one silent background check 15 seconds after launch, then hourly and on wake/Settings if stale (no popups, never interrupts active tasks).",
     "unconfiguredTitle": "Release channel not configured yet",
     "unconfiguredDesc": "Replace OWNER/REPO and pubkey in src-tauri/tauri.conf.json before tagging your first GitHub Release to enable automatic updates.",
     "newVersionHeading": "New version {{version}} available",

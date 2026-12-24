@@ -115,6 +115,46 @@ pub fn compute_download_percent(downloaded: u64, total: Option<u64>, finished: b
     }
 }
 
+/// Compute the next background sleep interval (in seconds) after a scheduled update check:
+/// - `0` consecutive failures (last check succeeded): 1 hour steady cadence.
+/// - `1 / 2 / 3` consecutive failures: short backoff retries (2 min -> 5 min -> 15 min) so
+///   transient GitHub timeouts or proxy handoffs recover quickly instead of sleeping a full hour.
+/// - `>= 4` consecutive failures: cap back to 1 hour.
+pub fn next_scheduled_check_delay_secs(consecutive_failures: u32) -> u64 {
+    match consecutive_failures {
+        0 => 60 * 60,
+        1 => 2 * 60,
+        2 => 5 * 60,
+        3 => 15 * 60,
+        _ => 60 * 60,
+    }
+}
+
+/// Pure wall-clock gate deciding whether a foreground/Settings silent catch-up check should run.
+/// Uses wall-clock Unix timestamps (`now_secs`) so macOS sleep & App Nap (which pause monotonic
+/// timers) never leave the updater stuck in `"idle"` or stale states.
+pub fn should_run_stale_silent_check(
+    state: &AppUpdateState,
+    now_secs: f64,
+    last_attempt_secs: f64,
+    stale_after_secs: f64,
+    min_attempt_gap_secs: f64,
+) -> bool {
+    if !state.configured {
+        return false;
+    }
+    if matches!(
+        state.status.as_str(),
+        "checking" | "downloading" | "installing"
+    ) {
+        return false;
+    }
+    if last_attempt_secs > 0.0 && (now_secs - last_attempt_secs) < min_attempt_gap_secs {
+        return false;
+    }
+    state.last_checked_at <= 0.0 || (now_secs - state.last_checked_at) >= stale_after_secs
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,5 +182,36 @@ mod tests {
         assert_eq!(compute_download_percent(50, Some(200), false), 25.0);
         assert_eq!(compute_download_percent(250, Some(200), false), 99.9);
         assert_eq!(compute_download_percent(200, Some(200), true), 100.0);
+    }
+
+    #[test]
+    fn computes_short_backoff_for_scheduled_failures_and_wall_clock_staleness() {
+        assert_eq!(next_scheduled_check_delay_secs(0), 3600);
+        assert_eq!(next_scheduled_check_delay_secs(1), 120);
+        assert_eq!(next_scheduled_check_delay_secs(2), 300);
+        assert_eq!(next_scheduled_check_delay_secs(3), 900);
+        assert_eq!(next_scheduled_check_delay_secs(4), 3600);
+
+        let mut st = AppUpdateState::initial("0.1.0", "macos-arm64", true);
+        // Never checked yet -> should trigger immediately if not inside attempt cooldown
+        assert!(should_run_stale_silent_check(&st, 1000.0, 0.0, 1800.0, 60.0));
+        // Inside 60s attempt cooldown -> skipped
+        assert!(!should_run_stale_silent_check(&st, 1030.0, 1000.0, 1800.0, 60.0));
+        // Past 60s attempt cooldown after an earlier failed attempt (last_checked_at still 0) -> retries
+        assert!(should_run_stale_silent_check(&st, 1065.0, 1000.0, 1800.0, 60.0));
+
+        // After a successful check, skip until wall-clock elapsed >= 30m (1800s)
+        st.status = "up_to_date".to_string();
+        st.last_checked_at = 2000.0;
+        assert!(!should_run_stale_silent_check(&st, 2500.0, 2000.0, 1800.0, 60.0));
+        assert!(should_run_stale_silent_check(&st, 3800.0, 2000.0, 1800.0, 60.0));
+
+        // Never interrupt active download/install
+        st.status = "downloading".to_string();
+        assert!(!should_run_stale_silent_check(&st, 9999.0, 0.0, 1800.0, 60.0));
+
+        // Unconfigured updater never runs
+        let uncfg = AppUpdateState::initial("0.1.0", "macos-arm64", false);
+        assert!(!should_run_stale_silent_check(&uncfg, 9999.0, 0.0, 1800.0, 60.0));
     }
 }

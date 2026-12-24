@@ -227,7 +227,7 @@
     "platformLabel": "当前平台包",
     "lastCheckedLabel": "上次检查",
     "neverChecked": "尚未检查",
-    "cadenceHint": "后台将在启动 5 分钟后静默检查一次，此后每 1 小时自动检查（不打断运行中的协作任务）。",
+    "cadenceHint": "后台将在启动 15 秒后静默检查一次，此后每 1 小时及唤醒/进入设置时按需静默检查（不弹窗、不打断协作任务）。",
     "unconfiguredTitle": "发布源尚未配置",
     "unconfiguredDesc": "请在 src-tauri/tauri.conf.json 中替换 GitHub 仓库地址（OWNER/REPO）并填入公钥（pubkey），打 tag 发布后即可自动检测更新。",
     "newVersionHeading": "发现新版本 {{version}}",

@@ -7,16 +7,22 @@ use tauri_plugin_updater::{Update, UpdaterExt};
 
 use crate::application::AppServices;
 use crate::domain::updater::{
-    compute_download_percent, current_platform_target, is_updater_configured, AppUpdateState,
+    compute_download_percent, current_platform_target, is_updater_configured,
+    next_scheduled_check_delay_secs, should_run_stale_silent_check, AppUpdateState,
 };
 use crate::shared::error::{AppError, AppResult};
 use crate::shared::events::{DomainEvent, EventBus};
 use crate::shared::time::now_epoch;
 
-/// First silent check happens 5 minutes after app launch (zero startup impact).
-const INITIAL_CHECK_DELAY_SECS: u64 = 5 * 60;
-/// Periodic silent check cadence while the desktop app remains open (1 hour).
-const PERIODIC_CHECK_INTERVAL_SECS: u64 = 60 * 60;
+/// First silent check happens 15 seconds after app launch (non-blocking for cold start,
+/// yet discovers new releases promptly without waiting 5 minutes).
+const INITIAL_CHECK_DELAY_SECS: u64 = 15;
+/// Wall-clock staleness threshold (30 minutes) used when the app wakes from sleep / returns
+/// to foreground or when the user opens Settings.
+const STALE_SILENT_CHECK_AFTER_SECS: f64 = 30.0 * 60.0;
+/// Minimum wall-clock gap (60 seconds) between silent catch-up attempts to avoid burst requests
+/// across rapid tab switches or window focus toggles.
+const MIN_SILENT_ATTEMPT_GAP_SECS: f64 = 60.0;
 /// HTTP timeout for manifest checks so slow or offline networks degrade swiftly.
 const CHECK_TIMEOUT_SECS: u64 = 20;
 /// Minimum interval between streamed download progress events emitted to the UI.
@@ -39,6 +45,7 @@ pub struct UpdaterService {
     pending_update: Arc<tokio::sync::Mutex<Option<Update>>>,
     in_flight: Arc<AtomicBool>,
     scheduler_started: Arc<AtomicBool>,
+    last_attempt_at: Arc<Mutex<f64>>,
     app_handle: Arc<OnceLock<AppHandle>>,
 }
 
@@ -55,6 +62,7 @@ impl UpdaterService {
             pending_update: Arc::new(tokio::sync::Mutex::new(None)),
             in_flight: Arc::new(AtomicBool::new(false)),
             scheduler_started: Arc::new(AtomicBool::new(false)),
+            last_attempt_at: Arc::new(Mutex::new(0.0)),
             app_handle: Arc::new(OnceLock::new()),
         }
     }
@@ -97,7 +105,8 @@ impl UpdaterService {
     }
 
     /// Start the gentle background update check loop:
-    /// waits 5 minutes after launch, then checks once every 1 hour.
+    /// waits 15 seconds after launch, uses short backoff retries (2m -> 5m -> 15m) on transient
+    /// failures, and settles to once every 1 hour after a successful check.
     pub fn start_scheduler(&self) {
         if self.scheduler_started.swap(true, Ordering::SeqCst) {
             return;
@@ -109,24 +118,53 @@ impl UpdaterService {
         let svc = self.clone();
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(Duration::from_secs(INITIAL_CHECK_DELAY_SECS)).await;
+            let mut consecutive_failures: u32 = 0;
             loop {
-                let _ = svc.check_update("scheduled").await;
-                tokio::time::sleep(Duration::from_secs(PERIODIC_CHECK_INTERVAL_SECS)).await;
+                match svc.check_update_inner("scheduled").await {
+                    Ok((_, true)) => consecutive_failures = 0,
+                    _ => consecutive_failures = consecutive_failures.saturating_add(1),
+                }
+                let delay = next_scheduled_check_delay_secs(consecutive_failures);
+                tokio::time::sleep(Duration::from_secs(delay)).await;
             }
         });
+    }
+
+    /// Wall-clock-gated silent catch-up check triggered when the user opens Settings or when
+    /// the window returns from background/macOS sleep. Skips instantaneously if recently checked.
+    pub async fn check_update_if_stale(&self) -> AppResult<AppUpdateState> {
+        let cur = self.get_state();
+        let last_attempt = *self.last_attempt_at.lock().unwrap();
+        if !should_run_stale_silent_check(
+            &cur,
+            now_epoch(),
+            last_attempt,
+            STALE_SILENT_CHECK_AFTER_SECS,
+            MIN_SILENT_ATTEMPT_GAP_SECS,
+        ) {
+            return Ok(cur);
+        }
+        self.check_update("scheduled").await
     }
 
     /// Check remote manifest for a newer signed release.
     /// `trigger`: `"manual"` | `"scheduled"`.
     pub async fn check_update(&self, trigger: &str) -> AppResult<AppUpdateState> {
+        let (state, _) = self.check_update_inner(trigger).await?;
+        Ok(state)
+    }
+
+    /// Internal check helper returning `(state, succeeded)` so the background scheduler can
+    /// apply short backoff retries on transient network errors without altering the UI state.
+    async fn check_update_inner(&self, trigger: &str) -> AppResult<(AppUpdateState, bool)> {
         let prev = self.get_state();
         if matches!(prev.status.as_str(), "downloading" | "installing") {
-            return Ok(prev);
+            return Ok((prev, true));
         }
 
         if !prev.configured {
             if trigger == "scheduled" {
-                return Ok(prev);
+                return Ok((prev, true));
             }
             let mut next = prev;
             next.status = "unconfigured".to_string();
@@ -135,7 +173,7 @@ impl UpdaterService {
             next.error_code.clear();
             next.error_detail.clear();
             self.update_and_emit(next.clone());
-            return Ok(next);
+            return Ok((next, true));
         }
 
         let Some(app) = self.app_handle.get().cloned() else {
@@ -143,8 +181,12 @@ impl UpdaterService {
         };
 
         let Some(_guard) = self.try_acquire_flight() else {
-            return Ok(self.get_state());
+            return Ok((self.get_state(), true));
         };
+        {
+            let mut attempt_guard = self.last_attempt_at.lock().unwrap();
+            *attempt_guard = now_epoch();
+        }
 
         let mut checking = prev.clone();
         checking.status = "checking".to_string();
@@ -162,7 +204,7 @@ impl UpdaterService {
         {
             Ok(u) => u,
             Err(err) => {
-                return Ok(self.handle_check_failure(prev, trigger, err.to_string()));
+                return Ok((self.handle_check_failure(prev, trigger, err.to_string()), false));
             }
         };
 
@@ -188,7 +230,7 @@ impl UpdaterService {
                 next.error_code.clear();
                 next.error_detail.clear();
                 self.update_and_emit(next.clone());
-                Ok(next)
+                Ok((next, true))
             }
             Ok(None) => {
                 {
@@ -208,9 +250,9 @@ impl UpdaterService {
                 next.error_code.clear();
                 next.error_detail.clear();
                 self.update_and_emit(next.clone());
-                Ok(next)
+                Ok((next, true))
             }
-            Err(err) => Ok(self.handle_check_failure(prev, trigger, err.to_string())),
+            Err(err) => Ok((self.handle_check_failure(prev, trigger, err.to_string()), false)),
         }
     }
 
@@ -221,7 +263,7 @@ impl UpdaterService {
         detail: String,
     ) -> AppUpdateState {
         if trigger == "scheduled" {
-            tracing::debug!("Scheduled update check skipped/failed: {detail}");
+            tracing::warn!("Scheduled update check skipped/failed: {detail}");
             return prev;
         }
         let mut next = prev;

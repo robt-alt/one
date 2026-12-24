@@ -14,8 +14,13 @@ pub async fn cmd_get_app_update_state(
 #[tauri::command]
 pub async fn cmd_check_app_update(
     services: State<'_, AppServices>,
+    silent: Option<bool>,
 ) -> AppResult<AppUpdateState> {
-    services.updater.check_update("manual").await
+    if silent.unwrap_or(false) {
+        services.updater.check_update_if_stale().await
+    } else {
+        services.updater.check_update("manual").await
+    }
 }
 
 #[tauri::command]
