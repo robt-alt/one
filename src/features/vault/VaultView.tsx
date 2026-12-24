@@ -472,98 +472,95 @@ export const VaultView: React.FC = () => {
             </section>
           )}
 
-          <section className="vault-section">
-            <div className="vault-section-head">
-              <div className="vault-section-title-row">
-                <h3 className="vault-section-title">
-                  {isProjectView
-                    ? t("vault:memories.approvedProjectSectionTitle")
-                    : t("vault:memories.approvedGlobalSectionTitle")}
-                </h3>
-                <span className="vault-section-count">{approvedList.length}</span>
-              </div>
-
-              {hasDisabledItems && (
-                <div className="vault-filter-pills">
-                  {(["all", "enabled", "disabled"] as StatusFilter[]).map((key) => (
-                    <button
-                      key={key}
-                      type="button"
-                      className={`vault-filter-pill ${effectiveStatusFilter === key ? "active" : ""}`}
-                      onClick={() => setStatusFilter(key)}
-                    >
-                      {key === "all"
-                        ? t("vault:memories.filterAll")
-                        : key === "enabled"
-                          ? t("vault:memories.filterEnabled")
-                          : t("vault:memories.filterDisabled")}
-                    </button>
-                  ))}
+          {(approvedList.length > 0 || pendingList.length === 0) && (
+            <section className="vault-section">
+              <div className="vault-section-head">
+                <div className="vault-section-title-row">
+                  <h3 className="vault-section-title">
+                    {isProjectView
+                      ? t("vault:memories.approvedProjectSectionTitle")
+                      : t("vault:memories.approvedGlobalSectionTitle")}
+                  </h3>
+                  <span className="vault-section-count">{approvedList.length}</span>
                 </div>
-              )}
-            </div>
 
-            {visibleApprovedList.length === 0 ? (
-              <div
-                className={`vault-empty-card ${
-                  pendingList.length > 0 || q ? "is-compact" : ""
-                }`}
-              >
-                {!q && pendingList.length === 0 && (
-                  <div className={`vault-empty-icon ${isProjectView ? "is-project" : "is-global"}`}>
-                    {isProjectView ? <FolderIcon size={24} /> : <GlobeIcon size={24} />}
+                {hasDisabledItems && (
+                  <div className="vault-filter-pills">
+                    {(["all", "enabled", "disabled"] as StatusFilter[]).map((key) => (
+                      <button
+                        key={key}
+                        type="button"
+                        className={`vault-filter-pill ${effectiveStatusFilter === key ? "active" : ""}`}
+                        onClick={() => setStatusFilter(key)}
+                      >
+                        {key === "all"
+                          ? t("vault:memories.filterAll")
+                          : key === "enabled"
+                            ? t("vault:memories.filterEnabled")
+                            : t("vault:memories.filterDisabled")}
+                      </button>
+                    ))}
                   </div>
                 )}
-                <h4 className="vault-empty-title">
-                  {q
-                    ? t("common:search.emptyMatch")
-                    : isProjectView
-                      ? t("vault:memories.emptyProjectTitle")
-                      : t("vault:memories.emptyTitle")}
-                </h4>
-                {!q && (
-                  <p className="vault-empty-desc">
-                    {isProjectView
-                      ? t("vault:memories.emptyProject")
-                      : t("vault:memories.empty")}
-                  </p>
-                )}
-                {!q && pendingList.length === 0 && (
-                  <>
-                    <div className="vault-empty-actions">
-                      <button
-                        type="button"
-                        className="btn btn-primary"
-                        onClick={openCreateMemoryModal}
-                      >
-                        <PlusIcon size={14} />
-                        <span>
-                          {activeProject
-                            ? t("vault:memories.addProjectBtn")
-                            : t("vault:memories.addBtn")}
-                        </span>
-                      </button>
-                    </div>
-                    <div className="vault-flow-steps" aria-hidden="true">
-                      <span className="vault-flow-step">
-                        <span className="vault-flow-step-num">1</span>
-                        <span>{t("vault:memories.flowStep1")}</span>
-                      </span>
-                      <span className="vault-flow-arrow">→</span>
-                      <span className="vault-flow-step">
-                        <span className="vault-flow-step-num">2</span>
-                        <span>{t("vault:memories.flowStep2")}</span>
-                      </span>
-                      <span className="vault-flow-arrow">→</span>
-                      <span className="vault-flow-step">
-                        <span className="vault-flow-step-num">3</span>
-                        <span>{t("vault:memories.flowStep3")}</span>
-                      </span>
-                    </div>
-                  </>
-                )}
               </div>
-            ) : (
+
+              {visibleApprovedList.length === 0 ? (
+                <div className={`vault-empty-card ${q ? "is-compact" : ""}`}>
+                  {!q && (
+                    <div className={`vault-empty-icon ${isProjectView ? "is-project" : "is-global"}`}>
+                      {isProjectView ? <FolderIcon size={24} /> : <GlobeIcon size={24} />}
+                    </div>
+                  )}
+                  <h4 className="vault-empty-title">
+                    {q
+                      ? t("common:search.emptyMatch")
+                      : isProjectView
+                        ? t("vault:memories.emptyProjectTitle")
+                        : t("vault:memories.emptyTitle")}
+                  </h4>
+                  {!q && (
+                    <p className="vault-empty-desc">
+                      {isProjectView
+                        ? t("vault:memories.emptyProject")
+                        : t("vault:memories.empty")}
+                    </p>
+                  )}
+                  {!q && (
+                    <>
+                      <div className="vault-empty-actions">
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          onClick={openCreateMemoryModal}
+                        >
+                          <PlusIcon size={14} />
+                          <span>
+                            {activeProject
+                              ? t("vault:memories.addProjectBtn")
+                              : t("vault:memories.addBtn")}
+                          </span>
+                        </button>
+                      </div>
+                      <div className="vault-flow-steps" aria-hidden="true">
+                        <span className="vault-flow-step">
+                          <span className="vault-flow-step-num">1</span>
+                          <span>{t("vault:memories.flowStep1")}</span>
+                        </span>
+                        <span className="vault-flow-arrow">→</span>
+                        <span className="vault-flow-step">
+                          <span className="vault-flow-step-num">2</span>
+                          <span>{t("vault:memories.flowStep2")}</span>
+                        </span>
+                        <span className="vault-flow-arrow">→</span>
+                        <span className="vault-flow-step">
+                          <span className="vault-flow-step-num">3</span>
+                          <span>{t("vault:memories.flowStep3")}</span>
+                        </span>
+                      </div>
+                    </>
+                  )}
+                </div>
+              ) : (
               <div className="vault-exp-grid">
                 {visibleApprovedList.map((m) => {
                   const owner = m.agent_id ? agents.find((a) => a.id === m.agent_id)?.name : "";
@@ -686,7 +683,8 @@ export const VaultView: React.FC = () => {
                 })}
               </div>
             )}
-          </section>
+            </section>
+          )}
         </div>
       </div>
     </div>
