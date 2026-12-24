@@ -93,6 +93,7 @@ export const RoomMilestonesTab: React.FC<RoomMilestonesTabProps> = ({
   }, [orderedTasks]);
 
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
+  const [dateGroupOverrides, setDateGroupOverrides] = useState<Record<string, boolean>>({});
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState("");
   const [editSummary, setEditSummary] = useState("");
@@ -107,6 +108,10 @@ export const RoomMilestonesTab: React.FC<RoomMilestonesTabProps> = ({
       else next.add(id);
       return next;
     });
+  };
+
+  const toggleDateGroup = (dateKey: string, currentlyOpen: boolean) => {
+    setDateGroupOverrides((prev) => ({ ...prev, [dateKey]: !currentlyOpen }));
   };
 
   const beginEdit = (ms: RoomMilestone) => {
@@ -182,13 +187,31 @@ export const RoomMilestonesTab: React.FC<RoomMilestonesTabProps> = ({
         </div>
       ) : (
         <div className="journal-timeline">
-          {timelineGroups.map((group) => (
+          {timelineGroups.map((group, groupIndex) => {
+            const defaultOpen = groupIndex === 0;
+            const dateExpanded = dateGroupOverrides[group.dateKey] ?? defaultOpen;
+            return (
             <div key={group.dateKey} className="journal-timeline-group">
-              <div className="journal-timeline-date-row">
-                <span className="journal-timeline-date-pill">{group.dateKey}</span>
+              <button
+                type="button"
+                className="journal-timeline-date-row is-collapsible"
+                aria-expanded={dateExpanded}
+                onClick={() => toggleDateGroup(group.dateKey, dateExpanded)}
+              >
+                <span className="journal-timeline-date-pill">
+                  <span
+                    className={`journal-tl-chevron ${dateExpanded ? "is-open" : ""}`}
+                    aria-hidden="true"
+                  >
+                    <ChevronRightIcon size={11} />
+                  </span>
+                  <span>{group.dateKey}</span>
+                  <span className="journal-timeline-date-count">{group.items.length}</span>
+                </span>
                 <span className="journal-timeline-date-line" />
-              </div>
+              </button>
 
+              {dateExpanded && (
               <div className="journal-timeline-items">
                 {group.items.map((ms) => {
                   const isActive = ms.status === "active";
@@ -388,8 +411,10 @@ export const RoomMilestonesTab: React.FC<RoomMilestonesTabProps> = ({
                   );
                 })}
               </div>
+              )}
             </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>

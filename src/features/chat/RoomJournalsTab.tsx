@@ -50,11 +50,9 @@ export const RoomJournalsTab: React.FC<RoomJournalsTabProps> = ({
 
   const [kindFilter, setKindFilter] = useState<KindFilter>("all");
   const [agentFilter, setAgentFilter] = useState<string>("all");
-  const [targetAgentId, setTargetAgentId] = useState<string>(workMembers[0]?.id || "");
-  const [busyGenerate, setBusyGenerate] = useState(false);
-  const [busyWeekly, setBusyWeekly] = useState(false);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const [expandedWeeklySources, setExpandedWeeklySources] = useState<Set<string>>(() => new Set());
+  const [dateGroupOverrides, setDateGroupOverrides] = useState<Record<string, boolean>>({});
 
   const taskById = useMemo(
     () => new Map(milestones.map((m) => [m.id, m])),
@@ -103,8 +101,9 @@ export const RoomJournalsTab: React.FC<RoomJournalsTabProps> = ({
     });
   };
 
-  const effectiveTargetId =
-    workMembers.some((m) => m.id === targetAgentId) ? targetAgentId : workMembers[0]?.id || "";
+  const toggleDateGroup = (period: string, currentlyOpen: boolean) => {
+    setDateGroupOverrides((prev) => ({ ...prev, [period]: !currentlyOpen }));
+  };
 
   const memberOptions = useMemo(
     () => workMembers.map((m) => ({ value: m.id, label: m.display_name })),
@@ -151,55 +150,6 @@ export const RoomJournalsTab: React.FC<RoomJournalsTabProps> = ({
       else next.add(id);
       return next;
     });
-  };
-
-  const handleGenerateNow = async () => {
-    if (busyGenerate || !effectiveTargetId || isDissolved) return;
-    setBusyGenerate(true);
-    try {
-      const created = await ipc.generateMemberStageReport(room.id, effectiveTargetId);
-      setExpandedIds((prev) => {
-        const next = new Set(prev);
-        next.add(created.id);
-        return next;
-      });
-      toast(
-        t("chat:memoryDrawer.journals.generatedToast", {
-          name: created.agent_name,
-        })
-      );
-      await onRefresh();
-    } catch (err) {
-      toast((err as Error).message);
-    } finally {
-      setBusyGenerate(false);
-    }
-  };
-
-  const handleWeeklyRollup = async () => {
-    if (busyWeekly || isDissolved) return;
-    setBusyWeekly(true);
-    try {
-      const list = await ipc.generateRoomWeeklyRollup(
-        room.id,
-        agentFilter === "all" ? null : agentFilter
-      );
-      if (list.length === 0) {
-        toast(t("chat:memoryDrawer.journals.weeklyEmptyToast"));
-      } else {
-        setExpandedIds((prev) => {
-          const next = new Set(prev);
-          next.add(list[0].id);
-          return next;
-        });
-        toast(t("chat:memoryDrawer.journals.weeklyDoneToast", { count: list.length }));
-      }
-      await onRefresh();
-    } catch (err) {
-      toast((err as Error).message);
-    } finally {
-      setBusyWeekly(false);
-    }
   };
 
   const handleDelete = (j: AgentJournal) => {
@@ -253,49 +203,6 @@ export const RoomJournalsTab: React.FC<RoomJournalsTabProps> = ({
 
   return (
     <div className="memory-tab-body">
-      <div className="memory-phase-banner">
-        <div className="memory-phase-banner-top">
-          <span className="memory-phase-label">
-            {t("chat:memoryDrawer.journals.bannerTitle")}
-          </span>
-          {!isDissolved && (
-            <button
-              type="button"
-              className="btn btn-sm"
-              disabled={busyWeekly}
-              onClick={() => void handleWeeklyRollup()}
-            >
-              {busyWeekly
-                ? t("chat:memoryDrawer.journals.rollingUp")
-                : t("chat:memoryDrawer.journals.weeklyBtn")}
-            </button>
-          )}
-        </div>
-        <p className="memory-phase-hint">{t("chat:memoryDrawer.journals.bannerHint")}</p>
-
-        {!isDissolved && workMembers.length > 0 && (
-          <div className="journal-manual-bar">
-            <Select
-              size="sm"
-              className="journal-agent-select"
-              value={effectiveTargetId}
-              options={memberOptions}
-              onChange={setTargetAgentId}
-            />
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              disabled={busyGenerate}
-              onClick={() => void handleGenerateNow()}
-            >
-              {busyGenerate
-                ? t("chat:memoryDrawer.journals.generating")
-                : t("chat:memoryDrawer.journals.generateNowBtn")}
-            </button>
-          </div>
-        )}
-      </div>
-
       <div className="journal-filter-row">
         <div className="journal-kind-pills">
           {(["all", "stage", "weekly"] as KindFilter[]).map((k) => (
@@ -351,13 +258,31 @@ export const RoomJournalsTab: React.FC<RoomJournalsTabProps> = ({
         </div>
       ) : (
         <div className="journal-timeline">
-          {timelineGroups.map((group) => (
+          {timelineGroups.map((group, groupIndex) => {
+            const defaultOpen = Boolean(activeTaskFilter) || groupIndex === 0;
+            const dateExpanded = dateGroupOverrides[group.period] ?? defaultOpen;
+            return (
             <div key={group.period} className="journal-timeline-group">
-              <div className="journal-timeline-date-row">
-                <span className="journal-timeline-date-pill">{group.period}</span>
+              <button
+                type="button"
+                className="journal-timeline-date-row is-collapsible"
+                aria-expanded={dateExpanded}
+                onClick={() => toggleDateGroup(group.period, dateExpanded)}
+              >
+                <span className="journal-timeline-date-pill">
+                  <span
+                    className={`journal-tl-chevron ${dateExpanded ? "is-open" : ""}`}
+                    aria-hidden="true"
+                  >
+                    <ChevronRightIcon size={11} />
+                  </span>
+                  <span>{group.period}</span>
+                  <span className="journal-timeline-date-count">{group.items.length}</span>
+                </span>
                 <span className="journal-timeline-date-line" />
-              </div>
+              </button>
 
+              {dateExpanded && (
               <div className="journal-timeline-items">
                 {group.items.map((j) => {
                   const isWeekly = j.kind === "weekly";
@@ -596,8 +521,10 @@ export const RoomJournalsTab: React.FC<RoomJournalsTabProps> = ({
                   );
                 })}
               </div>
+              )}
             </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>

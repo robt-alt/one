@@ -1633,15 +1633,44 @@
   gap: 8px;
 }
 
+.journal-timeline-date-row.is-collapsible {
+  width: 100%;
+  border: none;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+  text-align: left;
+}
+
 .journal-timeline-date-pill {
   flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   font-size: 11.5px;
   font-weight: 600;
   color: var(--text-sub);
   background: var(--bg-subtle);
-  padding: 2px 9px;
+  padding: 2px 9px 2px 7px;
   border-radius: 999px;
   letter-spacing: 0.01em;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.journal-timeline-date-row.is-collapsible:hover .journal-timeline-date-pill {
+  background: var(--bg-active);
+  color: var(--primary);
+}
+
+.journal-timeline-date-count {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.journal-timeline-date-row.is-collapsible:hover .journal-timeline-date-count {
+  color: var(--primary);
 }
 
 .journal-timeline-date-line {

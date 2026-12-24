@@ -395,7 +395,7 @@
       "deleteConfirm": "Delete \"{{name}}\"'s report from {{period}}? Original chat messages remain intact.",
       "deletedToast": "Report deleted",
       "emptyTitle": "No Stage Reports Yet",
-      "emptyDesc": "Active members auto-generate Stage Reports after 30 minutes of quiet time, or pick a member above and click \"Summarize Now\"."
+      "emptyDesc": "Active members auto-generate Stage Reports after 30 minutes of quiet time, and past weeks are automatically distilled into Weekly Rollups."
     },
     "milestones": {
       "activeStatus": "Active",
