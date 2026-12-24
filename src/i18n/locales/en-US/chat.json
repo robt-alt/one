@@ -8,7 +8,7 @@
     "dissolvedBadge": "Dissolved · Read-Only",
     "dmBranchBadge": "{{source}} Branch",
     "autoRelay": "Auto Relay",
-    "memory": "Memory",
+    "memory": "Digest",
     "memoryTip": "Tasks, Stage Reports & Experiences",
     "pause": "Pause",
     "paused": "Paused",
@@ -349,7 +349,7 @@
     "keeping": "Continuing…"
   },
   "memoryDrawer": {
-    "title": "Group Memory",
+    "title": "Group Digest",
     "tabs": {
       "milestones": "Tasks",
       "journals": "Stage Reports",

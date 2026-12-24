@@ -8,7 +8,7 @@
     "dissolvedBadge": "已解散 · 只读归档",
     "dmBranchBadge": "{{source}} 分支",
     "autoRelay": "自动接力",
-    "memory": "群记忆",
+    "memory": "群纪要",
     "memoryTip": "任务记录、阶段报告与关联经验",
     "pause": "暂停",
     "paused": "已暂停",
@@ -349,7 +349,7 @@
     "keeping": "继续处理中…"
   },
   "memoryDrawer": {
-    "title": "群记忆",
+    "title": "群纪要",
     "tabs": {
       "milestones": "任务",
       "journals": "阶段报告",

@@ -145,8 +145,10 @@ export const CheckIcon: React.FC<IconProps> = ({ size = 12, className }) => (
 
 export const MemoryLayersIcon: React.FC<IconProps> = ({ size = 14, className }) => (
   <svg viewBox="0 0 24 24" width={size} height={size} className={className} fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z" />
-    <line x1="4" y1="22" x2="4" y2="15" />
+    <rect x="8" y="2.5" width="8" height="3.5" rx="1" />
+    <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" />
+    <line x1="8.5" y1="11" x2="15.5" y2="11" />
+    <line x1="8.5" y1="15.5" x2="13.5" y2="15.5" />
   </svg>
 );
 
