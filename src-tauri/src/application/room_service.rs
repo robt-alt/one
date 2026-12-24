@@ -1,10 +1,13 @@
 use serde_json::json;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
+use crate::domain::agent::{normalize_role_key, role_label_zh};
 use crate::domain::message::{sys_meta, Message, TopicIndexItem};
-use crate::domain::room::{CreateRoomInput, DissolveRoomResult, Room, UpdateRoomInput};
+use crate::domain::room::{
+    CreateRoomInput, DissolveRoomResult, Room, UpdateRoomInput, MAX_MEMBERS_PER_ROLE,
+};
 use crate::infra::providers::adapter::ProbeContext;
 use crate::infra::providers::registry::find_adapter;
 use crate::infra::sqlite::{
@@ -146,6 +149,28 @@ impl RoomService {
             member_ids.insert(0, chosen_admin_id.clone());
         }
 
+        // Enforce per-role cap (`MAX_MEMBERS_PER_ROLE`) in group chats.
+        if is_group {
+            let mut seen_ids: HashSet<&str> = HashSet::new();
+            let mut role_counts: HashMap<&'static str, usize> = HashMap::new();
+            for aid in &member_ids {
+                if !seen_ids.insert(aid.as_str()) {
+                    continue;
+                }
+                if let Some(ag) = self.agent_repo.get(aid)? {
+                    let rk = normalize_role_key(&ag.title);
+                    let cnt = role_counts.entry(rk).or_insert(0);
+                    *cnt += 1;
+                    if *cnt > MAX_MEMBERS_PER_ROLE {
+                        return Err(AppError::invalid("room.role_limit_reached")
+                            .with_param("role", role_label_zh(rk))
+                            .with_param("role_key", rk)
+                            .with_param("max", MAX_MEMBERS_PER_ROLE));
+                    }
+                }
+            }
+        }
+
         let target_ws = if !input.workspace_id.trim().is_empty() {
             match self.ws_repo.get(input.workspace_id.trim())? {
                 Some(ws) => ws,
@@ -273,8 +298,14 @@ impl RoomService {
 
             // Setting an admin_agent_id guarantees that agent is a member of the room.
             if let Some(ref aid) = patch.admin_agent_id {
-                if !aid.trim().is_empty() && self.agent_repo.get(aid)?.is_some() {
-                    self.room_repo.add_member(room_id, aid)?;
+                if !aid.trim().is_empty() {
+                    if let Some(ag) = self.agent_repo.get(aid)? {
+                        let already_in = existing.members.iter().any(|m| m.agent.id == ag.id);
+                        if !already_in && existing.kind == "group" {
+                            Self::check_group_role_capacity(&existing, &ag.title)?;
+                        }
+                        self.room_repo.add_member(room_id, aid)?;
+                    }
                 }
             }
         }
@@ -445,6 +476,10 @@ impl RoomService {
             .agent_repo
             .get(agent_id)?
             .ok_or_else(|| AppError::not_found("agent.not_found"))?;
+        let already_in = existing.members.iter().any(|m| m.agent.id == agent_id);
+        if !already_in && existing.kind == "group" {
+            Self::check_group_role_capacity(&existing, &agent.title)?;
+        }
         let room = self
             .room_repo
             .add_member(room_id, agent_id)?
@@ -580,5 +615,124 @@ impl RoomService {
     pub fn get_topic_messages(&self, room_id: &str, topic_id: i64) -> AppResult<Vec<Message>> {
         let _ = self.get(room_id)?;
         self.topic_repo.get_topic_messages(room_id, topic_id)
+    }
+
+    fn check_group_role_capacity(room: &Room, candidate_title: &str) -> AppResult<()> {
+        let target_role = normalize_role_key(candidate_title);
+        let current_count = room
+            .members
+            .iter()
+            .filter(|m| normalize_role_key(&m.agent.title) == target_role)
+            .count();
+        if current_count >= MAX_MEMBERS_PER_ROLE {
+            return Err(AppError::invalid("room.role_limit_reached")
+                .with_param("role", role_label_zh(target_role))
+                .with_param("role_key", target_role)
+                .with_param("max", MAX_MEMBERS_PER_ROLE));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::agent::CreateAgentInput;
+
+    struct NoopEventBus;
+    impl EventBus for NoopEventBus {
+        fn emit(&self, _event: DomainEvent) {}
+    }
+
+    fn make_agent(repo: &AgentRepo, name: &str, role: &str) -> String {
+        repo.create(&CreateAgentInput {
+            name: name.to_string(),
+            title: role.to_string(),
+            personality: String::new(),
+            avatar_emoji: "🤖".to_string(),
+            avatar_color: "#1456f0".to_string(),
+            provider: "codex".to_string(),
+            model: String::new(),
+            reasoning_effort: String::new(),
+            role_prompt: String::new(),
+            default_cwd: String::new(),
+            sandbox_mode: "safe".to_string(),
+            enabled_skills: vec![],
+        })
+        .unwrap()
+        .id
+    }
+
+    fn base_create_input(kind: &str, member_ids: Vec<String>) -> CreateRoomInput {
+        CreateRoomInput {
+            name: "测试群".to_string(),
+            kind: kind.to_string(),
+            cwd: String::new(),
+            workspace_id: String::new(),
+            member_ids,
+            auto_relay: Some(true),
+            max_hops: Some(0),
+            blackboard: String::new(),
+            user_nickname: String::new(),
+            avatar_emoji: String::new(),
+            avatar_color: String::new(),
+            avatar_url: String::new(),
+            admin_enabled: Some(false),
+            admin_agent_id: Some(String::new()),
+            admin_provider: None,
+            admin_model: None,
+            admin_effort: None,
+        }
+    }
+
+    #[test]
+    fn group_enforces_one_member_per_normalized_role() {
+        let tmp = std::env::temp_dir().join(format!(
+            "one_room_role_cap_test_{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let db = Database::open(&tmp.join("test.sqlite3")).unwrap();
+        let svc = RoomService::new(db.clone(), Arc::new(NoopEventBus));
+        let agent_repo = AgentRepo::new(db);
+
+        let dev1 = make_agent(&agent_repo, "开发专家", "execution");
+        let dev2 = make_agent(&agent_repo, "开发老王", "execution");
+        let planner = make_agent(&agent_repo, "方案专家", "planning");
+        let reviewer = make_agent(&agent_repo, "审核专家", "review");
+
+        // 1. Creating a group with two members of the same role is rejected.
+        let err = svc
+            .create(&base_create_input("group", vec![dev1.clone(), dev2.clone()]))
+            .unwrap_err();
+        assert_eq!(err.code, "room.role_limit_reached");
+        assert_eq!(err.params.get("role_key").and_then(|v| v.as_str()), Some("execution"));
+        assert_eq!(err.params.get("max").and_then(|v| v.as_u64()), Some(1));
+
+        // 2. Creating a group with distinct roles succeeds.
+        let room = svc
+            .create(&base_create_input("group", vec![planner.clone(), dev1.clone()]))
+            .unwrap();
+        assert_eq!(room.members.len(), 2);
+
+        // 3. Adding a second same-role member is rejected.
+        let add_err = svc.add_member(&room.id, &dev2).unwrap_err();
+        assert_eq!(add_err.code, "room.role_limit_reached");
+
+        // 4. Adding a different-role member succeeds.
+        let room = svc.add_member(&room.id, &reviewer).unwrap();
+        assert_eq!(room.members.len(), 3);
+
+        // 5. Removing the existing execution member frees the slot for replacement.
+        svc.remove_member(&room.id, &dev1).unwrap();
+        let replaced = svc.add_member(&room.id, &dev2).unwrap();
+        assert!(replaced.members.iter().any(|m| m.agent.id == dev2));
+
+        // 6. Personal memo (`kind == "self"`) is not blocked by group role cap.
+        let memo = svc.open_or_create_self_memo().unwrap();
+        svc.add_member(&memo.id, &dev1).unwrap();
+        svc.add_member(&memo.id, &dev2).unwrap();
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

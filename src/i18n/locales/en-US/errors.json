@@ -49,6 +49,7 @@
   "milestone.empty_range": "No new messages or deliverables in the current task yet to archive",
   "journal.nothing_to_summarize": "This member has no new substantive activity in this group to summarize yet",
   "journal.cancelled_for_foreground": "Background stage report yielded to active foreground work",
+  "room.role_limit_reached": "A group chat can have at most {{max}} member(s) with role \"{{role}}\"",
   "message.empty": "Message content and attachments cannot both be empty",
   "message.not_found": "Message not found",
   "message.not_retryable": "Only failed agent replies can be regenerated in place",

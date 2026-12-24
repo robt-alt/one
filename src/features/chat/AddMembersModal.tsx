@@ -6,7 +6,12 @@ import { ipc } from "@/shared/api/ipcClient";
 import { AgentAvatar } from "@/shared/ui/Avatar";
 import { DualPanePicker, type PickerOption } from "@/shared/ui/DualPanePicker";
 import { Modal } from "@/shared/ui/Modal";
-import { getAgentRoleLabel } from "@/shared/utils/agentRoles";
+import {
+  getAgentRoleLabel,
+  MAX_MEMBERS_PER_ROLE,
+  normalizeAgentRoleKey,
+  selectIdsWithinRoleCap,
+} from "@/shared/utils/agentRoles";
 
 interface AddMembersModalProps {
   roomId: string;
@@ -24,9 +29,41 @@ export const AddMembersModal: React.FC<AddMembersModalProps> = ({ roomId, onClos
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
 
+  const isGroup = Boolean(room && room.kind === "group");
+  const agentById = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
+
+  const roleCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    if (!room || !isGroup) return counts;
+    for (const m of room.members) {
+      const rk = normalizeAgentRoleKey(m.title);
+      counts.set(rk, (counts.get(rk) || 0) + 1);
+    }
+    for (const id of selectedIds) {
+      const ag = agentById.get(id);
+      if (!ag) continue;
+      const rk = normalizeAgentRoleKey(ag.title);
+      counts.set(rk, (counts.get(rk) || 0) + 1);
+    }
+    return counts;
+  }, [room, isGroup, selectedIds, agentById]);
+
+  const handleSelectAllVisible = (visibleOptions: PickerOption[]) => {
+    setSelectedIds(
+      selectIdsWithinRoleCap(
+        selectedIds,
+        visibleOptions.map((o) => o.id),
+        agentById,
+        roleCounts,
+        { enforceCap: isGroup }
+      )
+    );
+  };
+
   const options: PickerOption[] = useMemo(() => {
     if (!room) return [];
     const existing = new Set(room.members.map((m) => m.id));
+    const selectedSet = new Set(selectedIds);
     return agents
       .filter(
         (a) =>
@@ -34,17 +71,28 @@ export const AddMembersModal: React.FC<AddMembersModalProps> = ({ roomId, onClos
           !(room.kind === "self" && defaultAdminId && a.id === defaultAdminId)
       )
       .map((a) => {
+        const rk = normalizeAgentRoleKey(a.title);
         const roleLabel = getAgentRoleLabel(a.title, t);
+        const isChecked = selectedSet.has(a.id);
+        const isRoleFull =
+          isGroup && !isChecked && (roleCounts.get(rk) || 0) >= MAX_MEMBERS_PER_ROLE;
         return {
           id: a.id,
           name: a.name,
           subtitle: [roleLabel, a.personality, a.provider].filter(Boolean).join(" · "),
           category: a.provider,
+          disabled: isRoleFull,
+          disabledBadge: isRoleFull
+            ? t("chat:createGroup.roleFullBadge", { max: MAX_MEMBERS_PER_ROLE })
+            : undefined,
+          disabledTip: isRoleFull
+            ? t("chat:createGroup.roleFullTip", { max: MAX_MEMBERS_PER_ROLE, role: roleLabel })
+            : undefined,
           avatar: <AgentAvatar emoji={a.avatar_emoji} color={a.avatar_color} size="sm" />,
           searchText: `${a.name} ${roleLabel} ${a.title} ${a.personality} ${a.provider}`,
         };
       });
-  }, [room, agents, defaultAdminId, t]);
+  }, [room, agents, defaultAdminId, isGroup, selectedIds, roleCounts, t]);
 
   const submit = async () => {
     if (!selectedIds.length) return;
@@ -85,10 +133,16 @@ export const AddMembersModal: React.FC<AddMembersModalProps> = ({ roomId, onClos
         </>
       }
     >
+      {isGroup && (
+        <div className="role-cap-notice-bar">
+          {t("chat:createGroup.roleCapHint", { max: MAX_MEMBERS_PER_ROLE })}
+        </div>
+      )}
       <DualPanePicker
         options={options}
         selectedIds={selectedIds}
         onChange={setSelectedIds}
+        onSelectAllVisible={handleSelectAllVisible}
         searchPlaceholder={t("chat:addMembers.searchPlaceholder")}
         selectedHeading={(c) => t("chat:addMembers.selectedTitle", { count: c })}
         emptyText={t("chat:addMembers.noAvailable")}

@@ -9,6 +9,9 @@ export interface PickerOption {
   category: string;
   badge?: string;
   locked?: boolean;
+  disabled?: boolean;
+  disabledBadge?: string;
+  disabledTip?: string;
   avatar: React.ReactNode;
   searchText: string;
 }
@@ -17,6 +20,7 @@ interface DualPanePickerProps {
   options: PickerOption[];
   selectedIds: string[];
   onChange: (nextIds: string[]) => void;
+  onSelectAllVisible?: (visibleOptions: PickerOption[]) => void;
   searchPlaceholder: string;
   selectedHeading: (count: number) => string;
   emptyText?: string;
@@ -28,6 +32,7 @@ export const DualPanePicker: React.FC<DualPanePickerProps> = ({
   options,
   selectedIds,
   onChange,
+  onSelectAllVisible,
   searchPlaceholder,
   selectedHeading,
   emptyText,
@@ -65,13 +70,20 @@ export const DualPanePicker: React.FC<DualPanePickerProps> = ({
     if (selectedSet.has(opt.id)) {
       onChange(selectedIds.filter((id) => id !== opt.id));
     } else {
+      if (opt.disabled) return;
       onChange([...selectedIds, opt.id]);
     }
   };
 
   const selectAllVisible = () => {
+    if (onSelectAllVisible) {
+      onSelectAllVisible(filtered);
+      return;
+    }
     const next = new Set(selectedIds);
-    for (const o of filtered) next.add(o.id);
+    for (const o of filtered) {
+      if (!o.disabled) next.add(o.id);
+    }
     onChange(Array.from(next));
   };
 
@@ -127,14 +139,23 @@ export const DualPanePicker: React.FC<DualPanePickerProps> = ({
           ) : (
             filtered.map((opt) => {
               const checked = selectedSet.has(opt.id);
+              const isRowDisabled = Boolean(opt.disabled) && !checked;
               return (
                 <button
                   key={opt.id}
                   type="button"
-                  className={`picker-row ${checked ? "selected" : ""}`}
+                  disabled={isRowDisabled}
+                  title={isRowDisabled ? opt.disabledTip : undefined}
+                  className={`picker-row ${checked ? "selected" : ""} ${
+                    isRowDisabled ? "is-disabled" : ""
+                  }`}
                   onClick={() => toggle(opt)}
                 >
-                  <span className={`picker-checkbox ${checked ? "checked" : ""} ${opt.locked ? "locked" : ""}`}>
+                  <span
+                    className={`picker-checkbox ${checked ? "checked" : ""} ${
+                      opt.locked ? "locked" : ""
+                    }`}
+                  >
                     {checked ? "✓" : ""}
                   </span>
                   {opt.avatar}
@@ -142,6 +163,9 @@ export const DualPanePicker: React.FC<DualPanePickerProps> = ({
                     <div className="list-item-top">
                       <span className="list-item-name">{opt.name}</span>
                       {opt.badge && <span className="badge admin-gold">{opt.badge}</span>}
+                      {isRowDisabled && opt.disabledBadge && (
+                        <span className="badge">{opt.disabledBadge}</span>
+                      )}
                     </div>
                     <div className="list-item-sub">{opt.subtitle}</div>
                   </div>

@@ -624,6 +624,23 @@
   background: var(--bg-active);
 }
 
+.picker-row.is-disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.picker-row.is-disabled:hover {
+  background: transparent;
+}
+
+.role-cap-notice-bar {
+  padding: 7px 18px;
+  font-size: 12px;
+  color: var(--text-sub);
+  background: var(--bg-side);
+  border-bottom: 1px solid var(--border);
+}
+
 .picker-checkbox {
   width: 18px;
   height: 18px;

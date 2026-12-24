@@ -1,6 +1,9 @@
 import type { TFunction } from "i18next";
 import type { SelectOption } from "@/shared/ui/Select";
 
+/** Maximum members sharing the same normalized role in a group chat (temporarily 1 on `main`). */
+export const MAX_MEMBERS_PER_ROLE = 1;
+
 export const AGENT_ROLE_KEYS = [
   "planning",
   "execution",
@@ -54,4 +57,37 @@ export function isBuiltInRolePrompt(text: string, t: AnyTFunction): boolean {
   return AGENT_ROLE_KEYS.some(
     (key) => t(`common:roles.${key}.defaultPrompt`, { defaultValue: "" }).trim() === trimmed
   );
+}
+
+/**
+ * Append candidate agent IDs into `selectedIds` while respecting `MAX_MEMBERS_PER_ROLE`
+ * per normalized role (used by both CreateGroupModal & AddMembersModal).
+ */
+export function selectIdsWithinRoleCap(
+  selectedIds: string[],
+  candidateIds: string[],
+  agentById: ReadonlyMap<string, { id: string; title?: string | null }>,
+  baseRoleCounts: ReadonlyMap<string, number>,
+  options?: { enforceCap?: boolean; exemptAgentId?: string | null; maxPerRole?: number }
+): string[] {
+  const enforceCap = options?.enforceCap ?? true;
+  const exemptId = options?.exemptAgentId || "";
+  const maxPerRole = options?.maxPerRole ?? MAX_MEMBERS_PER_ROLE;
+  const next = [...selectedIds];
+  const nextSet = new Set(selectedIds);
+  const counts = new Map(baseRoleCounts);
+  for (const id of candidateIds) {
+    if (nextSet.has(id)) continue;
+    const ag = agentById.get(id);
+    if (!ag) continue;
+    if (enforceCap && (!exemptId || ag.id !== exemptId)) {
+      const rk = normalizeAgentRoleKey(ag.title);
+      const cur = counts.get(rk) || 0;
+      if (cur >= maxPerRole) continue;
+      counts.set(rk, cur + 1);
+    }
+    next.push(id);
+    nextSet.add(id);
+  }
+  return next;
 }

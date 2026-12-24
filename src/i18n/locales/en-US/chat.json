@@ -221,6 +221,9 @@
     "allTab": "All",
     "selectedTitle": "Selected: {{count}}",
     "defaultAdminTag": "Default Admin",
+    "roleFullBadge": "Full {{max}}/{{max}}",
+    "roleFullTip": "Each group allows at most {{max}} member(s) per role (\"{{role}}\" is full)",
+    "roleCapHint": "Currently limited to {{max}} member per role in each group",
     "submit": "Create Group ({{count}})",
     "created": "Created group \"{{name}}\""
   },

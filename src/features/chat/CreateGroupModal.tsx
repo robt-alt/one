@@ -7,7 +7,12 @@ import { AgentAvatar, RoomAvatar } from "@/shared/ui/Avatar";
 import { DualPanePicker, type PickerOption } from "@/shared/ui/DualPanePicker";
 import { Modal } from "@/shared/ui/Modal";
 import { Select } from "@/shared/ui/Select";
-import { getAgentRoleLabel } from "@/shared/utils/agentRoles";
+import {
+  getAgentRoleLabel,
+  MAX_MEMBERS_PER_ROLE,
+  normalizeAgentRoleKey,
+  selectIdsWithinRoleCap,
+} from "@/shared/utils/agentRoles";
 import { readFileAsBase64 } from "@/shared/utils/media";
 import { buildWorkspaceSelectOptions } from "@/shared/utils/workspaceTree";
 
@@ -67,13 +72,42 @@ export const CreateGroupModal: React.FC<CreateGroupModalProps> = ({
     }
   };
 
+  const agentById = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
+
+  const selectedRoleCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const id of selectedIds) {
+      const ag = agentById.get(id);
+      if (!ag) continue;
+      const rk = normalizeAgentRoleKey(ag.title);
+      counts.set(rk, (counts.get(rk) || 0) + 1);
+    }
+    return counts;
+  }, [selectedIds, agentById]);
+
+  const handleSelectAllVisible = (visibleOptions: PickerOption[]) => {
+    setSelectedIds(
+      selectIdsWithinRoleCap(
+        selectedIds,
+        visibleOptions.map((o) => o.id),
+        agentById,
+        selectedRoleCounts,
+        { enforceCap: true }
+      )
+    );
+  };
+
   const options: PickerOption[] = useMemo(() => {
     const sorted = [...agents].sort(
       (a, b) => Number(b.id === defaultAdminId) - Number(a.id === defaultAdminId)
     );
+    const selectedSet = new Set(selectedIds);
     return sorted.map((a) => {
       const isDefAdmin = a.id === defaultAdminId;
+      const rk = normalizeAgentRoleKey(a.title);
       const roleLabel = getAgentRoleLabel(a.title, t);
+      const isChecked = selectedSet.has(a.id);
+      const isRoleFull = !isChecked && (selectedRoleCounts.get(rk) || 0) >= MAX_MEMBERS_PER_ROLE;
       return {
         id: a.id,
         name: a.name,
@@ -81,11 +115,18 @@ export const CreateGroupModal: React.FC<CreateGroupModalProps> = ({
         category: a.provider,
         badge: isDefAdmin ? t("chat:createGroup.defaultAdminTag") : undefined,
         locked: isDefAdmin,
+        disabled: isRoleFull,
+        disabledBadge: isRoleFull
+          ? t("chat:createGroup.roleFullBadge", { max: MAX_MEMBERS_PER_ROLE })
+          : undefined,
+        disabledTip: isRoleFull
+          ? t("chat:createGroup.roleFullTip", { max: MAX_MEMBERS_PER_ROLE, role: roleLabel })
+          : undefined,
         avatar: <AgentAvatar emoji={a.avatar_emoji} color={a.avatar_color} size="sm" />,
         searchText: `${a.name} ${roleLabel} ${a.title} ${a.personality} ${a.provider}`,
       };
     });
-  }, [agents, defaultAdminId, t]);
+  }, [agents, defaultAdminId, selectedIds, selectedRoleCounts, t]);
 
   const previewMembers = useMemo(
     () =>
@@ -272,11 +313,16 @@ export const CreateGroupModal: React.FC<CreateGroupModalProps> = ({
         </div>
       </div>
 
+      <div className="role-cap-notice-bar">
+        {t("chat:createGroup.roleCapHint", { max: MAX_MEMBERS_PER_ROLE })}
+      </div>
+
       <DualPanePicker
         dataTour="group-field-members"
         options={options}
         selectedIds={selectedIds}
         onChange={setSelectedIds}
+        onSelectAllVisible={handleSelectAllVisible}
         searchPlaceholder={t("chat:createGroup.searchPlaceholder")}
         selectedHeading={(c) => t("chat:createGroup.selectedTitle", { count: c })}
       />

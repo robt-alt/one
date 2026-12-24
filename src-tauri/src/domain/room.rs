@@ -3,6 +3,10 @@ use serde::{Deserialize, Serialize};
 use crate::domain::agent::Agent;
 use crate::domain::message::Message;
 
+/// Maximum number of members sharing the same normalized role in a group chat.
+/// Temporarily capped at 1 on `main` until multi-member Role Huddle lands.
+pub const MAX_MEMBERS_PER_ROLE: usize = 1;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RoomSession {
     pub provider_session_id: String,

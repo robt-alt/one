@@ -49,6 +49,7 @@
   "milestone.empty_range": "当前任务尚无新的对话或交付记录，暂无需归档",
   "journal.nothing_to_summarize": "该成员在本群暂无新的实质发言可供整理阶段报告",
   "journal.cancelled_for_foreground": "因前台对话优先，后台阶段报告整理已让路取消",
+  "room.role_limit_reached": "群聊内「{{role}}」职责最多只能添加 {{max}} 位成员",
   "message.empty": "消息内容与附件不能同时为空",
   "message.not_found": "消息不存在",
   "message.not_retryable": "仅支持对失败的智能体回复执行原地重试",

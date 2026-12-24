@@ -221,6 +221,9 @@
     "allTab": "全部",
     "selectedTitle": "已选：{{count}} 位好友",
     "defaultAdminTag": "默认群管",
+    "roleFullBadge": "同职责已满 {{max}}/{{max}}",
+    "roleFullTip": "每个群聊同一职责类型最多选择 {{max}} 位成员（「{{role}}」已满）",
+    "roleCapHint": "当前每个群聊同一职责类型仅限 {{max}} 位成员",
     "submit": "创建群聊（{{count}}）",
     "created": "已创建群聊「{{name}}」"
   },
