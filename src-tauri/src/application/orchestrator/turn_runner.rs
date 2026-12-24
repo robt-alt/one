@@ -41,7 +41,7 @@ use crate::domain::orchestration::prompt_builder::{
 use crate::domain::orchestration::prompt_templates::{render_template, PromptId, PromptLocale};
 use crate::domain::room_doc::{CreateRoomDocInput, UpdateRoomDocInput};
 use crate::domain::orchestration::routing_pipeline::{
-    evaluate_relay_routing, RelayAction, RelayContext,
+    evaluate_relay_routing, trace_has_unapproved_write_permission, RelayAction, RelayContext,
 };
 use crate::domain::orchestration::routing_rules::RerouteHint;
 use crate::domain::orchestration::topic_summarizer::build_topic_summary;
@@ -62,6 +62,7 @@ use crate::infra::sqlite::{
     room_repo::{RoomRepo, SessionPatch},
     topic_repo::TopicRepo,
     vault_repo::VaultRepo,
+    work_repo::WorkRepo,
     workspace_repo::WorkspaceRepo,
 };
 use crate::shared::events::DomainEvent;
@@ -1905,10 +1906,20 @@ impl OrchestratorService {
         let pending_req_left = trace_id
             .map(|tid| self.state.has_pending_required(tid))
             .unwrap_or(false);
-        let trace_nodes: Vec<TurnTraceNode> = trace_id
+        let topic_msgs = trace_id
             .and_then(|tid| topic_repo.get_topic_messages(&room_id, tid).ok())
-            .map(|tmsgs| extract_trace_nodes(&tmsgs, &latest_room.admin_agent_id))
             .unwrap_or_default();
+        let pending_human_gate = if topic_msgs
+            .iter()
+            .any(|m| m.sender_type == "agent" && m.meta.get("write_permission_request").is_some())
+        {
+            let launched_ids = WorkRepo::new(self.state.db.clone()).list_launched_source_msg_ids(&room_id);
+            trace_has_unapproved_write_permission(&topic_msgs, &launched_ids)
+        } else {
+            false
+        };
+        let trace_nodes: Vec<TurnTraceNode> =
+            extract_trace_nodes(&topic_msgs, &latest_room.admin_agent_id);
         let relay = evaluate_relay_routing(&RelayContext {
             room: &latest_room,
             hop,
@@ -1922,6 +1933,7 @@ impl OrchestratorService {
             next_hint: &processed.next_hint,
             admin_managed,
             pending_required_left: pending_req_left,
+            pending_human_gate,
             member_names: &processed.member_names,
             trace_nodes: &trace_nodes,
         });

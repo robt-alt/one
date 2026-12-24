@@ -13,7 +13,10 @@ pub use coarse_role::{
     apply_coarse_role_decision, should_use_two_stage_routing, CoarseRoleOutcome,
 };
 pub use ingress::{evaluate_ingress_routing, IngressAction, IngressContext, IngressOutcome};
-pub use relay::{evaluate_relay_routing, RelayAction, RelayContext, RelayOutcome};
+pub use relay::{
+    evaluate_relay_routing, trace_has_unapproved_write_permission, RelayAction, RelayContext,
+    RelayOutcome,
+};
 
 /// Candidate count above which One switches both member prompts (role-aggregated roster)
 /// and Group Admin dispatch (Stage-1 coarse role narrowing -> Stage-2 fine member pick).

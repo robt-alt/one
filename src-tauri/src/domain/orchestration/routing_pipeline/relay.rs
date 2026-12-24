@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
+use crate::domain::message::Message;
 use crate::domain::orchestration::directives::is_waiting_for_user_hint_for;
 use crate::domain::orchestration::loop_detector::{assess_relay_loop, TurnTraceNode};
 use crate::domain::orchestration::prompt_templates::PromptLocale;
@@ -25,8 +26,23 @@ pub struct RelayContext<'a> {
     pub next_hint: &'a str,
     pub admin_managed: bool,
     pub pending_required_left: bool,
+    pub pending_human_gate: bool,
     pub member_names: &'a HashMap<String, String>,
     pub trace_nodes: &'a [TurnTraceNode],
+}
+
+/// Pure structural check (zero keyword matching): returns `true` when any message in the current
+/// `trace_id` has raised a `meta.write_permission_request` awaiting human UI approval and that
+/// message has not yet been launched into a non-cancelled WorkOrder.
+pub fn trace_has_unapproved_write_permission(
+    topic_messages: &[Message],
+    launched_source_msg_ids: &HashSet<i64>,
+) -> bool {
+    topic_messages.iter().any(|m| {
+        m.sender_type == "agent"
+            && m.meta.get("write_permission_request").is_some()
+            && !launched_source_msg_ids.contains(&m.id)
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,6 +98,9 @@ impl RelayRule for WaitingForHumanRule {
     fn evaluate(&self, ctx: &RelayContext<'_>) -> Option<(RelayAction, String)> {
         if ctx.handoff_status == "NEED_HUMAN" {
             return Some((RelayAction::Stop, "handoff=NEED_HUMAN".to_string()));
+        }
+        if ctx.pending_human_gate {
+            return Some((RelayAction::Stop, "pending_human_gate".to_string()));
         }
         let user_label = ctx.room.effective_user_label("用户");
         if !ctx.room.admin_enabled && is_waiting_for_user_hint_for(ctx.next_hint, user_label) {
@@ -280,5 +299,44 @@ pub fn evaluate_relay_routing(ctx: &RelayContext<'_>) -> RelayOutcome {
     RelayOutcome {
         action: RelayAction::Stop,
         trace,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{json, Map};
+
+    fn mk_agent_msg(id: i64, has_write_perm: bool) -> Message {
+        let mut meta = Map::new();
+        if has_write_perm {
+            meta.insert(
+                "write_permission_request".to_string(),
+                json!({ "title": "M1 国密拦截层", "target_cwd": "/tmp/repo" }),
+            );
+        }
+        Message {
+            id,
+            room_id: "r1".to_string(),
+            sender_type: "agent".to_string(),
+            sender_id: "ag_5".to_string(),
+            sender_name: "开发老王".to_string(),
+            content: "已提交写入工单".to_string(),
+            attachments: Vec::new(),
+            mentions: Vec::new(),
+            meta,
+            created_at: 1.0,
+        }
+    }
+
+    #[test]
+    fn unapproved_write_permission_in_same_trace_triggers_pending_human_gate() {
+        let msgs = vec![mk_agent_msg(128, true), mk_agent_msg(129, false)];
+        let none_launched = HashSet::new();
+        assert!(trace_has_unapproved_write_permission(&msgs, &none_launched));
+
+        let mut launched = HashSet::new();
+        launched.insert(128);
+        assert!(!trace_has_unapproved_write_permission(&msgs, &launched));
     }
 }
