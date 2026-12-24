@@ -9,6 +9,13 @@ pub fn normalize_doc_node_type(raw: &str) -> &'static str {
     }
 }
 
+pub fn normalize_doc_status(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "draft" | "草稿" => "draft",
+        _ => "published",
+    }
+}
+
 pub fn normalize_doc_category(raw: &str) -> &'static str {
     match raw.trim().to_ascii_lowercase().as_str() {
         "design" | "设计" | "设计文档" => "design",
@@ -69,6 +76,15 @@ pub struct ProjectDoc {
     pub source_msg_id: Option<i64>,
     pub author_name: String,
     pub version: i64,
+    pub status: String,
+    pub has_draft: bool,
+    pub draft_parent_id: Option<i64>,
+    pub draft_parent_set: bool,
+    pub draft_title: String,
+    pub draft_category: String,
+    pub draft_summary: String,
+    pub draft_content: String,
+    pub draft_updated_at: f64,
     pub created_at: f64,
     pub updated_at: f64,
 }
@@ -76,6 +92,14 @@ pub struct ProjectDoc {
 impl ProjectDoc {
     pub fn is_folder(&self) -> bool {
         normalize_doc_node_type(&self.node_type) == "folder"
+    }
+
+    pub fn is_published(&self) -> bool {
+        self.is_folder() || normalize_doc_status(&self.status) == "published"
+    }
+
+    pub fn is_draft_only(&self) -> bool {
+        !self.is_folder() && normalize_doc_status(&self.status) == "draft"
     }
 }
 

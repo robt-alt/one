@@ -206,7 +206,7 @@ impl WorkService {
                     && !verified.contains(&did)
                     && self
                         .doc_repo
-                        .get_in_root(&root_ws_id, did)
+                        .get_published_in_root(&root_ws_id, did)
                         .ok()
                         .flatten()
                         .is_some()

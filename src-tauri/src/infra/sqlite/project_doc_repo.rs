@@ -1,8 +1,8 @@
 use rusqlite::{params, OptionalExtension, Row};
 
 use crate::domain::project_doc::{
-    normalize_doc_category, normalize_doc_node_type, CreateProjectDocInput, ProjectDoc,
-    UpdateProjectDocInput,
+    normalize_doc_category, normalize_doc_node_type, normalize_doc_status, CreateProjectDocInput,
+    ProjectDoc, UpdateProjectDocInput,
 };
 use crate::infra::sqlite::db::Database;
 use crate::shared::error::{AppError, AppResult};
@@ -32,6 +32,11 @@ fn derive_doc_summary(raw_summary: &str, content: &str, is_folder: bool) -> Stri
 
 fn decode_project_doc(row: &Row<'_>) -> rusqlite::Result<ProjectDoc> {
     let raw_node_type: String = row.get("node_type").unwrap_or_else(|_| "doc".to_string());
+    let raw_status: String = row
+        .get("status")
+        .unwrap_or_else(|_| "published".to_string());
+    let has_draft_int: i64 = row.get("has_draft").unwrap_or(0);
+    let draft_parent_set_int: i64 = row.get("draft_parent_set").unwrap_or(0);
     Ok(ProjectDoc {
         id: row.get("id")?,
         root_workspace_id: row.get("root_workspace_id")?,
@@ -49,6 +54,15 @@ fn decode_project_doc(row: &Row<'_>) -> rusqlite::Result<ProjectDoc> {
         source_msg_id: row.get("source_msg_id")?,
         author_name: row.get("author_name")?,
         version: row.get("version")?,
+        status: normalize_doc_status(&raw_status).to_string(),
+        has_draft: has_draft_int != 0,
+        draft_parent_id: row.get("draft_parent_id").unwrap_or(None),
+        draft_parent_set: draft_parent_set_int != 0,
+        draft_title: row.get("draft_title").unwrap_or_default(),
+        draft_category: row.get("draft_category").unwrap_or_default(),
+        draft_summary: row.get("draft_summary").unwrap_or_default(),
+        draft_content: row.get("draft_content").unwrap_or_default(),
+        draft_updated_at: row.get("draft_updated_at").unwrap_or(0.0),
         created_at: row.get("created_at")?,
         updated_at: row.get("updated_at")?,
     })
@@ -81,6 +95,31 @@ impl ProjectDocRepo {
         Ok(rows)
     }
 
+    /// Formal root-project listing for Agents, MCP tools, `@` mentions, and Work Orders:
+    /// excludes unpublished `status = 'draft'` documents so unconfirmed drafts stay invisible
+    /// to formal readers. Published docs with pending `has_draft` shadow edits still expose
+    /// only their formal published fields (`title`, `summary`, `content`, `version`).
+    pub fn list_published_by_root(
+        &self,
+        root_workspace_id: &str,
+        limit: usize,
+    ) -> AppResult<Vec<ProjectDoc>> {
+        let conn = self.db.lock();
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT * FROM project_docs
+            WHERE root_workspace_id = ?1
+              AND (node_type = 'folder' OR status = 'published')
+            ORDER BY sort_order ASC, created_at ASC, id ASC
+            LIMIT ?2
+            "#,
+        )?;
+        let rows = stmt
+            .query_map(params![root_workspace_id, limit as i64], decode_project_doc)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
     pub fn get(&self, doc_id: i64) -> AppResult<Option<ProjectDoc>> {
         let conn = self.db.lock();
         let row = conn
@@ -93,13 +132,34 @@ impl ProjectDocRepo {
         Ok(row)
     }
 
-    /// Strict root-project scoped lookup used by Agent `[READ_DOC: #id]` retrieval
-    /// so cross-project access is structurally impossible.
+    /// Strict root-project scoped lookup used by internal management operations.
     pub fn get_in_root(&self, root_workspace_id: &str, doc_id: i64) -> AppResult<Option<ProjectDoc>> {
         let conn = self.db.lock();
         let row = conn
             .query_row(
                 "SELECT * FROM project_docs WHERE id = ?1 AND root_workspace_id = ?2",
+                params![doc_id, root_workspace_id],
+                decode_project_doc,
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    /// Strict root-project scoped formal lookup used by Agent `[READ_DOC]`, MCP `read_project_doc`,
+    /// `@` reference resolution, and Work Orders: rejects unpublished drafts (`status = 'draft'`).
+    pub fn get_published_in_root(
+        &self,
+        root_workspace_id: &str,
+        doc_id: i64,
+    ) -> AppResult<Option<ProjectDoc>> {
+        let conn = self.db.lock();
+        let row = conn
+            .query_row(
+                r#"
+                SELECT * FROM project_docs
+                WHERE id = ?1 AND root_workspace_id = ?2
+                  AND (node_type = 'folder' OR status = 'published')
+                "#,
                 params![doc_id, root_workspace_id],
                 decode_project_doc,
             )
@@ -150,6 +210,23 @@ impl ProjectDocRepo {
         source_workspace_name: &str,
         input: &CreateProjectDocInput,
     ) -> AppResult<ProjectDoc> {
+        self.create_with_status(
+            root_workspace_id,
+            source_workspace_id,
+            source_workspace_name,
+            input,
+            "published",
+        )
+    }
+
+    pub fn create_with_status(
+        &self,
+        root_workspace_id: &str,
+        source_workspace_id: &str,
+        source_workspace_name: &str,
+        input: &CreateProjectDocInput,
+        raw_status: &str,
+    ) -> AppResult<ProjectDoc> {
         let root_id = root_workspace_id.trim();
         let validated_parent = match input.parent_id {
             Some(pid) if pid > 0 => {
@@ -167,6 +244,12 @@ impl ProjectDocRepo {
         let ts = now_epoch();
         let node_type = normalize_doc_node_type(&input.node_type);
         let is_folder = node_type == "folder";
+        let status = if is_folder {
+            "published"
+        } else {
+            normalize_doc_status(raw_status)
+        };
+        let is_draft_create = status == "draft";
         let category = if is_folder {
             "design"
         } else {
@@ -174,7 +257,23 @@ impl ProjectDocRepo {
         };
         let title = truncate_chars(input.title.trim(), 120);
         let content = input.content.trim();
-        let summary = derive_doc_summary(&input.summary, content, is_folder);
+        let summary = if is_draft_create {
+            String::new()
+        } else {
+            derive_doc_summary(&input.summary, content, is_folder)
+        };
+        let published_content = if is_draft_create { "" } else { content };
+        let initial_version: i64 = if is_draft_create { 0 } else { 1 };
+        let has_draft: i64 = if is_draft_create { 1 } else { 0 };
+        let draft_title = if is_draft_create { title.as_str() } else { "" };
+        let draft_category = if is_draft_create { category } else { "" };
+        let draft_summary = if is_draft_create {
+            input.summary.trim()
+        } else {
+            ""
+        };
+        let draft_content = if is_draft_create { content } else { "" };
+        let draft_updated_at = if is_draft_create { ts } else { 0.0 };
         let sort_order = self.next_sort_order(root_id, validated_parent)?;
 
         let doc_id = {
@@ -186,8 +285,14 @@ impl ProjectDocRepo {
                     title, category, summary, content,
                     source_workspace_id, source_workspace_name,
                     source_room_id, source_room_name, source_msg_id,
-                    author_name, version, created_at, updated_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 1, ?15, ?16)
+                    author_name, version,
+                    status, has_draft, draft_parent_id, draft_parent_set,
+                    draft_title, draft_category, draft_summary, draft_content, draft_updated_at,
+                    created_at, updated_at
+                ) VALUES (
+                    ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
+                    ?16, ?17, NULL, 0, ?18, ?19, ?20, ?21, ?22, ?23, ?24
+                )
                 "#,
                 params![
                     root_id,
@@ -197,13 +302,21 @@ impl ProjectDocRepo {
                     title,
                     category,
                     summary,
-                    content,
+                    published_content,
                     source_workspace_id.trim(),
                     source_workspace_name.trim(),
                     input.source_room_id.trim(),
                     input.source_room_name.trim(),
                     input.source_msg_id,
                     input.author_name.trim(),
+                    initial_version,
+                    status,
+                    has_draft,
+                    draft_title,
+                    draft_category,
+                    draft_summary,
+                    draft_content,
+                    draft_updated_at,
                     ts,
                     ts
                 ],
@@ -211,6 +324,321 @@ impl ProjectDocRepo {
             conn.last_insert_rowid()
         };
         Ok(self.get(doc_id)?.expect("project doc just inserted"))
+    }
+
+    /// Persist auto-saved draft edits strictly into the draft shadow columns without touching
+    /// formal published fields (`title`, `category`, `summary`, `content`, `parent_id`, `version`).
+    pub fn save_draft(
+        &self,
+        doc_id: i64,
+        patch: &UpdateProjectDocInput,
+    ) -> AppResult<Option<ProjectDoc>> {
+        let Some(existing) = self.get(doc_id)? else {
+            return Ok(None);
+        };
+        if existing.is_folder() {
+            return self.update(doc_id, patch);
+        }
+
+        let base_parent = if existing.draft_parent_set {
+            existing.draft_parent_id
+        } else {
+            existing.parent_id
+        };
+        let (next_draft_parent_id, next_draft_parent_set) = match patch.parent_id {
+            Some(Some(pid)) if pid > 0 => {
+                if pid == doc_id || self.is_descendant_of(pid, doc_id)? {
+                    return Err(AppError::invalid("project_doc.cycle_detected"));
+                }
+                let Some(parent) = self.get(pid)? else {
+                    return Err(AppError::invalid("project_doc.parent_invalid"));
+                };
+                if parent.root_workspace_id != existing.root_workspace_id {
+                    return Err(AppError::invalid("project_doc.parent_invalid"));
+                }
+                (Some(pid), true)
+            }
+            Some(_) => (None, true),
+            None => (base_parent, existing.draft_parent_set),
+        };
+
+        let base_title = if existing.has_draft && !existing.draft_title.is_empty() {
+            existing.draft_title.as_str()
+        } else {
+            existing.title.as_str()
+        };
+        let next_draft_title = patch
+            .title
+            .as_deref()
+            .map(|s| truncate_chars(s.trim(), 120))
+            .unwrap_or_else(|| base_title.to_string());
+
+        let base_cat = if existing.has_draft && !existing.draft_category.is_empty() {
+            existing.draft_category.as_str()
+        } else {
+            existing.category.as_str()
+        };
+        let next_draft_category = patch
+            .category
+            .as_deref()
+            .map(normalize_doc_category)
+            .unwrap_or_else(|| normalize_doc_category(base_cat))
+            .to_string();
+
+        let base_summary = if existing.has_draft {
+            existing.draft_summary.as_str()
+        } else {
+            existing.summary.as_str()
+        };
+        let next_draft_summary = patch
+            .summary
+            .as_deref()
+            .map(|s| truncate_chars(s.trim(), 80))
+            .unwrap_or_else(|| base_summary.to_string());
+
+        let base_content = if existing.has_draft {
+            existing.draft_content.as_str()
+        } else {
+            existing.content.as_str()
+        };
+        let next_draft_content = patch
+            .content
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or(base_content)
+            .to_string();
+
+        // For brand-new unpublished drafts, if parent changed in the editor popover, also relocate
+        // the draft row in the outline tree immediately so it shows under its chosen parent.
+        let (next_tree_parent_id, next_sort_order) = if existing.is_draft_only()
+            && next_draft_parent_set
+            && next_draft_parent_id != existing.parent_id
+        {
+            (
+                next_draft_parent_id,
+                self.next_sort_order(&existing.root_workspace_id, next_draft_parent_id)?,
+            )
+        } else {
+            (existing.parent_id, existing.sort_order)
+        };
+
+        let ts = now_epoch();
+        {
+            let conn = self.db.lock();
+            conn.execute(
+                r#"
+                UPDATE project_docs
+                SET parent_id = ?1,
+                    sort_order = ?2,
+                    has_draft = 1,
+                    draft_parent_id = ?3,
+                    draft_parent_set = ?4,
+                    draft_title = ?5,
+                    draft_category = ?6,
+                    draft_summary = ?7,
+                    draft_content = ?8,
+                    draft_updated_at = ?9
+                WHERE id = ?10
+                "#,
+                params![
+                    next_tree_parent_id,
+                    next_sort_order,
+                    next_draft_parent_id,
+                    if next_draft_parent_set { 1_i64 } else { 0_i64 },
+                    next_draft_title,
+                    next_draft_category,
+                    next_draft_summary,
+                    next_draft_content,
+                    ts,
+                    doc_id
+                ],
+            )?;
+        }
+        self.get(doc_id)
+    }
+
+    /// Atomically confirm & publish a draft (either a brand-new `status = 'draft'` document or
+    /// pending draft edits on a published document) into formal published fields.
+    pub fn publish(
+        &self,
+        doc_id: i64,
+        patch: &UpdateProjectDocInput,
+    ) -> AppResult<Option<ProjectDoc>> {
+        let Some(existing) = self.get(doc_id)? else {
+            return Ok(None);
+        };
+        if existing.is_folder() {
+            return self.update(doc_id, patch);
+        }
+
+        let effective_parent_patch = match patch.parent_id {
+            Some(p) => Some(p),
+            None if existing.draft_parent_set => Some(existing.draft_parent_id),
+            None => None,
+        };
+        let (next_parent_id, parent_changed) = match effective_parent_patch {
+            Some(Some(pid)) if pid > 0 => {
+                if pid == doc_id || self.is_descendant_of(pid, doc_id)? {
+                    return Err(AppError::invalid("project_doc.cycle_detected"));
+                }
+                let Some(parent) = self.get(pid)? else {
+                    return Err(AppError::invalid("project_doc.parent_invalid"));
+                };
+                if parent.root_workspace_id != existing.root_workspace_id {
+                    return Err(AppError::invalid("project_doc.parent_invalid"));
+                }
+                (Some(pid), existing.parent_id != Some(pid))
+            }
+            Some(_) => (None, existing.parent_id.is_some()),
+            None => (existing.parent_id, false),
+        };
+        let next_sort_order = if parent_changed {
+            self.next_sort_order(&existing.root_workspace_id, next_parent_id)?
+        } else {
+            existing.sort_order
+        };
+
+        let raw_title = patch
+            .title
+            .as_deref()
+            .or_else(|| {
+                if existing.has_draft && !existing.draft_title.trim().is_empty() {
+                    Some(existing.draft_title.as_str())
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(&existing.title)
+            .trim();
+        if raw_title.is_empty() {
+            return Err(AppError::invalid("project_doc.title_required"));
+        }
+        let next_title = truncate_chars(raw_title, 120);
+
+        let raw_category = patch
+            .category
+            .as_deref()
+            .or_else(|| {
+                if existing.has_draft && !existing.draft_category.trim().is_empty() {
+                    Some(existing.draft_category.as_str())
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(&existing.category);
+        let next_category = normalize_doc_category(raw_category).to_string();
+
+        let next_content = patch
+            .content
+            .as_deref()
+            .or_else(|| {
+                if existing.has_draft {
+                    Some(existing.draft_content.as_str())
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(&existing.content)
+            .trim()
+            .to_string();
+
+        let raw_summary = patch
+            .summary
+            .as_deref()
+            .or_else(|| {
+                if existing.has_draft {
+                    Some(existing.draft_summary.as_str())
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(&existing.summary);
+        let next_summary = derive_doc_summary(raw_summary, &next_content, false);
+
+        let was_draft_only = existing.is_draft_only();
+        let content_changed = next_title != existing.title
+            || next_category != existing.category
+            || next_summary != existing.summary
+            || next_content != existing.content;
+        let next_version = if was_draft_only {
+            1
+        } else if content_changed {
+            existing.version.max(1) + 1
+        } else {
+            existing.version.max(1)
+        };
+
+        let ts = now_epoch();
+        {
+            let conn = self.db.lock();
+            conn.execute(
+                r#"
+                UPDATE project_docs
+                SET parent_id = ?1,
+                    sort_order = ?2,
+                    title = ?3,
+                    category = ?4,
+                    summary = ?5,
+                    content = ?6,
+                    version = ?7,
+                    status = 'published',
+                    has_draft = 0,
+                    draft_parent_id = NULL,
+                    draft_parent_set = 0,
+                    draft_title = '',
+                    draft_category = '',
+                    draft_summary = '',
+                    draft_content = '',
+                    draft_updated_at = 0,
+                    updated_at = ?8
+                WHERE id = ?9
+                "#,
+                params![
+                    next_parent_id,
+                    next_sort_order,
+                    next_title,
+                    next_category,
+                    next_summary,
+                    next_content,
+                    next_version,
+                    ts,
+                    doc_id
+                ],
+            )?;
+        }
+        self.get(doc_id)
+    }
+
+    /// Discard pending draft state:
+    /// - For a never-published draft (`status = 'draft'`), deletes the row and returns `Ok(None)`.
+    /// - For an already-published doc, clears all `draft_*` shadow columns and keeps formal `vN` untouched.
+    pub fn discard_draft(&self, doc_id: i64) -> AppResult<Option<ProjectDoc>> {
+        let Some(existing) = self.get(doc_id)? else {
+            return Ok(None);
+        };
+        if existing.is_draft_only() {
+            self.delete(doc_id)?;
+            return Ok(None);
+        }
+        {
+            let conn = self.db.lock();
+            conn.execute(
+                r#"
+                UPDATE project_docs
+                SET has_draft = 0,
+                    draft_parent_id = NULL,
+                    draft_parent_set = 0,
+                    draft_title = '',
+                    draft_category = '',
+                    draft_summary = '',
+                    draft_content = '',
+                    draft_updated_at = 0
+                WHERE id = ?1
+                "#,
+                params![doc_id],
+            )?;
+        }
+        self.get(doc_id)
     }
 
     pub fn update(

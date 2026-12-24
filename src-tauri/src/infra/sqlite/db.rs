@@ -304,6 +304,15 @@ impl Database {
                 source_msg_id INTEGER,
                 author_name TEXT NOT NULL DEFAULT '',
                 version INTEGER NOT NULL DEFAULT 1,
+                status TEXT NOT NULL DEFAULT 'published',
+                has_draft INTEGER NOT NULL DEFAULT 0,
+                draft_parent_id INTEGER,
+                draft_parent_set INTEGER NOT NULL DEFAULT 0,
+                draft_title TEXT NOT NULL DEFAULT '',
+                draft_category TEXT NOT NULL DEFAULT '',
+                draft_summary TEXT NOT NULL DEFAULT '',
+                draft_content TEXT NOT NULL DEFAULT '',
+                draft_updated_at REAL NOT NULL DEFAULT 0,
                 created_at REAL NOT NULL,
                 updated_at REAL NOT NULL
             );
@@ -584,6 +593,60 @@ impl Database {
         if !pdoc_cols.contains("sort_order") {
             conn.execute(
                 "ALTER TABLE project_docs ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
+        if !pdoc_cols.contains("status") {
+            conn.execute(
+                "ALTER TABLE project_docs ADD COLUMN status TEXT NOT NULL DEFAULT 'published'",
+                [],
+            )?;
+        }
+        if !pdoc_cols.contains("has_draft") {
+            conn.execute(
+                "ALTER TABLE project_docs ADD COLUMN has_draft INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
+        if !pdoc_cols.contains("draft_parent_id") {
+            conn.execute(
+                "ALTER TABLE project_docs ADD COLUMN draft_parent_id INTEGER",
+                [],
+            )?;
+        }
+        if !pdoc_cols.contains("draft_parent_set") {
+            conn.execute(
+                "ALTER TABLE project_docs ADD COLUMN draft_parent_set INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
+        if !pdoc_cols.contains("draft_title") {
+            conn.execute(
+                "ALTER TABLE project_docs ADD COLUMN draft_title TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
+        if !pdoc_cols.contains("draft_category") {
+            conn.execute(
+                "ALTER TABLE project_docs ADD COLUMN draft_category TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
+        if !pdoc_cols.contains("draft_summary") {
+            conn.execute(
+                "ALTER TABLE project_docs ADD COLUMN draft_summary TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
+        if !pdoc_cols.contains("draft_content") {
+            conn.execute(
+                "ALTER TABLE project_docs ADD COLUMN draft_content TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
+        if !pdoc_cols.contains("draft_updated_at") {
+            conn.execute(
+                "ALTER TABLE project_docs ADD COLUMN draft_updated_at REAL NOT NULL DEFAULT 0",
                 [],
             )?;
         }

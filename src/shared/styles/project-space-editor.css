@@ -534,6 +534,45 @@
   background: rgba(51, 112, 255, 0.03);
 }
 
+.pdoc-draft-notice-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 9px 14px;
+  margin-bottom: 16px;
+  border-radius: 10px;
+  border: 1px solid rgba(245, 158, 11, 0.34);
+  background: rgba(254, 243, 199, 0.45);
+  color: #92400e;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.pdoc-draft-notice-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.pdoc-draft-notice-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: #f59e0b;
+}
+
+.pdoc-draft-notice-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
 .pinline-kbd {
   margin-left: 5px;
   font-size: 10.5px;

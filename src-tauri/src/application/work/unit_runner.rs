@@ -712,7 +712,7 @@ pub async fn execute_work_unit(
     let has_project_docs = !root_ws_id.trim().is_empty()
         && (!linked_docs.is_empty()
             || doc_repo
-                .list_by_root(&root_ws_id, 12)
+                .list_published_by_root(&root_ws_id, 12)
                 .unwrap_or_default()
                 .iter()
                 .any(|d| !d.is_folder()));

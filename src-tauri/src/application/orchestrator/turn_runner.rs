@@ -260,7 +260,9 @@ impl OrchestratorService {
             .flatten()
             .unwrap_or_else(|| (room.workspace_id.clone(), String::new()));
         let project_docs = if !root_ws_id.is_empty() {
-            doc_repo.list_by_root(&root_ws_id, 24).unwrap_or_default()
+            doc_repo
+                .list_published_by_root(&root_ws_id, 24)
+                .unwrap_or_default()
         } else {
             Vec::new()
         };
@@ -647,7 +649,7 @@ impl OrchestratorService {
                 let mut fetched_docs = Vec::new();
                 let mut missing_docs = Vec::new();
                 for did in req_doc_ids {
-                    match doc_repo.get_in_root(&root_ws_id, did).ok().flatten() {
+                    match doc_repo.get_published_in_root(&root_ws_id, did).ok().flatten() {
                         Some(doc) if !doc.is_folder() || !doc.content.trim().is_empty() => {
                             fetched_docs_used.push((doc.id, doc.title.clone(), doc.version));
                             fetched_docs.push(doc);
@@ -939,7 +941,11 @@ impl OrchestratorService {
                 if !seen_cited.insert(did) {
                     continue;
                 }
-                if let Some(doc) = doc_repo.get_in_root(&root_ws_id, did).ok().flatten() {
+                if let Some(doc) = doc_repo
+                    .get_published_in_root(&root_ws_id, did)
+                    .ok()
+                    .flatten()
+                {
                     cited_docs_used.push((doc.id, doc.title));
                 }
             }

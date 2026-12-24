@@ -21,7 +21,9 @@ import {
   buildDocChildrenMap,
   countReadableDocs,
   getDocAncestors,
+  getDocDisplayTitle,
   getFirstSelectableNode,
+  isDocDraftOnly,
   isDocFolder,
   planDocMovePatches,
 } from "@/shared/utils/projectDocTree";
@@ -113,7 +115,11 @@ export const ProjectSpaceView: React.FC<ProjectSpaceViewProps> = ({ rootWorkspac
     return getFirstSelectableNode(rootDocs);
   }, [rootDocs, selectedDocId]);
 
-  const isEditingActive = Boolean(activeDoc && editingDocId === activeDoc.id);
+  // Unpublished drafts (`status === "draft"`) always open directly in the draft editor so they
+  // are never mistaken for a formal published document before explicit confirmation.
+  const isEditingActive = Boolean(
+    activeDoc && (editingDocId === activeDoc.id || isDocDraftOnly(activeDoc))
+  );
 
   useEffect(() => {
     if (activeDoc && activeDoc.id !== selectedDocId) {
@@ -170,7 +176,7 @@ export const ProjectSpaceView: React.FC<ProjectSpaceViewProps> = ({ rootWorkspac
         ))}
         <span className="pspace-crumb-seg">
           <span className="pspace-crumb-sep">/</span>
-          <span className="pspace-crumb-cur">{activeDoc.title}</span>
+          <span className="pspace-crumb-cur">{getDocDisplayTitle(activeDoc)}</span>
         </span>
       </nav>
     ) : null;
@@ -183,7 +189,7 @@ export const ProjectSpaceView: React.FC<ProjectSpaceViewProps> = ({ rootWorkspac
       if (catFilter !== "all") setCatFilter("all");
       const selfName = resolveSelfNickname(rooms, activeRoomId, t("common:labels.meShort"));
       const authors = formatDocContributors(undefined, selfName, t("common:labels.meShort"));
-      const created = await ipc.createProjectDoc({
+      const created = await ipc.createProjectDocDraft({
         workspace_id: effectiveRootId,
         parent_id: parentId,
         node_type: "doc",
@@ -225,6 +231,38 @@ export const ProjectSpaceView: React.FC<ProjectSpaceViewProps> = ({ rootWorkspac
     if (await copyTextToClipboard(doc.content)) {
       toast(t("projectSpace:copied"));
     }
+  };
+
+  const handleDiscardDraft = (doc: ProjectDoc) => {
+    const isUnpublished = isDocDraftOnly(doc);
+    const displayTitle = getDocDisplayTitle(doc);
+    openModal({
+      type: "confirm",
+      title: isUnpublished
+        ? t("projectSpace:inline.deleteDraftTitle")
+        : t("projectSpace:inline.discardDraftTitle"),
+      message: isUnpublished
+        ? t("projectSpace:inline.deleteDraftConfirm", { title: displayTitle })
+        : t("projectSpace:inline.discardDraftConfirm", { title: doc.title }),
+      danger: true,
+      confirmLabel: isUnpublished
+        ? t("projectSpace:inline.deleteDraftBtn")
+        : t("projectSpace:inline.discardDraftBtn"),
+      onConfirm: async () => {
+        const remaining = await ipc.discardProjectDocDraft(doc.id);
+        if (remaining) {
+          upsertProjectDoc(remaining);
+          toast(t("projectSpace:toast.draftDiscarded"));
+        } else {
+          if (selectedDocId === doc.id) {
+            selectProjectSpaceDoc(doc.parent_id ?? null);
+          }
+          setEditingDocId(null);
+          setJustCreatedDocId(null);
+          toast(t("projectSpace:toast.draftDeleted", { title: displayTitle }));
+        }
+      },
+    });
   };
 
   const handleDelete = (doc: ProjectDoc) => {
@@ -439,6 +477,11 @@ export const ProjectSpaceView: React.FC<ProjectSpaceViewProps> = ({ rootWorkspac
                   setEditingDocId(null);
                   setJustCreatedDocId(null);
                 }}
+                onDraftDeleted={(deleted) => {
+                  selectProjectSpaceDoc(deleted.parent_id ?? null);
+                  setEditingDocId(null);
+                  setJustCreatedDocId(null);
+                }}
               />
             ) : isDocFolder(activeDoc) ? (
               <ProjectFolderStage
@@ -481,6 +524,7 @@ export const ProjectSpaceView: React.FC<ProjectSpaceViewProps> = ({ rootWorkspac
                   })
                 }
                 onEdit={setEditingDocId}
+                onDiscardDraft={handleDiscardDraft}
                 onDelete={handleDelete}
                 onDismissCitation={dismissDocCitation}
                 onJumpToMessage={(roomId, msgId) => void jumpToMessage(roomId, msgId)}

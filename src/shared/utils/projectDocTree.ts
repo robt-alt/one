@@ -4,6 +4,33 @@ export function isDocFolder(doc: Pick<ProjectDoc, "node_type">): boolean {
   return doc.node_type === "folder";
 }
 
+/** True when a document has never been published yet (`status === "draft"`). */
+export function isDocDraftOnly(doc: Pick<ProjectDoc, "node_type" | "status">): boolean {
+  return !isDocFolder(doc) && doc.status === "draft";
+}
+
+/** True when a node is visible as a formal published item (folders or `status === "published"`). */
+export function isDocPublished(doc: Pick<ProjectDoc, "node_type" | "status">): boolean {
+  return isDocFolder(doc) || doc.status !== "draft";
+}
+
+/** True when a document has unconfirmed draft content (either never published or edited since last publish). */
+export function hasUnpublishedDraft(
+  doc: Pick<ProjectDoc, "node_type" | "status" | "has_draft">
+): boolean {
+  return !isDocFolder(doc) && (doc.status === "draft" || Boolean(doc.has_draft));
+}
+
+/** Display title for outline/cards: unpublished drafts show their latest draft title; published docs show formal title. */
+export function getDocDisplayTitle(
+  doc: Pick<ProjectDoc, "node_type" | "status" | "title" | "draft_title">
+): string {
+  if (isDocDraftOnly(doc)) {
+    return doc.draft_title?.trim() || doc.title;
+  }
+  return doc.title;
+}
+
 export function buildDocMap(docs: ProjectDoc[]): Map<number, ProjectDoc> {
   const map = new Map<number, ProjectDoc>();
   for (const d of docs) {
@@ -79,7 +106,7 @@ export function buildDocPathMap(docs: ProjectDoc[]): Map<number, string> {
   const result = new Map<number, string>();
   for (const doc of docs) {
     const ancestors = getDocAncestors(docs, doc.id);
-    const parts = [...ancestors.map((a) => a.title), doc.title];
+    const parts = [...ancestors.map((a) => getDocDisplayTitle(a)), getDocDisplayTitle(doc)];
     result.set(doc.id, parts.join(" / "));
   }
   return result;
@@ -108,6 +135,7 @@ export function flattenDocParentOptions(
   const walk = (parentId: number | null, depth: number) => {
     for (const node of childrenMap.get(parentId) || []) {
       if (visited.has(node.id) || excluded.has(node.id)) continue;
+      if (isDocDraftOnly(node)) continue;
       visited.add(node.id);
       const prefix = depth > 0 ? `${"　".repeat(Math.min(depth, 5))}└ ` : "";
       const icon = isDocFolder(node) ? "📁 " : "📄 ";
@@ -141,14 +169,19 @@ export function getFirstSelectableNode(docs: ProjectDoc[]): ProjectDoc | null {
   };
 
   walk(null);
-  return ordered.find((d) => !isDocFolder(d)) || ordered[0] || null;
+  return (
+    ordered.find((d) => !isDocFolder(d) && isDocPublished(d)) ||
+    ordered.find((d) => !isDocFolder(d)) ||
+    ordered[0] ||
+    null
+  );
 }
 
-/** Count real document items (excluding folders) in a collection. */
+/** Count formal published document items (excluding folders and unpublished drafts). */
 export function countReadableDocs(docs: ProjectDoc[]): number {
   let count = 0;
   for (const d of docs) {
-    if (!isDocFolder(d)) count += 1;
+    if (!isDocFolder(d) && isDocPublished(d)) count += 1;
   }
   return count;
 }

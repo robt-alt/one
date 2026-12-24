@@ -14,6 +14,7 @@ export interface Workspace {
 
 export type ProjectDocCategory = "design" | "contract" | "decision" | "experience" | "note";
 export type ProjectDocNodeType = "doc" | "folder";
+export type ProjectDocStatus = "draft" | "published";
 
 export interface ProjectDoc {
   id: number;
@@ -32,6 +33,15 @@ export interface ProjectDoc {
   source_msg_id: number | null;
   author_name: string;
   version: number;
+  status: ProjectDocStatus | string;
+  has_draft: boolean;
+  draft_parent_id: number | null;
+  draft_parent_set: boolean;
+  draft_title: string;
+  draft_category: ProjectDocCategory | string;
+  draft_summary: string;
+  draft_content: string;
+  draft_updated_at: number;
   created_at: number;
   updated_at: number;
 }

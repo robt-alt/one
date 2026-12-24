@@ -20,7 +20,10 @@ import {
 import {
   buildDocChildrenMap,
   getDocAncestors,
+  getDocDisplayTitle,
+  isDocDraftOnly,
   isDocFolder,
+  isDocPublished,
 } from "@/shared/utils/projectDocTree";
 
 const COLLAPSED_PDOCS_KEY = "agent_chat_collapsed_pdocs";
@@ -102,12 +105,17 @@ export const ProjectDocTree: React.FC<ProjectDocTreeProps> = ({
     const visible = new Set<number>();
     for (const d of docs) {
       const folder = isDocFolder(d);
-      const catMatch = catFilter === "all" || (!folder && d.category === catFilter);
+      const draftOnly = isDocDraftOnly(d);
+      const effectiveCat = draftOnly ? d.draft_category || d.category : d.category;
+      const effectiveTitle = getDocDisplayTitle(d);
+      const effectiveSummary = draftOnly ? d.draft_summary || d.summary : d.summary;
+      const effectiveContent = draftOnly ? d.draft_content || d.content : d.content;
+      const catMatch = catFilter === "all" || (!folder && effectiveCat === catFilter);
       const textMatch =
         !q ||
-        d.title.toLowerCase().includes(q) ||
-        d.summary.toLowerCase().includes(q) ||
-        d.content.toLowerCase().includes(q) ||
+        effectiveTitle.toLowerCase().includes(q) ||
+        effectiveSummary.toLowerCase().includes(q) ||
+        effectiveContent.toLowerCase().includes(q) ||
         d.source_room_name.toLowerCase().includes(q);
       const directMatch = catFilter !== "all" ? !folder && catMatch && textMatch : textMatch;
       if (directMatch) {
@@ -129,7 +137,7 @@ export const ProjectDocTree: React.FC<ProjectDocTreeProps> = ({
       visiting.add(id);
       let count = 0;
       for (const child of childrenMap.get(id) || []) {
-        if (!isDocFolder(child)) count += 1;
+        if (!isDocFolder(child) && isDocPublished(child)) count += 1;
         count += compute(child.id, visiting);
       }
       visiting.delete(id);
@@ -224,6 +232,10 @@ export const ProjectDocTree: React.FC<ProjectDocTreeProps> = ({
     if (visibleIds && !visibleIds.has(node.id)) return null;
 
     const folder = isDocFolder(node);
+    const draftOnly = isDocDraftOnly(node);
+    const hasPendingDraft = !folder && !draftOnly && Boolean(node.has_draft);
+    const displayTitle = getDocDisplayTitle(node);
+    const displayCat = draftOnly ? node.draft_category || node.category : node.category;
     const allChildren = childrenMap.get(node.id) || [];
     const visibleChildren = allChildren.filter((c) => !visibleIds || visibleIds.has(c.id));
     const hasChildren = allChildren.length > 0;
@@ -247,8 +259,10 @@ export const ProjectDocTree: React.FC<ProjectDocTreeProps> = ({
         <div
           data-ptree-row-id={node.id}
           className={`ptree-row ${isActive ? "active" : ""} ${folder ? "is-folder" : "is-doc"} ${
-            hasPresence ? "has-presence" : ""
-          } ${presence?.hasLiveComposing ? "is-live-composing" : ""} ${
+            draftOnly ? "is-draft-only" : ""
+          } ${hasPresence ? "has-presence" : ""} ${
+            presence?.hasLiveComposing ? "is-live-composing" : ""
+          } ${
             addOpen || moreOpen ? "menu-open" : ""
           } ${dropPos === "inside" ? "is-drop-target" : ""} ${
             dropPos === "before" ? "is-drop-before" : ""
@@ -267,7 +281,7 @@ export const ProjectDocTree: React.FC<ProjectDocTreeProps> = ({
             }
             onSelect(node);
           }}
-          title={node.summary ? `${node.title} — ${node.summary}` : node.title}
+          title={node.summary ? `${displayTitle} — ${node.summary}` : displayTitle}
         >
           {dropPos === "before" && (
             <span
@@ -320,16 +334,20 @@ export const ProjectDocTree: React.FC<ProjectDocTreeProps> = ({
             <span className="ptree-chevron-spacer" aria-hidden="true" />
           )}
 
-          <span className={`ptree-icon ${folder ? "folder" : `doc cat-${node.category}`}`}>
+          <span className={`ptree-icon ${folder ? "folder" : `doc cat-${displayCat}`}`}>
             {folder ? <FolderIcon size={14} /> : <FileTextIcon size={14} />}
           </span>
 
-          <span className="ptree-title">{node.title}</span>
+          <span className="ptree-title">{displayTitle}</span>
 
           {dropPos === "inside" ? (
             <span className="ptree-drop-inside-pill">
               {t("projectSpace:outline.dropInsidePill")}
             </span>
+          ) : draftOnly ? (
+            <span className="ptree-draft-tag">{t("projectSpace:inline.draftBadge")}</span>
+          ) : hasPendingDraft ? (
+            <span className="ptree-draft-tag">{t("projectSpace:inline.hasDraftBadge")}</span>
           ) : hasPresence ? (
             <DocPresenceDots summary={presence!} currentVersion={node.version} maxVisible={2} />
           ) : folder ? (

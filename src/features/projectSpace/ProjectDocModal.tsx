@@ -19,6 +19,7 @@ import {
   buildDocPathMap,
   flattenDocParentOptions,
   isDocFolder,
+  isDocPublished,
 } from "@/shared/utils/projectDocTree";
 import { resolveRootWorkspace } from "@/shared/utils/workspaceTree";
 
@@ -83,7 +84,7 @@ export const ProjectDocModal: React.FC<ProjectDocModalProps> = ({
   const editingPresence = existing ? presenceMap.get(existing.id) || null : null;
 
   const existingReadableDocs = useMemo(
-    () => rootNodes.filter((d) => !isDocFolder(d)),
+    () => rootNodes.filter((d) => !isDocFolder(d) && isDocPublished(d)),
     [rootNodes]
   );
 

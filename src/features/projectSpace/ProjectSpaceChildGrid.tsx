@@ -2,7 +2,11 @@ import type React from "react";
 import { useTranslation } from "react-i18next";
 import type { ProjectDoc } from "@/shared/types/domain";
 import { FileTextIcon, FolderIcon } from "@/shared/ui/Icons";
-import { isDocFolder } from "@/shared/utils/projectDocTree";
+import {
+  getDocDisplayTitle,
+  isDocDraftOnly,
+  isDocFolder,
+} from "@/shared/utils/projectDocTree";
 
 export interface ProjectSpaceChildGridProps {
   childrenList: ProjectDoc[];
@@ -24,6 +28,10 @@ export const ProjectSpaceChildGrid: React.FC<ProjectSpaceChildGridProps> = ({
     <div className="pspace-child-grid">
       {childrenList.map((child) => {
         const childFolder = isDocFolder(child);
+        const draftOnly = isDocDraftOnly(child);
+        const hasPendingDraft = !childFolder && !draftOnly && Boolean(child.has_draft);
+        const displayTitle = getDocDisplayTitle(child);
+        const displayCat = draftOnly ? child.draft_category || child.category : child.category;
         const grandChildren = childrenMap.get(child.id) || [];
         return (
           <button
@@ -33,10 +41,10 @@ export const ProjectSpaceChildGrid: React.FC<ProjectSpaceChildGridProps> = ({
             onClick={() => onSelect(child.id)}
           >
             <div className="pspace-child-card-head">
-              <span className={`ptree-icon ${childFolder ? "folder" : `doc cat-${child.category}`}`}>
+              <span className={`ptree-icon ${childFolder ? "folder" : `doc cat-${displayCat}`}`}>
                 {childFolder ? <FolderIcon size={15} /> : <FileTextIcon size={15} />}
               </span>
-              <span className="pspace-child-card-title">{child.title}</span>
+              <span className="pspace-child-card-title">{displayTitle}</span>
             </div>
             <div className="pspace-child-card-meta">
               {childFolder ? (
@@ -45,6 +53,15 @@ export const ProjectSpaceChildGrid: React.FC<ProjectSpaceChildGridProps> = ({
                   <span className="pspace-meta-text">
                     {t("projectSpace:outline.childCount", { count: grandChildren.length })}
                   </span>
+                </>
+              ) : draftOnly ? (
+                <>
+                  <span className={`pspace-cat-tag cat-${displayCat}`}>
+                    {t(`projectSpace:categories.${displayCat}` as never, {
+                      defaultValue: displayCat,
+                    })}
+                  </span>
+                  <span className="ptree-draft-tag">{t("projectSpace:inline.draftBadge")}</span>
                 </>
               ) : (
                 <>
@@ -59,10 +76,17 @@ export const ProjectSpaceChildGrid: React.FC<ProjectSpaceChildGridProps> = ({
                   <span className="pspace-meta-chip">
                     {t("projectSpace:versionBadge", { version: child.version })}
                   </span>
+                  {hasPendingDraft && (
+                    <span className="ptree-draft-tag">
+                      {t("projectSpace:inline.hasDraftBadge")}
+                    </span>
+                  )}
                 </>
               )}
             </div>
-            {child.summary && <div className="pspace-child-card-sum">{child.summary}</div>}
+            {!draftOnly && child.summary && (
+              <div className="pspace-child-card-sum">{child.summary}</div>
+            )}
           </button>
         );
       })}

@@ -8,7 +8,7 @@ import { UserAvatar } from "@/shared/ui/Avatar";
 import { Modal } from "@/shared/ui/Modal";
 import { readFileAsBase64 } from "@/shared/utils/media";
 import { AVATAR_COLORS } from "@/shared/utils/palette";
-import { isDocFolder } from "@/shared/utils/projectDocTree";
+import { isDocFolder, isDocPublished } from "@/shared/utils/projectDocTree";
 import {
   DEFAULT_USER_PROFILE,
   USER_AVATAR_EMOJIS,
@@ -74,11 +74,13 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({ roomId, onCl
   }, [messages, room]);
 
   const rootDocCount = useMemo(() => {
-    if (!room || isSelfMemoRoom) return projectDocs.filter((d) => !isDocFolder(d)).length;
+    if (!room || isSelfMemoRoom) {
+      return projectDocs.filter((d) => !isDocFolder(d) && isDocPublished(d)).length;
+    }
     const rootWs = resolveRootWorkspace(workspaces, room.workspace_id);
     if (!rootWs) return 0;
     return projectDocs.filter(
-      (d) => d.root_workspace_id === rootWs.id && !isDocFolder(d)
+      (d) => d.root_workspace_id === rootWs.id && !isDocFolder(d) && isDocPublished(d)
     ).length;
   }, [projectDocs, room, isSelfMemoRoom, workspaces]);
 

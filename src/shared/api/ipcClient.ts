@@ -140,6 +140,19 @@ export const ipc = {
     source_msg_id?: number | null;
     author_name?: string;
   }) => call<ProjectDoc>("cmd_create_project_doc", { input }),
+  createProjectDocDraft: (input: {
+    workspace_id: string;
+    parent_id?: number | null;
+    node_type?: string;
+    title: string;
+    category?: string;
+    summary?: string;
+    content?: string;
+    source_room_id?: string;
+    source_room_name?: string;
+    source_msg_id?: number | null;
+    author_name?: string;
+  }) => call<ProjectDoc>("cmd_create_project_doc_draft", { input }),
   updateProjectDoc: (
     docId: number,
     patch: {
@@ -156,6 +169,28 @@ export const ipc = {
       bump_version?: boolean;
     }
   ) => call<ProjectDoc>("cmd_update_project_doc", { docId, patch }),
+  saveProjectDocDraft: (
+    docId: number,
+    patch: {
+      parent_id?: number | null;
+      title?: string;
+      category?: string;
+      summary?: string;
+      content?: string;
+    }
+  ) => call<ProjectDoc>("cmd_save_project_doc_draft", { docId, patch }),
+  publishProjectDoc: (
+    docId: number,
+    patch: {
+      parent_id?: number | null;
+      title?: string;
+      category?: string;
+      summary?: string;
+      content?: string;
+    }
+  ) => call<ProjectDoc>("cmd_publish_project_doc", { docId, patch }),
+  discardProjectDocDraft: (docId: number) =>
+    call<ProjectDoc | null>("cmd_discard_project_doc_draft", { docId }),
   deleteProjectDoc: (docId: number) => call<boolean>("cmd_delete_project_doc", { docId }),
 
   // Agents

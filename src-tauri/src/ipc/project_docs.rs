@@ -28,6 +28,15 @@ pub async fn cmd_create_project_doc(
 }
 
 #[tauri::command]
+pub async fn cmd_create_project_doc_draft(
+    services: State<'_, AppServices>,
+    input: CreateProjectDocInput,
+) -> AppResult<ProjectDoc> {
+    let svc = services.project_docs.clone();
+    run_blocking(move || svc.create_draft(&input)).await
+}
+
+#[tauri::command]
 pub async fn cmd_update_project_doc(
     services: State<'_, AppServices>,
     doc_id: i64,
@@ -35,6 +44,35 @@ pub async fn cmd_update_project_doc(
 ) -> AppResult<ProjectDoc> {
     let svc = services.project_docs.clone();
     run_blocking(move || svc.update(doc_id, &patch)).await
+}
+
+#[tauri::command]
+pub async fn cmd_save_project_doc_draft(
+    services: State<'_, AppServices>,
+    doc_id: i64,
+    patch: UpdateProjectDocInput,
+) -> AppResult<ProjectDoc> {
+    let svc = services.project_docs.clone();
+    run_blocking(move || svc.save_draft(doc_id, &patch)).await
+}
+
+#[tauri::command]
+pub async fn cmd_publish_project_doc(
+    services: State<'_, AppServices>,
+    doc_id: i64,
+    patch: UpdateProjectDocInput,
+) -> AppResult<ProjectDoc> {
+    let svc = services.project_docs.clone();
+    run_blocking(move || svc.publish(doc_id, &patch)).await
+}
+
+#[tauri::command]
+pub async fn cmd_discard_project_doc_draft(
+    services: State<'_, AppServices>,
+    doc_id: i64,
+) -> AppResult<Option<ProjectDoc>> {
+    let svc = services.project_docs.clone();
+    run_blocking(move || svc.discard_draft(doc_id)).await
 }
 
 #[tauri::command]

@@ -5,7 +5,12 @@ import { useAppStore } from "@/app/store";
 import type { ProjectDoc, ProjectDocCategory, Workspace } from "@/shared/types/domain";
 import { BookOpenIcon, ChevronRightIcon, FileTextIcon, FolderIcon } from "@/shared/ui/Icons";
 import { formatTimestamp } from "@/shared/utils/formatters";
-import { buildDocPathMap, countReadableDocs, isDocFolder } from "@/shared/utils/projectDocTree";
+import {
+  buildDocPathMap,
+  countReadableDocs,
+  isDocFolder,
+  isDocPublished,
+} from "@/shared/utils/projectDocTree";
 import { buildWorkspaceChildrenMap } from "@/shared/utils/workspaceTree";
 
 const FILTER_TABS: Array<"all" | ProjectDocCategory> = [
@@ -64,6 +69,7 @@ export const ProjectSpaceHome: React.FC = () => {
       const matches: Array<{ doc: ProjectDoc; path: string }> = [];
 
       for (const d of wsDocs) {
+        if (!isDocPublished(d)) continue;
         const folder = isDocFolder(d);
         if (catFilter !== "all" && (folder || d.category !== catFilter)) {
           continue;

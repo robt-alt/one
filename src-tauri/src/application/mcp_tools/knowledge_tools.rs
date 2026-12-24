@@ -74,7 +74,7 @@ impl KnowledgeToolGroup {
             .unwrap_or(24);
         let repo = ProjectDocRepo::new(self.db.clone());
         let docs = repo
-            .list_by_root(&scope.root_workspace_id, limit)
+            .list_published_by_root(&scope.root_workspace_id, limit)
             .map_err(|e| format!("Failed to list project documents: {}", e.detail))?;
         let rows: Vec<Value> = docs
             .into_iter()
@@ -109,7 +109,7 @@ impl KnowledgeToolGroup {
         let repo = ProjectDocRepo::new(self.db.clone());
         let mut sections = Vec::new();
         for did in doc_ids {
-            match repo.get_in_root(&scope.root_workspace_id, did) {
+            match repo.get_published_in_root(&scope.root_workspace_id, did) {
                 Ok(Some(doc)) if !doc.is_folder() => {
                     effects.push_fetched_doc(doc.id, doc.title.clone(), doc.version);
                     let body = take_chars(doc.content.trim(), MAX_DOC_CONTENT_CHARS);

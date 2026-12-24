@@ -1,5 +1,5 @@
 import type { MentionItem, MentionSource } from "@/shared/mentions/types";
-import { buildDocPathMap, isDocFolder } from "@/shared/utils/projectDocTree";
+import { buildDocPathMap, isDocFolder, isDocPublished } from "@/shared/utils/projectDocTree";
 import { resolveRootWorkspace } from "@/shared/utils/workspaceTree";
 
 /** Built-in `@` source for the current root project's Project Space documents & folders. */
@@ -12,14 +12,16 @@ export const projectDocMentionSource: MentionSource = {
     if (room.kind === "self" || !room.workspace_id) return false;
     const root = resolveRootWorkspace(workspaces, room.workspace_id);
     if (!root) return false;
-    return projectDocs.some((d) => d.root_workspace_id === root.id);
+    return projectDocs.some((d) => d.root_workspace_id === root.id && isDocPublished(d));
   },
 
   search: (query, { room, workspaces, projectDocs, t }) => {
     if (room.kind === "self" || !room.workspace_id) return [];
     const root = resolveRootWorkspace(workspaces, room.workspace_id);
     if (!root) return [];
-    const rootDocs = projectDocs.filter((d) => d.root_workspace_id === root.id);
+    const rootDocs = projectDocs.filter(
+      (d) => d.root_workspace_id === root.id && isDocPublished(d)
+    );
     if (!rootDocs.length) return [];
 
     const pathMap = buildDocPathMap(rootDocs);

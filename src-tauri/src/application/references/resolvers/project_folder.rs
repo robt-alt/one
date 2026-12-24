@@ -28,14 +28,16 @@ impl ReferenceResolver for ProjectFolderResolver {
             return Ok(None);
         };
         let repo = ProjectDocRepo::new(ctx.db.clone());
-        let Some(folder) = repo.get_in_root(ctx.root_workspace_id, folder_id)? else {
+        let Some(folder) = repo.get_published_in_root(ctx.root_workspace_id, folder_id)? else {
             return Ok(None);
         };
         if !folder.is_folder() {
             return Ok(None);
         }
 
-        let all_docs = repo.list_by_root(ctx.root_workspace_id, 200).unwrap_or_default();
+        let all_docs = repo
+            .list_published_by_root(ctx.root_workspace_id, 200)
+            .unwrap_or_default();
         let mut children_map: HashMap<Option<i64>, Vec<&ProjectDoc>> = HashMap::new();
         for d in &all_docs {
             children_map.entry(d.parent_id).or_default().push(d);

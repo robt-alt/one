@@ -93,9 +93,17 @@ fn build_project_doc_toc_lines(project_docs: &[ProjectDoc], locale: PromptLocale
         return Vec::new();
     }
 
-    let valid_ids: HashSet<i64> = project_docs.iter().map(|d| d.id).collect();
+    let visible_docs: Vec<&ProjectDoc> = project_docs
+        .iter()
+        .filter(|d| d.is_published())
+        .collect();
+    if visible_docs.is_empty() {
+        return Vec::new();
+    }
+
+    let valid_ids: HashSet<i64> = visible_docs.iter().map(|d| d.id).collect();
     let mut children_map: HashMap<Option<i64>, Vec<&ProjectDoc>> = HashMap::new();
-    for doc in project_docs {
+    for doc in visible_docs {
         let parent_key = doc.parent_id.filter(|pid| valid_ids.contains(pid) && *pid != doc.id);
         children_map.entry(parent_key).or_default().push(doc);
     }

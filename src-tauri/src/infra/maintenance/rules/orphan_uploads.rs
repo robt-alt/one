@@ -59,7 +59,9 @@ fn collect_referenced_upload_names(ctx: &MaintenanceContext<'_>) -> HashSet<Stri
             .unwrap_or_default();
 
         let docs: Vec<String> = conn
-            .prepare("SELECT content FROM project_docs WHERE content LIKE '%uploads/%'")
+            .prepare(
+                "SELECT content || '\n' || draft_content FROM project_docs WHERE content LIKE '%uploads/%' OR draft_content LIKE '%uploads/%'",
+            )
             .ok()
             .and_then(|mut stmt| {
                 stmt.query_map([], |row| row.get::<_, String>(0))

@@ -49,14 +49,16 @@ impl ReferenceResolver for ProjectDocResolver {
             return Ok(None);
         };
         let repo = ProjectDocRepo::new(ctx.db.clone());
-        let Some(doc) = repo.get_in_root(ctx.root_workspace_id, doc_id)? else {
+        let Some(doc) = repo.get_published_in_root(ctx.root_workspace_id, doc_id)? else {
             return Ok(None);
         };
         if doc.is_folder() {
             return Ok(None);
         }
 
-        let all_root_docs = repo.list_by_root(ctx.root_workspace_id, 200).unwrap_or_default();
+        let all_root_docs = repo
+            .list_published_by_root(ctx.root_workspace_id, 200)
+            .unwrap_or_default();
         let breadcrumb = build_doc_breadcrumb(&all_root_docs, doc.id);
         let cat_label = match ctx.locale {
             PromptLocale::ZhCn => doc_category_label_zh(&doc.category),
