@@ -1556,22 +1556,6 @@
   color: var(--primary);
 }
 
-.au-inline-notes {
-  margin-top: 12px;
-  padding-top: 10px;
-  border-top: 1px solid #f0f2f6;
-}
-
-.au-inline-notes-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--text-main);
-}
-
 .au-progress-banner {
   margin-top: 12px;
 }
@@ -1591,25 +1575,30 @@
   word-break: break-word;
 }
 
-.au-release-date {
-  font-size: 11.5px;
-  font-weight: 400;
-  color: var(--text-muted);
-}
-
-.au-release-notes {
-  margin: 8px 0 0;
-  padding: 10px 12px;
-  max-height: 160px;
+.au-notes-modal-body {
+  max-height: 54vh;
   overflow-y: auto;
-  border-radius: 8px;
+  padding: 12px 14px;
+  border-radius: 10px;
   background: #f8faff;
   border: 1px solid #e6ecf8;
-  font-family: inherit;
-  font-size: 12.5px;
-  line-height: 1.55;
-  color: var(--text-sub);
-  white-space: pre-wrap;
-  word-break: break-word;
+  color: var(--text-main);
+  font-size: 13.5px;
+  line-height: 1.65;
+}
+
+.au-notes-modal-body .md-body > :first-child {
+  margin-top: 0;
+}
+
+.au-notes-modal-body .md-body > :last-child {
+  margin-bottom: 0;
+}
+
+.au-notes-modal-empty {
+  color: var(--text-muted);
+  font-size: 13px;
+  text-align: center;
+  padding: 18px 8px;
 }
 

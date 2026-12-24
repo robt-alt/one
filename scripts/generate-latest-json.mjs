@@ -19,6 +19,7 @@ let dir = "";
 let version = "";
 let baseUrl = "";
 let notes = "";
+let notesFile = "";
 let outPath = "";
 let pubDate = new Date().toISOString();
 
@@ -27,8 +28,13 @@ for (let i = 0; i < args.length; i++) {
   else if (args[i] === "--version" && args[i + 1]) version = args[++i];
   else if (args[i] === "--base-url" && args[i + 1]) baseUrl = args[++i];
   else if (args[i] === "--notes" && args[i + 1]) notes = args[++i];
+  else if (args[i] === "--notes-file" && args[i + 1]) notesFile = args[++i];
   else if (args[i] === "--pub-date" && args[i + 1]) pubDate = args[++i];
   else if (args[i] === "--out" && args[i + 1]) outPath = args[++i];
+}
+
+if (notesFile && fs.existsSync(notesFile)) {
+  notes = fs.readFileSync(notesFile, "utf8");
 }
 
 if (!dir || !version || !baseUrl || !outPath) {

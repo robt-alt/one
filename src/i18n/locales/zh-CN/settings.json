@@ -216,6 +216,8 @@
     "updateToBtn": "更新至 {{version}}",
     "viewNotesBtn": "更新日志",
     "hideNotesBtn": "收起日志",
+    "releaseNotesModalTitle": "{{version}} 更新与修复说明",
+    "emptyNotes": "本次版本暂未附带详细更新说明。",
     "installNowBtn": "下载并重启更新",
     "retryInstallBtn": "重试下载并更新",
     "badgeAvailable": "有新版本 {{version}}",

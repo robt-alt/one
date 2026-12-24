@@ -3,6 +3,8 @@ import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
 import { formatAppError, ipc } from "@/shared/api/ipcClient";
+import { MarkdownView } from "@/shared/ui/MarkdownView";
+import { Modal } from "@/shared/ui/Modal";
 import { formatFileSize, formatFullDateTime } from "@/shared/utils/formatters";
 
 interface AppUpdateHeaderCardProps {
@@ -142,6 +144,13 @@ export const AppUpdateHeaderCard: React.FC<AppUpdateHeaderCardProps> = ({
     .filter(Boolean)
     .join(" · ");
 
+  const releaseNotesModalSubtitle = [
+    currentVersion && latestVersion ? `v${currentVersion} → v${latestVersion}` : "",
+    publishedAt > 0 ? formatFullDateTime(publishedAt) : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
   return (
     <div className="detail-card">
       <div className="au-head-row">
@@ -167,17 +176,13 @@ export const AppUpdateHeaderCard: React.FC<AppUpdateHeaderCardProps> = ({
                       : t("settings:updates.updateToBtn", { version: `v${latestVersion}` })}
                   </span>
                 </button>
-                {releaseNotes.trim() && (
-                  <button
-                    type="button"
-                    className="au-link-btn"
-                    onClick={() => setNotesOpen((v) => !v)}
-                  >
-                    {notesOpen
-                      ? t("settings:updates.hideNotesBtn")
-                      : t("settings:updates.viewNotesBtn")}
-                  </button>
-                )}
+                <button
+                  type="button"
+                  className="au-link-btn"
+                  onClick={() => setNotesOpen(true)}
+                >
+                  {t("settings:updates.viewNotesBtn")}
+                </button>
               </>
             )}
 
@@ -217,16 +222,44 @@ export const AppUpdateHeaderCard: React.FC<AppUpdateHeaderCardProps> = ({
         <div className="au-head-actions">{actions}</div>
       </div>
 
-      {hasAvailableUpdate && !isDownloading && !isInstalling && notesOpen && releaseNotes.trim() && (
-        <div className="au-inline-notes">
-          <div className="au-inline-notes-head">
-            <span>{t("settings:updates.newVersionHeading", { version: `v${latestVersion}` })}</span>
-            {publishedAt > 0 && (
-              <span className="au-release-date">{formatFullDateTime(publishedAt)}</span>
+      {notesOpen && hasAvailableUpdate && (
+        <Modal
+          title={t("settings:updates.releaseNotesModalTitle", { version: `v${latestVersion}` })}
+          subtitle={releaseNotesModalSubtitle || undefined}
+          onClose={() => setNotesOpen(false)}
+          footer={
+            <>
+              <button
+                type="button"
+                className="btn secondary"
+                onClick={() => setNotesOpen(false)}
+              >
+                {t("common:actions.close")}
+              </button>
+              <button
+                type="button"
+                className="btn primary"
+                disabled={isBusy}
+                onClick={() => {
+                  setNotesOpen(false);
+                  handleInstallClick();
+                }}
+              >
+                {status === "error"
+                  ? t("settings:updates.retryInstallBtn")
+                  : t("settings:updates.installNowBtn")}
+              </button>
+            </>
+          }
+        >
+          <div className="au-notes-modal-body">
+            {releaseNotes.trim() ? (
+              <MarkdownView content={releaseNotes.trim()} />
+            ) : (
+              <div className="au-notes-modal-empty">{t("settings:updates.emptyNotes")}</div>
             )}
           </div>
-          <pre className="au-release-notes">{releaseNotes.trim()}</pre>
-        </div>
+        </Modal>
       )}
 
       {(isDownloading || isInstalling) && (

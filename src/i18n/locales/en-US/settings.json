@@ -216,6 +216,8 @@
     "updateToBtn": "Update to {{version}}",
     "viewNotesBtn": "Release notes",
     "hideNotesBtn": "Hide notes",
+    "releaseNotesModalTitle": "{{version}} Release & Fix Notes",
+    "emptyNotes": "No detailed release notes were included for this version.",
     "installNowBtn": "Download & Restart",
     "retryInstallBtn": "Retry Download & Update",
     "badgeAvailable": "Update {{version}}",
