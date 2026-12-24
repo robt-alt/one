@@ -77,8 +77,12 @@ export const RoomDocCards: React.FC<RoomDocCardsProps> = ({
 
             <div className="msg-room-doc-body">
               <div className="msg-room-doc-title-row">
-                <span className="msg-room-doc-title">{title}</span>
+                <span className="msg-room-doc-title" title={title}>
+                  {title}
+                </span>
                 <span className="msg-room-doc-ver">v{version}</span>
+              </div>
+              <div className="msg-room-doc-sub">
                 <span className="msg-room-doc-cat">{catLabel}</span>
                 {isDeleted ? (
                   <span className="msg-room-doc-status is-deleted">
@@ -97,14 +101,14 @@ export const RoomDocCards: React.FC<RoomDocCardsProps> = ({
                     {t("chat:roomDocs.statusRoomOnly")}
                   </span>
                 )}
-              </div>
-              <div className="msg-room-doc-sub">
-                <span className="msg-room-doc-action-tag">{actionLabel}</span>
+                <span className="msg-room-doc-sep" aria-hidden="true">·</span>
                 {summary ? (
-                  <span className="msg-room-doc-summary">{summary}</span>
+                  <span className="msg-room-doc-summary" title={summary}>
+                    {summary}
+                  </span>
                 ) : (
                   <span className="msg-room-doc-summary is-muted">
-                    {t("chat:roomDocs.clickToPreview")}
+                    {actionLabel} · {t("chat:roomDocs.clickToPreview")}
                   </span>
                 )}
               </div>

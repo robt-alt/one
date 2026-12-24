@@ -564,26 +564,28 @@ export const MessageRow: React.FC<MessageRowProps> = memo(
               });
             }
             if (!isReroute) {
-              agentActions.push({
-                key: "save-doc",
-                label: `📄 ${t("chat:message.saveToProjectSpace")}`,
-                onClick: () =>
-                  openModal({
-                    type: "projectDoc",
-                    existing: null,
-                    workspaceId: roomWorkspaceId,
-                    prefill: {
-                      title: extractAutoTitle(),
-                      category: "design",
-                      summary: msgSummary,
-                      content: m.content,
-                      source_room_id: roomId,
-                      source_room_name: roomName,
-                      source_msg_id: m.id,
-                      author_name: m.sender_name,
-                    },
-                  }),
-              });
+              if (writtenRoomDocs.length === 0) {
+                agentActions.push({
+                  key: "save-doc",
+                  label: `📄 ${t("chat:message.saveToProjectSpace")}`,
+                  onClick: () =>
+                    openModal({
+                      type: "projectDoc",
+                      existing: null,
+                      workspaceId: roomWorkspaceId,
+                      prefill: {
+                        title: extractAutoTitle(),
+                        category: "design",
+                        summary: msgSummary,
+                        content: m.content,
+                        source_room_id: roomId,
+                        source_room_name: roomName,
+                        source_msg_id: m.id,
+                        author_name: m.sender_name,
+                      },
+                    }),
+                });
+              }
               if (!isRoomDissolved && !isWorkConclusion && !canPromoteLaunch) {
                 agentActions.push({
                   key: "send-work",
