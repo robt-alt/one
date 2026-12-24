@@ -51,8 +51,6 @@
     "inheritedGlobalChip": "Inherits {{count}} global rule(s)",
     "projectActiveChip": "{{count}} active",
     "globalActiveChip": "{{count}} active",
-    "pendingBannerText": "{{count}} project experience(s) awaiting your review",
-    "pendingJumpChip": "{{project}} · {{count}}",
     "statusEnabled": "Active",
     "statusDisabled": "Paused",
     "filterAll": "All",

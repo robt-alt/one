@@ -270,26 +270,6 @@
   gap: 24px;
 }
 
-/* Cross-Project Pending Nudge Strip (shown on Global view when projects have pending items) */
-.vault-pending-banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-  padding: 12px 16px;
-  border-radius: 12px;
-  background: linear-gradient(90deg, #fffaf0 0%, #fffdf8 100%);
-  border: 1px solid rgba(217, 119, 6, 0.24);
-}
-
-.vault-pending-banner-main {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-}
-
 .vault-pending-dot {
   width: 8px;
   height: 8px;
@@ -297,42 +277,6 @@
   background: #f59e0b;
   box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.18);
   flex-shrink: 0;
-}
-
-.vault-pending-banner-text {
-  font-size: 13px;
-  color: #92400e;
-  font-weight: 500;
-}
-
-.vault-pending-banner-links {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.vault-pending-jump-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 28px;
-  padding: 0 10px;
-  border-radius: 8px;
-  border: 1px solid rgba(217, 119, 6, 0.28);
-  background: #fff;
-  color: #b45309;
-  font-family: inherit;
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: background 0.14s ease, border-color 0.14s ease, transform 0.12s ease;
-}
-
-.vault-pending-jump-btn:hover {
-  background: #fef3c7;
-  border-color: rgba(217, 119, 6, 0.45);
-  transform: translateY(-0.5px);
 }
 
 /* Sections */

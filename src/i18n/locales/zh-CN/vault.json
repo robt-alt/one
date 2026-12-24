@@ -51,8 +51,6 @@
     "inheritedGlobalChip": "自动继承 {{count}} 条通用经验",
     "projectActiveChip": "已生效 {{count}} 条",
     "globalActiveChip": "已生效 {{count}} 条",
-    "pendingBannerText": "有 {{count}} 条来自项目的沉淀经验待筛选确认",
-    "pendingJumpChip": "{{project}} · {{count}} 条",
     "statusEnabled": "生效中",
     "statusDisabled": "已停用",
     "filterAll": "全部",

@@ -48,29 +48,6 @@ export const VaultView: React.FC = () => {
     [rooms]
   );
 
-  // Pending experiences sitting inside individual projects (for quick-jump nudge on Global view).
-  const projectPendingSummaries = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const m of memories) {
-      if (m.status !== "pending") continue;
-      if (m.root_workspace_id && rootById.has(m.root_workspace_id)) {
-        counts.set(m.root_workspace_id, (counts.get(m.root_workspace_id) || 0) + 1);
-      }
-    }
-    return Array.from(counts.entries())
-      .map(([rootId, count]) => ({
-        rootId,
-        name: rootById.get(rootId)?.name || "",
-        count,
-      }))
-      .filter((x) => x.name && x.count > 0);
-  }, [memories, rootById]);
-
-  const totalProjectPending = useMemo(
-    () => projectPendingSummaries.reduce((sum, item) => sum + item.count, 0),
-    [projectPendingSummaries]
-  );
-
   const handleReview = async (
     mem: Memory,
     action: MemoryReviewAction,
@@ -415,37 +392,6 @@ export const VaultView: React.FC = () => {
 
       <div className="vault-canvas">
         <div className="vault-canvas-inner">
-          {!isProjectView && totalProjectPending > 0 && (
-            <div className="vault-pending-banner">
-              <div className="vault-pending-banner-main">
-                <span className="vault-pending-dot" aria-hidden="true" />
-                <span className="vault-pending-banner-text">
-                  {t("vault:memories.pendingBannerText", { count: totalProjectPending })}
-                </span>
-              </div>
-              <div className="vault-pending-banner-links">
-                {projectPendingSummaries.map((item) => (
-                  <button
-                    key={item.rootId}
-                    type="button"
-                    className="vault-pending-jump-btn"
-                    onClick={() =>
-                      setVaultSelection({ kind: "project", rootWorkspaceId: item.rootId })
-                    }
-                  >
-                    <span>
-                      {t("vault:memories.pendingJumpChip", {
-                        project: item.name,
-                        count: item.count,
-                      })}
-                    </span>
-                    <ChevronRightIcon size={11} />
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
           {pendingList.length > 0 && (
             <section className="vault-section">
               <div className="vault-section-head">
