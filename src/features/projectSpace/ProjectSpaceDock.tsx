@@ -291,24 +291,6 @@ export const ProjectSpaceDock: React.FC<ProjectSpaceDockProps> = ({ room, onColl
                     <button
                       type="button"
                       className="btn btn-sm"
-                      onClick={() =>
-                        openModal({
-                          type: "createWorkOrder",
-                          prefill: {
-                            title: viewingDoc.title,
-                            brief: viewingDoc.summary || viewingDoc.content.slice(0, 600),
-                            rootWorkspaceId: viewingDoc.source_workspace_id || room.workspace_id,
-                            roomId: room.id,
-                            sourceDocIds: [viewingDoc.id],
-                          },
-                        })
-                      }
-                    >
-                      🛠️ {t("chat:message.sendToWork")}
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
                       onClick={() => setEditingDocId(viewingDoc.id)}
                     >
                       {t("common:actions.edit")}

@@ -467,7 +467,6 @@ export const ProjectSpaceView: React.FC<ProjectSpaceViewProps> = ({ rootWorkspac
             ) : (
               <ProjectDocReaderStage
                 doc={activeDoc}
-                effectiveRootId={effectiveRootId}
                 childrenList={activeChildren}
                 childrenMap={childrenMap}
                 rooms={rooms}
@@ -479,18 +478,6 @@ export const ProjectSpaceView: React.FC<ProjectSpaceViewProps> = ({ rootWorkspac
                 onSelectDoc={selectProjectSpaceDoc}
                 onCreateChildDoc={(parentId) => openCreateNode(parentId, "doc")}
                 onCopyMarkdown={(doc) => void handleCopy(doc)}
-                onSendToWork={(doc, targetRootWsId) =>
-                  openModal({
-                    type: "createWorkOrder",
-                    prefill: {
-                      title: doc.title,
-                      brief: doc.summary || doc.content.slice(0, 600),
-                      rootWorkspaceId: targetRootWsId,
-                      roomId: doc.source_room_id || undefined,
-                      sourceDocIds: [doc.id],
-                    },
-                  })
-                }
                 onEdit={setEditingDocId}
                 onDelete={handleDelete}
                 onDismissCitation={dismissDocCitation}

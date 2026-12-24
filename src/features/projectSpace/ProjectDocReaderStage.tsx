@@ -18,7 +18,6 @@ import {
 
 export interface ProjectDocReaderStageProps {
   doc: ProjectDoc;
-  effectiveRootId: string;
   childrenList: ProjectDoc[];
   childrenMap: Map<number | null, ProjectDoc[]>;
   rooms: Room[];
@@ -30,7 +29,6 @@ export interface ProjectDocReaderStageProps {
   onSelectDoc: (docId: number) => void;
   onCreateChildDoc: (parentId: number) => void;
   onCopyMarkdown: (doc: ProjectDoc) => void;
-  onSendToWork: (doc: ProjectDoc, rootWorkspaceId: string) => void;
   onEdit: (docId: number) => void;
   onDelete: (doc: ProjectDoc) => void;
   onDismissCitation: (docId: number, roomId?: string | null) => void;
@@ -43,7 +41,6 @@ export interface ProjectDocReaderStageProps {
  */
 export const ProjectDocReaderStage: React.FC<ProjectDocReaderStageProps> = ({
   doc,
-  effectiveRootId,
   childrenList,
   childrenMap,
   rooms,
@@ -55,7 +52,6 @@ export const ProjectDocReaderStage: React.FC<ProjectDocReaderStageProps> = ({
   onSelectDoc,
   onCreateChildDoc,
   onCopyMarkdown,
-  onSendToWork,
   onEdit,
   onDelete,
   onDismissCitation,
@@ -141,13 +137,6 @@ export const ProjectDocReaderStage: React.FC<ProjectDocReaderStageProps> = ({
         </div>
 
         <div className="pdoc-stage-topbar-right">
-          <button
-            type="button"
-            className="pdoc-topbar-ghost-btn"
-            onClick={() => onSendToWork(doc, doc.source_workspace_id || effectiveRootId)}
-          >
-            🛠️ {t("chat:message.sendToWork")}
-          </button>
           <button
             type="button"
             className="pdoc-topbar-ghost-btn"
