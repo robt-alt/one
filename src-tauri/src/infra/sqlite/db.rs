@@ -209,6 +209,7 @@ impl Database {
                 start_msg_id INTEGER NOT NULL DEFAULT 0,
                 end_msg_id INTEGER NOT NULL DEFAULT 0,
                 milestone_id TEXT NOT NULL DEFAULT '',
+                milestone_ids_json TEXT NOT NULL DEFAULT '[]',
                 milestone_seq INTEGER NOT NULL DEFAULT 0,
                 summary TEXT NOT NULL DEFAULT '',
                 responsibilities TEXT NOT NULL DEFAULT '',
@@ -619,6 +620,65 @@ impl Database {
                 "ALTER TABLE work_units ADD COLUMN activity_steps_json TEXT NOT NULL DEFAULT '[]'",
                 [],
             )?;
+        }
+
+        let jrn_cols = Self::table_columns(&conn, "agent_journals")?;
+        if !jrn_cols.contains("milestone_ids_json") {
+            conn.execute(
+                "ALTER TABLE agent_journals ADD COLUMN milestone_ids_json TEXT NOT NULL DEFAULT '[]'",
+                [],
+            )?;
+        }
+        let _ = conn.execute(
+            r#"
+            UPDATE agent_journals
+            SET milestone_ids_json = json_array(milestone_id)
+            WHERE (milestone_ids_json = '' OR milestone_ids_json = '[]')
+              AND TRIM(milestone_id) != ''
+            "#,
+            [],
+        );
+
+        // Promote any existing room with a non-empty `active_goal` that has no `status = 'active'`
+        // row in `room_milestones` yet into a real active task row with a permanent ID.
+        let rooms_missing_active_task: Vec<(String, String, i64)> = {
+            let mut stmt = conn.prepare(
+                r#"
+                SELECT r.id, r.active_goal, r.active_goal_since_msg_id
+                FROM rooms r
+                WHERE r.kind = 'group'
+                  AND r.dissolved_at IS NULL
+                  AND TRIM(r.active_goal) != ''
+                  AND NOT EXISTS (
+                      SELECT 1 FROM room_milestones rm
+                      WHERE rm.room_id = r.id AND rm.status = 'active'
+                  )
+                "#,
+            )?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<Result<Vec<_>, _>>()?;
+            rows
+        };
+        if !rooms_missing_active_task.is_empty() {
+            let ts = now_epoch();
+            for (rid, goal, since_id) in rooms_missing_active_task {
+                let next_seq: i32 = conn.query_row(
+                    "SELECT COALESCE(MAX(seq), 0) + 1 FROM room_milestones WHERE room_id = ?1",
+                    params![rid],
+                    |r| r.get(0),
+                )?;
+                let id = crate::shared::id::uid("ms");
+                let _ = conn.execute(
+                    r#"
+                    INSERT INTO room_milestones (
+                        id, room_id, seq, title, start_msg_id, end_msg_id,
+                        summary, deliverables_json, status, access_count, created_at, closed_at
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, 0, '', '[]', 'active', 0, ?6, 0)
+                    "#,
+                    params![id, rid, next_seq, goal.trim(), since_id.max(0), ts],
+                );
+            }
         }
 
         // Convert orphaned 'thinking' sessions left across app restarts into explicit error notices.

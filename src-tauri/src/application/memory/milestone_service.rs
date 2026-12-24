@@ -17,8 +17,8 @@ use crate::infra::local_runtime::sidecar::BuiltinSidecarManager;
 use crate::infra::providers::process_runner::run_provider_turn;
 use crate::infra::providers::LocalProviderContext;
 use crate::infra::sqlite::{
-    message_repo::MessageRepo, milestone_repo::MilestoneRepo, room_repo::RoomRepo,
-    settings_repo::SettingsRepo, Database,
+    journal_repo::JournalRepo, message_repo::MessageRepo, milestone_repo::MilestoneRepo,
+    room_repo::RoomRepo, settings_repo::SettingsRepo, Database,
 };
 use crate::shared::error::{AppError, AppResult};
 use crate::shared::events::{DomainEvent, EventBus};
@@ -56,7 +56,23 @@ impl MilestoneService {
     }
 
     pub fn list_milestones(&self, room_id: &str) -> AppResult<Vec<RoomMilestone>> {
-        self.milestone_repo.list_by_room(room_id)
+        let mut list = self.milestone_repo.list_by_room(room_id)?;
+        // Lazily ensure any live room that already has an `active_goal` owns a real `status='active'`
+        // task row with a permanent ID (smooth migration without requiring an app restart).
+        if !list.iter().any(|m| m.status == "active") {
+            if let Ok(Some(room)) = self.room_repo.get(room_id) {
+                if room.kind == "group" && !room.is_dissolved() && !room.active_goal.trim().is_empty() {
+                    if let Ok(active) = self.milestone_repo.ensure_active_task(
+                        room_id,
+                        room.active_goal.trim(),
+                        room.active_goal_since_msg_id,
+                    ) {
+                        list.push(active);
+                    }
+                }
+            }
+        }
+        Ok(list)
     }
 
     pub fn create_milestone(
@@ -133,14 +149,49 @@ impl MilestoneService {
             build_rule_based_milestone_summary(&phase_msgs, &input.title, locale);
         let initial_summary = user_summary.unwrap_or(&rule_summary);
 
-        let created = self.milestone_repo.create_closed(
-            room_id,
-            &input.title,
-            start_id,
-            target_end,
-            initial_summary,
-            &deliverables,
-        )?;
+        let active_existing = existing.iter().rfind(|m| m.status == "active").cloned();
+        let created = if let Some(ref act) = active_existing {
+            let final_start = if act.start_msg_id > 0 && act.start_msg_id <= target_end {
+                act.start_msg_id.min(start_id)
+            } else {
+                start_id
+            };
+            self.milestone_repo
+                .close_active_in_place(
+                    &act.id,
+                    &input.title,
+                    final_start,
+                    target_end,
+                    initial_summary,
+                    &deliverables,
+                )?
+                .unwrap_or_else(|| {
+                    self.milestone_repo
+                        .create_closed(
+                            room_id,
+                            &input.title,
+                            start_id,
+                            target_end,
+                            initial_summary,
+                            &deliverables,
+                        )
+                        .expect("fallback create_closed")
+                })
+        } else {
+            self.milestone_repo.create_closed(
+                room_id,
+                &input.title,
+                start_id,
+                target_end,
+                initial_summary,
+                &deliverables,
+            )?
+        };
+
+        // Ensure any existing Stage Reports (and their Weekly Rollups) overlapping this sealed
+        // task range carry `created.id` in `milestone_ids` (handles pre-upgrade reports cleanly).
+        let _ = JournalRepo::new(self.db.clone())
+            .link_overlapping_journals_to_milestone(room_id, &created);
 
         // Post a clean timeline phase-boundary marker into the room chat log.
         let mut meta = Map::new();

@@ -1455,8 +1455,9 @@ impl OrchestratorService {
             status_params: Map::new(),
         });
 
-        // Auto-pin the room's active goal anchor when a strong-model specialist establishes one on
-        // the first substantive turn (`[GOAL: ...]`). Only writes if still empty (first writer wins).
+        // Auto-pin the room's active task anchor when a strong-model specialist establishes one on
+        // the first substantive turn (`[GOAL: ...]`). Creates a permanent `status='active'` task
+        // record immediately so all subsequent Stage Reports bind directly to its task ID.
         let mut goal_changed = false;
         if let Some(ref extracted_goal) = processed.goal_dir {
             if !room_dissolved {
@@ -1467,6 +1468,11 @@ impl OrchestratorService {
                             .set_active_goal(&room_id, extracted_goal, since_id)
                             .is_ok()
                         {
+                            let _ = milestone_repo.ensure_active_task(
+                                &room_id,
+                                extracted_goal,
+                                since_id,
+                            );
                             tracing::info!(
                                 "[goal:anchor] room={} goal=\"{}\" since_msg={}",
                                 room_id,
@@ -1497,6 +1503,11 @@ impl OrchestratorService {
                     .events
                     .emit(DomainEvent::RoomUpdated { room: r });
             }
+        }
+        if goal_changed {
+            self.state.events.emit(DomainEvent::RoomMemoryChanged {
+                room_id: room_id.clone(),
+            });
         }
 
         // ---- Parent-Agent Scoped WorkOrder Launch / Rework / Chat Review Verdict ----

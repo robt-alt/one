@@ -51,6 +51,8 @@ pub struct AgentJournal {
     pub start_msg_id: i64,
     pub end_msg_id: i64,
     pub milestone_id: String,
+    #[serde(default)]
+    pub milestone_ids: Vec<String>,
     pub milestone_seq: i32,
     pub summary: String,
     pub responsibilities: String,
@@ -66,6 +68,24 @@ pub struct AgentJournal {
     pub access_count: i32,
     pub created_at: f64,
     pub updated_at: f64,
+}
+
+impl AgentJournal {
+    /// Canonical list of all task/milestone IDs linked to this journal (preserving order, deduplicated).
+    pub fn effective_milestone_ids(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for id in &self.milestone_ids {
+            let trimmed = id.trim();
+            if !trimmed.is_empty() && !out.iter().any(|x| x == trimmed) {
+                out.push(trimmed.to_string());
+            }
+        }
+        let primary = self.milestone_id.trim();
+        if !primary.is_empty() && !out.iter().any(|x| x == primary) {
+            out.push(primary.to_string());
+        }
+        out
+    }
 }
 
 /// Optional lesson extracted piggyback-style inside a Stage Report (consumed in Phase 4).
@@ -734,6 +754,7 @@ mod tests {
             start_msg_id: 10,
             end_msg_id: 20,
             milestone_id: String::new(),
+            milestone_ids: vec![],
             milestone_seq,
             summary: "完成了登录鉴权服务改造，落地 JWT 签发与 Refresh Token 单次轮换防重放机制，补充并发刷新锁与单元测试。".to_string(),
             responsibilities: "负责鉴权网关与会话刷新模块编码实现".to_string(),

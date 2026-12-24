@@ -2,6 +2,7 @@ use rusqlite::{params, OptionalExtension, Row};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::domain::journal::{day_key_to_iso_week, AgentJournal};
+use crate::domain::milestone::RoomMilestone;
 use crate::infra::sqlite::db::Database;
 use crate::shared::error::AppResult;
 use crate::shared::id::uid;
@@ -31,6 +32,7 @@ pub struct NewJournalRecord {
     pub start_msg_id: i64,
     pub end_msg_id: i64,
     pub milestone_id: String,
+    pub milestone_ids: Vec<String>,
     pub milestone_seq: i32,
     pub summary: String,
     pub responsibilities: String,
@@ -46,9 +48,28 @@ impl JournalRepo {
         Self { db }
     }
 
+    fn normalize_milestone_ids(primary: &str, list: &[String]) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for id in list {
+            let trimmed = id.trim();
+            if !trimmed.is_empty() && !out.iter().any(|x| x == trimmed) {
+                out.push(trimmed.to_string());
+            }
+        }
+        let p = primary.trim();
+        if !p.is_empty() && !out.iter().any(|x| x == p) {
+            out.push(p.to_string());
+        }
+        out
+    }
+
     fn decode(row: &Row<'_>) -> rusqlite::Result<AgentJournal> {
         let deliv_raw: String = row.get("deliverables_json")?;
         let src_raw: String = row.get("source_stage_ids_json")?;
+        let ms_id: String = row.get("milestone_id")?;
+        let ms_ids_raw: String = row.get("milestone_ids_json").unwrap_or_else(|_| "[]".to_string());
+        let parsed_ms_ids: Vec<String> = serde_json::from_str(&ms_ids_raw).unwrap_or_default();
+        let milestone_ids = Self::normalize_milestone_ids(&ms_id, &parsed_ms_ids);
         Ok(AgentJournal {
             id: row.get("id")?,
             room_id: row.get("room_id")?,
@@ -59,7 +80,8 @@ impl JournalRepo {
             period_key: row.get("period_key")?,
             start_msg_id: row.get("start_msg_id")?,
             end_msg_id: row.get("end_msg_id")?,
-            milestone_id: row.get("milestone_id")?,
+            milestone_id: ms_id,
+            milestone_ids,
             milestone_seq: row.get("milestone_seq")?,
             summary: row.get("summary")?,
             responsibilities: row.get("responsibilities")?,
@@ -275,6 +297,14 @@ impl JournalRepo {
     pub fn create(&self, rec: &NewJournalRecord) -> AppResult<AgentJournal> {
         let id = uid("jrn");
         let ts = now_epoch();
+        let milestone_ids = Self::normalize_milestone_ids(&rec.milestone_id, &rec.milestone_ids);
+        let ms_ids_json =
+            serde_json::to_string(&milestone_ids).unwrap_or_else(|_| "[]".to_string());
+        let primary_ms_id = if !rec.milestone_id.trim().is_empty() {
+            rec.milestone_id.trim().to_string()
+        } else {
+            milestone_ids.last().cloned().unwrap_or_default()
+        };
         let deliv_json =
             serde_json::to_string(&rec.deliverables).unwrap_or_else(|_| "[]".to_string());
         let src_json =
@@ -284,16 +314,16 @@ impl JournalRepo {
             r#"
             INSERT INTO agent_journals (
                 id, room_id, agent_id, agent_name, role_key, kind, period_key,
-                start_msg_id, end_msg_id, milestone_id, milestone_seq,
+                start_msg_id, end_msg_id, milestone_id, milestone_ids_json, milestone_seq,
                 summary, responsibilities, deliverables_json, open_items,
                 source_stage_ids_json, author_mode, author_agent_name,
                 access_count, created_at, updated_at
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7,
-                ?8, ?9, ?10, ?11,
-                ?12, ?13, ?14, ?15,
-                ?16, ?17, ?18,
-                0, ?19, ?19
+                ?8, ?9, ?10, ?11, ?12,
+                ?13, ?14, ?15, ?16,
+                ?17, ?18, ?19,
+                0, ?20, ?20
             )
             "#,
             params![
@@ -306,7 +336,8 @@ impl JournalRepo {
                 rec.period_key,
                 rec.start_msg_id,
                 rec.end_msg_id,
-                rec.milestone_id,
+                primary_ms_id,
+                ms_ids_json,
                 rec.milestone_seq,
                 rec.summary,
                 rec.responsibilities,
@@ -328,7 +359,8 @@ impl JournalRepo {
             period_key: rec.period_key.clone(),
             start_msg_id: rec.start_msg_id,
             end_msg_id: rec.end_msg_id,
-            milestone_id: rec.milestone_id.clone(),
+            milestone_id: primary_ms_id,
+            milestone_ids,
             milestone_seq: rec.milestone_seq,
             summary: rec.summary.clone(),
             responsibilities: rec.responsibilities.clone(),
@@ -346,15 +378,136 @@ impl JournalRepo {
     /// Extend an existing Stage Report's `[start..end]` message range in-place when zero-LLM
     /// similarity pre-check confirms the follow-up window continues the same topic.
     pub fn extend_range(&self, id: &str, new_end_msg_id: i64) -> AppResult<Option<AgentJournal>> {
+        self.extend_range_with_milestones(id, new_end_msg_id, &[], None, None)
+    }
+
+    /// Extend an existing Stage Report's range AND union any newly touched task/milestone IDs.
+    pub fn extend_range_with_milestones(
+        &self,
+        id: &str,
+        new_end_msg_id: i64,
+        extra_milestone_ids: &[String],
+        latest_milestone_id: Option<&str>,
+        latest_milestone_seq: Option<i32>,
+    ) -> AppResult<Option<AgentJournal>> {
+        let Some(existing) = self.get(id)? else {
+            return Ok(None);
+        };
+        let mut merged = existing.effective_milestone_ids();
+        for mid in extra_milestone_ids {
+            let t = mid.trim();
+            if !t.is_empty() && !merged.iter().any(|x| x == t) {
+                merged.push(t.to_string());
+            }
+        }
+        let next_primary = latest_milestone_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                if !existing.milestone_id.trim().is_empty() {
+                    existing.milestone_id.clone()
+                } else {
+                    merged.last().cloned().unwrap_or_default()
+                }
+            });
+        let next_seq = latest_milestone_seq
+            .filter(|&s| s > 0)
+            .unwrap_or(existing.milestone_seq);
+        let ms_ids_json = serde_json::to_string(&merged).unwrap_or_else(|_| "[]".to_string());
         let ts = now_epoch();
         {
             let conn = self.db.lock();
             conn.execute(
-                "UPDATE agent_journals SET end_msg_id = MAX(end_msg_id, ?1), updated_at = ?2 WHERE id = ?3",
-                params![new_end_msg_id, ts, id],
+                r#"
+                UPDATE agent_journals
+                SET end_msg_id = MAX(end_msg_id, ?1),
+                    milestone_id = ?2,
+                    milestone_ids_json = ?3,
+                    milestone_seq = ?4,
+                    updated_at = ?5
+                WHERE id = ?6
+                "#,
+                params![new_end_msg_id, next_primary, ms_ids_json, next_seq, ts, id],
             )?;
         }
         self.get(id)
+    }
+
+    /// Ensure any existing Stage Reports (and their Weekly Rollups) whose message span overlaps
+    /// a newly sealed task `ms` include `ms.id` in `milestone_ids_json`.
+    pub fn link_overlapping_journals_to_milestone(
+        &self,
+        room_id: &str,
+        ms: &RoomMilestone,
+    ) -> AppResult<usize> {
+        let lo = ms.start_msg_id.max(1);
+        let hi = ms.end_msg_id;
+        if hi < lo {
+            return Ok(0);
+        }
+        let all = self.list_by_room(room_id, None, None, 100)?;
+        let mut updated_stage_ids: HashSet<String> = HashSet::new();
+        let mut updated_count = 0usize;
+
+        {
+            let conn = self.db.lock();
+            for j in all.iter().filter(|j| j.kind == "stage") {
+                if j.start_msg_id <= hi && j.end_msg_id >= lo {
+                    let mut ids = j.effective_milestone_ids();
+                    if !ids.iter().any(|x| x == &ms.id) {
+                        ids.push(ms.id.clone());
+                        let next_primary = if j.milestone_id.trim().is_empty() {
+                            ms.id.clone()
+                        } else {
+                            j.milestone_id.clone()
+                        };
+                        let next_seq = if j.milestone_seq <= 0 {
+                            ms.seq
+                        } else {
+                            j.milestone_seq
+                        };
+                        let json_str =
+                            serde_json::to_string(&ids).unwrap_or_else(|_| "[]".to_string());
+                        conn.execute(
+                            "UPDATE agent_journals SET milestone_id = ?1, milestone_ids_json = ?2, milestone_seq = ?3 WHERE id = ?4",
+                            params![next_primary, json_str, next_seq, j.id],
+                        )?;
+                        updated_stage_ids.insert(j.id.clone());
+                        updated_count += 1;
+                    }
+                }
+            }
+
+            if !updated_stage_ids.is_empty() {
+                for w in all.iter().filter(|j| j.kind == "weekly") {
+                    if w.source_stage_ids.iter().any(|sid| updated_stage_ids.contains(sid)) {
+                        let mut ids = w.effective_milestone_ids();
+                        if !ids.iter().any(|x| x == &ms.id) {
+                            ids.push(ms.id.clone());
+                            let next_primary = if w.milestone_id.trim().is_empty() {
+                                ms.id.clone()
+                            } else {
+                                w.milestone_id.clone()
+                            };
+                            let next_seq = if w.milestone_seq <= 0 {
+                                ms.seq
+                            } else {
+                                w.milestone_seq
+                            };
+                            let json_str =
+                                serde_json::to_string(&ids).unwrap_or_else(|_| "[]".to_string());
+                            conn.execute(
+                                "UPDATE agent_journals SET milestone_id = ?1, milestone_ids_json = ?2, milestone_seq = ?3 WHERE id = ?4",
+                                params![next_primary, json_str, next_seq, w.id],
+                            )?;
+                            updated_count += 1;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(updated_count)
     }
 
     /// Create or refresh a Weekly Rollup for `(room_id, agent_id, period_key)` atomically.
@@ -370,6 +523,14 @@ impl JournalRepo {
         };
         if let Some(id) = existing_id {
             let ts = now_epoch();
+            let milestone_ids = Self::normalize_milestone_ids(&rec.milestone_id, &rec.milestone_ids);
+            let ms_ids_json =
+                serde_json::to_string(&milestone_ids).unwrap_or_else(|_| "[]".to_string());
+            let primary_ms_id = if !rec.milestone_id.trim().is_empty() {
+                rec.milestone_id.trim().to_string()
+            } else {
+                milestone_ids.last().cloned().unwrap_or_default()
+            };
             let deliv_json =
                 serde_json::to_string(&rec.deliverables).unwrap_or_else(|_| "[]".to_string());
             let src_json =
@@ -382,21 +543,23 @@ impl JournalRepo {
                     SET start_msg_id = ?1,
                         end_msg_id = ?2,
                         milestone_id = ?3,
-                        milestone_seq = ?4,
-                        summary = ?5,
-                        responsibilities = ?6,
-                        deliverables_json = ?7,
-                        open_items = ?8,
-                        source_stage_ids_json = ?9,
-                        author_mode = ?10,
-                        author_agent_name = ?11,
-                        updated_at = ?12
-                    WHERE id = ?13
+                        milestone_ids_json = ?4,
+                        milestone_seq = ?5,
+                        summary = ?6,
+                        responsibilities = ?7,
+                        deliverables_json = ?8,
+                        open_items = ?9,
+                        source_stage_ids_json = ?10,
+                        author_mode = ?11,
+                        author_agent_name = ?12,
+                        updated_at = ?13
+                    WHERE id = ?14
                     "#,
                     params![
                         rec.start_msg_id,
                         rec.end_msg_id,
-                        rec.milestone_id,
+                        primary_ms_id,
+                        ms_ids_json,
                         rec.milestone_seq,
                         rec.summary,
                         rec.responsibilities,
@@ -469,6 +632,7 @@ mod tests {
                 start_msg_id: 10,
                 end_msg_id: 20,
                 milestone_id: String::new(),
+                milestone_ids: vec![],
                 milestone_seq: 1,
                 summary: "完成登录鉴权".to_string(),
                 responsibilities: "后端编码".to_string(),
@@ -501,6 +665,7 @@ mod tests {
                 start_msg_id: 10,
                 end_msg_id: 28,
                 milestone_id: String::new(),
+                milestone_ids: vec![],
                 milestone_seq: 1,
                 summary: "周报 v1".to_string(),
                 responsibilities: "后端编码".to_string(),
@@ -522,6 +687,7 @@ mod tests {
                 start_msg_id: 10,
                 end_msg_id: 40,
                 milestone_id: String::new(),
+                milestone_ids: vec![],
                 milestone_seq: 1,
                 summary: "周报 v2".to_string(),
                 responsibilities: "后端编码".to_string(),
@@ -587,6 +753,7 @@ mod tests {
             start_msg_id: start,
             end_msg_id: end,
             milestone_id: String::new(),
+            milestone_ids: vec![],
             milestone_seq: 1,
             summary: format!("阶段产出 {day}"),
             responsibilities: "后端实现".to_string(),
@@ -624,6 +791,7 @@ mod tests {
                 start_msg_id: 6,
                 end_msg_id: 29,
                 milestone_id: String::new(),
+                milestone_ids: vec![],
                 milestone_seq: 1,
                 summary: "W51 精炼周报".to_string(),
                 responsibilities: "后端实现".to_string(),

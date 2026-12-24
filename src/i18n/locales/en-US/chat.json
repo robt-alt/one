@@ -387,6 +387,10 @@
       "openLabel": "Open items:",
       "locateRangeTip": "Jump to and highlight the start of this report's message range",
       "sourceStages": "Rolled up from {{count}} stage report(s)",
+      "sourceStagesDeleted": "Linked stage reports are no longer present.",
+      "filterByTaskLabel": "Task filter: #{{seq}} {{title}}",
+      "filterByTaskTip": "Click to filter reports linked to \"{{title}}\"",
+      "clearTaskFilter": "Show all",
       "deleteTitle": "Delete Report",
       "deleteConfirm": "Delete \"{{name}}\"'s report from {{period}}? Original chat messages remain intact.",
       "deletedToast": "Report deleted",
@@ -408,6 +412,8 @@
       "emptyDesc": "When you naturally pivot to a new task in chat and confirm, the previous task is summarized and archived here automatically.",
       "noSummary": "No task summary",
       "locateRangeTip": "Jump to and highlight the start of this task",
+      "startAnchorChip": "Started at #{{id}}",
+      "linkedStageReports": "{{count}} stage report(s) →",
       "rangeChip": "Messages {{range}}",
       "viewSummaryBtn": "View Summary"
     }

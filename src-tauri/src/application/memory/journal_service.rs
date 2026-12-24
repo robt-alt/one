@@ -14,7 +14,9 @@ use crate::domain::journal::{
     should_extend_previous_stage_report, AgentJournal, StageReportDraft,
 };
 use crate::domain::message::Message;
-use crate::domain::milestone::{active_phase_start_msg_id, current_phase_seq, RoomMilestone};
+use crate::domain::milestone::{
+    active_phase_start_msg_id, current_phase_seq, resolve_tasks_for_stage_report, RoomMilestone,
+};
 use crate::domain::orchestration::prompt_templates::{render_template, PromptId, PromptLocale};
 use crate::domain::orchestration::unread_minutes::build_compact_transcript;
 use crate::domain::provider::ProviderTurnResult;
@@ -208,14 +210,18 @@ impl JournalService {
             .unwrap_or_else(|_| AppSettings::with_defaults(&default_workspace_dir()));
         let locale = PromptLocale::from_code(&settings.locale);
 
-        let milestones = self.milestone_repo.list_by_room(room_id).unwrap_or_default();
+        let mut milestones = self.milestone_repo.list_by_room(room_id).unwrap_or_default();
+        if !milestones.iter().any(|m| m.status == "active") && !room.active_goal.trim().is_empty() {
+            if let Ok(act) = self.milestone_repo.ensure_active_task(
+                room_id,
+                room.active_goal.trim(),
+                room.active_goal_since_msg_id,
+            ) {
+                milestones.push(act);
+            }
+        }
         let current_seq = current_phase_seq(&milestones) as i32;
         let active_start = active_phase_start_msg_id(&milestones);
-        let latest_ms_id = milestones
-            .iter()
-            .rfind(|m| m.status == "closed")
-            .map(|m| m.id.clone())
-            .unwrap_or_default();
 
         let last_reported = self
             .room_repo
@@ -285,9 +291,23 @@ impl JournalService {
 
         let now = now_epoch();
         let day_key = local_day_key(now);
+        let matched_tasks =
+            resolve_tasks_for_stage_report(start_msg_id, end_msg_id, &authored_ids, &milestones);
+        let matched_milestone_ids: Vec<String> =
+            matched_tasks.iter().map(|m| m.id.clone()).collect();
+        let primary_ms_id = matched_tasks
+            .last()
+            .map(|m| m.id.clone())
+            .unwrap_or_default();
+        let primary_ms_seq = matched_tasks
+            .last()
+            .map(|m| m.seq)
+            .unwrap_or(current_seq);
+        let tasks_context = format_tasks_context_for_stage_prompt(&matched_tasks, locale);
 
-        // Guard #5: Zero-LLM Similarity Pre-Check & Range Extension (automatic background runs only)
-        if !force_manual {
+        // Guard #5: Zero-LLM Similarity Pre-Check & Range Extension (automatic background runs only).
+        // Skip extending when this window spans multiple tasks so multi-task progress gets a crisp report.
+        if !force_manual && matched_milestone_ids.len() <= 1 {
             if let Ok(Some(prev)) = self
                 .journal_repo
                 .get_latest_stage_for_member(room_id, agent_id)
@@ -296,12 +316,16 @@ impl JournalService {
                     agent_id,
                     &window_msgs,
                     &prev,
-                    current_seq,
+                    primary_ms_seq,
                     &day_key,
                 ) {
-                    if let Ok(Some(extended)) =
-                        self.journal_repo.extend_range(&prev.id, end_msg_id)
-                    {
+                    if let Ok(Some(extended)) = self.journal_repo.extend_range_with_milestones(
+                        &prev.id,
+                        end_msg_id,
+                        &matched_milestone_ids,
+                        Some(&primary_ms_id),
+                        Some(primary_ms_seq),
+                    ) {
                         let _ = self
                             .room_repo
                             .set_last_reported_msg_id(room_id, agent_id, end_msg_id);
@@ -338,6 +362,7 @@ impl JournalService {
                 &window_msgs,
                 start_msg_id,
                 end_msg_id,
+                &tasks_context,
                 &settings,
                 &local_ctx,
                 locale,
@@ -361,8 +386,9 @@ impl JournalService {
             period_key: day_key,
             start_msg_id,
             end_msg_id,
-            milestone_id: latest_ms_id,
-            milestone_seq: current_seq,
+            milestone_id: primary_ms_id,
+            milestone_ids: matched_milestone_ids,
+            milestone_seq: primary_ms_seq,
             summary: draft.summary,
             responsibilities: draft.responsibilities,
             deliverables: draft.deliverables,
@@ -565,6 +591,20 @@ impl JournalService {
             return Ok(None);
         }
 
+        let mut weekly_milestone_ids: Vec<String> = Vec::new();
+        for s in &stages {
+            for mid in s.effective_milestone_ids() {
+                if !weekly_milestone_ids.iter().any(|x| x == &mid) {
+                    weekly_milestone_ids.push(mid);
+                }
+            }
+        }
+        let weekly_primary_ms_id = weekly_milestone_ids
+            .last()
+            .cloned()
+            .or_else(|| last.map(|s| s.milestone_id.clone()))
+            .unwrap_or_default();
+
         let rec = NewJournalRecord {
             room_id: room_id.to_string(),
             agent_id: member.agent.id.clone(),
@@ -574,7 +614,8 @@ impl JournalService {
             period_key: week_key.to_string(),
             start_msg_id: min_start,
             end_msg_id: max_end,
-            milestone_id: last.map(|s| s.milestone_id.clone()).unwrap_or_default(),
+            milestone_id: weekly_primary_ms_id,
+            milestone_ids: weekly_milestone_ids,
             milestone_seq: last.map(|s| s.milestone_seq).unwrap_or(0),
             summary: draft.summary,
             responsibilities: draft.responsibilities,
@@ -802,6 +843,7 @@ impl JournalService {
         window_msgs: &[Message],
         start_msg_id: i64,
         end_msg_id: i64,
+        tasks_context: &str,
         settings: &AppSettings,
         local_ctx: &LocalProviderContext,
         locale: PromptLocale,
@@ -835,6 +877,7 @@ impl JournalService {
                             member.effective_name(),
                             start_msg_id,
                             end_msg_id,
+                            tasks_context,
                             locale,
                         ),
                         "",
@@ -849,6 +892,7 @@ impl JournalService {
                             member.effective_name(),
                             start_msg_id,
                             end_msg_id,
+                            tasks_context,
                             locale,
                         ),
                         sess_id,
@@ -864,6 +908,7 @@ impl JournalService {
                             role_disp,
                             start_msg_id,
                             end_msg_id,
+                            tasks_context,
                             &transcript,
                             locale,
                         ),
@@ -941,6 +986,7 @@ impl JournalService {
                     role_disp,
                     start_msg_id,
                     end_msg_id,
+                    tasks_context,
                     &transcript,
                     locale,
                 );
@@ -996,6 +1042,7 @@ impl JournalService {
                         role_disp,
                         start_msg_id,
                         end_msg_id,
+                        tasks_context,
                         &transcript,
                         locale,
                     );
@@ -1107,27 +1154,42 @@ pub fn ensure_rollover_handover_snapshot(
     let now = now_epoch();
     let day_key = local_day_key(now);
     let current_seq = current_phase_seq(milestones) as i32;
-    let latest_ms_id = milestones
-        .iter()
-        .rfind(|m| m.status == "closed")
+    let matched_tasks =
+        resolve_tasks_for_stage_report(start_msg_id, end_msg_id, &authored_ids, milestones);
+    let matched_milestone_ids: Vec<String> =
+        matched_tasks.iter().map(|m| m.id.clone()).collect();
+    let primary_ms_id = matched_tasks
+        .last()
         .map(|m| m.id.clone())
         .unwrap_or_default();
+    let primary_ms_seq = matched_tasks
+        .last()
+        .map(|m| m.seq)
+        .unwrap_or(current_seq);
 
-    // If a same-day, same-milestone Stage Report already covers the exact same topic, extend in place.
-    if let Ok(Some(prev)) = journal_repo.get_latest_stage_for_member(room_id, &member.agent.id) {
-        if should_extend_previous_stage_report(
-            &member.agent.id,
-            &window_msgs,
-            &prev,
-            current_seq,
-            &day_key,
-        ) {
-            if let Ok(Some(ext)) = journal_repo.extend_range(&prev.id, end_msg_id) {
-                let _ = room_repo.set_last_reported_msg_id(room_id, &member.agent.id, end_msg_id);
-                events.emit(DomainEvent::RoomMemoryChanged {
-                    room_id: room_id.to_string(),
-                });
-                return Some(ext);
+    // If a same-day, same-task Stage Report already covers the exact same topic, extend in place.
+    if matched_milestone_ids.len() <= 1 {
+        if let Ok(Some(prev)) = journal_repo.get_latest_stage_for_member(room_id, &member.agent.id) {
+            if should_extend_previous_stage_report(
+                &member.agent.id,
+                &window_msgs,
+                &prev,
+                primary_ms_seq,
+                &day_key,
+            ) {
+                if let Ok(Some(ext)) = journal_repo.extend_range_with_milestones(
+                    &prev.id,
+                    end_msg_id,
+                    &matched_milestone_ids,
+                    Some(&primary_ms_id),
+                    Some(primary_ms_seq),
+                ) {
+                    let _ = room_repo.set_last_reported_msg_id(room_id, &member.agent.id, end_msg_id);
+                    events.emit(DomainEvent::RoomMemoryChanged {
+                        room_id: room_id.to_string(),
+                    });
+                    return Some(ext);
+                }
             }
         }
     }
@@ -1145,8 +1207,9 @@ pub fn ensure_rollover_handover_snapshot(
             period_key: day_key,
             start_msg_id,
             end_msg_id,
-            milestone_id: latest_ms_id,
-            milestone_seq: current_seq,
+            milestone_id: primary_ms_id,
+            milestone_ids: matched_milestone_ids,
+            milestone_seq: primary_ms_seq,
             summary: draft.summary,
             responsibilities: draft.responsibilities,
             deliverables: draft.deliverables,
@@ -1211,11 +1274,43 @@ fn is_cancelled(token: &Option<BackgroundCancelToken>) -> bool {
     token.as_ref().map(|t| t.is_cancelled()).unwrap_or(false)
 }
 
+fn format_tasks_context_for_stage_prompt(
+    matched_tasks: &[&RoomMilestone],
+    locale: PromptLocale,
+) -> String {
+    if matched_tasks.is_empty() {
+        return String::new();
+    }
+    let items: Vec<String> = matched_tasks
+        .iter()
+        .map(|m| format!("#{} {}", m.seq, m.title.trim()))
+        .collect();
+    match locale {
+        PromptLocale::ZhCn => {
+            let joined = items.join("、");
+            if matched_tasks.len() > 1 {
+                format!("\n本阶段跨越多个任务（请在 summary 中分项简述各自进展）：{joined}")
+            } else {
+                format!("\n本阶段所属任务：{joined}")
+            }
+        }
+        PromptLocale::EnUs => {
+            let joined = items.join(", ");
+            if matched_tasks.len() > 1 {
+                format!("\nTasks spanned in this period (briefly cover progress on each in summary): {joined}")
+            } else {
+                format!("\nTask covered in this period: {joined}")
+            }
+        }
+    }
+}
+
 fn render_self_stage_prompt(
     room_name: &str,
     member_name: &str,
     start_msg_id: i64,
     end_msg_id: i64,
+    tasks_context: &str,
     locale: PromptLocale,
 ) -> String {
     let start_s = start_msg_id.to_string();
@@ -1228,6 +1323,7 @@ fn render_self_stage_prompt(
             ("member_name", member_name),
             ("start_msg_id", &start_s),
             ("end_msg_id", &end_s),
+            ("tasks_context", tasks_context),
         ],
     )
 }
@@ -1238,6 +1334,7 @@ fn render_transcript_stage_prompt(
     role_disp: &str,
     start_msg_id: i64,
     end_msg_id: i64,
+    tasks_context: &str,
     transcript: &str,
     locale: PromptLocale,
 ) -> String {
@@ -1252,6 +1349,7 @@ fn render_transcript_stage_prompt(
             ("role_label", role_disp),
             ("start_msg_id", &start_s),
             ("end_msg_id", &end_s),
+            ("tasks_context", tasks_context),
             ("transcript", transcript),
         ],
     )
@@ -1448,6 +1546,7 @@ mod tests {
                 start_msg_id: m1.id,
                 end_msg_id: m1.id,
                 milestone_id: String::new(),
+                milestone_ids: vec![],
                 milestone_seq: 0,
                 summary: "完成了登录鉴权 JWT 与 Refresh Token 单次轮换防重放机制及并发刷新锁单元测试。".to_string(),
                 responsibilities: "负责鉴权后端实现".to_string(),
@@ -1553,6 +1652,134 @@ mod tests {
 
         // Calling again with no new messages is a no-op
         assert!(ensure_rollover_handover_snapshot(&db, &bus, &room.id, member, &[], PromptLocale::ZhCn).is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn stage_report_spanning_quick_pivot_tasks_a_and_b_binds_both_task_ids_and_propagates_to_weekly() {
+        use crate::domain::agent::CreateAgentInput;
+        use crate::infra::sqlite::{agent_repo::AgentRepo, room_repo::NewRoomRecord};
+        use crate::shared::events::EventBus;
+        use serde_json::Map;
+
+        struct NoopBus;
+        impl EventBus for NoopBus {
+            fn emit(&self, _event: DomainEvent) {}
+        }
+
+        let dir = std::env::temp_dir().join(format!("one-jrn-multitask-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let paths = crate::shared::paths::AppPaths::from_data_dir(dir.clone());
+        paths.ensure_dirs().unwrap();
+        let db = Database::open(&paths.db_path).unwrap();
+        let bus: Arc<dyn EventBus> = Arc::new(NoopBus);
+        let sidecar = BuiltinSidecarManager::new(paths);
+        let activity = ProviderActivityHub::new();
+        let svc = JournalService::new(db.clone(), sidecar, activity, bus);
+
+        let agent_repo = AgentRepo::new(db.clone());
+        let room_repo = RoomRepo::new(db.clone());
+        let msg_repo = MessageRepo::new(db.clone());
+        let ms_repo = MilestoneRepo::new(db.clone());
+
+        let dev = agent_repo
+            .create(&CreateAgentInput {
+                name: "开发专家".to_string(),
+                provider: String::new(), // triggers deterministic rule fallback with 0 CLI calls
+                title: "execution".to_string(),
+                personality: String::new(),
+                avatar_emoji: "🛠".to_string(),
+                avatar_color: "#2563eb".to_string(),
+                model: String::new(),
+                reasoning_effort: String::new(),
+                role_prompt: String::new(),
+                default_cwd: String::new(),
+                sandbox_mode: "readonly".to_string(),
+                enabled_skills: vec![],
+            })
+            .unwrap();
+        let room = room_repo
+            .create(&NewRoomRecord {
+                name: "多任务联动测试群".to_string(),
+                kind: "group".to_string(),
+                workspace_id: "ws_default".to_string(),
+                member_ids: vec![dev.id.clone()],
+                ..Default::default()
+            })
+            .unwrap();
+
+        // Task A born with permanent ID, user chats briefly, then pivots to Task B BEFORE 30m idle report!
+        let m_a1 = msg_repo
+            .add(&room.id, "user", "user", "我", "开始设计接口安全加解密方案", &[], &[], &Map::new(), None)
+            .unwrap();
+        let task_a = ms_repo
+            .ensure_active_task(&room.id, "设计接口安全加解密方案", m_a1.id)
+            .unwrap();
+        let m_a2 = msg_repo
+            .add(
+                &room.id,
+                "agent",
+                &dev.id,
+                "开发专家",
+                "已梳理接口加解密拦截层与双向签名验签边界，待确认算法标准与密钥分发机制。",
+                &[],
+                &[],
+                &Map::new(),
+                None,
+            )
+            .unwrap();
+
+        // User quickly pivots to Task B: Task A archived IN-PLACE (same ID!), Task B created active.
+        let closed_a = ms_repo
+            .close_active_in_place(&task_a.id, &task_a.title, m_a1.id, m_a2.id, "加密方案前提梳理", &[])
+            .unwrap()
+            .unwrap();
+        assert_eq!(closed_a.id, task_a.id);
+
+        let m_b1 = msg_repo
+            .add(&room.id, "user", "user", "我", "先做接收数据的建模", &[], &[], &Map::new(), None)
+            .unwrap();
+        let task_b = ms_repo
+            .ensure_active_task(&room.id, "建立接口接收数据模型", m_b1.id)
+            .unwrap();
+        room_repo
+            .set_active_goal(&room.id, "建立接口接收数据模型", m_b1.id)
+            .unwrap();
+        let _m_b2 = msg_repo
+            .add(
+                &room.id,
+                "agent",
+                &dev.id,
+                "开发专家",
+                "已完成接收数据 XML 实体建模，包含书目主字段、幂等主键、页码元信息与校验错误模型，准备进入联调。",
+                &[],
+                &[],
+                &Map::new(),
+                None,
+            )
+            .unwrap();
+
+        // Now Stage Report runs once covering the whole quiet window (both Task A and Task B!)
+        let outcome = svc
+            .generate_stage_report(&room.id, &dev.id, true, None)
+            .await
+            .unwrap();
+        let StageGenerationOutcome::Created { journal, .. } = outcome else {
+            panic!("expected Created stage report");
+        };
+        assert_eq!(journal.milestone_ids, vec![task_a.id.clone(), task_b.id.clone()]);
+        assert_eq!(journal.milestone_id, task_b.id);
+        assert_eq!(journal.milestone_seq, task_b.seq);
+
+        // Weekly rollup generated from this Stage Report inherits BOTH Task A and Task B!
+        let weeklies = svc
+            .generate_weekly_rollup(&room.id, Some(&dev.id))
+            .await
+            .unwrap();
+        assert_eq!(weeklies.len(), 1);
+        assert_eq!(weeklies[0].source_stage_ids, vec![journal.id]);
+        assert_eq!(weeklies[0].milestone_ids, vec![task_a.id, task_b.id]);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

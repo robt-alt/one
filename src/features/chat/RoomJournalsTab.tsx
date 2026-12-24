@@ -2,16 +2,21 @@ import { useMemo, useState } from "react";
 import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
+import { journalMatchesTask } from "@/features/chat/RoomMilestonesTab";
 import { ipc } from "@/shared/api/ipcClient";
-import type { AgentJournal, Room } from "@/shared/types/domain";
+import type { AgentJournal, Room, RoomMilestone } from "@/shared/types/domain";
 import { ChevronRightIcon } from "@/shared/ui/Icons";
 import { Select } from "@/shared/ui/Select";
 import { formatTimestamp } from "@/shared/utils/formatters";
 
 interface RoomJournalsTabProps {
   room: Room;
+  milestones: RoomMilestone[];
   journals: AgentJournal[];
   loading: boolean;
+  taskFilterId: string | null;
+  onSelectTaskFilter: (taskId: string) => void;
+  onClearTaskFilter: () => void;
   onRefresh: () => Promise<void>;
   onJumpToRange: (msgId: number) => void;
 }
@@ -20,8 +25,12 @@ type KindFilter = "all" | "stage" | "weekly";
 
 export const RoomJournalsTab: React.FC<RoomJournalsTabProps> = ({
   room,
+  milestones,
   journals,
   loading,
+  taskFilterId,
+  onSelectTaskFilter,
+  onClearTaskFilter,
   onRefresh,
   onJumpToRange,
 }) => {
@@ -45,6 +54,54 @@ export const RoomJournalsTab: React.FC<RoomJournalsTabProps> = ({
   const [busyGenerate, setBusyGenerate] = useState(false);
   const [busyWeekly, setBusyWeekly] = useState(false);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
+  const [expandedWeeklySources, setExpandedWeeklySources] = useState<Set<string>>(() => new Set());
+
+  const taskById = useMemo(
+    () => new Map(milestones.map((m) => [m.id, m])),
+    [milestones]
+  );
+  const taskBySeq = useMemo(
+    () => new Map(milestones.map((m) => [m.seq, m])),
+    [milestones]
+  );
+  const journalById = useMemo(
+    () => new Map(journals.map((j) => [j.id, j])),
+    [journals]
+  );
+  const activeTaskFilter = taskFilterId ? taskById.get(taskFilterId) || null : null;
+
+  const resolveTasksForJournal = (j: AgentJournal): RoomMilestone[] => {
+    const out: RoomMilestone[] = [];
+    const seen = new Set<string>();
+    const ids =
+      Array.isArray(j.milestone_ids) && j.milestone_ids.length > 0
+        ? j.milestone_ids
+        : j.milestone_id
+          ? [j.milestone_id]
+          : [];
+    for (const id of ids) {
+      const found = taskById.get(id);
+      if (found && !seen.has(found.id)) {
+        seen.add(found.id);
+        out.push(found);
+      }
+    }
+    if (out.length === 0 && j.milestone_seq > 0) {
+      const bySeq = taskBySeq.get(j.milestone_seq);
+      if (bySeq) out.push(bySeq);
+    }
+    out.sort((a, b) => a.seq - b.seq);
+    return out;
+  };
+
+  const toggleWeeklySources = (weeklyId: string) => {
+    setExpandedWeeklySources((prev) => {
+      const next = new Set(prev);
+      if (next.has(weeklyId)) next.delete(weeklyId);
+      else next.add(weeklyId);
+      return next;
+    });
+  };
 
   const effectiveTargetId =
     workMembers.some((m) => m.id === targetAgentId) ? targetAgentId : workMembers[0]?.id || "";
@@ -63,9 +120,10 @@ export const RoomJournalsTab: React.FC<RoomJournalsTabProps> = ({
       journals.filter((j) => {
         if (kindFilter !== "all" && j.kind !== kindFilter) return false;
         if (agentFilter !== "all" && j.agent_id !== agentFilter) return false;
+        if (activeTaskFilter && !journalMatchesTask(j, activeTaskFilter)) return false;
         return true;
       }),
-    [journals, kindFilter, agentFilter]
+    [journals, kindFilter, agentFilter, activeTaskFilter]
   );
 
   // Group timeline entries by period_key (YYYY-MM-DD for stage reports, YYYY-Www for weekly)
@@ -262,6 +320,24 @@ export const RoomJournalsTab: React.FC<RoomJournalsTabProps> = ({
         )}
       </div>
 
+      {activeTaskFilter && (
+        <div className="journal-task-filter-bar">
+          <span className="journal-task-filter-text">
+            {t("chat:memoryDrawer.journals.filterByTaskLabel", {
+              seq: activeTaskFilter.seq,
+              title: activeTaskFilter.title,
+            })}
+          </span>
+          <button
+            type="button"
+            className="drawer-text-action"
+            onClick={onClearTaskFilter}
+          >
+            {t("chat:memoryDrawer.journals.clearTaskFilter")}
+          </button>
+        </div>
+      )}
+
       {loading && journals.length === 0 ? (
         <div className="memory-empty-state">{t("common:status.loading")}</div>
       ) : filtered.length === 0 ? (
@@ -294,6 +370,13 @@ export const RoomJournalsTab: React.FC<RoomJournalsTabProps> = ({
                         ? `#${j.end_msg_id}`
                         : "";
                   const jumpId = j.start_msg_id > 0 ? j.start_msg_id : j.end_msg_id;
+                  const linkedTasks = resolveTasksForJournal(j);
+                  const sourceStages = isWeekly
+                    ? j.source_stage_ids
+                        .map((sid) => journalById.get(sid))
+                        .filter((item): item is AgentJournal => Boolean(item))
+                    : [];
+                  const sourcesOpen = expandedWeeklySources.has(j.id);
 
                   return (
                     <div
@@ -327,9 +410,19 @@ export const RoomJournalsTab: React.FC<RoomJournalsTabProps> = ({
                                   ? t("chat:memoryDrawer.journals.kindWeekly")
                                   : t("chat:memoryDrawer.journals.kindStage")}
                               </span>
-                              {j.milestone_seq > 0 && (
-                                <span className="journal-ms-tag">#{j.milestone_seq}</span>
-                              )}
+                              {linkedTasks.length > 0
+                                ? linkedTasks.map((task) => (
+                                    <span
+                                      key={`${j.id}-h-${task.id}`}
+                                      className="journal-ms-tag"
+                                      title={`#${task.seq} ${task.title}`}
+                                    >
+                                      #{task.seq}
+                                    </span>
+                                  ))
+                                : j.milestone_seq > 0 && (
+                                    <span className="journal-ms-tag">#{j.milestone_seq}</span>
+                                  )}
                             </div>
                             <div className="journal-tl-head-right">
                               <span className="journal-tl-time">
@@ -353,6 +446,28 @@ export const RoomJournalsTab: React.FC<RoomJournalsTabProps> = ({
                           <div className="journal-tl-body">
                             {renderAuthorBadge(j) && (
                               <div className="journal-tl-badges">{renderAuthorBadge(j)}</div>
+                            )}
+
+                            {linkedTasks.length > 0 && (
+                              <div className="journal-task-chips">
+                                {linkedTasks.map((task) => (
+                                  <button
+                                    key={`${j.id}-t-${task.id}`}
+                                    type="button"
+                                    className={`journal-task-chip ${taskFilterId === task.id ? "is-active" : ""}`}
+                                    title={t("chat:memoryDrawer.journals.filterByTaskTip", {
+                                      title: task.title,
+                                    })}
+                                    onClick={() =>
+                                      taskFilterId === task.id
+                                        ? onClearTaskFilter()
+                                        : onSelectTaskFilter(task.id)
+                                    }
+                                  >
+                                    #{task.seq} {task.title}
+                                  </button>
+                                ))}
+                              </div>
                             )}
 
                             <div className="milestone-card-summary">{j.summary}</div>
@@ -403,11 +518,19 @@ export const RoomJournalsTab: React.FC<RoomJournalsTabProps> = ({
                                   </button>
                                 )}
                                 {isWeekly && j.source_stage_ids.length > 0 && (
-                                  <span className="journal-source-count">
+                                  <button
+                                    type="button"
+                                    className="journal-source-toggle"
+                                    aria-expanded={sourcesOpen}
+                                    onClick={() => toggleWeeklySources(j.id)}
+                                  >
                                     {t("chat:memoryDrawer.journals.sourceStages", {
                                       count: j.source_stage_ids.length,
                                     })}
-                                  </span>
+                                    <span className="journal-source-caret">
+                                      {sourcesOpen ? "▾" : "▸"}
+                                    </span>
+                                  </button>
                                 )}
                               </div>
                               <div className="milestone-card-actions">
@@ -422,6 +545,50 @@ export const RoomJournalsTab: React.FC<RoomJournalsTabProps> = ({
                                 )}
                               </div>
                             </div>
+
+                            {isWeekly && sourcesOpen && (
+                              <div className="journal-source-list">
+                                {sourceStages.length > 0 ? (
+                                  sourceStages.map((src) => {
+                                    const srcJump =
+                                      src.start_msg_id > 0 ? src.start_msg_id : src.end_msg_id;
+                                    const srcTasks = resolveTasksForJournal(src);
+                                    return (
+                                      <div key={src.id} className="journal-source-item">
+                                        <div className="journal-source-item-head">
+                                          <span className="journal-source-period">
+                                            {src.period_key}
+                                          </span>
+                                          {srcTasks.map((task) => (
+                                            <span
+                                              key={`${src.id}-st-${task.id}`}
+                                              className="journal-ms-tag"
+                                              title={task.title}
+                                            >
+                                              #{task.seq}
+                                            </span>
+                                          ))}
+                                          {srcJump > 0 && (
+                                            <button
+                                              type="button"
+                                              className="drawer-text-action"
+                                              onClick={() => onJumpToRange(srcJump)}
+                                            >
+                                              #{src.start_msg_id}~#{src.end_msg_id}
+                                            </button>
+                                          )}
+                                        </div>
+                                        <div className="journal-source-summary">{src.summary}</div>
+                                      </div>
+                                    );
+                                  })
+                                ) : (
+                                  <div className="journal-source-empty">
+                                    {t("chat:memoryDrawer.journals.sourceStagesDeleted")}
+                                  </div>
+                                )}
+                              </div>
+                            )}
                           </div>
                         )}
                       </div>

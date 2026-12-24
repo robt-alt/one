@@ -23,6 +23,7 @@ use crate::infra::local_runtime::sidecar::BuiltinSidecarManager;
 use crate::infra::mcp::OnePlatformMcpServer;
 use crate::infra::sqlite::{
     message_repo::MessageRepo,
+    milestone_repo::MilestoneRepo,
     room_repo::{RoomRepo, SessionPatch},
     Database,
 };
@@ -505,6 +506,7 @@ impl OrchestratorService {
                             room_id,
                             err.code
                         );
+                        let _ = MilestoneRepo::new(self.state.db.clone()).discard_active(room_id);
                         let admin_exclude = if room.admin_agent_id.trim().is_empty() {
                             None
                         } else {
@@ -518,6 +520,7 @@ impl OrchestratorService {
                     }
                 }
             } else {
+                let _ = MilestoneRepo::new(self.state.db.clone()).discard_active(room_id);
                 let admin_exclude = if room.admin_agent_id.trim().is_empty() {
                     None
                 } else {
@@ -541,6 +544,16 @@ impl OrchestratorService {
             let updated_room = room_repo
                 .set_active_goal(room_id, &new_goal, trigger_msg_id)?
                 .unwrap_or(room);
+            if !new_goal.trim().is_empty() {
+                let _ = MilestoneRepo::new(self.state.db.clone()).ensure_active_task(
+                    room_id,
+                    &new_goal,
+                    trigger_msg_id,
+                );
+            }
+            self.state.events.emit(DomainEvent::RoomMemoryChanged {
+                room_id: room_id.to_string(),
+            });
 
             let mut next_meta = prompt_msg.meta.clone();
             if let Some(obj) = next_meta
@@ -1012,6 +1025,10 @@ mod goal_shift_tests {
         room_repo
             .set_active_goal(&room.id, "政府书库 XML 同步脚本", 1)
             .unwrap();
+        let active_t1 = MilestoneRepo::new(db.clone())
+            .ensure_active_task(&room.id, "政府书库 XML 同步脚本", 1)
+            .unwrap();
+        assert_eq!(active_t1.status, "active");
 
         let msg_repo = MessageRepo::new(db.clone());
         let m1 = msg_repo
@@ -1090,6 +1107,9 @@ mod goal_shift_tests {
         let (_dir, db, orch, room_id, a1_id, trigger_msg_id, prompt_msg_id) =
             setup_goal_test_fixture();
 
+        let ms_repo = MilestoneRepo::new(db.clone());
+        let active_before_id = ms_repo.get_active(&room_id).unwrap().unwrap().id;
+
         let updated_room = orch
             .resolve_goal_shift(&room_id, prompt_msg_id, "switch")
             .unwrap();
@@ -1098,12 +1118,19 @@ mod goal_shift_tests {
         assert_eq!(updated_room.active_goal, "登录页权限控制模块");
         assert_eq!(updated_room.active_goal_since_msg_id, trigger_msg_id);
 
-        let milestones = MilestoneRepo::new(db.clone())
-            .list_by_room(&room_id)
-            .unwrap();
-        assert_eq!(milestones.len(), 1);
+        let milestones = ms_repo.list_by_room(&room_id).unwrap();
+        assert_eq!(milestones.len(), 2);
+        // Old active task #1 archived IN-PLACE with exact same ID!
+        assert_eq!(milestones[0].id, active_before_id);
+        assert_eq!(milestones[0].status, "closed");
+        assert_eq!(milestones[0].seq, 1);
         assert_eq!(milestones[0].title, "政府书库 XML 同步脚本");
         assert_eq!(milestones[0].end_msg_id, trigger_msg_id - 1);
+        // New task #2 created immediately as active with its own permanent ID!
+        assert_eq!(milestones[1].status, "active");
+        assert_eq!(milestones[1].seq, 2);
+        assert_eq!(milestones[1].title, "登录页权限控制模块");
+        assert_eq!(milestones[1].start_msg_id, trigger_msg_id);
 
         let room_repo = RoomRepo::new(db.clone());
         let sess = room_repo.get_session(&room_id, &a1_id).unwrap();
@@ -1126,13 +1153,13 @@ mod goal_shift_tests {
             Some(true)
         );
 
-        // Idempotent second click must not create a second milestone.
+        // Idempotent second click must not create a duplicate task or archive again.
         let _ = orch
             .resolve_goal_shift(&room_id, prompt_msg_id, "switch")
             .unwrap();
         assert_eq!(
             MilestoneRepo::new(db).list_by_room(&room_id).unwrap().len(),
-            1
+            2
         );
     }
 
@@ -1147,10 +1174,11 @@ mod goal_shift_tests {
         orch.abort_room_tasks_silently(&room_id);
 
         assert_eq!(room_after.active_goal, "政府书库 XML 同步脚本");
-        assert!(MilestoneRepo::new(db.clone())
+        let ms_list = MilestoneRepo::new(db.clone())
             .list_by_room(&room_id)
-            .unwrap()
-            .is_empty());
+            .unwrap();
+        assert_eq!(ms_list.len(), 1);
+        assert_eq!(ms_list[0].status, "active");
 
         let sess = RoomRepo::new(db.clone())
             .get_session(&room_id, &a1_id)

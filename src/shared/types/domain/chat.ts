@@ -180,6 +180,7 @@ export interface AgentJournal {
   start_msg_id: number;
   end_msg_id: number;
   milestone_id: string;
+  milestone_ids?: string[];
   milestone_seq: number;
   summary: string;
   responsibilities: string;

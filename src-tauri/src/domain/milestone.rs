@@ -93,6 +93,54 @@ pub fn active_phase_start_msg_id(milestones: &[RoomMilestone]) -> i64 {
         .unwrap_or(0)
 }
 
+/// Resolve ALL tasks (`room_milestones`, both `closed` and `active`) touched by a Stage Report.
+/// - When `authored_ids` is non-empty, a task matches iff at least one authored message ID falls
+///   inside that task's effective span (avoiding false attribution across silent intermediate tasks).
+/// - Otherwise falls back to `[start_msg_id..=end_msg_id]` range overlap.
+/// - Supports a single Stage Report spanning multiple tasks (e.g. quick pivot from Task A to Task B
+///   before the 30m idle timer fires). Returns matched tasks ordered by `seq ASC`.
+pub fn resolve_tasks_for_stage_report<'a>(
+    start_msg_id: i64,
+    end_msg_id: i64,
+    authored_ids: &[i64],
+    milestones: &'a [RoomMilestone],
+) -> Vec<&'a RoomMilestone> {
+    if milestones.is_empty() || (end_msg_id <= 0 && authored_ids.is_empty()) {
+        return Vec::new();
+    }
+    let prev_closed_end = active_phase_start_msg_id(milestones);
+    let mut sorted: Vec<&'a RoomMilestone> = milestones.iter().collect();
+    sorted.sort_by_key(|m| m.seq);
+
+    let mut matched: Vec<&'a RoomMilestone> = Vec::new();
+    for ms in sorted {
+        let hit = if ms.status == "closed" {
+            let lo = ms.start_msg_id.max(1);
+            let hi = ms.end_msg_id;
+            if hi < lo {
+                false
+            } else if !authored_ids.is_empty() {
+                authored_ids.iter().any(|&id| id >= lo && id <= hi)
+            } else {
+                start_msg_id <= hi && end_msg_id >= lo
+            }
+        } else if ms.status == "active" {
+            let lo = ms.start_msg_id.max(prev_closed_end + 1).max(1);
+            if !authored_ids.is_empty() {
+                authored_ids.iter().any(|&id| id >= lo)
+            } else {
+                end_msg_id >= lo
+            }
+        } else {
+            false
+        };
+        if hit && !matched.iter().any(|existing| existing.id == ms.id) {
+            matched.push(ms);
+        }
+    }
+    matched
+}
+
 /// Resolve how many milestones behind the current active phase a given `msg_id` sits (`delta_m >= 0`).
 pub fn resolve_message_milestone_delta(msg_id: i64, milestones: &[RoomMilestone]) -> u32 {
     let cur_seq = current_phase_seq(milestones);
@@ -634,5 +682,31 @@ mod tests {
         assert!(summary.contains("确定采用 SQLite FTS5 trigram 索引"));
         assert!(deliverables.iter().any(|d| d.contains("Doc #3")));
         assert!(deliverables.iter().any(|d| d.contains("实现 FTS5 索引")));
+    }
+
+    #[test]
+    fn resolve_tasks_for_stage_report_handles_multi_task_span_and_skips_silent_middle() {
+        let mut t1 = sample_ms(1, "设计接口安全加解密方案", 107, 110, "完成加密前提梳理", 100.0);
+        t1.status = "closed".to_string();
+        let mut t2 = sample_ms(2, "临时小任务", 111, 114, "短暂插曲", 200.0);
+        t2.status = "closed".to_string();
+        let mut t3 = sample_ms(3, "建立接口接收数据模型", 115, 0, "", 0.0);
+        t3.status = "active".to_string();
+        let tasks = vec![t1, t2, t3];
+
+        // Quick pivot A -> B before 30m idle report: authored in T1 (#109) and T3 (#116), silent in T2.
+        let matched = resolve_tasks_for_stage_report(107, 118, &[109, 116], &tasks);
+        let ids: Vec<&str> = matched.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec!["ms_1", "ms_3"]);
+
+        // Span across adjacent closed T1 + closed T2 + active T3
+        let all_three = resolve_tasks_for_stage_report(107, 118, &[109, 112, 116], &tasks);
+        let ids3: Vec<&str> = all_three.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids3, vec!["ms_1", "ms_2", "ms_3"]);
+
+        // Purely inside T1 must not leak into T2 or active T3
+        let only_t1 = resolve_tasks_for_stage_report(107, 110, &[109], &tasks);
+        assert_eq!(only_t1.len(), 1);
+        assert_eq!(only_t1[0].id, "ms_1");
     }
 }

@@ -28,6 +28,11 @@ export const RoomMemoryDrawer: React.FC<RoomMemoryDrawerProps> = ({ room, onClos
   const [milestones, setMilestones] = useState<RoomMilestone[]>([]);
   const [journals, setJournals] = useState<AgentJournal[]>([]);
   const [loading, setLoading] = useState(false);
+  const [journalTaskFilterId, setJournalTaskFilterId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setJournalTaskFilterId(null);
+  }, [room.id]);
 
   const rootWsId = useMemo(
     () => resolveRootWorkspace(workspaces, room.workspace_id)?.id || room.workspace_id || "",
@@ -78,7 +83,16 @@ export const RoomMemoryDrawer: React.FC<RoomMemoryDrawerProps> = ({ room, onClos
     [jumpToMessage, onClose, room.id]
   );
 
-  const taskCount = milestones.length + (room.active_goal?.trim() ? 1 : 0);
+  const handleViewTaskJournals = useCallback(
+    (taskId: string) => {
+      setJournalTaskFilterId(taskId);
+      openMemoryDrawer("journals");
+    },
+    [openMemoryDrawer]
+  );
+
+  const hasActiveTaskRow = milestones.some((m) => m.status === "active");
+  const taskCount = milestones.length + (!hasActiveTaskRow && room.active_goal?.trim() ? 1 : 0);
   const tabs: Array<{ id: RoomMemoryTab; label: string; count?: number; isPending?: boolean }> = [
     {
       id: "milestones",
@@ -139,17 +153,23 @@ export const RoomMemoryDrawer: React.FC<RoomMemoryDrawerProps> = ({ room, onClos
           <RoomMilestonesTab
             room={room}
             milestones={milestones}
+            journals={journals}
             loading={loading}
             onRefresh={loadMemoryData}
             onJumpToRange={handleJumpToRange}
+            onViewTaskJournals={handleViewTaskJournals}
           />
         )}
 
         {memoryDrawerTab === "journals" && (
           <RoomJournalsTab
             room={room}
+            milestones={milestones}
             journals={journals}
             loading={loading}
+            taskFilterId={journalTaskFilterId}
+            onSelectTaskFilter={setJournalTaskFilterId}
+            onClearTaskFilter={() => setJournalTaskFilterId(null)}
             onRefresh={loadMemoryData}
             onJumpToRange={handleJumpToRange}
           />

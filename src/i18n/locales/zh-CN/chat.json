@@ -387,6 +387,10 @@
       "openLabel": "待跟进：",
       "locateRangeTip": "点击跳转并高亮该报告关联的对话起点",
       "sourceStages": "汇总自 {{count}} 份阶段报告",
+      "sourceStagesDeleted": "关联的原始阶段报告已清理或被删除。",
+      "filterByTaskLabel": "任务筛选：#{{seq}} {{title}}",
+      "filterByTaskTip": "点击筛选任务「{{title}}」关联的报告",
+      "clearTaskFilter": "显示全部",
       "deleteTitle": "删除报告记录",
       "deleteConfirm": "确定删除「{{name}}」在 {{period}} 的这份报告吗？原始对话记录不会被删除。",
       "deletedToast": "已删除该条报告",
@@ -408,6 +412,8 @@
       "emptyDesc": "当你在群里自然切换到新需求并确认后，旧任务会自动沉淀结项纪要并归档到这里。",
       "noSummary": "暂无任务纪要",
       "locateRangeTip": "点击跳转并高亮该任务的起始消息",
+      "startAnchorChip": "起于 #{{id}}",
+      "linkedStageReports": "{{count}} 份阶段报告 →",
       "rangeChip": "对话区间 {{range}}",
       "viewSummaryBtn": "查看纪要"
     }

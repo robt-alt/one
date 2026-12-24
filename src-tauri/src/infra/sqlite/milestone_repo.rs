@@ -58,6 +58,150 @@ impl MilestoneRepo {
         Ok(row)
     }
 
+    pub fn get_active(&self, room_id: &str) -> AppResult<Option<RoomMilestone>> {
+        let conn = self.db.lock();
+        let row = conn
+            .query_row(
+                "SELECT * FROM room_milestones WHERE room_id = ?1 AND status = 'active' ORDER BY seq DESC LIMIT 1",
+                params![room_id],
+                Self::decode,
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    /// Ensure an active (`status = 'active'`) task row exists for `room_id`, creating one with a
+    /// permanent `id` and monotonic `seq` on task birth (or updating the existing active task title).
+    pub fn ensure_active_task(
+        &self,
+        room_id: &str,
+        title: &str,
+        start_msg_id: i64,
+    ) -> AppResult<RoomMilestone> {
+        let clean_title = title.trim();
+        if let Some(existing) = self.get_active(room_id)? {
+            let next_title = if clean_title.is_empty() {
+                existing.title.clone()
+            } else {
+                clean_title.to_string()
+            };
+            let next_start = if existing.start_msg_id <= 0 && start_msg_id > 0 {
+                start_msg_id
+            } else {
+                existing.start_msg_id
+            };
+            if next_title != existing.title || next_start != existing.start_msg_id {
+                let conn = self.db.lock();
+                conn.execute(
+                    "UPDATE room_milestones SET title = ?1, start_msg_id = ?2 WHERE id = ?3",
+                    params![next_title, next_start, existing.id],
+                )?;
+                drop(conn);
+                if let Some(refreshed) = self.get(&existing.id)? {
+                    return Ok(refreshed);
+                }
+            }
+            return Ok(existing);
+        }
+
+        let id = uid("ms");
+        let ts = now_epoch();
+        let conn = self.db.lock();
+        let next_seq: i32 = conn.query_row(
+            "SELECT COALESCE(MAX(seq), 0) + 1 FROM room_milestones WHERE room_id = ?1",
+            params![room_id],
+            |r| r.get(0),
+        )?;
+        let final_title = if clean_title.is_empty() {
+            format!("任务 #{next_seq}")
+        } else {
+            clean_title.to_string()
+        };
+        let start = start_msg_id.max(0);
+        conn.execute(
+            r#"
+            INSERT INTO room_milestones (
+                id, room_id, seq, title, start_msg_id, end_msg_id,
+                summary, deliverables_json, status, access_count, created_at, closed_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, 0, '', '[]', 'active', 0, ?6, 0)
+            "#,
+            params![id, room_id, next_seq, final_title, start, ts],
+        )?;
+        Ok(RoomMilestone {
+            id,
+            room_id: room_id.to_string(),
+            seq: next_seq,
+            title: final_title,
+            start_msg_id: start,
+            end_msg_id: 0,
+            summary: String::new(),
+            deliverables: Vec::new(),
+            status: "active".to_string(),
+            access_count: 0,
+            created_at: ts,
+            closed_at: 0.0,
+        })
+    }
+
+    /// Archive an existing `status = 'active'` task IN-PLACE so its permanent `id` and `seq` never
+    /// change from birth through archival (preserving all Stage Report linkages cleanly).
+    pub fn close_active_in_place(
+        &self,
+        id: &str,
+        title: &str,
+        start_msg_id: i64,
+        end_msg_id: i64,
+        summary: &str,
+        deliverables: &[String],
+    ) -> AppResult<Option<RoomMilestone>> {
+        let Some(existing) = self.get(id)? else {
+            return Ok(None);
+        };
+        let ts = now_epoch();
+        let final_title = if title.trim().is_empty() {
+            existing.title.clone()
+        } else {
+            title.trim().to_string()
+        };
+        let deliv_json = serde_json::to_string(deliverables).unwrap_or_else(|_| "[]".to_string());
+        {
+            let conn = self.db.lock();
+            conn.execute(
+                r#"
+                UPDATE room_milestones
+                SET title = ?1,
+                    start_msg_id = ?2,
+                    end_msg_id = ?3,
+                    summary = ?4,
+                    deliverables_json = ?5,
+                    status = 'closed',
+                    closed_at = ?6
+                WHERE id = ?7
+                "#,
+                params![
+                    final_title,
+                    start_msg_id,
+                    end_msg_id,
+                    summary.trim(),
+                    deliv_json,
+                    ts,
+                    id,
+                ],
+            )?;
+        }
+        self.get(id)
+    }
+
+    /// Remove any un-archivable empty `status = 'active'` task stub for `room_id`.
+    pub fn discard_active(&self, room_id: &str) -> AppResult<usize> {
+        let conn = self.db.lock();
+        let n = conn.execute(
+            "DELETE FROM room_milestones WHERE room_id = ?1 AND status = 'active'",
+            params![room_id],
+        )?;
+        Ok(n)
+    }
+
     pub fn create_closed(
         &self,
         room_id: &str,

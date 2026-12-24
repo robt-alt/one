@@ -1,33 +1,68 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
 import { ipc } from "@/shared/api/ipcClient";
 import { useImeInput } from "@/shared/hooks/useImeInput";
-import type { Room, RoomMilestone } from "@/shared/types/domain";
+import type { AgentJournal, Room, RoomMilestone } from "@/shared/types/domain";
 import { formatTimestamp } from "@/shared/utils/formatters";
 
 interface RoomMilestonesTabProps {
   room: Room;
   milestones: RoomMilestone[];
+  journals: AgentJournal[];
   loading: boolean;
   onRefresh: () => Promise<void>;
   onJumpToRange: (msgId: number) => void;
+  onViewTaskJournals: (taskId: string) => void;
+}
+
+export function journalMatchesTask(j: AgentJournal, task: RoomMilestone): boolean {
+  if (Array.isArray(j.milestone_ids) && j.milestone_ids.length > 0) {
+    return j.milestone_ids.includes(task.id);
+  }
+  if (j.milestone_id) {
+    return j.milestone_id === task.id;
+  }
+  return task.seq > 0 && j.milestone_seq === task.seq;
 }
 
 export const RoomMilestonesTab: React.FC<RoomMilestonesTabProps> = ({
   room,
   milestones,
+  journals,
   loading,
   onRefresh,
   onJumpToRange,
+  onViewTaskJournals,
 }) => {
   const { t } = useTranslation(["chat", "common"]);
   const openModal = useAppStore((s) => s.openModal);
   const toast = useAppStore((s) => s.toast);
 
   const isDissolved = Boolean(room.dissolved_at);
-  const activeGoal = (room.active_goal || "").trim();
+  const activeTask = useMemo(
+    () => milestones.find((m) => m.status === "active") || null,
+    [milestones]
+  );
+  const closedTasks = useMemo(
+    () => milestones.filter((m) => m.status === "closed").reverse(),
+    [milestones]
+  );
+  const activeTitle = (activeTask?.title || room.active_goal || "").trim();
+
+  const stageReports = useMemo(
+    () => journals.filter((j) => j.kind === "stage"),
+    [journals]
+  );
+  const stageCountByTaskId = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const task of milestones) {
+      const count = stageReports.filter((j) => journalMatchesTask(j, task)).length;
+      if (count > 0) map.set(task.id, count);
+    }
+    return map;
+  }, [milestones, stageReports]);
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState("");
@@ -83,33 +118,61 @@ export const RoomMilestonesTab: React.FC<RoomMilestonesTabProps> = ({
     });
   };
 
-  const reversed = [...milestones].reverse();
+  const activeLinkedCount = activeTask ? stageCountByTaskId.get(activeTask.id) || 0 : 0;
 
   return (
     <div className="memory-tab-body">
       <div className="memory-phase-banner">
         <div className="memory-phase-banner-top">
           <div className="memory-phase-title-wrap">
-            <span className={`memory-phase-pill ${activeGoal ? "" : "is-idle"}`}>
-              {activeGoal
+            <span className={`memory-phase-pill ${activeTitle ? "" : "is-idle"}`}>
+              {activeTitle
                 ? t("chat:memoryDrawer.milestones.activeStatus")
                 : t("chat:memoryDrawer.milestones.idleStatus")}
             </span>
+            {activeTask && <span className="milestone-seq-badge">#{activeTask.seq}</span>}
             <span className="memory-phase-label">
-              {activeGoal || t("chat:memoryDrawer.milestones.noActiveTask")}
+              {activeTitle || t("chat:memoryDrawer.milestones.noActiveTask")}
             </span>
           </div>
         </div>
         <p className="memory-phase-hint">
-          {activeGoal
+          {activeTitle
             ? t("chat:memoryDrawer.milestones.activeTaskHint")
             : t("chat:memoryDrawer.milestones.idleTaskHint")}
         </p>
+        {activeTask && (activeLinkedCount > 0 || activeTask.start_msg_id > 0) && (
+          <div className="memory-phase-links">
+            {activeTask.start_msg_id > 0 && (
+              <button
+                type="button"
+                className="milestone-range-btn"
+                title={t("chat:memoryDrawer.milestones.locateRangeTip")}
+                onClick={() => onJumpToRange(activeTask.start_msg_id)}
+              >
+                {t("chat:memoryDrawer.milestones.startAnchorChip", {
+                  id: activeTask.start_msg_id,
+                })}
+              </button>
+            )}
+            {activeLinkedCount > 0 && (
+              <button
+                type="button"
+                className="memory-task-link-btn"
+                onClick={() => onViewTaskJournals(activeTask.id)}
+              >
+                {t("chat:memoryDrawer.milestones.linkedStageReports", {
+                  count: activeLinkedCount,
+                })}
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {loading && milestones.length === 0 ? (
         <div className="memory-empty-state">{t("common:status.loading")}</div>
-      ) : reversed.length === 0 ? (
+      ) : closedTasks.length === 0 ? (
         <div className="memory-empty-state">
           <div className="memory-empty-title">
             {t("chat:memoryDrawer.milestones.emptyTitle")}
@@ -120,7 +183,7 @@ export const RoomMilestonesTab: React.FC<RoomMilestonesTabProps> = ({
         </div>
       ) : (
         <div className="milestone-list">
-          {reversed.map((ms) => {
+          {closedTasks.map((ms) => {
             const isEditing = editingId === ms.id;
             const rangeLabel =
               ms.start_msg_id > 0 && ms.end_msg_id >= ms.start_msg_id
@@ -129,6 +192,7 @@ export const RoomMilestonesTab: React.FC<RoomMilestonesTabProps> = ({
                   ? `#${ms.end_msg_id}`
                   : "";
             const jumpId = ms.start_msg_id > 0 ? ms.start_msg_id : ms.end_msg_id;
+            const linkedCount = stageCountByTaskId.get(ms.id) || 0;
 
             return (
               <div key={ms.id} className="milestone-card">
@@ -192,18 +256,29 @@ export const RoomMilestonesTab: React.FC<RoomMilestonesTabProps> = ({
                       </div>
                     )}
                     <div className="milestone-card-footer">
-                      {rangeLabel && jumpId > 0 ? (
-                        <button
-                          type="button"
-                          className="milestone-range-btn"
-                          title={t("chat:memoryDrawer.milestones.locateRangeTip")}
-                          onClick={() => onJumpToRange(jumpId)}
-                        >
-                          {t("chat:memoryDrawer.milestones.rangeChip", { range: rangeLabel })}
-                        </button>
-                      ) : (
-                        <span />
-                      )}
+                      <div className="journal-footer-left">
+                        {rangeLabel && jumpId > 0 && (
+                          <button
+                            type="button"
+                            className="milestone-range-btn"
+                            title={t("chat:memoryDrawer.milestones.locateRangeTip")}
+                            onClick={() => onJumpToRange(jumpId)}
+                          >
+                            {t("chat:memoryDrawer.milestones.rangeChip", { range: rangeLabel })}
+                          </button>
+                        )}
+                        {linkedCount > 0 && (
+                          <button
+                            type="button"
+                            className="memory-task-link-btn"
+                            onClick={() => onViewTaskJournals(ms.id)}
+                          >
+                            {t("chat:memoryDrawer.milestones.linkedStageReports", {
+                              count: linkedCount,
+                            })}
+                          </button>
+                        )}
+                      </div>
                       {!isDissolved && (
                         <div className="milestone-card-actions">
                           <button
