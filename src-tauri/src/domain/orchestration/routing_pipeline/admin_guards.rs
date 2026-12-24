@@ -385,6 +385,110 @@ pub(super) fn match_members_in_text<'a>(members: &'a [RoomMember], text: &str) -
         .collect()
 }
 
+/// Pure structural grounding check: returns true if `member` is explicitly referenced in
+/// `root_text` by any full alias OR by a unique 2-char contiguous substring of its name
+/// (e.g. `"老王"` in `"开发老王"`, `"小甜"` in `"气氛组小甜"`) that does NOT match any other member.
+pub(super) fn is_member_uniquely_mentioned_in_msg(
+    member: &RoomMember,
+    all_members: &[RoomMember],
+    root_text: &str,
+) -> bool {
+    let lower_root = root_text.to_lowercase();
+    if lower_root.trim().is_empty() {
+        return false;
+    }
+    let aliases = member_short_aliases(member);
+    if aliases
+        .iter()
+        .any(|alias| lower_root.contains(&alias.to_lowercase()))
+    {
+        return true;
+    }
+    for alias in &aliases {
+        let chars: Vec<char> = alias.to_lowercase().chars().collect();
+        if chars.len() < 2 {
+            continue;
+        }
+        for win in chars.windows(2) {
+            let gram: String = win.iter().collect();
+            if lower_root.contains(&gram) {
+                let others_hit = all_members.iter().any(|other| {
+                    other.agent.id != member.agent.id
+                        && member_short_aliases(other)
+                            .iter()
+                            .any(|oa| oa.to_lowercase().contains(&gram))
+                });
+                if !others_hit {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Resolve an LLM-extracted grammatical `subject` against eligible room members while requiring
+/// grounding in `root_text` so hallucinated/prior-turn names never hijack a role switch:
+/// 1. Full/alias names inside `subj` that are uniquely grounded in `root_text`.
+/// 2. Candidate key (`ag_x`) emitted in `subj` ONLY when uniquely grounded in `root_text`.
+/// 3. Unique >=2-char nickname substring in `subj` literally present in `root_text`.
+pub(super) fn match_grounded_subject_members<'a>(
+    members: &'a [RoomMember],
+    subj: &str,
+    root_text: &str,
+) -> Vec<&'a RoomMember> {
+    let clean = subj.trim().trim_start_matches('@').trim();
+    if clean.is_empty()
+        || is_all_subject_token(clean)
+        || is_others_subject_token(clean)
+        || is_stop_subject_token(clean)
+        || matches!(
+            clean.to_ascii_lowercase().as_str(),
+            "无" | "没有" | "未点名" | "按职责" | "省略" | "用户" | "系统" | "none" | "unaddressed" | "user" | "nobody"
+        )
+    {
+        return Vec::new();
+    }
+    let direct = match_members_in_text(members, clean);
+    if !direct.is_empty() {
+        let grounded: Vec<&RoomMember> = direct
+            .into_iter()
+            .filter(|m| is_member_uniquely_mentioned_in_msg(m, members, root_text))
+            .collect();
+        if !grounded.is_empty() {
+            return grounded;
+        }
+    }
+    if let Some(by_id) = members
+        .iter()
+        .find(|m| m.agent.id.eq_ignore_ascii_case(clean))
+    {
+        if is_member_uniquely_mentioned_in_msg(by_id, members, root_text) {
+            return vec![by_id];
+        }
+    }
+    if clean.chars().count() < 2 {
+        return Vec::new();
+    }
+    let clean_lower = clean.to_lowercase();
+    if !root_text.to_lowercase().contains(&clean_lower) {
+        return Vec::new();
+    }
+    let unique_hits: Vec<&RoomMember> = members
+        .iter()
+        .filter(|m| {
+            member_short_aliases(m)
+                .iter()
+                .any(|alias| alias.to_lowercase().contains(&clean_lower))
+        })
+        .collect();
+    if unique_hits.len() == 1 {
+        unique_hits
+    } else {
+        Vec::new()
+    }
+}
+
 /// Resolve an LLM-extracted grammatical `subject` (e.g. `"开发老王"`, `"老王"`, `"开发专家和审查官"`)
 /// against eligible room members:
 /// 1. First matches any full member name/alias appearing inside `subj` (`match_members_in_text`).
@@ -405,9 +509,10 @@ pub(super) fn match_members_by_subject<'a>(
     if clean.chars().count() < 2
         || is_all_subject_token(clean)
         || is_others_subject_token(clean)
+        || is_stop_subject_token(clean)
         || matches!(
             clean.to_ascii_lowercase().as_str(),
-            "无" | "没有" | "用户" | "系统" | "none" | "user" | "nobody"
+            "无" | "没有" | "未点名" | "按职责" | "省略" | "用户" | "系统" | "none" | "unaddressed" | "user" | "nobody"
         )
     {
         return Vec::new();
@@ -434,14 +539,44 @@ pub(super) fn match_members_by_subject<'a>(
 pub(super) fn is_others_subject_token(subj: &str) -> bool {
     matches!(
         subj.trim().to_ascii_lowercase().as_str(),
-        "其他专业成员" | "其他人" | "others" | "other specialists"
+        "其他专业成员"
+            | "其他人"
+            | "别的成员"
+            | "别人"
+            | "其余成员"
+            | "其余人"
+            | "others"
+            | "other specialists"
+            | "everyone else"
     )
 }
 
 pub(super) fn is_all_subject_token(subj: &str) -> bool {
     matches!(
         subj.trim().to_ascii_lowercase().as_str(),
-        "全体" | "全员" | "所有人" | "各位" | "大家" | "各位大家" | "all" | "everyone" | "everybody" | "all members"
+        "全体"
+            | "全员"
+            | "所有人"
+            | "各位"
+            | "大家"
+            | "各位大家"
+            | "大家好"
+            | "各位好"
+            | "各位大家好"
+            | "全群"
+            | "all"
+            | "everyone"
+            | "everybody"
+            | "all members"
+    )
+}
+
+/// Returns true only for explicit stop/no-reply subject tokens (never generic `"无"`,
+/// which legacy SVO prompts use for omitted subjects).
+pub(super) fn is_stop_subject_token(subj: &str) -> bool {
+    matches!(
+        subj.trim().to_ascii_lowercase().as_str(),
+        "无需回复" | "不用回复" | "暂停" | "停下" | "stop" | "no reply" | "no_reply"
     )
 }
 
@@ -555,44 +690,80 @@ impl AdminPostRule for RouteAlignmentGuardRule {
             ));
         }
 
-        if route == "follow_up" {
-            if is_others_subject_token(subj) {
-                route = "others".to_string();
-            } else if is_all_subject_token(subj) {
-                route = "all".to_string();
-            } else {
-                let subj_matches =
-                    match_members_by_subject(input.all_eligible, subj, input.round_root_text);
-                let target_matches: Vec<&RoomMember> = if !subj_matches.is_empty() {
-                    subj_matches
-                } else {
-                    match_members_in_text(input.all_eligible, input.prev_convo_partner)
-                        .into_iter()
-                        .take(1)
-                        .collect()
-                };
-                if !target_matches.is_empty() {
-                    let next_ids: Vec<String> =
-                        target_matches.iter().map(|m| m.agent.id.clone()).collect();
-                    if next_ids != decision.next_ids || decision.done {
-                        let prev = decision.next_ids.join(",");
-                        decision.next_ids = next_ids;
-                        decision.next_names = target_matches
-                            .iter()
-                            .map(|m| m.effective_name().to_string())
-                            .collect();
-                        decision.done = false;
-                        return Some(format!(
-                            "verb_role=follow_up, subject={subj}, [{prev}] -> [{}]",
-                            decision.next_ids.join(",")
-                        ));
-                    }
-                }
-                return None;
+        // Pure 2-axis subject precedence (Axis 1 collective/stop signals take priority cleanly):
+        if is_all_subject_token(subj)
+            && !(route == "none" && is_explicit_no_reply_text(input.round_root_text))
+        {
+            route = "all".to_string();
+        } else if is_stop_subject_token(subj) {
+            if !decision.next_ids.is_empty() || !decision.done {
+                let prev = decision.next_ids.join(",");
+                decision.next_ids.clear();
+                decision.next_names.clear();
+                decision.done = true;
+                return Some(format!("stop_subject={subj}, [{prev}] -> []"));
             }
+            return None;
+        } else if is_others_subject_token(subj) && route != "none" {
+            route = "others".to_string();
+        }
+
+        if route == "follow_up" {
+            let grounded =
+                match_grounded_subject_members(input.all_eligible, subj, input.round_root_text);
+            let target_matches: Vec<&RoomMember> = if !grounded.is_empty() {
+                grounded
+            } else if !input.prev_convo_partner.trim().is_empty() {
+                match_members_in_text(input.all_eligible, input.prev_convo_partner)
+                    .into_iter()
+                    .take(1)
+                    .collect()
+            } else {
+                match_members_by_subject(input.all_eligible, subj, input.round_root_text)
+            };
+            if !target_matches.is_empty() {
+                let next_ids: Vec<String> =
+                    target_matches.iter().map(|m| m.agent.id.clone()).collect();
+                if next_ids != decision.next_ids || decision.done {
+                    let prev = decision.next_ids.join(",");
+                    decision.next_ids = next_ids;
+                    decision.next_names = target_matches
+                        .iter()
+                        .map(|m| m.effective_name().to_string())
+                        .collect();
+                    decision.done = false;
+                    return Some(format!(
+                        "verb_role=follow_up, subject={subj}, [{prev}] -> [{}]",
+                        decision.next_ids.join(",")
+                    ));
+                }
+            }
+            return None;
         }
 
         if route == "none" {
+            // If user explicitly addressed a concrete grounded member (e.g. "老王对方有没有给我接口档案")
+            // and message is not an explicit dismissal, honor that named member instead of dropping.
+            if !is_explicit_no_reply_text(input.round_root_text) {
+                let grounded = match_grounded_subject_members(
+                    input.all_eligible,
+                    subj,
+                    input.round_root_text,
+                );
+                if !grounded.is_empty() {
+                    let prev = decision.next_ids.join(",");
+                    decision.next_ids = grounded.iter().map(|m| m.agent.id.clone()).collect();
+                    decision.next_names = grounded
+                        .iter()
+                        .map(|m| m.effective_name().to_string())
+                        .collect();
+                    decision.done = false;
+                    return Some(format!(
+                        "grounded_subject_over_stop={subj}, [{prev}] -> [{}]",
+                        decision.next_ids.join(",")
+                    ));
+                }
+            }
             if !decision.next_ids.is_empty() || !decision.done {
                 let prev = decision.next_ids.join(",");
                 decision.next_ids.clear();
@@ -687,6 +858,8 @@ impl AdminPostRule for RouteAlignmentGuardRule {
 
         let subj_matches =
             match_members_by_subject(input.all_eligible, subj, input.round_root_text);
+        let grounded_subj =
+            match_grounded_subject_members(input.all_eligible, subj, input.round_root_text);
 
         if route == "by_subject" || route == "direct_name" {
             let alias_matches = if !subj_matches.is_empty() {
@@ -719,7 +892,7 @@ impl AdminPostRule for RouteAlignmentGuardRule {
             ));
         }
 
-        // Explicit multi-subject extraction (e.g. subject="开发工程师和审查官") -> honor all named actors.
+        // Explicit multi-subject extraction (e.g. subject="方案专家和审核专家") -> honor all named actors.
         if subj_matches.len() >= 2 {
             let next_ids: Vec<String> = subj_matches.iter().map(|m| m.agent.id.clone()).collect();
             if next_ids != decision.next_ids {
@@ -747,45 +920,60 @@ impl AdminPostRule for RouteAlignmentGuardRule {
             if role_matches.is_empty() {
                 return None;
             }
-            // If the LLM extracted a single concrete acting subject that uniquely resolves to a
-            // member (full name or unique short nickname like "老王" -> "开发老王") AND either
-            // the user literally wrote that subject in `round_root_text` or `agents` agrees with it,
-            // honor that directly addressed colleague over a guessed topic `verb_role`.
+            // If the LLM extracted a concrete acting subject grounded in `round_root_text`
+            // (full name, unique nickname like "老王" -> "开发老王", or grounded key) OR
+            // consensus with `agents`, honor that directly addressed colleague over a guessed `work_type`.
+            if !grounded_subj.is_empty() {
+                let next_ids: Vec<String> =
+                    grounded_subj.iter().map(|m| m.agent.id.clone()).collect();
+                if next_ids == decision.next_ids && !decision.done {
+                    return None;
+                }
+                let prev = decision.next_ids.join(",");
+                decision.next_ids = next_ids;
+                decision.next_names = grounded_subj
+                    .iter()
+                    .map(|m| m.effective_name().to_string())
+                    .collect();
+                decision.done = false;
+                return Some(format!(
+                    "explicit_subject={subj}, [{prev}] -> [{}]",
+                    decision.next_ids.join(",")
+                ));
+            }
             if subj_matches.len() == 1 {
                 let target = subj_matches[0];
-                let clean_subj = subj.trim().trim_start_matches('@').trim().to_lowercase();
-                let named_in_user_msg = !clean_subj.is_empty()
-                    && input.round_root_text.to_lowercase().contains(&clean_subj);
                 let consensus_with_agents =
                     decision.next_ids.len() == 1 && decision.next_ids[0] == target.agent.id;
-                if named_in_user_msg || consensus_with_agents {
-                    if decision.next_ids.len() == 1 && decision.next_ids[0] == target.agent.id {
-                        return None;
-                    }
-                    let prev = decision.next_ids.join(",");
-                    decision.next_ids = vec![target.agent.id.clone()];
-                    decision.next_names = vec![target.effective_name().to_string()];
-                    decision.done = false;
-                    return Some(format!(
-                        "explicit_subject={subj}, [{prev}] -> [{}]",
-                        target.agent.id
-                    ));
+                if consensus_with_agents {
+                    return None;
                 }
             }
             let role_id_set: HashSet<&str> =
                 role_matches.iter().map(|m| m.agent.id.as_str()).collect();
-            let has_overlap = decision
+            let in_role_picks: Vec<&RoomMember> = input
+                .all_eligible
+                .iter()
+                .filter(|m| {
+                    decision.next_ids.contains(&m.agent.id)
+                        && role_id_set.contains(m.agent.id.as_str())
+                })
+                .collect();
+            let has_non_role_spill = decision
                 .next_ids
                 .iter()
-                .any(|id| role_id_set.contains(id.as_str()));
-            let single_owner_spill =
-                role_matches.len() == 1 && has_overlap && decision.next_ids.len() > 1;
-            if has_overlap && !single_owner_spill {
+                .any(|id| !role_id_set.contains(id.as_str()));
+            if !in_role_picks.is_empty() && !has_non_role_spill {
                 return None;
             }
+            let final_targets: Vec<&RoomMember> = if !in_role_picks.is_empty() {
+                in_role_picks
+            } else {
+                role_matches
+            };
             let prev = decision.next_ids.join(",");
-            decision.next_ids = role_matches.iter().map(|m| m.agent.id.clone()).collect();
-            decision.next_names = role_matches
+            decision.next_ids = final_targets.iter().map(|m| m.agent.id.clone()).collect();
+            decision.next_names = final_targets
                 .iter()
                 .map(|m| m.effective_name().to_string())
                 .collect();
@@ -873,7 +1061,7 @@ impl AdminPostRule for RerouteFallbackGuardRule {
 
 /// Returns true only when a Hop-1 user message is an explicit pause/dismissal or bare
 /// acknowledgement that genuinely expects no reply from any agent.
-fn is_explicit_no_reply_text(raw: &str) -> bool {
+pub(super) fn is_explicit_no_reply_text(raw: &str) -> bool {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return true;
@@ -1123,6 +1311,265 @@ mod tests {
         assert!(match_members_by_subject(&members, "开发", "开发看看接口").is_empty());
         // Hallucinated subject not present in user's message must NOT match via substring.
         assert!(match_members_by_subject(&members, "老王", "对方有没有给我接口档案").is_empty());
+    }
+
+    #[test]
+    fn orthogonal_addressing_and_work_type_resolve_deterministically_and_trim_multi_role_spill() {
+        use crate::domain::orchestration::routing_rules::{
+            extract_json_object, parse_admin_decision,
+        };
+
+        let members = vec![
+            mk_member("ag_2", "方案专家", "planning"),
+            mk_member("ag_3", "审核专家", "review"),
+            mk_member("ag_4", "开发专家", "execution"),
+            mk_member("ag_5", "开发老王", "execution"),
+        ];
+        let room = mk_room(&members);
+
+        // 1. by_work + execution with spilled all-4 agents -> trims strictly to [ag_4, ag_5]
+        let p_exec = extract_json_object(
+            r#"{"addressing":"by_work","target":"","work_type":"execution","agents":["ag_2","ag_3","ag_4","ag_5"]}"#,
+        )
+        .unwrap();
+        let mut dec = parse_admin_decision(&p_exec, &members, String::new(), false);
+        let mut trace = RoutingTrace::default();
+        run_admin_post_pipeline(
+            &AdminPostInput {
+                room: &room,
+                round_root_text: "刚才讨论的写成一个脚本代码吧",
+                last_speakers: &[],
+                prev_convo_partner: "开发老王",
+                wave_hints: &[],
+                reroute_hints: &[],
+                required_ids: &[],
+                all_eligible: &members,
+                hop: 1,
+                last_handoff_status: "",
+                trace_nodes: &[],
+                locale: PromptLocale::ZhCn,
+            },
+            &mut dec,
+            &mut trace,
+        );
+        assert_eq!(dec.next_ids, vec!["ag_4".to_string(), "ag_5".to_string()]);
+
+        // 2. by_work + execution with focused specialty pick [ag_4] -> preserves [ag_4]
+        let p_focused = extract_json_object(
+            r#"{"addressing":"by_work","target":"","work_type":"execution","agents":["ag_4"]}"#,
+        )
+        .unwrap();
+        let mut dec_focused = parse_admin_decision(&p_focused, &members, String::new(), false);
+        let mut trace2 = RoutingTrace::default();
+        run_admin_post_pipeline(
+            &AdminPostInput {
+                room: &room,
+                round_root_text: "把这个 Word 导出模块写出来",
+                last_speakers: &[],
+                prev_convo_partner: "",
+                wave_hints: &[],
+                reroute_hints: &[],
+                required_ids: &[],
+                all_eligible: &members,
+                hop: 1,
+                last_handoff_status: "",
+                trace_nodes: &[],
+                locale: PromptLocale::ZhCn,
+            },
+            &mut dec_focused,
+            &mut trace2,
+        );
+        assert_eq!(dec_focused.next_ids, vec!["ag_4".to_string()]);
+
+        // 3. named + target="老王" with wrong agents=["ag_4"] -> deterministically fixes to ag_5
+        let p_named = extract_json_object(
+            r#"{"addressing":"named","target":"老王","work_type":"none","agents":["ag_4"]}"#,
+        )
+        .unwrap();
+        let mut dec_named = parse_admin_decision(&p_named, &members, String::new(), false);
+        let mut trace3 = RoutingTrace::default();
+        run_admin_post_pipeline(
+            &AdminPostInput {
+                room: &room,
+                round_root_text: "老王对方有没有给我接口档案",
+                last_speakers: &[],
+                prev_convo_partner: "方案专家",
+                wave_hints: &[],
+                reroute_hints: &[],
+                required_ids: &[],
+                all_eligible: &members,
+                hop: 1,
+                last_handoff_status: "",
+                trace_nodes: &[],
+                locale: PromptLocale::ZhCn,
+            },
+            &mut dec_named,
+            &mut trace3,
+        );
+        assert_eq!(dec_named.next_ids, vec!["ag_5".to_string()]);
+
+        // 4. continue -> routes deterministically to prev_convo_partner without spilling
+        let p_cont = extract_json_object(
+            r#"{"addressing":"continue","target":"","work_type":"none","agents":["ag_2","ag_3","ag_4"]}"#,
+        )
+        .unwrap();
+        let mut dec_cont = parse_admin_decision(&p_cont, &members, String::new(), false);
+        let mut trace4 = RoutingTrace::default();
+        run_admin_post_pipeline(
+            &AdminPostInput {
+                room: &room,
+                round_root_text: "而且他们这个名字也有意思叫做北极熊计划",
+                last_speakers: &[],
+                prev_convo_partner: "方案专家",
+                wave_hints: &[],
+                reroute_hints: &[],
+                required_ids: &[],
+                all_eligible: &members,
+                hop: 1,
+                last_handoff_status: "",
+                trace_nodes: &[],
+                locale: PromptLocale::ZhCn,
+            },
+            &mut dec_cont,
+            &mut trace4,
+        );
+        assert_eq!(dec_cont.next_ids, vec!["ag_2".to_string()]);
+
+        // 5. all -> greeting populates all 4 members even if prev_convo_partner exists
+        let p_all = extract_json_object(
+            r#"{"addressing":"all","target":"","work_type":"none","agents":[]}"#,
+        )
+        .unwrap();
+        let mut dec_all = parse_admin_decision(&p_all, &members, String::new(), false);
+        let mut trace5 = RoutingTrace::default();
+        run_admin_post_pipeline(
+            &AdminPostInput {
+                room: &room,
+                round_root_text: "各位大家好",
+                last_speakers: &[],
+                prev_convo_partner: "方案专家",
+                wave_hints: &[],
+                reroute_hints: &[],
+                required_ids: &[],
+                all_eligible: &members,
+                hop: 1,
+                last_handoff_status: "",
+                trace_nodes: &[],
+                locale: PromptLocale::ZhCn,
+            },
+            &mut dec_all,
+            &mut trace5,
+        );
+        assert_eq!(dec_all.next_ids.len(), 4);
+
+        // 6. Pure 3-field 2-axis schema: ungrounded prior-turn speaker in `subject` falls through
+        //    to `work_type="execution"` (does NOT hijack to prior speaker when not named in user_msg).
+        let p_2axis_exec = extract_json_object(
+            r#"{"subject":"方案专家","work_type":"execution","agents":[]}"#,
+        )
+        .unwrap();
+        let mut dec_2axis_exec = parse_admin_decision(&p_2axis_exec, &members, String::new(), false);
+        let mut trace6 = RoutingTrace::default();
+        run_admin_post_pipeline(
+            &AdminPostInput {
+                room: &room,
+                round_root_text: "帮我把登录接口 500 报错那个 bug 修一下",
+                last_speakers: &[],
+                prev_convo_partner: "方案专家",
+                wave_hints: &[],
+                reroute_hints: &[],
+                required_ids: &[],
+                all_eligible: &members,
+                hop: 1,
+                last_handoff_status: "",
+                trace_nodes: &[],
+                locale: PromptLocale::ZhCn,
+            },
+            &mut dec_2axis_exec,
+            &mut trace6,
+        );
+        assert_eq!(dec_2axis_exec.next_ids, vec!["ag_4".to_string(), "ag_5".to_string()]);
+
+        // 7. Grounded explicit short nickname ("老王") beats accidental `work_type="stop"`,
+        //    while explicit stop subject ("无需回复") cleanly stops.
+        let p_laowang = extract_json_object(
+            r#"{"subject":"老王","work_type":"stop","agents":[]}"#,
+        )
+        .unwrap();
+        let mut dec_laowang = parse_admin_decision(&p_laowang, &members, String::new(), false);
+        let mut trace7 = RoutingTrace::default();
+        run_admin_post_pipeline(
+            &AdminPostInput {
+                room: &room,
+                round_root_text: "老王对方有没有给我接口档案",
+                last_speakers: &[],
+                prev_convo_partner: "方案专家",
+                wave_hints: &[],
+                reroute_hints: &[],
+                required_ids: &[],
+                all_eligible: &members,
+                hop: 1,
+                last_handoff_status: "",
+                trace_nodes: &[],
+                locale: PromptLocale::ZhCn,
+            },
+            &mut dec_laowang,
+            &mut trace7,
+        );
+        assert_eq!(dec_laowang.next_ids, vec!["ag_5".to_string()]);
+
+        let p_stop = extract_json_object(
+            r#"{"subject":"无需回复","work_type":"follow_up","agents":[]}"#,
+        )
+        .unwrap();
+        let mut dec_stop = parse_admin_decision(&p_stop, &members, String::new(), false);
+        let mut trace8 = RoutingTrace::default();
+        run_admin_post_pipeline(
+            &AdminPostInput {
+                room: &room,
+                round_root_text: "先这样吧，今天不用回复了",
+                last_speakers: &[],
+                prev_convo_partner: "方案专家",
+                wave_hints: &[],
+                reroute_hints: &[],
+                required_ids: &[],
+                all_eligible: &members,
+                hop: 1,
+                last_handoff_status: "",
+                trace_nodes: &[],
+                locale: PromptLocale::ZhCn,
+            },
+            &mut dec_stop,
+            &mut trace8,
+        );
+        assert!(dec_stop.next_ids.is_empty() && dec_stop.done);
+
+        // 8. Pure 2-axis follow_up continuation: omitted subject + work_type="follow_up" -> prev_convo_partner
+        let p_fu = extract_json_object(
+            r#"{"subject":"未点名","work_type":"follow_up","agents":[]}"#,
+        )
+        .unwrap();
+        let mut dec_fu = parse_admin_decision(&p_fu, &members, String::new(), false);
+        let mut trace9 = RoutingTrace::default();
+        run_admin_post_pipeline(
+            &AdminPostInput {
+                room: &room,
+                round_root_text: "对了，内网端口是 8080 不是 80",
+                last_speakers: &[],
+                prev_convo_partner: "开发老王",
+                wave_hints: &[],
+                reroute_hints: &[],
+                required_ids: &[],
+                all_eligible: &members,
+                hop: 1,
+                last_handoff_status: "",
+                trace_nodes: &[],
+                locale: PromptLocale::ZhCn,
+            },
+            &mut dec_fu,
+            &mut trace9,
+        );
+        assert_eq!(dec_fu.next_ids, vec!["ag_5".to_string()]);
     }
 }
 

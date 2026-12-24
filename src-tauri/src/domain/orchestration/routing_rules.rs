@@ -327,17 +327,63 @@ pub fn extract_json_object(text: &str) -> Option<Map<String, Value>> {
     None
 }
 
-pub fn parse_admin_decision(
-    payload: &Map<String, Value>,
-    candidate_members: &[RoomMember],
-    session_id: String,
-    session_refreshed: bool,
-) -> AdminDecision {
-    let action = payload
-        .get("action")
-        .and_then(|v| v.as_str())
-        .map(|s| s.trim().to_ascii_lowercase())
-        .unwrap_or_default();
+/// Normalize Hop-1 routing JSON (supporting the pure 2-axis `subject` + `work_type` schema,
+/// legacy `addressing` + `target` + `work_type` schema, and legacy SVO `subject` + `verb_role`/`route`
+/// schema) into canonical `(route, subject)`.
+pub fn extract_canonical_route_and_subject(payload: &Map<String, Value>) -> (String, String) {
+    if let Some(addr_raw) = payload.get("addressing").and_then(|v| v.as_str()) {
+        let addr = addr_raw.trim().to_ascii_lowercase();
+        let target = payload
+            .get("target")
+            .or_else(|| payload.get("subject"))
+            .and_then(|v| v.as_str())
+            .map(|s| take_chars(s.trim(), 40))
+            .unwrap_or_default();
+        let work_type = payload
+            .get("work_type")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_ascii_lowercase())
+            .unwrap_or_default();
+        return match addr.as_str() {
+            "none" => ("none".to_string(), String::new()),
+            "named" => ("by_subject".to_string(), target),
+            "continue" => ("follow_up".to_string(), target),
+            "all" => ("all".to_string(), String::new()),
+            "others" => ("others".to_string(), target),
+            "by_work" => (
+                if work_type.is_empty() || work_type == "none" {
+                    String::new()
+                } else {
+                    work_type
+                },
+                target,
+            ),
+            _ => (
+                if work_type.is_empty() || work_type == "none" {
+                    addr
+                } else {
+                    work_type
+                },
+                target,
+            ),
+        };
+    }
+
+    if let Some(wt_raw) = payload.get("work_type").and_then(|v| v.as_str()) {
+        let wt = wt_raw.trim().to_ascii_lowercase();
+        let subject = payload
+            .get("subject")
+            .and_then(|v| v.as_str())
+            .map(|s| take_chars(s.trim(), 40))
+            .unwrap_or_default();
+        let route = match wt.as_str() {
+            "stop" | "none" => "none".to_string(),
+            "chat" | "follow_up" => "follow_up".to_string(),
+            other => other.to_string(),
+        };
+        return (route, subject);
+    }
+
     let route = payload
         .get("verb_role")
         .or_else(|| payload.get("route"))
@@ -349,6 +395,21 @@ pub fn parse_admin_decision(
         .and_then(|v| v.as_str())
         .map(|s| take_chars(s.trim(), 40))
         .unwrap_or_default();
+    (route, declared_subject)
+}
+
+pub fn parse_admin_decision(
+    payload: &Map<String, Value>,
+    candidate_members: &[RoomMember],
+    session_id: String,
+    session_refreshed: bool,
+) -> AdminDecision {
+    let action = payload
+        .get("action")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let (route, declared_subject) = extract_canonical_route_and_subject(payload);
     let mut done = action == "done"
         || route == "none"
         || payload.get("done").and_then(|v| v.as_bool()).unwrap_or(false);

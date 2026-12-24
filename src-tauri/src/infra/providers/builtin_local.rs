@@ -8,12 +8,44 @@ use crate::infra::local_runtime::sidecar::BuiltinSidecarManager;
 use crate::infra::providers::output_parser::split_think_tags;
 use crate::infra::providers::{StreamCallback, StreamProgress};
 
+/// Build the ordered `work_type` enum for Hop-1 local small-model routing:
+/// - Normal Hop 1 (`!must_pick`): continuation/chat bucket FIRST (`"follow_up"` when there is
+///   an active prior speaker, else `"chat"`), followed by active canonical room roles, with
+///   `"stop"` strictly LAST so 1.5B–3B models never collapse ordinary queries into stop.
+/// - Reroute (`must_pick`): active canonical room roles only (never stop or follow_up).
+fn build_hop1_work_type_values(
+    candidate_roles: &[String],
+    must_pick: bool,
+    has_prev_partner: bool,
+) -> Vec<String> {
+    let mut work_values: Vec<String> = Vec::new();
+    if !must_pick {
+        work_values.push(if has_prev_partner {
+            "follow_up".to_string()
+        } else {
+            "chat".to_string()
+        });
+    }
+    for rk in candidate_roles {
+        let trimmed = rk.trim();
+        if !trimmed.is_empty() && !work_values.iter().any(|x| x == trimmed) {
+            work_values.push(trimmed.to_string());
+        }
+    }
+    if !must_pick {
+        work_values.push("stop".to_string());
+    } else if work_values.is_empty() {
+        work_values.push("general".to_string());
+    }
+    work_values
+}
+
 /// Build an ultra-minimal JSON Schema constraining local small-model (0.5B–7B) routing
 /// directly to short permanent agent keys (e.g. `"ag_1"`, `"ag_2"`).
-/// - When `allow_stop == false` (hop 1 or fast-fail reroute): SVO decomposition
-///   `{"subject":"<actor>","verb_role":"<role|by_subject|follow_up|others|all|none>","agents":["ag_1"]}`.
-///   `must_pick` omits `"none"`/`"follow_up"` and sets `minItems: 1` (used during reroutes).
-///   `has_prev_partner` enables `"follow_up"` only when there is an active pre-pause speaker to continue.
+/// - When `allow_stop == false` (hop 1 or fast-fail reroute): pure 2-axis extraction-first schema
+///   `{"subject":"<exact actor / 全体 / 其他人 / 无需回复 / 未点名>","work_type":"follow_up|chat|<role>|stop","agents":["ag_1"]}`.
+///   `must_pick` omits `"follow_up"`/`"chat"`/`"stop"` and sets `minItems: 1` (used during reroutes).
+///   `has_prev_partner` switches the non-specialist bucket between `"follow_up"` and `"chat"`.
 /// - When `allow_stop == true` (hop 2+): `{"action":"done"|"next"|"stop","agents":[...]}` with optional bounded `msg`
 ///   only needed when `action == "stop"`.
 pub fn admin_decision_json_schema_str(
@@ -31,31 +63,17 @@ pub fn admin_decision_json_schema_str(
     };
     let max_items = candidate_keys.len().max(1);
     if !allow_stop {
-        let mut role_values: Vec<String> = Vec::new();
-        if !must_pick {
-            role_values.push("none".to_string());
-        }
-        role_values.push("by_subject".to_string());
-        if !must_pick && has_prev_partner {
-            role_values.push("follow_up".to_string());
-        }
-        role_values.push("all".to_string());
-        role_values.push("others".to_string());
-        for rk in candidate_roles {
-            let trimmed = rk.trim();
-            if !trimmed.is_empty() && !role_values.iter().any(|x| x == trimmed) {
-                role_values.push(trimmed.to_string());
-            }
-        }
-        let role_enum_json =
-            serde_json::to_string(&role_values).unwrap_or_else(|_| r#"["by_subject"]"#.to_string());
+        let work_values =
+            build_hop1_work_type_values(candidate_roles, must_pick, has_prev_partner);
+        let work_enum_json =
+            serde_json::to_string(&work_values).unwrap_or_else(|_| r#"["chat","stop"]"#.to_string());
         let min_items = if must_pick && !candidate_keys.is_empty() {
             1
         } else {
             0
         };
         format!(
-            r#"{{"type":"object","properties":{{"subject":{{"type":"string","maxLength":20}},"verb_role":{{"type":"string","enum":{role_enum_json}}},"agents":{{"type":"array","items":{items_json},"minItems":{min_items},"maxItems":{max_items}}}}},"required":["subject","verb_role","agents"],"additionalProperties":false}}"#
+            r#"{{"type":"object","properties":{{"subject":{{"type":"string","maxLength":24}},"work_type":{{"type":"string","enum":{work_enum_json}}},"agents":{{"type":"array","items":{items_json},"minItems":{min_items},"maxItems":{max_items}}}}},"required":["subject","work_type","agents"],"additionalProperties":false}}"#
         )
     } else {
         format!(
@@ -83,7 +101,7 @@ pub fn admin_decision_json_schema(
 }
 
 /// Stage-1 coarse role-selection JSON Schema for large groups (> 8 candidates).
-/// Constrains the model exclusively to SVO `subject` + fixed canonical `verb_role` enums.
+/// Constrains the model strictly to 2-axis `subject` + `work_type`.
 pub fn admin_coarse_role_json_schema_str(
     candidate_roles: &[String],
     allow_stop: bool,
@@ -98,25 +116,11 @@ pub fn admin_coarse_role_json_schema_str(
         }
     }
     if !allow_stop {
-        let mut verb_values: Vec<String> = Vec::new();
-        if !must_pick {
-            verb_values.push("none".to_string());
-        }
-        verb_values.push("by_subject".to_string());
-        if !must_pick && has_prev_partner {
-            verb_values.push("follow_up".to_string());
-        }
-        verb_values.push("all".to_string());
-        verb_values.push("others".to_string());
-        for rk in &role_values {
-            if !verb_values.iter().any(|x| x == rk) {
-                verb_values.push(rk.clone());
-            }
-        }
-        let verb_enum_json =
-            serde_json::to_string(&verb_values).unwrap_or_else(|_| r#"["by_subject"]"#.to_string());
+        let work_values = build_hop1_work_type_values(&role_values, must_pick, has_prev_partner);
+        let work_enum_json =
+            serde_json::to_string(&work_values).unwrap_or_else(|_| r#"["chat","stop"]"#.to_string());
         format!(
-            r#"{{"type":"object","properties":{{"subject":{{"type":"string","maxLength":20}},"verb_role":{{"type":"string","enum":{verb_enum_json}}}}},"required":["subject","verb_role"],"additionalProperties":false}}"#
+            r#"{{"type":"object","properties":{{"subject":{{"type":"string","maxLength":24}},"work_type":{{"type":"string","enum":{work_enum_json}}}}},"required":["subject","work_type"],"additionalProperties":false}}"#
         )
     } else {
         let roles_items = if role_values.is_empty() {

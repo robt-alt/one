@@ -71,19 +71,35 @@ pub fn role_label_zh(raw: &str) -> &'static str {
 /// Concise routing scope hint for each canonical role enum key (used by Group Admin prompts).
 pub fn role_routing_hint(raw: &str, locale: PromptLocale) -> &'static str {
     match (locale, normalize_role_key(raw)) {
-        (PromptLocale::ZhCn, "planning") => "写方案/拆架构/定模块边界/技术选型/给决策建议",
-        (PromptLocale::ZhCn, "execution") => "写代码/修bug/查日志/跑命令/工程落地",
-        (PromptLocale::ZhCn, "review") => "审查/挑刺/找漏洞/评估风险/验收复审",
-        (PromptLocale::ZhCn, "research") => "调研/检索取证/数据分析/资料对比研究",
-        (PromptLocale::ZhCn, "creative") => "文案/设计/视觉创意/命名/内容创作",
-        (PromptLocale::ZhCn, "companion") => "闲聊/活跃气氛/夸奖鼓励/加油打气/开玩笑（非专业任务）",
-        (PromptLocale::ZhCn, _) => "通用问答/常规辅助事务",
-        (PromptLocale::EnUs, "planning") => "planning, architecture, proposals, trade-offs, strategy, or conceptual explanations",
-        (PromptLocale::EnUs, "execution") => "coding, fixing bugs, inspecting logs, running commands, or hands-on implementation",
-        (PromptLocale::EnUs, "review") => "reviewing, critiquing, finding gaps/edge cases, QA, or risk assessment",
-        (PromptLocale::EnUs, "research") => "research, fact-checking, data analysis, or comparative investigation",
-        (PromptLocale::EnUs, "creative") => "copywriting, visual/UI design, naming, or creative content",
-        (PromptLocale::EnUs, "companion") => "casual chat, banter, cheering up, or morale boosting (non-technical)",
+        (PromptLocale::ZhCn, "planning") => {
+            "只定思路、架构、方案、模块边界或技术选型，不动手写改代码"
+        }
+        (PromptLocale::ZhCn, "execution") => {
+            "动手写代码、写脚本、修bug、改文件或跑命令落地"
+        }
+        (PromptLocale::ZhCn, "review") => {
+            "评审已有方案或代码、找漏洞风险、验收结论，不动手修改"
+        }
+        (PromptLocale::ZhCn, "research") => "调研事实、查证数据、对比资料，不动手改代码",
+        (PromptLocale::ZhCn, "creative") => "创作文案、命名、视觉或内容表达",
+        (PromptLocale::ZhCn, "companion") => "纯闲聊、讲笑话、情绪互动或加油打气，无专业任务",
+        (PromptLocale::ZhCn, _) => "常规问答或未归类通用协助",
+        (PromptLocale::EnUs, "planning") => {
+            "plans, architecture, module boundaries, or tech choices only — no hands-on coding"
+        }
+        (PromptLocale::EnUs, "execution") => {
+            "hands-on coding, writing scripts, fixing bugs, editing files, or running commands"
+        }
+        (PromptLocale::EnUs, "review") => {
+            "reviewing existing plans/code, spotting bugs/risks, or QA sign-off — no edits"
+        }
+        (PromptLocale::EnUs, "research") => {
+            "fact-checking, data lookup, or comparative research — no code changes"
+        }
+        (PromptLocale::EnUs, "creative") => "copywriting, naming, visual design, or creative content",
+        (PromptLocale::EnUs, "companion") => {
+            "casual chat, jokes, cheering, or social banter — no specialist task"
+        }
         (PromptLocale::EnUs, _) => "general Q&A or uncategorized assistance",
     }
 }

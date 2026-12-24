@@ -2,12 +2,16 @@ use serde_json::{Map, Value};
 use std::collections::HashSet;
 
 use crate::domain::agent::{normalize_role_key, role_label_zh};
-use crate::domain::orchestration::routing_rules::{is_companion_member, AdminDecision};
+use crate::domain::orchestration::routing_rules::{
+    extract_canonical_route_and_subject, is_companion_member, AdminDecision,
+};
 use crate::domain::room::RoomMember;
 use crate::shared::text::take_chars;
 
 use super::admin_guards::{
-    is_all_subject_token, is_others_subject_token, match_members_by_subject, match_members_in_text,
+    is_all_subject_token, is_explicit_no_reply_text, is_others_subject_token,
+    is_stop_subject_token, match_grounded_subject_members, match_members_by_subject,
+    match_members_in_text,
 };
 use super::TWO_STAGE_CANDIDATE_THRESHOLD;
 
@@ -202,59 +206,79 @@ pub fn apply_coarse_role_decision(
         return CoarseRoleOutcome::Pass(format!("roles=[{}]_full_set", wanted_roles.join(",")));
     }
 
-    // Hop 1 coarse SVO classification (`subject` + `verb_role`, backwards-compatible with `route`)
-    let mut route = payload
-        .get("verb_role")
-        .or_else(|| payload.get("route"))
-        .and_then(|v| v.as_str())
-        .map(|s| s.trim().to_ascii_lowercase())
-        .unwrap_or_default();
-    let declared_subject = payload
-        .get("subject")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .unwrap_or("");
+    // Hop 1 pure 2-axis classification (`subject` + `work_type`, backwards-compatible with SVO & v1)
+    let (mut route, declared_subject_owned) = extract_canonical_route_and_subject(payload);
+    let declared_subject = declared_subject_owned.as_str();
 
-    if route == "follow_up" {
-        if is_others_subject_token(declared_subject) {
-            route = "others".to_string();
-        } else if is_all_subject_token(declared_subject) {
-            route = "all".to_string();
-        } else {
-            let subj_matches =
-                match_members_by_subject(candidates, declared_subject, round_root_text);
-            let target: Vec<&RoomMember> = if !subj_matches.is_empty() {
-                subj_matches
-            } else {
-                match_members_in_text(candidates, prev_convo_partner)
-                    .into_iter()
-                    .take(1)
-                    .collect()
-            };
-            if !target.is_empty() {
-                let ids: Vec<String> = target.iter().map(|m| m.agent.id.clone()).collect();
-                return CoarseRoleOutcome::Handled(
-                    make_direct_pick_decision(
-                        &target,
-                        format!("延续上轮与「{}」的上下文对话", target[0].effective_name()),
-                        session_id,
-                    ),
-                    format!("verb_role=follow_up -> direct_pick=[{}]", ids.join(",")),
-                );
-            }
-            return CoarseRoleOutcome::Pass("verb_role=follow_up_no_partner".to_string());
-        }
-    }
-
-    match route.as_str() {
-        "none" => CoarseRoleOutcome::Handled(
+    if is_all_subject_token(declared_subject)
+        && !(route == "none" && is_explicit_no_reply_text(round_root_text))
+    {
+        route = "all".to_string();
+    } else if is_stop_subject_token(declared_subject) {
+        return CoarseRoleOutcome::Handled(
             AdminDecision {
                 done: true,
                 session_id: session_id.to_string(),
                 ..Default::default()
             },
-            "verb_role=none".to_string(),
-        ),
+            format!("stop_subject={declared_subject}"),
+        );
+    } else if is_others_subject_token(declared_subject) && route != "none" {
+        route = "others".to_string();
+    }
+
+    if route == "follow_up" {
+        let grounded = match_grounded_subject_members(candidates, declared_subject, round_root_text);
+        let target: Vec<&RoomMember> = if !grounded.is_empty() {
+            grounded
+        } else if !prev_convo_partner.trim().is_empty() {
+            match_members_in_text(candidates, prev_convo_partner)
+                .into_iter()
+                .take(1)
+                .collect()
+        } else {
+            match_members_by_subject(candidates, declared_subject, round_root_text)
+        };
+        if !target.is_empty() {
+            let ids: Vec<String> = target.iter().map(|m| m.agent.id.clone()).collect();
+            return CoarseRoleOutcome::Handled(
+                make_direct_pick_decision(
+                    &target,
+                    format!("延续上轮与「{}」的上下文对话", target[0].effective_name()),
+                    session_id,
+                ),
+                format!("verb_role=follow_up -> direct_pick=[{}]", ids.join(",")),
+            );
+        }
+        return CoarseRoleOutcome::Pass("verb_role=follow_up_no_partner".to_string());
+    }
+
+    match route.as_str() {
+        "none" => {
+            if !is_explicit_no_reply_text(round_root_text) {
+                let grounded =
+                    match_grounded_subject_members(candidates, declared_subject, round_root_text);
+                if !grounded.is_empty() {
+                    let ids: Vec<String> = grounded.iter().map(|m| m.agent.id.clone()).collect();
+                    return CoarseRoleOutcome::Handled(
+                        make_direct_pick_decision(
+                            &grounded,
+                            format!("直接点名「{}」", grounded[0].effective_name()),
+                            session_id,
+                        ),
+                        format!("grounded_subject_over_stop={declared_subject} -> [{}]", ids.join(",")),
+                    );
+                }
+            }
+            CoarseRoleOutcome::Handled(
+                AdminDecision {
+                    done: true,
+                    session_id: session_id.to_string(),
+                    ..Default::default()
+                },
+                "verb_role=none".to_string(),
+            )
+        }
         "all" => {
             let refs: Vec<&RoomMember> = candidates.iter().collect();
             CoarseRoleOutcome::Handled(
@@ -332,21 +356,13 @@ pub fn apply_coarse_role_decision(
             }
         }
         rk if is_canonical_worker_role(rk) => {
-            let subj_matches =
-                match_members_by_subject(candidates, declared_subject, round_root_text);
-            let clean_subj = declared_subject
-                .trim()
-                .trim_start_matches('@')
-                .trim()
-                .to_lowercase();
-            let named_in_user_msg = !clean_subj.is_empty()
-                && round_root_text.to_lowercase().contains(&clean_subj);
-            if subj_matches.len() >= 2 || (subj_matches.len() == 1 && named_in_user_msg) {
-                let refs: Vec<&RoomMember> = subj_matches.iter().copied().collect();
-                let ids: Vec<String> = refs.iter().map(|m| m.agent.id.clone()).collect();
+            let grounded =
+                match_grounded_subject_members(candidates, declared_subject, round_root_text);
+            if !grounded.is_empty() {
+                let ids: Vec<String> = grounded.iter().map(|m| m.agent.id.clone()).collect();
                 return CoarseRoleOutcome::Handled(
                     make_direct_pick_decision(
-                        &refs,
+                        &grounded,
                         format!("按主语「{declared_subject}」直接派单"),
                         session_id,
                     ),

@@ -507,79 +507,60 @@ pub fn build_admin_prompt(
     )
 }
 
-fn hop1_followup_subject_hint(has_prev_partner: bool, locale: PromptLocale) -> &'static str {
-    match (has_prev_partner, locale) {
-        (true, PromptLocale::ZhCn) => {
-            "消息没有点人名且没有切换新专业任务（如“那有什么更好的办法”“展开说说”“继续”“还有别的思路吗”“为什么”），结合【上文】摘要延续上轮发言者，填上轮发言者名；未点人名但提出明确新任务（如挑刺/修bug/写代码/出方案），填“按职责”。"
-        }
-        (false, PromptLocale::ZhCn) => {
-            "省略主语的短追问填上轮发言者；未点人名但有明确任务填“按职责”。"
-        }
-        (true, PromptLocale::EnUs) => {
-            "when the message omits a subject and continues [Prior Context] without switching to a new specialist task (e.g. \"any better way?\", \"elaborate\", \"continue\", \"why?\"), put the prior continuation speaker's name; when unnamed for a distinct new task (review/debug/code/plan), put \"by_role\"."
-        }
-        (false, PromptLocale::EnUs) => {
-            "resolve elliptical follow-ups to the prior speaker; put \"by_role\" when no name is given for a task."
-        }
-    }
-}
-
-fn build_hop1_role_rules(
+fn build_hop1_work_type_rules(
     active_roles: &[&'static str],
-    include_none: bool,
-    include_follow_up: bool,
+    include_non_task: bool,
+    has_prev_partner: bool,
     locale: PromptLocale,
 ) -> String {
-    let mut role_rules = String::new();
-    match locale {
-        PromptLocale::ZhCn => {
-            if include_none {
-                role_rules.push_str("   - \"none\"：无需回复/暂停\n");
-            }
-            role_rules.push_str(
-                "   - \"by_subject\"：已明确点出具体主语人名，直接按 subject 选人\n",
-            );
-            if include_follow_up {
-                role_rules.push_str(
-                    "   - \"follow_up\"：省略主语、顺着【上文】继续追问或补充说明（未切换其他专业职责，非全群问候）\n",
+    let mut rules = String::new();
+    if include_non_task {
+        match (locale, has_prev_partner) {
+            (PromptLocale::ZhCn, true) => {
+                rules.push_str(
+                    "   - \"follow_up\"：仅顺着【上文】随口补充信息/背景、打招呼或继续追问，没有提出新的专业交付任务\n",
                 );
             }
-            role_rules.push_str(
-                "   - \"all\"：全员点名/报到/向全群问候打招呼\n\
-                 \x20  - \"others\"：问其他专业成员意见/排除某人后问大家\n",
-            );
-        }
-        PromptLocale::EnUs => {
-            if include_none {
-                role_rules.push_str("   - \"none\": no reply needed / pause\n");
-            }
-            role_rules.push_str(
-                "   - \"by_subject\": explicit acting subject named; pick directly by `subject`\n",
-            );
-            if include_follow_up {
-                role_rules.push_str(
-                    "   - \"follow_up\": omitted subject continuing [Prior Context] or adding details (not switching role, not greeting the group)\n",
+            (PromptLocale::ZhCn, false) => {
+                rules.push_str(
+                    "   - \"chat\"：仅打招呼、报到或普通闲聊，没有提出专业交付任务\n",
                 );
             }
-            role_rules.push_str(
-                "   - \"all\": group roll-call / greeting the whole group\n\
-                 \x20  - \"others\": ask other specialist members / exclude someone (excluding companion)\n",
-            );
+            (PromptLocale::EnUs, true) => {
+                rules.push_str(
+                    "   - \"follow_up\": merely adding context, greeting, or following up on [Prior Context] with no new specialist deliverable\n",
+                );
+            }
+            (PromptLocale::EnUs, false) => {
+                rules.push_str(
+                    "   - \"chat\": greeting, check-in, or casual banter with no specialist deliverable\n",
+                );
+            }
         }
     }
     for &rk in active_roles {
         let hint = role_routing_hint(rk, locale);
         match locale {
-            PromptLocale::ZhCn => role_rules.push_str(&format!("   - \"{rk}\"：{hint}\n")),
-            PromptLocale::EnUs => role_rules.push_str(&format!("   - \"{rk}\": {hint}\n")),
+            PromptLocale::ZhCn => rules.push_str(&format!("   - \"{rk}\"：{hint}\n")),
+            PromptLocale::EnUs => rules.push_str(&format!("   - \"{rk}\": {hint}\n")),
         }
     }
-    role_rules.trim_end_matches('\n').to_string()
+    if include_non_task {
+        match locale {
+            PromptLocale::ZhCn => {
+                rules.push_str("   - \"stop\"：用户明确要求暂停、先这样、不用回复\n");
+            }
+            PromptLocale::EnUs => {
+                rules.push_str("   - \"stop\": user explicitly asks to pause, stop, or not reply\n");
+            }
+        }
+    }
+    rules.trim_end_matches('\n').to_string()
 }
 
 /// Compact `(system_prompt, user_prompt)` tuned for 0.5B–7B local small models (`builtin` / `ollama`).
-/// Renders clean external templates from `src-tauri/prompts/<locale>/` with SVO decomposition
-/// (`subject` -> `verb_role` -> `agents` on Hop 1; `action` -> `agents` on Hop 2+).
+/// Renders clean external templates from `src-tauri/prompts/<locale>/` using pure 2-axis
+/// extraction-first routing (`subject` -> `work_type` -> `agents` on Hop 1; `action` -> `agents` on Hop 2+).
 #[allow(clippy::too_many_arguments)]
 pub fn build_compact_local_admin_prompts(
     room: &Room,
@@ -614,17 +595,16 @@ pub fn build_compact_local_admin_prompts(
 
     let has_prev_partner = hop == 1 && !prev_convo_partner.trim().is_empty() && reroute_hints.is_empty();
     let system_prompt = if !allow_stop {
-        let role_rules = build_hop1_role_rules(
+        let work_type_rules = build_hop1_work_type_rules(
             &active_roles,
             reroute_hints.is_empty(),
             has_prev_partner,
             locale,
         );
-        let followup_hint = hop1_followup_subject_hint(has_prev_partner, locale);
         render_template(
             PromptId::AdminLocalHop1Sys,
             locale,
-            &[("role_rules", &role_rules), ("followup_hint", followup_hint)],
+            &[("work_type_rules", &work_type_rules)],
         )
     } else {
         render_template(
@@ -734,14 +714,6 @@ pub fn build_compact_local_admin_prompts(
                 .join("；");
             extra_blocks.push_str(&format!("【推进建议】{hints}\n"));
         }
-        let prev_partner_line = if hop == 1 && !prev_convo_partner.trim().is_empty() {
-            match locale {
-                PromptLocale::ZhCn => format!("（上文承接主语：{}）\n", prev_convo_partner.trim()),
-                PromptLocale::EnUs => format!("(Prior continuation subject: {})\n", prev_convo_partner.trim()),
-            }
-        } else {
-            String::new()
-        };
         let history_block = if msg_lines.is_empty() {
             String::new()
         } else {
@@ -763,7 +735,6 @@ pub fn build_compact_local_admin_prompts(
                 ("history_block", &history_block),
                 ("roster", &roster_text),
                 ("extra_blocks", &extra_blocks),
-                ("prev_partner_line", &prev_partner_line),
                 ("root_text", &root_gist),
             ],
         )
@@ -891,17 +862,16 @@ pub fn build_coarse_role_admin_prompts(
 
     let has_prev_partner = hop == 1 && !prev_convo_partner.trim().is_empty() && reroute_hints.is_empty();
     let system_prompt = if !allow_stop {
-        let role_rules = build_hop1_role_rules(
+        let work_type_rules = build_hop1_work_type_rules(
             &active_roles,
             reroute_hints.is_empty(),
             has_prev_partner,
             locale,
         );
-        let followup_hint = hop1_followup_subject_hint(has_prev_partner, locale);
         render_template(
             PromptId::AdminCoarseHop1Sys,
             locale,
-            &[("role_rules", &role_rules), ("followup_hint", followup_hint)],
+            &[("work_type_rules", &work_type_rules)],
         )
     } else {
         render_template(
@@ -952,14 +922,6 @@ pub fn build_coarse_role_admin_prompts(
                 .join("；");
             extra_blocks.push_str(&format!("【推进建议】{hints}\n"));
         }
-        let prev_partner_line = if hop == 1 && !prev_convo_partner.trim().is_empty() {
-            match locale {
-                PromptLocale::ZhCn => format!("（上文承接主语：{}）\n", prev_convo_partner.trim()),
-                PromptLocale::EnUs => format!("(Prior continuation subject: {})\n", prev_convo_partner.trim()),
-            }
-        } else {
-            String::new()
-        };
         let history_block = if msg_lines.is_empty() {
             String::new()
         } else {
@@ -981,7 +943,6 @@ pub fn build_coarse_role_admin_prompts(
                 ("history_block", &history_block),
                 ("role_summary", &role_summary),
                 ("extra_blocks", &extra_blocks),
-                ("prev_partner_line", &prev_partner_line),
                 ("root_text", &root_gist),
             ],
         )
