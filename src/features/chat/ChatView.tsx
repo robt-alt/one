@@ -89,15 +89,6 @@ export const ChatView: React.FC<ChatViewProps> = ({ renderFloatingWorkBar }) => 
                     {t("chat:header.membersCount", { count: room.members.length })}
                   </span>
                 )}
-                {room.kind === "group" && room.active_goal?.trim() && (
-                  <span
-                    className="badge chat-goal-badge"
-                    title={t("chat:header.activeGoalTip", { goal: room.active_goal.trim() })}
-                  >
-                    <span className="chat-goal-dot" aria-hidden="true" />
-                    <span className="chat-goal-text">{room.active_goal.trim()}</span>
-                  </span>
-                )}
                 {room.source_kind && (
                   <span className="badge primary">
                     {t("chat:header.dmBranchBadge", { source: room.source_kind })}
@@ -176,6 +167,17 @@ export const ChatView: React.FC<ChatViewProps> = ({ renderFloatingWorkBar }) => 
           )}
         </div>
       </header>
+
+      {room.kind === "group" && room.active_goal?.trim() && (
+        <div
+          className="chat-goal-bar"
+          title={t("chat:header.activeGoalTip", { goal: room.active_goal.trim() })}
+        >
+          <span className="chat-goal-dot" aria-hidden="true" />
+          <span className="chat-goal-label">{t("chat:header.activeGoalLabel")}</span>
+          <span className="chat-goal-text">{room.active_goal.trim()}</span>
+        </div>
+      )}
 
       <div className="chat-stage-body">
         {renderFloatingWorkBar?.(room.id)}

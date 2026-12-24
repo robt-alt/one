@@ -14,6 +14,7 @@
     "paused": "已暂停",
     "settingsTip": "聊天详情与设置",
     "cwdTip": "代码目录：{{path}}（点击修改）",
+    "activeGoalLabel": "当前目标",
     "activeGoalTip": "当前任务目标：{{goal}}"
   },
   "list": {
