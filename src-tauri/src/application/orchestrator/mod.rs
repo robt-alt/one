@@ -493,7 +493,10 @@ impl OrchestratorService {
                         title: milestone_title,
                         summary: None,
                         end_msg_id: (seal_end > 0).then_some(seal_end),
-                        reset_member_sessions: true,
+                        // Preserve existing warm CLI sessions across tasks within the same project
+                        // so members keep their codebase sweet spot; users can manually trigger
+                        // "Fresh w/ Memory" in Room Settings whenever they want a clean slate.
+                        reset_member_sessions: false,
                     },
                 ) {
                     Ok(ms) => {
@@ -502,43 +505,15 @@ impl OrchestratorService {
                     }
                     Err(err) => {
                         tracing::info!(
-                            "[goal:switch] room={} milestone skipped ({}), resetting sessions directly",
+                            "[goal:switch] room={} milestone skipped ({}), preserving member sessions",
                             room_id,
                             err.code
                         );
                         let _ = MilestoneRepo::new(self.state.db.clone()).discard_active(room_id);
-                        let admin_exclude = if room.admin_agent_id.trim().is_empty() {
-                            None
-                        } else {
-                            Some(room.admin_agent_id.trim())
-                        };
-                        let _ = room_repo.reset_all_member_sessions_for_phase(
-                            room_id,
-                            seal_end,
-                            admin_exclude,
-                        );
                     }
                 }
             } else {
                 let _ = MilestoneRepo::new(self.state.db.clone()).discard_active(room_id);
-                let admin_exclude = if room.admin_agent_id.trim().is_empty() {
-                    None
-                } else {
-                    Some(room.admin_agent_id.trim())
-                };
-                let _ = room_repo.reset_all_member_sessions_for_phase(
-                    room_id,
-                    seal_end,
-                    admin_exclude,
-                );
-            }
-
-            if let Some(hub) = self.state.interactions.get() {
-                for m in &room.members {
-                    if room.admin_agent_id.is_empty() || m.agent.id != room.admin_agent_id {
-                        hub.clear_room_agent_grants(room_id, &m.agent.id);
-                    }
-                }
             }
 
             let updated_room = room_repo
@@ -1103,7 +1078,7 @@ mod goal_shift_tests {
     }
 
     #[tokio::test]
-    async fn resolve_goal_shift_switch_archives_milestone_resets_sessions_and_updates_goal() {
+    async fn resolve_goal_shift_switch_archives_milestone_preserves_sessions_and_updates_goal() {
         let (_dir, db, orch, room_id, a1_id, trigger_msg_id, prompt_msg_id) =
             setup_goal_test_fixture();
 
@@ -1132,10 +1107,11 @@ mod goal_shift_tests {
         assert_eq!(milestones[1].title, "登录页权限控制模块");
         assert_eq!(milestones[1].start_msg_id, trigger_msg_id);
 
+        // Warm CLI sessions are preserved across same-project task switches.
         let room_repo = RoomRepo::new(db.clone());
         let sess = room_repo.get_session(&room_id, &a1_id).unwrap();
-        assert!(sess.provider_session_id.is_empty());
-        assert_eq!(sess.turn_count, 0);
+        assert_eq!(sess.provider_session_id, format!("sess_{a1_id}"));
+        assert_eq!(sess.turn_count, 1);
 
         let msg_repo = MessageRepo::new(db.clone());
         let prompt_after = msg_repo.get(prompt_msg_id).unwrap().unwrap();

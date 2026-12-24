@@ -626,9 +626,11 @@ pub fn build_turn_prompt_with_memory(
             (PromptLocale::EnUs, false) => "[Current Task Goal]",
         };
         let guidance = if goal_policy.suppress_goal_shift {
-            match locale {
-                PromptLocale::ZhCn => "\n说明：用户已确认本轮消息仍属于上述当前目标，请直接正常作答，不要再触发目标切换。",
-                PromptLocale::EnUs => "\nNote: The user confirmed this message belongs to the current goal above—reply directly and do not emit `[GOAL_SHIFT]`.",
+            match (locale, delta.updated_active_goal) {
+                (PromptLocale::ZhCn, true) => "\n说明：用户已确认归档旧任务并切换到上述新目标，请直接围绕新目标正常作答，不要再触发目标切换。",
+                (PromptLocale::ZhCn, false) => "\n说明：用户已确认按上述当前目标继续推进，请直接正常作答，不要再触发目标切换。",
+                (PromptLocale::EnUs, true) => "\nNote: The user confirmed archiving the previous task and switching to the new goal above—reply directly for this new goal and do not emit `[GOAL_SHIFT]`.",
+                (PromptLocale::EnUs, false) => "\nNote: The user confirmed continuing under the current goal above—reply directly and do not emit `[GOAL_SHIFT]`.",
             }
         } else if goal_policy.allow_goal_shift {
             match locale {

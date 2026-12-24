@@ -118,8 +118,9 @@ impl OrchestratorService {
         let mut provider_session_id = sess.provider_session_id.clone();
         let fork_from_session_id = sess.fork_from_session_id.clone();
         let is_cloned_dm = room.kind == "dm" && !room.source_kind.is_empty();
-        // Long single-task sessions are delegated to the underlying CLI harness's native context
-        // management & compaction; clean-slate rollovers happen on Task Switch or manual trigger.
+        // Long sessions (including across task switches in the same project) are delegated to
+        // the underlying CLI harness's native context management & compaction so warm project
+        // context is preserved; clean-slate rollovers happen only via manual trigger.
         let is_resume = !provider_session_id.is_empty();
         // Acquire foreground provider activity guard so background Stage Report scheduler yields
         // immediately (and cancels any in-flight background report targeting this exact member).
@@ -1016,7 +1017,8 @@ impl OrchestratorService {
 
         // Fast-bounce interception for strong-model `[GOAL_SHIFT: ...]` directives:
         // Do NOT save an agent prose bubble and do NOT advance `last_seen_msg_id` so either
-        // "archive & switch" (fresh sessions) or "keep current goal" (continue cleanly) works smoothly.
+        // "archive & switch" (keep warm CLI sessions while updating active goal) or "keep current
+        // goal" (continue cleanly) works smoothly.
         if let Some(ref gs) = processed.goal_shift_dir {
             if let Some(tid) = trace_id {
                 let wlock = self.state.wave_lock(tid);
