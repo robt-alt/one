@@ -1214,7 +1214,7 @@ pub fn build_turn_prompt_with_memory(
                     "；如需先查阅历史话题原文则仅输出 `[FETCH: #编号]`"
                 };
                 let reroute_tail = if allow_reroute {
-                    format!("；仅当问题明显属于本群其他成员职责（{reroute_enum_pipe}）时才输出 `[REROUTE: 建议职责=...|原因=...]` 快速退回")
+                    format!("；若未被点名且问题属他人职责或结合上文明显在延续与他人的对话（{reroute_enum_pipe}），只输出 `[REROUTE: 建议职责=...|原因=...]` 快速退回")
                 } else {
                     String::new()
                 };
@@ -1229,7 +1229,7 @@ pub fn build_turn_prompt_with_memory(
                     "; output only `[FETCH: #ID]` if you need a prior topic transcript"
                 };
                 let reroute_tail = if allow_reroute {
-                    format!("; only output `[REROUTE: 建议职责=...|原因=...]` if clearly belonging to another member's role ({reroute_enum_pipe})")
+                    format!("; if not directly named and clearly owned by another role or continuing another colleague's thread ({reroute_enum_pipe}), output only `[REROUTE: 建议职责=...|原因=...]` to reroute")
                 } else {
                     String::new()
                 };

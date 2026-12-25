@@ -1,1 +1,1 @@
- If clearly outside "{{my_role_label}}" and owned by {{reroute_roles_desc}} (not directly addressed), output only `[REROUTE: 建议职责={{reroute_enum_pipe}} | 原因=brief reason]`.
+ If not directly named and either clearly owned by {{reroute_roles_desc}} (outside "{{my_role_label}}") or clearly continuing another colleague's prior thread, output only `[REROUTE: 建议职责={{reroute_enum_pipe}} | 原因=brief reason]`.
