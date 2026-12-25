@@ -284,34 +284,73 @@
   background: #94a3b8;
 }
 
-/* Main-room clickable Huddle Progress Card */
+/* Main-room clickable Huddle Progress Card (aligned to agent message column) */
 .huddle-card {
-  margin: 8px auto;
-  max-width: 680px;
-  width: 100%;
-  padding: 12px 14px;
+  position: relative;
+  margin: 4px 0 4px 44px;
+  max-width: min(74%, 680px);
+  width: calc(100% - 44px);
+  padding: 11px 14px 11px 16px;
   border-radius: 12px;
   border: 1px solid var(--border);
   background: var(--bg-canvas);
-  box-shadow: var(--shadow-sm);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
   display: flex;
   flex-direction: column;
   gap: 8px;
+  overflow: hidden;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, background 0.16s ease;
+}
+
+.huddle-card::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  background: #cbd5e1;
+}
+
+.huddle-card.is-clickable {
+  cursor: pointer;
+}
+
+.huddle-card.is-clickable:hover {
+  border-color: rgba(20, 86, 240, 0.34);
+  box-shadow: 0 3px 10px rgba(15, 23, 42, 0.06);
+}
+
+.huddle-card.is-clickable:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
 }
 
 .huddle-card.is-active {
-  border-color: rgba(20, 86, 240, 0.28);
-  background: linear-gradient(180deg, rgba(20, 86, 240, 0.04), var(--bg-canvas));
+  border-color: rgba(20, 86, 240, 0.24);
+  background: linear-gradient(180deg, rgba(20, 86, 240, 0.03), var(--bg-canvas) 65%);
+}
+
+.huddle-card.is-active::before {
+  background: var(--primary);
 }
 
 .huddle-card.is-awaiting_human {
-  border-color: #f59e0b;
-  background: linear-gradient(180deg, var(--warning-bg), var(--bg-canvas));
+  border-color: rgba(245, 158, 11, 0.5);
+  background: linear-gradient(180deg, rgba(254, 243, 199, 0.45), var(--bg-canvas) 70%);
+}
+
+.huddle-card.is-awaiting_human::before {
+  background: #f59e0b;
 }
 
 .huddle-card.is-concluded {
   border-color: var(--border);
-  background: var(--bg-side);
+  background: #fbfcfe;
+}
+
+.huddle-card.is-concluded::before {
+  background: #cbd5e1;
 }
 
 .huddle-card-head {
@@ -319,7 +358,6 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  flex-wrap: wrap;
 }
 
 .huddle-card-title-wrap {
@@ -327,34 +365,118 @@
   align-items: center;
   gap: 7px;
   min-width: 0;
-  flex-wrap: wrap;
+  flex: 1;
+}
+
+.huddle-card-role {
+  font-size: 10.5px;
+  padding: 1px 6px;
 }
 
 .huddle-card-badge {
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 5px;
   color: var(--text-sub);
+  background: var(--bg-side);
+  border: 1px solid var(--border);
+  flex-shrink: 0;
 }
 
 .huddle-card-title {
   font-size: 13.5px;
+  font-weight: 600;
   color: var(--text-main);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.huddle-card-meta {
-  display: flex;
+.huddle-card-status {
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
+  gap: 5px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.huddle-card-status .huddle-status-dot {
+  width: 6px;
+  height: 6px;
+  box-shadow: none;
+}
+
+.huddle-card-status.is-active {
+  color: var(--primary);
+  background: rgba(20, 86, 240, 0.09);
+}
+
+.huddle-card-status.is-awaiting_human {
+  color: #b45309;
+  background: #fef3c7;
+}
+
+.huddle-card-status.is-concluded {
+  color: var(--text-muted);
+  background: var(--bg-side);
+}
+
+.huddle-card-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-canvas);
+  color: var(--text-main);
+  font-family: inherit;
   font-size: 11.8px;
-  color: var(--text-sub);
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.huddle-card-cta:hover,
+.huddle-card.is-clickable:hover .huddle-card-cta {
+  border-color: rgba(20, 86, 240, 0.36);
+  color: var(--primary);
+  background: var(--bg-active);
+}
+
+.huddle-card-cta.is-awaiting_human {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #ffffff;
+}
+
+.huddle-card-cta.is-awaiting_human:hover,
+.huddle-card.is-clickable:hover .huddle-card-cta.is-awaiting_human {
+  background: var(--primary-hover, #1248d1);
+  border-color: var(--primary-hover, #1248d1);
+  color: #ffffff;
+}
+
+.huddle-card-cta-arrow {
+  transition: transform 0.14s ease;
+}
+
+.huddle-card.is-clickable:hover .huddle-card-cta-arrow {
+  transform: translateX(2px);
 }
 
 .huddle-card-peers {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   flex-wrap: wrap;
 }
 
@@ -362,31 +484,56 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 1px 7px;
-  border-radius: 999px;
-  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 11.2px;
   background: var(--bg-side);
   border: 1px solid var(--border);
   color: var(--text-main);
 }
 
 .huddle-peer-chip.is-lead {
-  background: #fef3c7;
-  border-color: #fde68a;
+  background: rgba(254, 243, 199, 0.65);
+  border-color: rgba(245, 158, 11, 0.35);
   color: #92400e;
+}
+
+.huddle-peer-star {
+  font-size: 10px;
+  color: #d97706;
+}
+
+.huddle-peer-name {
+  font-weight: 500;
 }
 
 .huddle-peer-prov {
   font-size: 10px;
   color: var(--text-muted);
+  padding-left: 3px;
+  border-left: 1px solid rgba(148, 163, 184, 0.35);
 }
 
 .huddle-card-preview {
-  font-size: 12.2px;
-  line-height: 1.5;
+  font-size: 12px;
+  line-height: 1.55;
   color: var(--text-sub);
-  padding-top: 6px;
-  border-top: 1px dashed var(--border);
+  background: var(--bg-side);
+  border-radius: 8px;
+  padding: 7px 10px;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 720px) {
+  .huddle-card {
+    margin-left: 0;
+    width: 100%;
+    max-width: 100%;
+  }
 }
 
 /* Huddle room top breadcrumb banner */

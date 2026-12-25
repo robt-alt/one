@@ -2,7 +2,11 @@ import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
 import type { Message } from "@/shared/types/domain";
-import { getAgentRoleLabel } from "@/shared/utils/agentRoles";
+import {
+  getAgentRoleLabel,
+  getAgentRoleShortLabel,
+  normalizeAgentRoleKey,
+} from "@/shared/utils/agentRoles";
 
 interface HuddleParticipant {
   id?: string;
@@ -13,6 +17,22 @@ interface HuddleParticipant {
 
 interface HuddleProgressCardProps {
   message: Message;
+}
+
+/** Strip raw Markdown syntax so card previews read as clean prose without leaked `**` or backticks. */
+function cleanMarkdownPreview(raw: string): string {
+  return raw
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/`/g, "")
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/(\*\*|__)(.*?)\1/g, "$2")
+    .replace(/(\*\*|__)/g, "")
+    .replace(/^\s{0,3}#{1,6}\s+/gm, "")
+    .replace(/^\s*>\s?/gm, "")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 /**
@@ -33,11 +53,12 @@ export const HuddleProgressCard: React.FC<HuddleProgressCardProps> = ({ message 
     liveRoom?.name ||
     (typeof meta.huddle_title === "string" ? meta.huddle_title : "") ||
     t("chat:huddle.badge");
-  const roleKey =
+  const rawRoleKey =
     liveRoom?.huddle_role_key ||
     (typeof meta.huddle_role_key === "string" ? meta.huddle_role_key : "");
-  const roleLabel = getAgentRoleLabel(roleKey, t);
-  const leadName = typeof meta.huddle_lead_name === "string" ? meta.huddle_lead_name : "";
+  const normalizedRole = rawRoleKey ? normalizeAgentRoleKey(rawRoleKey) : null;
+  const roleShort = normalizedRole ? getAgentRoleShortLabel(normalizedRole, t) : "";
+  const roleFull = normalizedRole ? getAgentRoleLabel(normalizedRole, t) : "";
   const rawStatus =
     liveRoom?.huddle_status ||
     (liveRoom?.dissolved_at ? "concluded" : "") ||
@@ -75,54 +96,84 @@ export const HuddleProgressCard: React.FC<HuddleProgressCardProps> = ({ message 
         ? t("chat:huddle.viewArchive")
         : t("chat:huddle.enterWatch");
 
-  const bodyText =
+  const rawBodyText =
     status === "awaiting_human" && waitReason
       ? waitReason
       : status === "concluded" && conclusionPreview
         ? conclusionPreview
         : briefPreview;
+  const bodyText = rawBodyText ? cleanMarkdownPreview(rawBodyText) : "";
+
+  const handleOpen = () => {
+    if (huddleRoomId) {
+      void selectRoom(huddleRoomId);
+    }
+  };
 
   return (
-    <div className={`huddle-card is-${status}`}>
+    <div
+      className={`huddle-card is-${status} ${huddleRoomId ? "is-clickable" : ""}`}
+      role={huddleRoomId ? "button" : undefined}
+      tabIndex={huddleRoomId ? 0 : undefined}
+      onClick={handleOpen}
+      onKeyDown={(e) => {
+        if (huddleRoomId && (e.key === "Enter" || e.key === " ")) {
+          e.preventDefault();
+          handleOpen();
+        }
+      }}
+    >
       <div className="huddle-card-head">
         <div className="huddle-card-title-wrap">
-          <span className={`huddle-status-dot is-${status}`} aria-hidden="true" />
-          <span className="huddle-card-badge">{t("chat:huddle.badge")}</span>
-          <strong className="huddle-card-title">{title}</strong>
-          <span className={`badge ${status === "awaiting_human" ? "warn" : status === "active" ? "primary" : ""}`}>
-            {statusLabel}
+          {roleShort && normalizedRole ? (
+            <span
+              className={`ws-huddle-role is-role-${normalizedRole} huddle-card-role`}
+              title={roleFull}
+            >
+              {roleShort}
+            </span>
+          ) : (
+            <span className="huddle-card-badge">{t("chat:huddle.badge")}</span>
+          )}
+          <strong className="huddle-card-title" title={title}>
+            {title}
+          </strong>
+          <span className={`huddle-card-status is-${status}`}>
+            <span className={`huddle-status-dot is-${status}`} aria-hidden="true" />
+            <span>{statusLabel}</span>
           </span>
         </div>
         {huddleRoomId && (
           <button
             type="button"
-            className={`btn btn-sm ${status === "awaiting_human" ? "btn-primary" : ""}`}
-            onClick={() => void selectRoom(huddleRoomId)}
+            className={`huddle-card-cta is-${status}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              handleOpen();
+            }}
           >
-            {ctaLabel} →
+            <span>{ctaLabel}</span>
+            <span className="huddle-card-cta-arrow" aria-hidden="true">
+              →
+            </span>
           </button>
         )}
       </div>
 
-      <div className="huddle-card-meta">
-        {leadName && (
-          <span>{t("chat:huddle.cardSubtitle", { lead: leadName, role: roleLabel })}</span>
-        )}
-        {participants.length > 0 && (
-          <div className="huddle-card-peers">
-            {participants.map((p, idx) => (
-              <span
-                key={p.id || `${p.name}-${idx}`}
-                className={`huddle-peer-chip ${p.is_lead ? "is-lead" : ""}`}
-              >
-                {p.is_lead ? "★ " : ""}
-                {p.name}
-                {p.provider ? <span className="huddle-peer-prov">{p.provider}</span> : null}
-              </span>
-            ))}
-          </div>
-        )}
-      </div>
+      {participants.length > 0 && (
+        <div className="huddle-card-peers">
+          {participants.map((p, idx) => (
+            <span
+              key={p.id || `${p.name}-${idx}`}
+              className={`huddle-peer-chip ${p.is_lead ? "is-lead" : ""}`}
+            >
+              {p.is_lead ? <span className="huddle-peer-star" aria-hidden="true">★</span> : null}
+              <span className="huddle-peer-name">{p.name}</span>
+              {p.provider ? <span className="huddle-peer-prov">{p.provider}</span> : null}
+            </span>
+          ))}
+        </div>
+      )}
 
       {bodyText && <div className="huddle-card-preview">{bodyText}</div>}
     </div>
