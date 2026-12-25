@@ -107,6 +107,16 @@ export const MessageRow: React.FC<MessageRowProps> = memo(
     const setVaultSubTab = useAppStore((s) => s.setVaultSubTab);
     const openLightbox = useAppStore((s) => s.openLightbox);
     const toast = useAppStore((s) => s.toast);
+    const huddleConclusionRoomIdForCheck =
+      Boolean(m.meta?.is_huddle_conclusion) && typeof m.meta?.huddle_room_id === "string"
+        ? m.meta.huddle_room_id
+        : "";
+    const huddleConclusionRoomExists = useAppStore((s) =>
+      Boolean(
+        huddleConclusionRoomIdForCheck &&
+          s.rooms.some((r) => r.id === huddleConclusionRoomIdForCheck)
+      )
+    );
     const retryingRef = useRef(false);
 
     const resolveRoomRootWsId = () => {
@@ -724,7 +734,7 @@ export const MessageRow: React.FC<MessageRowProps> = memo(
                     )}
                   </>
                 )}
-                {huddleConclusionRoomId && (
+                {huddleConclusionRoomId && huddleConclusionRoomExists && (
                   <button
                     type="button"
                     className="chip-btn chip-btn-doc"

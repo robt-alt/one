@@ -15,6 +15,7 @@ import type { Room, Workspace } from "@/shared/types/domain";
 import { RoomAvatar } from "@/shared/ui/Avatar";
 import { BoltIcon, ChatRailIcon, ChevronRightIcon, FolderIcon } from "@/shared/ui/Icons";
 import { formatUnreadBadge } from "@/shared/utils/formatters";
+import { isLiveHuddle, sortHuddles } from "@/shared/utils/huddle";
 import { buildWorkspaceChildrenMap, buildWorkspacePathMap } from "@/shared/utils/workspaceTree";
 
 function getIndentPx(depth: number): number {
@@ -85,9 +86,11 @@ export const WorkspaceTree: React.FC = () => {
     lastAutoExpandedRoomRef.current = activeRoomId;
     const parentId = (active.parent_room_id || "").trim();
     if (parentId) {
-      setHuddleExpandedOverride((prev) =>
-        prev[parentId] === true ? prev : { ...prev, [parentId]: true }
-      );
+      if (isLiveHuddle(active)) {
+        setHuddleExpandedOverride((prev) =>
+          prev[parentId] === true ? prev : { ...prev, [parentId]: true }
+        );
+      }
       const parent = rooms.find((r) => r.id === parentId);
       if (parent?.dissolved_at) {
         const wsIds = new Set(effectiveWorkspaces.map((w) => w.id));
@@ -129,12 +132,6 @@ export const WorkspaceTree: React.FC = () => {
 
   const huddlesByParent = useMemo(() => {
     const map = new Map<string, Room[]>();
-    const rank = (r: Room) => {
-      const st = r.huddle_status || (r.dissolved_at ? "concluded" : "active");
-      if (st === "awaiting_human") return 0;
-      if (st === "active") return 1;
-      return 2;
-    };
     for (const r of rooms) {
       const pid = (r.parent_room_id || "").trim();
       if (!pid) continue;
@@ -143,8 +140,7 @@ export const WorkspaceTree: React.FC = () => {
       map.set(pid, list);
     }
     for (const [pid, list] of map.entries()) {
-      list.sort((a, b) => rank(a) - rank(b) || b.updated_at - a.updated_at);
-      map.set(pid, list);
+      map.set(pid, sortHuddles(list));
     }
     return map;
   }, [rooms]);
@@ -283,21 +279,22 @@ export const WorkspaceTree: React.FC = () => {
         : null;
 
     const allChildHuddles = huddlesByParent.get(r.id) || [];
-    const childHuddles = q
-      ? allChildHuddles.filter(
-          (h) => h.name.toLowerCase().includes(q) || r.name.toLowerCase().includes(q)
-        )
-      : allChildHuddles;
-    const awaitingCount = allChildHuddles.filter(
-      (h) => !h.dissolved_at && h.huddle_status === "awaiting_human"
+    const liveChildHuddles = allChildHuddles.filter(isLiveHuddle);
+    // Keep the left sidebar focused strictly on live huddles (`active` / `awaiting_human`);
+    // archived/terminated huddles live in the main group's Huddles history drawer (and still
+    // surface during explicit sidebar title search).
+    const visibleChildHuddles = q
+      ? allChildHuddles.filter((h) => h.name.toLowerCase().includes(q))
+      : liveChildHuddles;
+    const awaitingCount = liveChildHuddles.filter(
+      (h) => h.huddle_status === "awaiting_human"
     ).length;
-    const activeHuddleCount = allChildHuddles.filter(
-      (h) => !h.dissolved_at && h.huddle_status === "active"
-    ).length;
-    const hasLiveHuddle = awaitingCount > 0 || activeHuddleCount > 0;
+    const activeHuddleCount = liveChildHuddles.length - awaitingCount;
+    const hasLiveHuddle = liveChildHuddles.length > 0;
     const huddlesExpanded =
-      Boolean(q) ||
-      (r.id in huddleExpandedOverride ? huddleExpandedOverride[r.id] : hasLiveHuddle);
+      (Boolean(q) && visibleChildHuddles.length > 0) ||
+      (hasLiveHuddle &&
+        (r.id in huddleExpandedOverride ? huddleExpandedOverride[r.id] : true));
 
     return (
       <WorkspaceRoomRow
@@ -316,9 +313,9 @@ export const WorkspaceTree: React.FC = () => {
           else void selectRoom(r.id);
         }}
         extraSubIcons={
-          allChildHuddles.length > 0 ? (
+          hasLiveHuddle ? (
             <WorkspaceHuddleTogglePill
-              totalCount={allChildHuddles.length}
+              totalCount={liveChildHuddles.length}
               awaitingCount={awaitingCount}
               activeCount={activeHuddleCount}
               expanded={huddlesExpanded}
@@ -332,9 +329,9 @@ export const WorkspaceTree: React.FC = () => {
           ) : undefined
         }
       >
-        {huddlesExpanded && childHuddles.length > 0 ? (
+        {huddlesExpanded && visibleChildHuddles.length > 0 ? (
           <WorkspaceHuddleChildren
-            huddles={childHuddles}
+            huddles={visibleChildHuddles}
             activeRoomId={activeRoomId}
             activeRoomIds={activeRoomIds}
             onSelectRoom={(id) => void selectRoom(id)}

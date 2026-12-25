@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
 import { RoomDocsTab } from "@/features/chat/RoomDocsTab";
 import { RoomExperiencesTab } from "@/features/chat/RoomExperiencesTab";
+import { RoomHuddlesTab } from "@/features/chat/RoomHuddlesTab";
 import { RoomJournalsTab } from "@/features/chat/RoomJournalsTab";
 import { RoomMilestonesTab } from "@/features/chat/RoomMilestonesTab";
 import { ipc } from "@/shared/api/ipcClient";
@@ -15,6 +16,7 @@ import type {
   RoomMilestone,
 } from "@/shared/types/domain";
 import { SlideOverDrawer } from "@/shared/ui/SlideOverDrawer";
+import { isLiveHuddle } from "@/shared/utils/huddle";
 import { resolveRootWorkspace } from "@/shared/utils/workspaceTree";
 
 interface RoomMemoryDrawerProps {
@@ -33,6 +35,7 @@ export const RoomMemoryDrawer: React.FC<RoomMemoryDrawerProps> = ({ room, onClos
   const setRoomDocs = useAppStore((s) => s.setRoomDocs);
   const roomDocs = useAppStore((s) => s.roomDocsByRoom[room.id] || EMPTY_ROOM_DOCS);
   const toast = useAppStore((s) => s.toast);
+  const rooms = useAppStore((s) => s.rooms);
   const workspaces = useAppStore((s) => s.workspaces);
   const memories = useAppStore((s) => s.memories);
   const memoryRevision = useAppStore((s) => s.roomMemoryRevisionByRoom[room.id] || 0);
@@ -113,6 +116,18 @@ export const RoomMemoryDrawer: React.FC<RoomMemoryDrawerProps> = ({ room, onClos
     [openMemoryDrawer]
   );
 
+  const isMainGroup = room.kind === "group" && !(room.parent_room_id || "").trim();
+  const childHuddles = useMemo(
+    () => (isMainGroup ? rooms.filter((r) => (r.parent_room_id || "").trim() === room.id) : []),
+    [isMainGroup, rooms, room.id]
+  );
+  const hasLiveChildHuddle = useMemo(
+    () => childHuddles.some(isLiveHuddle),
+    [childHuddles]
+  );
+  const effectiveTab: RoomMemoryTab =
+    !isMainGroup && memoryDrawerTab === "huddles" ? "milestones" : memoryDrawerTab;
+
   const hasActiveTaskRow = milestones.some((m) => m.status === "active");
   const taskCount = milestones.length + (!hasActiveTaskRow && room.active_goal?.trim() ? 1 : 0);
   const tabs: Array<{ id: RoomMemoryTab; label: string; count?: number; isPending?: boolean }> = [
@@ -131,6 +146,16 @@ export const RoomMemoryDrawer: React.FC<RoomMemoryDrawerProps> = ({ room, onClos
       label: t("chat:memoryDrawer.tabs.journals"),
       count: journals.length > 0 ? journals.length : undefined,
     },
+    ...(isMainGroup
+      ? [
+          {
+            id: "huddles" as const,
+            label: t("chat:memoryDrawer.tabs.huddles"),
+            count: childHuddles.length > 0 ? childHuddles.length : undefined,
+            isPending: hasLiveChildHuddle,
+          },
+        ]
+      : []),
     {
       id: "experiences",
       label: t("chat:memoryDrawer.tabs.experiences"),
@@ -154,7 +179,7 @@ export const RoomMemoryDrawer: React.FC<RoomMemoryDrawerProps> = ({ room, onClos
 
       <div className="memory-drawer-tabs" role="tablist">
         {tabs.map((tab) => {
-          const active = memoryDrawerTab === tab.id;
+          const active = effectiveTab === tab.id;
           return (
             <button
               key={tab.id}
@@ -176,7 +201,7 @@ export const RoomMemoryDrawer: React.FC<RoomMemoryDrawerProps> = ({ room, onClos
       </div>
 
       <div className="drawer-body">
-        {memoryDrawerTab === "milestones" && (
+        {effectiveTab === "milestones" && (
           <RoomMilestonesTab
             room={room}
             milestones={milestones}
@@ -188,7 +213,7 @@ export const RoomMemoryDrawer: React.FC<RoomMemoryDrawerProps> = ({ room, onClos
           />
         )}
 
-        {memoryDrawerTab === "docs" && (
+        {effectiveTab === "docs" && (
           <RoomDocsTab
             room={room}
             docs={roomDocs}
@@ -198,7 +223,7 @@ export const RoomMemoryDrawer: React.FC<RoomMemoryDrawerProps> = ({ room, onClos
           />
         )}
 
-        {memoryDrawerTab === "journals" && (
+        {effectiveTab === "journals" && (
           <RoomJournalsTab
             room={room}
             milestones={milestones}
@@ -214,7 +239,16 @@ export const RoomMemoryDrawer: React.FC<RoomMemoryDrawerProps> = ({ room, onClos
           />
         )}
 
-        {memoryDrawerTab === "experiences" && (
+        {effectiveTab === "huddles" && isMainGroup && (
+          <RoomHuddlesTab
+            room={room}
+            huddles={childHuddles}
+            onCloseDrawer={onClose}
+            onJumpToMsg={handleJumpToRange}
+          />
+        )}
+
+        {effectiveTab === "experiences" && (
           <RoomExperiencesTab room={room} onCloseDrawer={onClose} />
         )}
       </div>

@@ -48,6 +48,8 @@ export const HuddleProgressCard: React.FC<HuddleProgressCardProps> = ({ message 
   const meta = message.meta || {};
   const huddleRoomId = typeof meta.huddle_room_id === "string" ? meta.huddle_room_id : "";
   const liveRoom = rooms.find((r) => r.id === huddleRoomId);
+  const isDeleted = Boolean(huddleRoomId && !liveRoom && rooms.length > 0);
+  const canOpen = Boolean(huddleRoomId && !isDeleted);
 
   const title =
     liveRoom?.name ||
@@ -109,19 +111,19 @@ export const HuddleProgressCard: React.FC<HuddleProgressCardProps> = ({ message 
   const bodyText = rawBodyText ? cleanMarkdownPreview(rawBodyText) : "";
 
   const handleOpen = () => {
-    if (huddleRoomId) {
+    if (canOpen) {
       void selectRoom(huddleRoomId);
     }
   };
 
   return (
     <div
-      className={`huddle-card is-${status} ${huddleRoomId ? "is-clickable" : ""}`}
-      role={huddleRoomId ? "button" : undefined}
-      tabIndex={huddleRoomId ? 0 : undefined}
+      className={`huddle-card is-${status} ${canOpen ? "is-clickable" : ""}`}
+      role={canOpen ? "button" : undefined}
+      tabIndex={canOpen ? 0 : undefined}
       onClick={handleOpen}
       onKeyDown={(e) => {
-        if (huddleRoomId && (e.key === "Enter" || e.key === " ")) {
+        if (canOpen && (e.key === "Enter" || e.key === " ")) {
           e.preventDefault();
           handleOpen();
         }
@@ -147,7 +149,7 @@ export const HuddleProgressCard: React.FC<HuddleProgressCardProps> = ({ message 
             <span>{statusLabel}</span>
           </span>
         </div>
-        {huddleRoomId && (
+        {canOpen ? (
           <button
             type="button"
             className={`huddle-card-cta is-${status}`}
@@ -161,7 +163,9 @@ export const HuddleProgressCard: React.FC<HuddleProgressCardProps> = ({ message 
               →
             </span>
           </button>
-        )}
+        ) : isDeleted ? (
+          <span className="huddle-card-deleted-tag">{t("chat:huddle.archiveDeleted")}</span>
+        ) : null}
       </div>
 
       {participants.length > 0 && (

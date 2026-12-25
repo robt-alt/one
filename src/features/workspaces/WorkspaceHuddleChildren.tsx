@@ -7,6 +7,7 @@ import {
   normalizeAgentRoleKey,
 } from "@/shared/utils/agentRoles";
 import { formatUnreadBadge } from "@/shared/utils/formatters";
+import { getHuddleStatus } from "@/shared/utils/huddle";
 
 export interface WorkspaceHuddleTogglePillProps {
   totalCount: number;
@@ -66,7 +67,7 @@ export const WorkspaceHuddleChildren: React.FC<WorkspaceHuddleChildrenProps> = (
   return (
     <div className="ws-huddle-children">
       {huddles.map((h) => {
-        const hStatus = h.huddle_status || (h.dissolved_at ? "concluded" : "active");
+        const hStatus = getHuddleStatus(h);
         const hBusy = !h.dissolved_at && activeRoomIds.has(h.id);
         const hUnread = h.dissolved_at ? 0 : Math.max(0, Number(h.unread_count || 0));
         const hasRoleKey = Boolean(h.huddle_role_key && h.huddle_role_key.trim());

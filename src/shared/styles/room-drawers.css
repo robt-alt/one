@@ -1042,7 +1042,7 @@
   box-shadow: var(--shadow-lg);
 }
 
-/* Room Memory Drawer (Milestones / Stage Reports / Experiences) */
+/* Room Memory Drawer (Milestones / Room Docs / Stage Reports / Huddles / Experiences) */
 .memory-drawer-tabs {
   display: flex;
   align-items: center;
@@ -1050,6 +1050,12 @@
   padding: 8px 16px 0;
   border-bottom: 1px solid var(--border);
   background: #fff;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.memory-drawer-tabs::-webkit-scrollbar {
+  display: none;
 }
 
 .memory-tab-btn {
@@ -1059,13 +1065,15 @@
   gap: 5px;
   border: none;
   background: transparent;
-  padding: 7px 10px 9px;
+  padding: 7px 9px 9px;
   font-size: 13px;
   font-weight: 500;
   color: var(--text-sub);
   cursor: pointer;
   border-bottom: 2px solid transparent;
   margin-bottom: -1px;
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: color 0.14s ease, border-color 0.14s ease;
 }
 

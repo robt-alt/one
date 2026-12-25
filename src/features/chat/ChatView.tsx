@@ -11,6 +11,7 @@ import { RoomAvatar } from "@/shared/ui/Avatar";
 import { BrandWatermarkIcon, FolderIcon, MemoryLayersIcon, TargetIcon } from "@/shared/ui/Icons";
 import { RuntimeInteractionBanner } from "@/shared/ui/RuntimeInteractionBanner";
 import { getAgentRoleLabel } from "@/shared/utils/agentRoles";
+import { getHuddleStatus, isLiveHuddle } from "@/shared/utils/huddle";
 import { folderBaseName, normalizePath } from "@/shared/utils/media";
 import { buildWorkspacePathMap } from "@/shared/utils/workspaceTree";
 
@@ -28,6 +29,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ renderFloatingWorkBar }) => 
   const settingsDrawerOpen = useAppStore((s) => s.settingsDrawerOpen);
   const setSettingsDrawerOpen = useAppStore((s) => s.setSettingsDrawerOpen);
   const memoryDrawerOpen = useAppStore((s) => s.memoryDrawerOpen);
+  const memoryDrawerTab = useAppStore((s) => s.memoryDrawerTab);
   const openMemoryDrawer = useAppStore((s) => s.openMemoryDrawer);
   const closeMemoryDrawer = useAppStore((s) => s.closeMemoryDrawer);
   const selectRoom = useAppStore((s) => s.selectRoom);
@@ -68,6 +70,17 @@ export const ChatView: React.FC<ChatViewProps> = ({ renderFloatingWorkBar }) => 
   const isSelfMemo = room.kind === "self";
   const isHuddle = Boolean(room.parent_room_id);
   const parentRoom = isHuddle ? rooms.find((r) => r.id === room.parent_room_id) || null : null;
+  const childHuddles =
+    room.kind === "group" && !isHuddle
+      ? rooms.filter((r) => (r.parent_room_id || "").trim() === room.id)
+      : [];
+  const childHuddleLiveStatus = childHuddles.some(
+    (h) => isLiveHuddle(h) && getHuddleStatus(h) === "awaiting_human"
+  )
+    ? "awaiting_human"
+    : childHuddles.some(isLiveHuddle)
+      ? "active"
+      : "idle";
   const huddleStatus =
     room.huddle_status || (room.dissolved_at ? "concluded" : isHuddle ? "active" : "");
   const isDissolved = Boolean(room.dissolved_at);
@@ -162,13 +175,37 @@ export const ChatView: React.FC<ChatViewProps> = ({ renderFloatingWorkBar }) => 
         </div>
 
         <div className="chat-header-right">
+          {room.kind === "group" && !isHuddle && childHuddles.length > 0 && (
+            <button
+              type="button"
+              className={`btn btn-sm chat-huddle-history-btn ${
+                memoryDrawerOpen && memoryDrawerTab === "huddles" ? "is-active" : ""
+              } ${childHuddleLiveStatus !== "idle" ? `has-${childHuddleLiveStatus}` : ""}`}
+              title={t("chat:huddle.headerHistoryTip", { count: childHuddles.length })}
+              onClick={() => {
+                if (memoryDrawerOpen && memoryDrawerTab === "huddles") closeMemoryDrawer();
+                else openMemoryDrawer("huddles");
+              }}
+            >
+              {childHuddleLiveStatus !== "idle" && (
+                <span
+                  className={`huddle-status-dot is-${childHuddleLiveStatus}`}
+                  aria-hidden="true"
+                />
+              )}
+              <span>{t("chat:huddle.headerHistoryBtn")}</span>
+              <span className="chat-huddle-history-count">{childHuddles.length}</span>
+            </button>
+          )}
           {room.kind === "group" && (
             <button
               type="button"
-              className={`btn btn-sm chat-memory-btn ${memoryDrawerOpen ? "is-active" : ""}`}
+              className={`btn btn-sm chat-memory-btn ${
+                memoryDrawerOpen && memoryDrawerTab !== "huddles" ? "is-active" : ""
+              }`}
               title={t("chat:header.memoryTip")}
               onClick={() => {
-                if (memoryDrawerOpen) closeMemoryDrawer();
+                if (memoryDrawerOpen && memoryDrawerTab !== "huddles") closeMemoryDrawer();
                 else openMemoryDrawer("milestones");
               }}
             >
