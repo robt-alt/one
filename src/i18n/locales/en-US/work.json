@@ -217,6 +217,7 @@
     "oversizedRecoveryHint": "One-click recovery options (no full-directory copy required):",
     "retryBlankSandboxBtn": "Retry in Blank Sandbox (Recommended)",
     "retryLazyInPlaceBtn": "Retry In-Place (Per-File Backup)",
+    "tabConclusion": "Report",
     "tabActivity": "Activity",
     "tabArtifacts": "Artifacts ({{count}})",
     "liveWaitingHint": "{{agent}} is running in the sandbox, analyzing context and planning next steps…",

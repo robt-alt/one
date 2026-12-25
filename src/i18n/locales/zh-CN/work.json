@@ -217,6 +217,7 @@
     "oversizedRecoveryHint": "可选一键处理方式（均无需整目录复制）：",
     "retryBlankSandboxBtn": "改用空白独立沙箱（推荐）",
     "retryLazyInPlaceBtn": "改为原地执行（写前单文件备份）",
+    "tabConclusion": "结论报告",
     "tabActivity": "执行动态",
     "tabArtifacts": "变更产物（{{count}}）",
     "liveWaitingHint": "{{agent}} 已在沙箱启动，正在分析需求与规划操作…",

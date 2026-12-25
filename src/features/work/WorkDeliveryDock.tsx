@@ -614,7 +614,7 @@ export const WorkDeliveryDock: React.FC<WorkDeliveryDockProps> = ({
             >
               <span className={`wk-unit-dot is-${u.status}`} />
               <span>{u.title}</span>
-              {activeStage.stage_kind === "produce" && (
+              {activeStage.stage_kind === "produce" && u.driver_id !== "knowledge_doc" && (
                 <span className="wk-unit-pill-cnt">{u.latest_artifacts.length}</span>
               )}
             </button>
@@ -782,41 +782,98 @@ export const WorkDeliveryDock: React.FC<WorkDeliveryDockProps> = ({
               baseCwd={activeUnitBaseCwd}
             />
 
-            {activeUnit.summary &&
-              !(activeStage?.stage_kind === "review" && activeStage.reviews.length > 0) &&
+            {isKnowledgeUnit ? (
               (() => {
-                if (isKnowledgeUnit || displayedArtifacts.length === 0) {
-                  return (
-                    <div className={`wk-unit-summary ${isKnowledgeUnit ? "is-expanded" : ""}`}>
-                      <MarkdownView content={activeUnit.summary} baseCwd={activeUnitBaseCwd} />
-                    </div>
-                  );
-                }
-                const isSummaryOpen = summaryExpanded === true;
+                const hasSummary = Boolean(activeUnit.summary?.trim());
+                const hasActivity =
+                  isUnitRunning || Boolean(unitActivityState) || hasPersistedSteps;
+                const resolvedKnowledgeTab: "activity" | "artifacts" = !hasActivity
+                  ? "artifacts"
+                  : userBodyTab === "auto"
+                    ? isUnitRunning || !hasSummary
+                      ? "activity"
+                      : "artifacts"
+                    : userBodyTab;
                 return (
-                  <WorkCollapsibleSummary
-                    variant="unit"
-                    title={t("work:detail.summaryLabel")}
-                    content={activeUnit.summary}
-                    baseCwd={activeUnitBaseCwd}
-                    expanded={isSummaryOpen}
-                    onToggle={() => setSummaryExpanded(!isSummaryOpen)}
-                  />
+                  <>
+                    {hasSummary && hasActivity && (
+                      <div className="wk-body-tabs">
+                        <button
+                          type="button"
+                          className={`wk-body-tab ${resolvedKnowledgeTab === "artifacts" ? "active" : ""}`}
+                          onClick={() => setUserBodyTab("artifacts")}
+                        >
+                          <span>{t("work:detail.tabConclusion")}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className={`wk-body-tab ${resolvedKnowledgeTab === "activity" ? "active" : ""}`}
+                          onClick={() => setUserBodyTab("activity")}
+                        >
+                          {isUnitRunning && <span className="tc-live-dot" />}
+                          <span>{t("work:detail.tabActivity")}</span>
+                        </button>
+                      </div>
+                    )}
+                    {resolvedKnowledgeTab === "activity" && hasActivity ? (
+                      <WorkLiveActivityPanel
+                        key={activeUnit.id}
+                        unit={activeUnit}
+                        agent={activeAgent}
+                        liveState={unitActivityState}
+                        isRunning={isUnitRunning}
+                        effectiveStatus={effectiveUnitStatus}
+                        onSelectArtifactFile={handleSelectTimelineFile}
+                      />
+                    ) : (
+                      hasSummary && (
+                        <div className="wk-unit-summary is-expanded">
+                          <MarkdownView content={activeUnit.summary} baseCwd={activeUnitBaseCwd} />
+                        </div>
+                      )
+                    )}
+                  </>
                 );
-              })()}
+              })()
+            ) : (
+              <>
+                {activeUnit.summary &&
+                  !(activeStage?.stage_kind === "review" && activeStage.reviews.length > 0) &&
+                  (() => {
+                    if (displayedArtifacts.length === 0) {
+                      return (
+                        <div className="wk-unit-summary">
+                          <MarkdownView content={activeUnit.summary} baseCwd={activeUnitBaseCwd} />
+                        </div>
+                      );
+                    }
+                    const isSummaryOpen = summaryExpanded === true;
+                    return (
+                      <WorkCollapsibleSummary
+                        variant="unit"
+                        title={t("work:detail.summaryLabel")}
+                        content={activeUnit.summary}
+                        baseCwd={activeUnitBaseCwd}
+                        expanded={isSummaryOpen}
+                        onToggle={() => setSummaryExpanded(!isSummaryOpen)}
+                      />
+                    );
+                  })()}
 
-            {(activeStage?.stage_kind !== "produce" || isKnowledgeUnit) &&
-              (isUnitRunning || Boolean(unitActivityState) || hasPersistedSteps) && (
-                <WorkLiveActivityPanel
-                  key={activeUnit.id}
-                  unit={activeUnit}
-                  agent={activeAgent}
-                  liveState={unitActivityState}
-                  isRunning={isUnitRunning}
-                  effectiveStatus={effectiveUnitStatus}
-                  onSelectArtifactFile={handleSelectTimelineFile}
-                />
-              )}
+                {activeStage?.stage_kind !== "produce" &&
+                  (isUnitRunning || Boolean(unitActivityState) || hasPersistedSteps) && (
+                    <WorkLiveActivityPanel
+                      key={activeUnit.id}
+                      unit={activeUnit}
+                      agent={activeAgent}
+                      liveState={unitActivityState}
+                      isRunning={isUnitRunning}
+                      effectiveStatus={effectiveUnitStatus}
+                      onSelectArtifactFile={handleSelectTimelineFile}
+                    />
+                  )}
+              </>
+            )}
 
             {activeStage?.stage_kind === "produce" && !isKnowledgeUnit && (
               <WorkArtifactsPane
