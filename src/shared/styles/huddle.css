@@ -414,6 +414,22 @@
   flex-wrap: wrap;
 }
 
+.huddle-top-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.huddle-top-banner-actions .btn-danger-ghost {
+  border-color: rgba(239, 68, 68, 0.28);
+  background: rgba(255, 255, 255, 0.7);
+}
+
+.huddle-top-banner-actions .btn-danger-ghost:hover:not(:disabled) {
+  border-color: rgba(239, 68, 68, 0.45);
+}
+
 .huddle-back-btn {
   border: none;
   background: transparent;

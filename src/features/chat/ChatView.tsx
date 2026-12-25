@@ -35,6 +35,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ renderFloatingWorkBar }) => 
   const setRoomDocs = useAppStore((s) => s.setRoomDocs);
   const toast = useAppStore((s) => s.toast);
   const [concludingHuddleId, setConcludingHuddleId] = useState<string | null>(null);
+  const [terminatingHuddleId, setTerminatingHuddleId] = useState<string | null>(null);
 
   const room = rooms.find((r) => r.id === activeRoomId) || null;
 
@@ -249,30 +250,66 @@ export const ChatView: React.FC<ChatViewProps> = ({ renderFloatingWorkBar }) => 
               </span>
             </div>
             {!isDissolved && huddleStatus !== "concluded" && (
-              <button
-                type="button"
-                className="btn btn-sm btn-primary"
-                disabled={concludingHuddleId === room.id}
-                onClick={async () => {
-                  const targetId = room.id;
-                  setConcludingHuddleId(targetId);
-                  try {
-                    await ipc.concludeRoleHuddle(targetId);
-                    toast(t("chat:huddle.concludedToast"));
-                    if (room.parent_room_id) {
-                      void selectRoom(room.parent_room_id);
+              <div className="huddle-top-banner-actions">
+                <button
+                  type="button"
+                  className="btn btn-sm btn-danger-ghost"
+                  disabled={concludingHuddleId === room.id || terminatingHuddleId === room.id}
+                  onClick={() => {
+                    const targetId = room.id;
+                    const parentId = room.parent_room_id;
+                    openModal({
+                      type: "confirm",
+                      title: t("chat:huddle.terminateConfirmTitle"),
+                      message: t("chat:huddle.terminateConfirmMsg", { name: room.name }),
+                      danger: true,
+                      confirmLabel: t("chat:huddle.terminateConfirmBtn"),
+                      onConfirm: async () => {
+                        setTerminatingHuddleId(targetId);
+                        try {
+                          await ipc.dissolveRoom(targetId);
+                          toast(t("chat:huddle.terminatedToast"));
+                          if (parentId) {
+                            void selectRoom(parentId);
+                          }
+                        } catch (err) {
+                          toast((err as Error).message);
+                        } finally {
+                          setTerminatingHuddleId((cur) => (cur === targetId ? null : cur));
+                        }
+                      },
+                    });
+                  }}
+                >
+                  {terminatingHuddleId === room.id
+                    ? t("chat:huddle.terminating")
+                    : t("chat:huddle.terminateBtn")}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  disabled={concludingHuddleId === room.id || terminatingHuddleId === room.id}
+                  onClick={async () => {
+                    const targetId = room.id;
+                    setConcludingHuddleId(targetId);
+                    try {
+                      await ipc.concludeRoleHuddle(targetId);
+                      toast(t("chat:huddle.concludedToast"));
+                      if (room.parent_room_id) {
+                        void selectRoom(room.parent_room_id);
+                      }
+                    } catch (err) {
+                      toast((err as Error).message);
+                    } finally {
+                      setConcludingHuddleId((cur) => (cur === targetId ? null : cur));
                     }
-                  } catch (err) {
-                    toast((err as Error).message);
-                  } finally {
-                    setConcludingHuddleId((cur) => (cur === targetId ? null : cur));
-                  }
-                }}
-              >
-                {concludingHuddleId === room.id
-                  ? t("chat:huddle.concluding")
-                  : t("chat:huddle.concludeBtn")}
-              </button>
+                  }}
+                >
+                  {concludingHuddleId === room.id
+                    ? t("chat:huddle.concluding")
+                    : t("chat:huddle.concludeBtn")}
+                </button>
+              </div>
             )}
           </div>
         )}
