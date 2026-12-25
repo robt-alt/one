@@ -45,6 +45,21 @@ impl AppPaths {
     }
 }
 
+/// Resolve the effective app data directory, honoring an optional `ONE_DATA_DIR` override
+/// (with `~` expansion) so a developer can safely run an isolated `tauri dev` preview instance
+/// alongside a stable host `One.app` without SQLite contention.
+pub fn resolve_app_data_dir(default_dir: PathBuf) -> (PathBuf, bool) {
+    let env_val = std::env::var("ONE_DATA_DIR").ok();
+    resolve_app_data_dir_with(default_dir, env_val.as_deref())
+}
+
+fn resolve_app_data_dir_with(default_dir: PathBuf, override_val: Option<&str>) -> (PathBuf, bool) {
+    if let Some(trimmed) = override_val.map(str::trim).filter(|s| !s.is_empty()) {
+        return (expand_tilde(trimmed), true);
+    }
+    (default_dir, false)
+}
+
 pub fn home_dir() -> PathBuf {
     dirs::home_dir().unwrap_or_else(|| PathBuf::from("."))
 }
@@ -140,4 +155,19 @@ pub fn detect_legacy_data_dir() -> Option<PathBuf> {
     candidates
         .into_iter()
         .find(|dir| dir.join("agent_wechat.sqlite3").is_file())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_app_data_dir_with_override_expands_tilde_and_falls_back_cleanly() {
+        let def = PathBuf::from("/tmp/default-one");
+        assert_eq!(resolve_app_data_dir_with(def.clone(), None), (def.clone(), false));
+        assert_eq!(resolve_app_data_dir_with(def.clone(), Some("   ")), (def.clone(), false));
+        let (custom, is_custom) = resolve_app_data_dir_with(def, Some("~/.one-dev"));
+        assert!(is_custom);
+        assert_eq!(custom, home_dir().join(".one-dev"));
+    }
 }

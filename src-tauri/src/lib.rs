@@ -17,7 +17,7 @@ use crate::infra::sqlite::{
     workspace_repo::WorkspaceRepo,
     Database,
 };
-use crate::shared::paths::{default_workspace_dir, AppPaths};
+use crate::shared::paths::{default_workspace_dir, resolve_app_data_dir, AppPaths};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -30,15 +30,22 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
-            let app_data_dir = app
+            let default_app_data_dir = app
                 .path()
                 .app_data_dir()
                 .expect("failed to resolve app data directory");
+            let (app_data_dir, custom_data_dir) = resolve_app_data_dir(default_app_data_dir);
             let paths = AppPaths::from_data_dir(app_data_dir);
             paths.ensure_dirs().expect("failed to create app data directories");
 
             // First-launch non-destructive migration from a legacy local data directory if present
-            if let Ok(report) = migrate_legacy_if_needed(&paths) {
+            // (skipped when explicitly running an isolated `ONE_DATA_DIR` instance).
+            if custom_data_dir {
+                tracing::info!(
+                    "Using isolated ONE_DATA_DIR: {}",
+                    paths.data_dir.display()
+                );
+            } else if let Ok(report) = migrate_legacy_if_needed(&paths) {
                 if report.migrated {
                     tracing::info!(
                         "Migrated legacy database from {} ({} files)",
