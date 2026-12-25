@@ -511,6 +511,65 @@ pub fn build_admin_prompt(
     )
 }
 
+fn hop1_work_type_header(has_prev_partner: bool, locale: PromptLocale) -> &'static str {
+    match (locale, has_prev_partner) {
+        (PromptLocale::ZhCn, true) => {
+            "2. work_type（先判断是否直接回应【上文】刚发言者，再判断是否新派给某类专业角色）："
+        }
+        (PromptLocale::ZhCn, false) => "2. work_type（用户要的最终产出本质是什么？）：",
+        (PromptLocale::EnUs, true) => {
+            "2. `work_type` (first decide if replying directly to the prior speaker in [Prior Context], otherwise assign a specialist role):"
+        }
+        (PromptLocale::EnUs, false) => {
+            "2. `work_type` (what final deliverable essence is requested?):"
+        }
+    }
+}
+
+/// Role scope hint specialized for Hop-1 routing: when continuing after a 1-on-1 prior speaker,
+/// frames specialist roles as explicit handoffs/new assignments so direct pushback/questioning
+/// aimed at the prior speaker stays cleanly in `"follow_up"` instead of collapsing into `"review"`.
+fn hop1_role_routing_hint(
+    role_key: &str,
+    has_prev_partner: bool,
+    locale: PromptLocale,
+) -> &'static str {
+    if !has_prev_partner {
+        return role_routing_hint(role_key, locale);
+    }
+    match (locale, role_key) {
+        (PromptLocale::ZhCn, "planning") => {
+            "新派架构设计、需求拆解、模块边界或技术选型任务，不动手写改代码"
+        }
+        (PromptLocale::ZhCn, "review") => {
+            "请专职评审角色审查方案或代码、排查漏洞风险或给出验收结论（不是直接反问刚发言者）"
+        }
+        (PromptLocale::ZhCn, "execution") => {
+            "新派写代码、写脚本、修bug、改文件或跑命令落地任务"
+        }
+        (PromptLocale::ZhCn, "research") => {
+            "新派事实调研、查证数据或对比资料任务，不动手改代码"
+        }
+        (PromptLocale::ZhCn, "creative") => "新派文案、命名、视觉或内容表达创作任务",
+        (PromptLocale::EnUs, "planning") => {
+            "assigning a new planning, architecture, module boundary, or tech choice task — no hands-on coding"
+        }
+        (PromptLocale::EnUs, "review") => {
+            "asking a dedicated reviewer to audit a plan/code, spot risks/bugs, or sign off (NOT pushing back directly on the prior speaker's reply)"
+        }
+        (PromptLocale::EnUs, "execution") => {
+            "assigning a new hands-on coding, scripting, bug-fixing, file-editing, or command-running task"
+        }
+        (PromptLocale::EnUs, "research") => {
+            "assigning a new fact-checking, data lookup, or comparative research task — no code changes"
+        }
+        (PromptLocale::EnUs, "creative") => {
+            "assigning a new copywriting, naming, visual design, or creative content task"
+        }
+        _ => role_routing_hint(role_key, locale),
+    }
+}
+
 fn build_hop1_work_type_rules(
     active_roles: &[&'static str],
     include_non_task: bool,
@@ -522,7 +581,7 @@ fn build_hop1_work_type_rules(
         match (locale, has_prev_partner) {
             (PromptLocale::ZhCn, true) => {
                 rules.push_str(
-                    "   - \"follow_up\"：仅顺着【上文】随口补充信息/背景、打招呼或继续追问，没有提出新的专业交付任务\n",
+                    "   - \"follow_up\"：直接回应【上文】刚发言者（追问细节、质疑或反问其刚才的输出异常/缺失、要求其解释/补充/重做、让其继续，或顺口打招呼）\n",
                 );
             }
             (PromptLocale::ZhCn, false) => {
@@ -532,7 +591,7 @@ fn build_hop1_work_type_rules(
             }
             (PromptLocale::EnUs, true) => {
                 rules.push_str(
-                    "   - \"follow_up\": merely adding context, greeting, or following up on [Prior Context] with no new specialist deliverable\n",
+                    "   - \"follow_up\": replying directly to the prior speaker in [Prior Context] (greetings, follow-up questions, questioning/pushing back on their broken or incomplete output, asking them to explain, supplement, redo, or continue)\n",
                 );
             }
             (PromptLocale::EnUs, false) => {
@@ -543,7 +602,7 @@ fn build_hop1_work_type_rules(
         }
     }
     for &rk in active_roles {
-        let hint = role_routing_hint(rk, locale);
+        let hint = hop1_role_routing_hint(rk, has_prev_partner, locale);
         match locale {
             PromptLocale::ZhCn => rules.push_str(&format!("   - \"{rk}\"：{hint}\n")),
             PromptLocale::EnUs => rules.push_str(&format!("   - \"{rk}\": {hint}\n")),
@@ -599,6 +658,7 @@ pub fn build_compact_local_admin_prompts(
 
     let has_prev_partner = hop == 1 && !prev_convo_partner.trim().is_empty() && reroute_hints.is_empty();
     let system_prompt = if !allow_stop {
+        let work_type_header = hop1_work_type_header(has_prev_partner, locale);
         let work_type_rules = build_hop1_work_type_rules(
             &active_roles,
             reroute_hints.is_empty(),
@@ -608,7 +668,10 @@ pub fn build_compact_local_admin_prompts(
         render_template(
             PromptId::AdminLocalHop1Sys,
             locale,
-            &[("work_type_rules", &work_type_rules)],
+            &[
+                ("work_type_header", work_type_header),
+                ("work_type_rules", &work_type_rules),
+            ],
         )
     } else {
         render_template(
@@ -866,6 +929,7 @@ pub fn build_coarse_role_admin_prompts(
 
     let has_prev_partner = hop == 1 && !prev_convo_partner.trim().is_empty() && reroute_hints.is_empty();
     let system_prompt = if !allow_stop {
+        let work_type_header = hop1_work_type_header(has_prev_partner, locale);
         let work_type_rules = build_hop1_work_type_rules(
             &active_roles,
             reroute_hints.is_empty(),
@@ -875,7 +939,10 @@ pub fn build_coarse_role_admin_prompts(
         render_template(
             PromptId::AdminCoarseHop1Sys,
             locale,
-            &[("work_type_rules", &work_type_rules)],
+            &[
+                ("work_type_header", work_type_header),
+                ("work_type_rules", &work_type_rules),
+            ],
         )
     } else {
         render_template(
@@ -996,4 +1063,43 @@ pub fn build_coarse_role_admin_prompts(
     };
 
     (system_prompt, user_prompt)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hop1_work_type_prompt_contrasts_direct_followup_only_with_prior_partner() {
+        let roles = ["planning", "review", "execution", "creative"];
+
+        // Active 1-on-1 prior speaker (zh-CN): contrasts direct follow_up pushback vs new specialist handoff
+        let hdr_zh_prev = hop1_work_type_header(true, PromptLocale::ZhCn);
+        let rules_zh_prev = build_hop1_work_type_rules(&roles, true, true, PromptLocale::ZhCn);
+        assert!(hdr_zh_prev.contains("先判断是否直接回应【上文】刚发言者"));
+        assert!(rules_zh_prev.contains("\"follow_up\"：直接回应【上文】刚发言者"));
+        assert!(rules_zh_prev.contains("不是直接反问刚发言者"));
+        assert!(!rules_zh_prev.contains("\"chat\""));
+
+        // Fresh room with no prior speaker (zh-CN): stays on deliverable essence + chat
+        let hdr_zh_fresh = hop1_work_type_header(false, PromptLocale::ZhCn);
+        let rules_zh_fresh = build_hop1_work_type_rules(&roles, true, false, PromptLocale::ZhCn);
+        assert!(hdr_zh_fresh.contains("最终产出本质"));
+        assert!(rules_zh_fresh.contains("\"chat\"：仅打招呼"));
+        assert!(!rules_zh_fresh.contains("\"follow_up\""));
+        assert!(!rules_zh_fresh.contains("不是直接反问刚发言者"));
+
+        // English parity (en-US)
+        let hdr_en_prev = hop1_work_type_header(true, PromptLocale::EnUs);
+        let rules_en_prev = build_hop1_work_type_rules(&roles, true, true, PromptLocale::EnUs);
+        assert!(hdr_en_prev.contains("replying directly to the prior speaker"));
+        assert!(rules_en_prev.contains("\"follow_up\": replying directly to the prior speaker"));
+        assert!(rules_en_prev.contains("NOT pushing back directly on the prior speaker's reply"));
+
+        let hdr_en_fresh = hop1_work_type_header(false, PromptLocale::EnUs);
+        let rules_en_fresh = build_hop1_work_type_rules(&roles, true, false, PromptLocale::EnUs);
+        assert!(hdr_en_fresh.contains("final deliverable essence"));
+        assert!(rules_en_fresh.contains("\"chat\":"));
+        assert!(!rules_en_fresh.contains("\"follow_up\""));
+    }
 }
