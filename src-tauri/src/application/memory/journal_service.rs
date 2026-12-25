@@ -9,14 +9,15 @@ use crate::application::memory::experience_distiller::ExperienceDistiller;
 use crate::application::memory::provider_activity::{BackgroundCancelToken, ProviderActivityHub};
 use crate::domain::agent::{normalize_role_key, role_label};
 use crate::domain::journal::{
-    build_rule_based_stage_report, build_weekly_rollup_draft, extract_room_doc_ids_for_journal,
-    format_stages_for_weekly_prompt, local_day_key, local_iso_week_key, parse_stage_report_output,
+    build_rule_based_stage_report, build_weekly_rollup_draft, format_stages_for_weekly_prompt,
+    local_day_key, local_iso_week_key, match_room_doc_ids_for_stage, parse_stage_report_output,
     passes_min_activity_guard, should_extend_previous_stage_report, AgentJournal, StageReportDraft,
 };
 use crate::domain::message::Message;
 use crate::domain::milestone::{
     active_phase_start_msg_id, current_phase_seq, resolve_tasks_for_stage_report, RoomMilestone,
 };
+use crate::domain::orchestration::directives::render_member_key_mentions;
 use crate::domain::orchestration::prompt_templates::{render_template, PromptId, PromptLocale};
 use crate::domain::orchestration::unread_minutes::build_compact_transcript;
 use crate::domain::provider::ProviderTurnResult;
@@ -138,6 +139,36 @@ impl JournalService {
         };
         self.events.emit(DomainEvent::RoomMemoryChanged { room_id });
         Ok(true)
+    }
+
+    pub fn update_journal_room_docs(
+        &self,
+        journal_id: &str,
+        room_doc_ids: &[i64],
+    ) -> AppResult<AgentJournal> {
+        let Some(existing) = self.journal_repo.get(journal_id)? else {
+            return Err(AppError::not_found("journal.not_found"));
+        };
+        let rdoc_repo = RoomDocRepo::new(self.db.clone());
+        let valid_ids: Vec<i64> = room_doc_ids
+            .iter()
+            .copied()
+            .filter(|&id| {
+                id > 0
+                    && rdoc_repo
+                        .get_in_room(&existing.room_id, id)
+                        .ok()
+                        .flatten()
+                        .is_some()
+            })
+            .collect();
+        let Some(updated) = self.journal_repo.update_room_doc_ids(journal_id, &valid_ids)? else {
+            return Err(AppError::not_found("journal.not_found"));
+        };
+        self.events.emit(DomainEvent::RoomMemoryChanged {
+            room_id: updated.room_id.clone(),
+        });
+        Ok(updated)
     }
 
     /// Plan 1A manual "带记忆清爽换新": starts a fresh CLI session while keeping the member's
@@ -302,6 +333,7 @@ impl JournalService {
             agent_id,
             &window_msgs,
             &authored_ids,
+            &[],
         );
         let primary_ms_id = matched_tasks
             .last()
@@ -385,6 +417,32 @@ impl JournalService {
         }
 
         let piggyback_lessons = draft.critique_lessons;
+        let summary_clean = render_member_key_mentions(&draft.summary, &room.members);
+        let resp_clean = render_member_key_mentions(&draft.responsibilities, &room.members);
+        let open_clean = render_member_key_mentions(&draft.open_items, &room.members);
+        let deliverables_clean: Vec<String> = draft
+            .deliverables
+            .iter()
+            .map(|d| render_member_key_mentions(d, &room.members))
+            .collect();
+        let mut extra_refs: Vec<&str> = vec![summary_clean.as_str(), open_clean.as_str()];
+        for d in &deliverables_clean {
+            extra_refs.push(d.as_str());
+        }
+        let all_matched_room_doc_ids = resolve_room_doc_ids_for_window(
+            &self.db,
+            room_id,
+            agent_id,
+            &window_msgs,
+            &authored_ids,
+            &extra_refs,
+        );
+        let mut merged_doc_ids = matched_room_doc_ids;
+        for id in all_matched_room_doc_ids {
+            if !merged_doc_ids.contains(&id) {
+                merged_doc_ids.push(id);
+            }
+        }
         let created = self.journal_repo.create(&NewJournalRecord {
             room_id: room_id.to_string(),
             agent_id: agent_id.to_string(),
@@ -396,12 +454,12 @@ impl JournalService {
             end_msg_id,
             milestone_id: primary_ms_id,
             milestone_ids: matched_milestone_ids,
-            room_doc_ids: matched_room_doc_ids,
+            room_doc_ids: merged_doc_ids,
             milestone_seq: primary_ms_seq,
-            summary: draft.summary,
-            responsibilities: draft.responsibilities,
-            deliverables: draft.deliverables,
-            open_items: draft.open_items,
+            summary: summary_clean,
+            responsibilities: resp_clean,
+            deliverables: deliverables_clean,
+            open_items: open_clean,
             source_stage_ids: Vec::new(),
             author_mode,
             author_agent_name,
@@ -633,10 +691,14 @@ impl JournalService {
             milestone_ids: weekly_milestone_ids,
             room_doc_ids: weekly_room_doc_ids,
             milestone_seq: last.map(|s| s.milestone_seq).unwrap_or(0),
-            summary: draft.summary,
-            responsibilities: draft.responsibilities,
-            deliverables: draft.deliverables,
-            open_items: draft.open_items,
+            summary: render_member_key_mentions(&draft.summary, &room.members),
+            responsibilities: render_member_key_mentions(&draft.responsibilities, &room.members),
+            deliverables: draft
+                .deliverables
+                .into_iter()
+                .map(|d| render_member_key_mentions(&d, &room.members))
+                .collect(),
+            open_items: render_member_key_mentions(&draft.open_items, &room.members),
             source_stage_ids: source_ids,
             author_mode,
             author_agent_name,
@@ -1136,20 +1198,12 @@ fn resolve_room_doc_ids_for_window(
     agent_id: &str,
     window_msgs: &[Message],
     authored_ids: &[i64],
+    extra_texts: &[&str],
 ) -> Vec<i64> {
-    let mut ids = extract_room_doc_ids_for_journal(agent_id, window_msgs);
-    if !authored_ids.is_empty() {
-        if let Ok(room_docs) = RoomDocRepo::new(db.clone()).list_by_room(room_id, 100) {
-            for doc in room_docs {
-                if let Some(src_id) = doc.source_msg_id {
-                    if authored_ids.contains(&src_id) && !ids.contains(&doc.id) {
-                        ids.push(doc.id);
-                    }
-                }
-            }
-        }
-    }
-    ids
+    let room_docs = RoomDocRepo::new(db.clone())
+        .list_by_room(room_id, 100)
+        .unwrap_or_default();
+    match_room_doc_ids_for_stage(agent_id, window_msgs, authored_ids, &room_docs, extra_texts)
 }
 
 /// Zero-latency (0 CLI calls) continuity snapshot invoked right before a 25-turn auto-rollover
@@ -1196,8 +1250,14 @@ pub fn ensure_rollover_handover_snapshot(
         resolve_tasks_for_stage_report(start_msg_id, end_msg_id, &authored_ids, milestones);
     let matched_milestone_ids: Vec<String> =
         matched_tasks.iter().map(|m| m.id.clone()).collect();
-    let matched_room_doc_ids =
-        resolve_room_doc_ids_for_window(db, room_id, &member.agent.id, &window_msgs, &authored_ids);
+    let matched_room_doc_ids = resolve_room_doc_ids_for_window(
+        db,
+        room_id,
+        &member.agent.id,
+        &window_msgs,
+        &authored_ids,
+        &[],
+    );
     let primary_ms_id = matched_tasks
         .last()
         .map(|m| m.id.clone())

@@ -9,11 +9,14 @@
 //! - ISO week rollup aggregator & fresh/rolled-over session handover prompt builder
 
 use chrono::{DateTime, Datelike, Local, NaiveDate};
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+use std::sync::LazyLock;
 
 use crate::domain::message::Message;
 use crate::domain::orchestration::prompt_templates::PromptLocale;
+use crate::domain::room_doc::RoomDoc;
 use crate::domain::orchestration::text_similarity::{
     extract_similarity_tokens, token_set_containment, token_set_dice,
 };
@@ -107,26 +110,126 @@ pub struct StageReportDraft {
     pub critique_lessons: Vec<PiggybackLesson>,
 }
 
-/// Extract unique positive room-document IDs created, revised, or read by `agent_id` inside
-/// a stage window (`meta.room_docs` and `meta.fetched_room_docs`).
+static EXPLICIT_ROOM_DOC_REF_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:(?:群?文档|方案|设计|报告|契约|room\s*doc|doc)\s*#(\d+)|#(\d+)\s+v\d+)")
+        .unwrap()
+});
+
+/// Extract unique positive room-document IDs created, revised, read, or handed off by/to
+/// `agent_id` inside a stage window (`meta.room_docs`, `meta.fetched_room_docs`, and
+/// `meta.handoff_card.room_docs`).
 pub fn extract_room_doc_ids_for_journal(agent_id: &str, window_msgs: &[Message]) -> Vec<i64> {
     let mut ids: Vec<i64> = Vec::new();
-    for m in window_msgs
-        .iter()
-        .filter(|m| m.sender_type == "agent" && m.sender_id == agent_id)
-    {
-        for key in ["room_docs", "fetched_room_docs"] {
-            if let Some(arr) = m.meta.get(key).and_then(|v| v.as_array()) {
-                for item in arr {
-                    if let Some(id) = item.get("id").and_then(|v| v.as_i64()).filter(|&n| n > 0) {
-                        if !ids.contains(&id) {
-                            ids.push(id);
+    let mut push_id = |id: i64| {
+        if id > 0 && !ids.contains(&id) {
+            ids.push(id);
+        }
+    };
+    for m in window_msgs.iter().filter(|m| m.sender_type == "agent") {
+        let is_author = m.sender_id == agent_id;
+        if is_author {
+            for key in ["room_docs", "fetched_room_docs"] {
+                if let Some(arr) = m.meta.get(key).and_then(|v| v.as_array()) {
+                    for item in arr {
+                        if let Some(id) = item.get("id").and_then(|v| v.as_i64()) {
+                            push_id(id);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(card) = m.meta.get("handoff_card").and_then(|v| v.as_object()) {
+            let targets_agent = card
+                .get("to_agent_ids")
+                .and_then(|v| v.as_array())
+                .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some(agent_id)));
+            if is_author || targets_agent {
+                if let Some(arr) = card.get("room_docs").and_then(|v| v.as_array()) {
+                    for item in arr {
+                        if let Some(id) = item.get("id").and_then(|v| v.as_i64()) {
+                            push_id(id);
                         }
                     }
                 }
             }
         }
     }
+    ids
+}
+
+/// Enrich journal room-doc IDs against actual room documents in the same room via:
+/// 1. `doc.source_msg_id` matching an authored message in this stage window;
+/// 2. `doc.author_agent_id == agent_id` whose `created_at`/`updated_at` falls in the authored window;
+/// 3. Explicit doc citations (`方案 #3`, `文档 #3`, `#3 v2`, or exact `《doc.title》`) in the
+///    agent's window messages or generated report texts.
+pub fn match_room_doc_ids_for_stage(
+    agent_id: &str,
+    window_msgs: &[Message],
+    authored_ids: &[i64],
+    room_docs: &[RoomDoc],
+    extra_texts: &[&str],
+) -> Vec<i64> {
+    let mut ids = extract_room_doc_ids_for_journal(agent_id, window_msgs);
+    if room_docs.is_empty() {
+        return ids;
+    }
+
+    let valid_ids: HashSet<i64> = room_docs.iter().map(|d| d.id).collect();
+    let authored_msgs: Vec<&Message> = window_msgs
+        .iter()
+        .filter(|m| m.sender_type == "agent" && m.sender_id == agent_id)
+        .collect();
+    let (min_ts, max_ts) = authored_msgs.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), m| {
+        (lo.min(m.created_at), hi.max(m.created_at))
+    });
+    let has_ts_window = min_ts.is_finite() && max_ts.is_finite();
+
+    for doc in room_docs {
+        if ids.contains(&doc.id) {
+            continue;
+        }
+        let by_source_msg = doc
+            .source_msg_id
+            .is_some_and(|src_id| authored_ids.contains(&src_id));
+        let by_author_window = has_ts_window
+            && !doc.author_agent_id.is_empty()
+            && doc.author_agent_id == agent_id
+            && ((doc.created_at >= min_ts - 10.0 && doc.created_at <= max_ts + 10.0)
+                || (doc.updated_at >= min_ts - 10.0 && doc.updated_at <= max_ts + 10.0));
+        if by_source_msg || by_author_window {
+            ids.push(doc.id);
+        }
+    }
+
+    let mut scan_texts: Vec<&str> = authored_msgs.iter().map(|m| m.content.as_str()).collect();
+    scan_texts.extend_from_slice(extra_texts);
+    for text in scan_texts {
+        if text.trim().is_empty() {
+            continue;
+        }
+        for caps in EXPLICIT_ROOM_DOC_REF_RE.captures_iter(text) {
+            let num = caps.get(1).or_else(|| caps.get(2)).and_then(|m| m.as_str().parse::<i64>().ok());
+            if let Some(did) = num {
+                if valid_ids.contains(&did) && !ids.contains(&did) {
+                    ids.push(did);
+                }
+            }
+        }
+        for doc in room_docs {
+            if ids.contains(&doc.id) {
+                continue;
+            }
+            let title = doc.title.trim();
+            if title.chars().count() < 4 {
+                continue;
+            }
+            let zh_ref = format!("《{title}》");
+            if text.contains(&zh_ref) {
+                ids.push(doc.id);
+            }
+        }
+    }
+
     ids
 }
 
@@ -971,5 +1074,81 @@ mod tests {
             vec!["jrn_prev", "jrn_w51", "jrn_w50_solo"],
             "Must drop overlapping current-week weekly and rolled-up past stages while keeping solo past stages"
         );
+    }
+
+    #[test]
+    fn match_room_doc_ids_for_stage_captures_handoff_explicit_refs_and_author_window() {
+        let doc1 = RoomDoc {
+            id: 1,
+            room_id: "r1".to_string(),
+            title: "其他无关文档".to_string(),
+            category: "note".to_string(),
+            summary: String::new(),
+            content: String::new(),
+            author_agent_id: "ag_other".to_string(),
+            author_name: "其他".to_string(),
+            source_msg_id: None,
+            parent_doc_id: None,
+            relation: String::new(),
+            version: 1,
+            promoted_project_doc_id: None,
+            promoted_version: 0,
+            created_at: 100.0,
+            updated_at: 100.0,
+        };
+        let doc3 = RoomDoc {
+            id: 3,
+            title: "PDF 转 Word 小工具（CLI 一期）实施方案".to_string(),
+            author_agent_id: "ag_arch".to_string(),
+            created_at: 1000.0,
+            updated_at: 1005.0,
+            ..doc1.clone()
+        };
+        let doc4 = RoomDoc {
+            id: 4,
+            title: "评审报告".to_string(),
+            author_agent_id: "ag_rev".to_string(),
+            created_at: 1010.0,
+            updated_at: 1012.0,
+            ..doc1.clone()
+        };
+        let mut handoff_msg = make_agent_msg(208, "ag_rev", "通过，交接给开发");
+        handoff_msg.created_at = 1015.0;
+        handoff_msg.meta.insert(
+            "handoff_card".to_string(),
+            json!({
+                "to_agent_ids": ["ag_dev"],
+                "room_docs": [{ "id": 4, "title": "评审报告", "version": 2 }]
+            }),
+        );
+        let mut dev_msg = make_agent_msg(
+            210,
+            "ag_dev",
+            "接手方案 #3 v2 后开工，任务板 #1 已建好，引用 #199。",
+        );
+        dev_msg.created_at = 1020.0;
+
+        let matched = match_room_doc_ids_for_stage(
+            "ag_dev",
+            &[handoff_msg, dev_msg],
+            &[210],
+            &[doc1.clone(), doc3.clone(), doc4.clone()],
+            &["对《PDF 转 Word 小工具（CLI 一期）实施方案》复核完成"],
+        );
+        assert!(matched.contains(&3), "should match 方案 #3 v2 / title");
+        assert!(matched.contains(&4), "should match incoming handoff_card doc #4");
+        assert!(!matched.contains(&1), "must NOT falsely match 任务板 #1");
+
+        // Reviewer's authored doc #4 within timestamp window must match even with empty message meta.
+        let mut rev_msg = make_agent_msg(208, "ag_rev", "已完成评审");
+        rev_msg.created_at = 1013.0;
+        let rev_matched = match_room_doc_ids_for_stage(
+            "ag_rev",
+            &[rev_msg],
+            &[208],
+            &[doc1, doc3, doc4],
+            &[],
+        );
+        assert_eq!(rev_matched, vec![4]);
     }
 }

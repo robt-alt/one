@@ -98,6 +98,16 @@ pub async fn cmd_delete_room_journal(
 }
 
 #[tauri::command]
+pub async fn cmd_update_room_journal_docs(
+    services: State<'_, AppServices>,
+    journal_id: String,
+    room_doc_ids: Vec<i64>,
+) -> AppResult<AgentJournal> {
+    let svc = services.journals.clone();
+    run_blocking(move || svc.update_journal_room_docs(&journal_id, &room_doc_ids)).await
+}
+
+#[tauri::command]
 pub async fn cmd_rollover_member_session_with_memory(
     services: State<'_, AppServices>,
     room_id: String,

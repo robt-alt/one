@@ -317,6 +317,8 @@ export const ipc = {
     }),
   deleteRoomJournal: (journalId: string) =>
     call<boolean>("cmd_delete_room_journal", { journalId }),
+  updateRoomJournalDocs: (journalId: string, roomDocIds: number[]) =>
+    call<AgentJournal>("cmd_update_room_journal_docs", { journalId, roomDocIds }),
   rolloverMemberSessionWithMemory: (roomId: string, agentId: string) =>
     call<Room>("cmd_rollover_member_session_with_memory", { roomId, agentId }),
   resolveGoalShift: (roomId: string, promptMsgId: number, action: "switch" | "keep") =>

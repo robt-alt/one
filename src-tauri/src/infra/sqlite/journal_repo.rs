@@ -605,6 +605,27 @@ impl JournalRepo {
         self.create(rec)
     }
 
+    /// Replace the explicit `room_doc_ids` linked to a journal report.
+    pub fn update_room_doc_ids(
+        &self,
+        journal_id: &str,
+        room_doc_ids: &[i64],
+    ) -> AppResult<Option<AgentJournal>> {
+        if self.get(journal_id)?.is_none() {
+            return Ok(None);
+        }
+        let cleaned = Self::normalize_room_doc_ids(room_doc_ids);
+        let json_str = serde_json::to_string(&cleaned).unwrap_or_else(|_| "[]".to_string());
+        {
+            let conn = self.db.lock();
+            conn.execute(
+                "UPDATE agent_journals SET room_doc_ids_json = ?1, updated_at = ?2 WHERE id = ?3",
+                params![json_str, now_epoch(), journal_id],
+            )?;
+        }
+        self.get(journal_id)
+    }
+
     /// Remove a deleted room document ID from all journals in `room_id`.
     /// Returns how many journal rows were updated.
     pub fn unlink_room_doc(&self, room_id: &str, doc_id: i64) -> AppResult<usize> {

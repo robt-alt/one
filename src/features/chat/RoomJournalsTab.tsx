@@ -2,6 +2,10 @@ import { useMemo, useState } from "react";
 import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
+import {
+  renderJournalMemberMentions,
+  resolveJournalRoomDocs,
+} from "@/features/chat/roomDocLineage";
 import { journalMatchesTask } from "@/features/chat/RoomMilestonesTab";
 import { ipc } from "@/shared/api/ipcClient";
 import type { AgentJournal, Room, RoomDoc, RoomMilestone } from "@/shared/types/domain";
@@ -57,6 +61,8 @@ export const RoomJournalsTab: React.FC<RoomJournalsTabProps> = ({
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const [expandedWeeklySources, setExpandedWeeklySources] = useState<Set<string>>(() => new Set());
   const [dateGroupOverrides, setDateGroupOverrides] = useState<Record<string, boolean>>({});
+  const [linkingJournalId, setLinkingJournalId] = useState<string | null>(null);
+  const [savingLinkId, setSavingLinkId] = useState<string | null>(null);
 
   const taskById = useMemo(
     () => new Map(milestones.map((m) => [m.id, m])),
@@ -74,13 +80,29 @@ export const RoomJournalsTab: React.FC<RoomJournalsTabProps> = ({
     () => new Map(roomDocs.map((d) => [d.id, d])),
     [roomDocs]
   );
-  const resolveRoomDocsForJournal = (j: AgentJournal): RoomDoc[] => {
-    const out: RoomDoc[] = [];
-    for (const id of j.room_doc_ids || []) {
-      const found = roomDocById.get(id);
-      if (found) out.push(found);
+  const resolveRoomDocsForJournal = (j: AgentJournal): RoomDoc[] =>
+    resolveJournalRoomDocs(j, roomDocs, roomDocById);
+
+  const handleToggleLinkedDoc = async (j: AgentJournal, targetDocId: number) => {
+    if (savingLinkId || isDissolved) return;
+    setSavingLinkId(j.id);
+    try {
+      const baseIds =
+        j.room_doc_ids && j.room_doc_ids.length > 0
+          ? [...j.room_doc_ids]
+          : resolveRoomDocsForJournal(j).map((d) => d.id);
+      const exists = baseIds.includes(targetDocId);
+      const nextIds = exists
+        ? baseIds.filter((id) => id !== targetDocId)
+        : [...baseIds, targetDocId];
+      await ipc.updateRoomJournalDocs(j.id, nextIds);
+      toast(t("chat:memoryDrawer.journals.linkDocsUpdatedToast"));
+      await onRefresh();
+    } catch (err) {
+      toast((err as Error).message);
+    } finally {
+      setSavingLinkId(null);
     }
-    return out;
   };
   const activeTaskFilter = taskFilterId ? taskById.get(taskFilterId) || null : null;
 
@@ -392,7 +414,9 @@ export const RoomJournalsTab: React.FC<RoomJournalsTabProps> = ({
                           </div>
 
                           {!isExpanded && j.summary.trim() && (
-                            <div className="journal-tl-preview">{j.summary}</div>
+                            <div className="journal-tl-preview">
+                              {renderJournalMemberMentions(j.summary, memberById)}
+                            </div>
                           )}
                         </button>
 
@@ -424,14 +448,18 @@ export const RoomJournalsTab: React.FC<RoomJournalsTabProps> = ({
                               </div>
                             )}
 
-                            <div className="milestone-card-summary">{j.summary}</div>
+                            <div className="milestone-card-summary">
+                              {renderJournalMemberMentions(j.summary, memberById)}
+                            </div>
 
                             {j.responsibilities.trim() && (
                               <div className="journal-detail-line">
                                 <span className="journal-detail-label">
                                   {t("chat:memoryDrawer.journals.respLabel")}
                                 </span>
-                                <span>{j.responsibilities}</span>
+                                <span>
+                                  {renderJournalMemberMentions(j.responsibilities, memberById)}
+                                </span>
                               </div>
                             )}
 
@@ -440,30 +468,72 @@ export const RoomJournalsTab: React.FC<RoomJournalsTabProps> = ({
                                 <span className="journal-detail-label">
                                   {t("chat:memoryDrawer.journals.openLabel")}
                                 </span>
-                                <span>{j.open_items}</span>
+                                <span>
+                                  {renderJournalMemberMentions(j.open_items, memberById)}
+                                </span>
                               </div>
                             )}
 
                             {(() => {
                               const linkedDocs = resolveRoomDocsForJournal(j);
-                              if (linkedDocs.length === 0) return null;
+                              const isPickerOpen = linkingJournalId === j.id;
+                              if (linkedDocs.length === 0 && !isPickerOpen) return null;
+                              const linkedIdSet = new Set(linkedDocs.map((d) => d.id));
                               return (
-                                <div className="journal-doc-chips">
-                                  {linkedDocs.map((doc) => (
-                                    <button
-                                      key={`${j.id}-rdoc-${doc.id}`}
-                                      type="button"
-                                      className="journal-doc-chip"
-                                      title={t("chat:memoryDrawer.journals.openRoomDocTip", {
-                                        title: doc.title,
-                                      })}
-                                      onClick={() => onOpenRoomDoc(doc.id)}
-                                    >
-                                      <FileTextIcon size={12} />
-                                      <span className="journal-doc-chip-title">{doc.title}</span>
-                                      <span className="journal-doc-chip-ver">v{doc.version}</span>
-                                    </button>
-                                  ))}
+                                <div className="journal-doc-section">
+                                  {linkedDocs.length > 0 && (
+                                    <div className="journal-doc-chips">
+                                      <span className="journal-doc-section-label">
+                                        {t("chat:memoryDrawer.journals.linkedDocsLabel")}
+                                      </span>
+                                      {linkedDocs.map((doc) => (
+                                        <button
+                                          key={`${j.id}-rdoc-${doc.id}`}
+                                          type="button"
+                                          className="journal-doc-chip"
+                                          title={t("chat:memoryDrawer.journals.openRoomDocTip", {
+                                            title: doc.title,
+                                          })}
+                                          onClick={() => onOpenRoomDoc(doc.id)}
+                                        >
+                                          <FileTextIcon size={12} />
+                                          <span className="journal-doc-chip-title">
+                                            {doc.title}
+                                          </span>
+                                          <span className="journal-doc-chip-ver">
+                                            v{doc.version}
+                                          </span>
+                                          <ChevronRightIcon size={11} />
+                                        </button>
+                                      ))}
+                                    </div>
+                                  )}
+                                  {isPickerOpen && !isDissolved && roomDocs.length > 0 && (
+                                    <div className="journal-doc-picker">
+                                      <span className="journal-doc-picker-hint">
+                                        {t("chat:memoryDrawer.journals.linkDocsHint")}
+                                      </span>
+                                      <div className="journal-doc-picker-list">
+                                        {roomDocs.map((doc) => {
+                                          const checked = linkedIdSet.has(doc.id);
+                                          return (
+                                            <button
+                                              key={`${j.id}-pick-${doc.id}`}
+                                              type="button"
+                                              disabled={savingLinkId === j.id}
+                                              className={`journal-doc-picker-chip ${checked ? "is-selected" : ""}`}
+                                              onClick={() => void handleToggleLinkedDoc(j, doc.id)}
+                                            >
+                                              <span>{checked ? "✓" : "+"}</span>
+                                              <span className="journal-doc-picker-title">
+                                                #{doc.id} {doc.title}
+                                              </span>
+                                            </button>
+                                          );
+                                        })}
+                                      </div>
+                                    </div>
+                                  )}
                                 </div>
                               );
                             })()}
@@ -475,7 +545,7 @@ export const RoomJournalsTab: React.FC<RoomJournalsTabProps> = ({
                                     key={`${j.id}-deliv-${idx}`}
                                     className="milestone-deliv-tag"
                                   >
-                                    {item}
+                                    {renderJournalMemberMentions(item, memberById)}
                                   </span>
                                 ))}
                               </div>
@@ -493,6 +563,17 @@ export const RoomJournalsTab: React.FC<RoomJournalsTabProps> = ({
                                     {t("chat:memoryDrawer.milestones.rangeChip", {
                                       range: rangeLabel,
                                     })}
+                                  </button>
+                                )}
+                                {!isDissolved && roomDocs.length > 0 && (
+                                  <button
+                                    type="button"
+                                    className={`milestone-range-btn ${linkingJournalId === j.id ? "is-active" : ""}`}
+                                    onClick={() =>
+                                      setLinkingJournalId((cur) => (cur === j.id ? null : j.id))
+                                    }
+                                  >
+                                    {t("chat:memoryDrawer.journals.linkDocsBtn")}
                                   </button>
                                 )}
                                 {isWeekly && j.source_stage_ids.length > 0 && (
