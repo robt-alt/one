@@ -10,6 +10,7 @@ use crate::domain::orchestration::prompt_templates::PromptLocale;
 use crate::domain::orchestration::routing_rules::RerouteHint;
 use crate::infra::local_runtime::sidecar::BuiltinSidecarManager;
 use crate::infra::mcp::{McpTurnLease, McpTurnScope, OnePlatformMcpServer};
+use crate::infra::providers::runtime_pool::PersistentRuntimePool;
 use crate::infra::providers::LocalProviderContext;
 use crate::infra::sqlite::{settings_repo::SettingsRepo, Database};
 use crate::shared::events::EventBus;
@@ -46,6 +47,7 @@ pub(crate) struct OrchestratorState {
     pub provider_activity: OnceLock<ProviderActivityHub>,
     pub experience_distiller: OnceLock<ExperienceDistiller>,
     pub milestones: OnceLock<MilestoneService>,
+    pub runtime_pool: OnceLock<Arc<PersistentRuntimePool>>,
     session_locks: StdMutex<HashMap<(String, String), Arc<AsyncMutex<()>>>>,
     wave_locks: StdMutex<HashMap<i64, Arc<AsyncMutex<()>>>>,
     waves: StdMutex<HashMap<(i64, i32), WaveState>>,
@@ -86,6 +88,7 @@ impl OrchestratorState {
             provider_activity: OnceLock::new(),
             experience_distiller: OnceLock::new(),
             milestones: OnceLock::new(),
+            runtime_pool: OnceLock::new(),
             session_locks: StdMutex::new(HashMap::new()),
             wave_locks: StdMutex::new(HashMap::new()),
             waves: StdMutex::new(HashMap::new()),
@@ -133,6 +136,8 @@ impl OrchestratorState {
                 platform_mcp: None,
                 interaction_handler: None,
                 interaction_ctx: None,
+                runtime_pool: self.runtime_pool.get().cloned(),
+                persistent_slot_key: None,
             },
             locale,
         )

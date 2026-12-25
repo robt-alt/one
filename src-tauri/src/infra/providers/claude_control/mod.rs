@@ -1,13 +1,16 @@
 mod interactions;
 
 use serde_json::{json, Value};
+use std::any::Any;
 use std::collections::HashSet;
+use std::future::Future;
 use std::path::Path;
+use std::pin::Pin;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::process::Command;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, Command};
 
 use crate::domain::provider::ProviderTurnResult;
 use crate::domain::runtime_interaction::{
@@ -18,6 +21,9 @@ use crate::infra::mcp::PlatformMcpMount;
 use crate::infra::providers::cli_locator::{build_augmented_path, is_windows_cmd_shim};
 use crate::infra::providers::output_parser::{
     extract_denied_actions, extract_stream_error_diagnostic,
+};
+use crate::infra::providers::runtime_pool::{
+    compute_fingerprint, PersistentRuntimePool, PooledRuntime, RuntimeSlotMeta, StderrRing,
 };
 use crate::infra::providers::stdio_rpc::{
     append_raw_line, write_json_line, ActiveTimeoutBudget, BufferedLineStream, StdioReadErr,
@@ -47,7 +53,112 @@ pub struct ClaudeControlTurnConfig<'a> {
     pub platform_mcp: Option<&'a PlatformMcpMount>,
     pub interaction_handler: Option<&'a Arc<dyn RuntimeInteractionHandler>>,
     pub interaction_ctx: Option<&'a RuntimeInteractionContext>,
+    pub runtime_pool: Option<&'a Arc<PersistentRuntimePool>>,
+    pub persistent_slot_key: Option<&'a str>,
     pub on_stream: Option<StreamCallback>,
+}
+
+/// Session-independent fingerprint for Claude Code persistent stdio runtimes.
+/// Deliberately omits `session_id` / `fork_from_session_id` (checked separately by
+/// [`PersistentRuntimePool::checkout`]) so Turn 1 (`session_id = ""`) and Turn 2
+/// (`session_id = "<id>"`) match cleanly without respawning.
+fn compute_claude_fingerprint(cfg: &ClaudeControlTurnConfig<'_>) -> String {
+    let mut owned: Vec<String> = Vec::new();
+    owned.push("claude_control".to_string());
+    owned.push(cfg.exe.to_string_lossy().into_owned());
+    owned.push(cfg.cwd.to_string_lossy().into_owned());
+    owned.push(cfg.sandbox_mode.to_string());
+    owned.push(cfg.model.to_string());
+    owned.push(cfg.effort.to_string());
+    let mut env_sorted: Vec<(&str, &str)> = cfg
+        .extra_env
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    env_sorted.sort_unstable();
+    owned.push(format!("env:{}", env_sorted.len()));
+    for (k, v) in env_sorted {
+        owned.push(format!("{k}={v}"));
+    }
+    if let Some(mcp) = cfg
+        .platform_mcp
+        .filter(|m| !m.url.trim().is_empty() && !m.allowed_tools.is_empty())
+    {
+        owned.push("mcp:1".to_string());
+        owned.push(mcp.server_name.clone());
+        owned.push(mcp.url.clone());
+        let mut tools: Vec<&str> = mcp.allowed_tools.iter().map(String::as_str).collect();
+        tools.sort_unstable();
+        owned.push(tools.join(","));
+    } else {
+        owned.push("mcp:0".to_string());
+    }
+    let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
+    compute_fingerprint(&refs)
+}
+
+struct ClaudePersistentRuntime {
+    fingerprint: String,
+    session_id: String,
+    child: Child,
+    stdin: ChildStdin,
+    stream: ClaudeLineStream,
+    stderr: StderrRing,
+}
+
+impl PooledRuntime for ClaudePersistentRuntime {
+    fn into_any(self: Box<Self>) -> Box<dyn Any + Send> {
+        self
+    }
+
+    fn runtime_kind(&self) -> &'static str {
+        "claude_control"
+    }
+
+    fn provider_id(&self) -> &str {
+        "claude"
+    }
+
+    fn fingerprint(&self) -> &str {
+        &self.fingerprint
+    }
+
+    fn session_id(&self) -> &str {
+        &self.session_id
+    }
+
+    fn is_alive(&mut self) -> bool {
+        !self.stream.inner.eof && matches!(self.child.try_wait(), Ok(None))
+    }
+
+    fn shutdown_graceful(self: Box<Self>) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        Box::pin(async move {
+            let _ = teardown_claude_runtime(*self, false, Duration::from_millis(400)).await;
+        })
+    }
+}
+
+async fn teardown_claude_runtime(
+    mut rt: ClaudePersistentRuntime,
+    force_kill: bool,
+    wait_budget: Duration,
+) -> (Option<i32>, String) {
+    let _ = rt.stdin.shutdown().await;
+    drop(rt.stdin);
+    let exit_code = if force_kill {
+        let _ = rt.child.kill().await;
+        None
+    } else {
+        match tokio::time::timeout(wait_budget, rt.child.wait()).await {
+            Ok(Ok(status)) => status.code(),
+            _ => {
+                let _ = rt.child.kill().await;
+                None
+            }
+        }
+    };
+    let raw_stderr = rt.stderr.flush_after_exit(Duration::from_millis(500)).await;
+    (exit_code, raw_stderr)
 }
 
 /// Thin wrapper over [`BufferedLineStream`] adding Claude-specific `control_cancel_request` tracking.
@@ -281,72 +392,31 @@ pub fn build_claude_control_args(cfg: &ClaudeControlTurnConfig<'_>) -> Vec<Strin
 
 /// Execute one complete Claude Code turn over bidirectional `stream-json` + `--permission-prompt-tool stdio`,
 /// surfacing live token/thinking deltas, `ExecutionStep`s, interactive tool approvals (`can_use_tool`),
-/// and `AskUserQuestion` prompts through One's unified [`RuntimeInteractionHandler`].
+/// `AskUserQuestion` prompts, and persistent subprocess pooling across consecutive chat turns.
 pub async fn run_claude_control_turn(cfg: ClaudeControlTurnConfig<'_>) -> ProviderTurnResult {
-    let args = build_claude_control_args(&cfg);
-
-    let mut cmd = if is_windows_cmd_shim(cfg.exe) {
-        let mut c = Command::new("cmd.exe");
-        c.arg("/C").arg(cfg.exe);
-        c
-    } else {
-        Command::new(cfg.exe)
-    };
-    cmd.args(&args)
-        .current_dir(cfg.cwd)
-        .env("PATH", build_augmented_path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-
-    for (k, v) in cfg.extra_env {
-        cmd.env(k, v);
+    let (first_res, warm_pipe_failed) = run_claude_control_turn_once(&cfg, true).await;
+    if warm_pipe_failed {
+        tracing::warn!(
+            "[claude_control] warm pooled runtime failed on slot={:?}; cold-retrying once",
+            cfg.persistent_slot_key
+        );
+        let (retry_res, _) = run_claude_control_turn_once(&cfg, false).await;
+        return retry_res;
     }
+    first_res
+}
 
-    #[cfg(target_os = "windows")]
-    {
-        cmd.creation_flags(0x08000000);
-    }
+async fn run_claude_control_turn_once(
+    cfg: &ClaudeControlTurnConfig<'_>,
+    allow_warm: bool,
+) -> (ProviderTurnResult, bool) {
+    let pool_slot = cfg.runtime_pool.zip(
+        cfg.persistent_slot_key
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+    );
+    let fingerprint = compute_claude_fingerprint(cfg);
 
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(err) => {
-            return ProviderTurnResult {
-                session_id: cfg.session_id.to_string(),
-                returncode: 1,
-                error: format!("Failed to spawn `claude`: {err}"),
-                ..Default::default()
-            };
-        }
-    };
-
-    let Some(mut stdin) = child.stdin.take() else {
-        return ProviderTurnResult {
-            session_id: cfg.session_id.to_string(),
-            returncode: 1,
-            error: "Failed to open Claude Code stdin pipe".to_string(),
-            ..Default::default()
-        };
-    };
-    let Some(stdout) = child.stdout.take() else {
-        return ProviderTurnResult {
-            session_id: cfg.session_id.to_string(),
-            returncode: 1,
-            error: "Failed to open Claude Code stdout pipe".to_string(),
-            ..Default::default()
-        };
-    };
-    let stderr_pipe = child.stderr.take();
-    let stderr_handle = tokio::spawn(async move {
-        let mut s = String::new();
-        if let Some(mut err) = stderr_pipe {
-            let _ = err.read_to_string(&mut s).await;
-        }
-        s
-    });
-
-    let mut stream = ClaudeLineStream::new(BufReader::new(stdout).lines());
     let mut raw_stdout = String::new();
     let mut decoder = DefaultCliStreamDecoder::new();
     let mut emitted_session_id = cfg.session_id.trim().to_string();
@@ -357,53 +427,208 @@ pub async fn run_claude_control_turn(cfg: ClaudeControlTurnConfig<'_>) -> Provid
     let mut turn_completed = false;
     let perm_mode = RuntimePermissionMode::from_str_lossy(cfg.sandbox_mode);
 
-    let outcome = async {
-        // 1. Handshake (`control_request: initialize`)
-        let init_id = "one_init_1";
-        let init_req = json!({
-            "type": "control_request",
-            "request_id": init_id,
-            "request": {
-                "subtype": "initialize"
-            }
-        });
-        write_json_line(&mut stdin, &init_req)
-            .await
-            .map_err(StdioReadErr::Io)?;
+    let warm_rt = if allow_warm {
+        pool_slot.and_then(|(pool, slot)| {
+            pool.checkout::<ClaudePersistentRuntime>(slot, &fingerprint, cfg.session_id)
+        })
+    } else {
+        None
+    };
 
-        let mut init_ack = false;
-        while let Some(line) = stream.next_line(&mut budget, &mut raw_stdout).await? {
-            let trimmed = line.trim();
-            if trimmed.is_empty() || !trimmed.starts_with('{') {
-                continue;
+    let (mut rt, was_warm) = if let Some(mut warm) = warm_rt {
+        warm.stderr.clear();
+        warm.stream.cancelled_req_ids.clear();
+        emitted_session_id = warm.session_id.clone();
+        (*warm, true)
+    } else {
+        let args = build_claude_control_args(cfg);
+
+        let mut cmd = if is_windows_cmd_shim(cfg.exe) {
+            let mut c = Command::new("cmd.exe");
+            c.arg("/C").arg(cfg.exe);
+            c
+        } else {
+            Command::new(cfg.exe)
+        };
+        cmd.args(&args)
+            .current_dir(cfg.cwd)
+            .env("PATH", build_augmented_path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+
+        for (k, v) in cfg.extra_env {
+            cmd.env(k, v);
+        }
+
+        #[cfg(target_os = "windows")]
+        {
+            cmd.creation_flags(0x08000000);
+        }
+
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(err) => {
+                return (
+                    ProviderTurnResult {
+                        session_id: cfg.session_id.to_string(),
+                        returncode: 1,
+                        error: format!("Failed to spawn `claude`: {err}"),
+                        ..Default::default()
+                    },
+                    false,
+                );
             }
-            if let Ok(msg) = serde_json::from_str::<Value>(trimmed) {
-                if msg.get("type").and_then(|v| v.as_str()) == Some("control_response") {
-                    let resp_obj = msg.get("response").unwrap_or(&Value::Null);
-                    if resp_obj.get("request_id").and_then(|v| v.as_str()) == Some(init_id) {
-                        if resp_obj.get("subtype").and_then(|v| v.as_str()) == Some("error") {
-                            let emsg = resp_obj
-                                .get("error")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("Claude control initialize failed");
-                            return Err(StdioReadErr::Io(emsg.to_string()));
+        };
+
+        let Some(stdin) = child.stdin.take() else {
+            return (
+                ProviderTurnResult {
+                    session_id: cfg.session_id.to_string(),
+                    returncode: 1,
+                    error: "Failed to open Claude Code stdin pipe".to_string(),
+                    ..Default::default()
+                },
+                false,
+            );
+        };
+        let Some(stdout) = child.stdout.take() else {
+            return (
+                ProviderTurnResult {
+                    session_id: cfg.session_id.to_string(),
+                    returncode: 1,
+                    error: "Failed to open Claude Code stdout pipe".to_string(),
+                    ..Default::default()
+                },
+                false,
+            );
+        };
+        let stderr = match child.stderr.take() {
+            Some(pipe) => StderrRing::spawn(pipe),
+            None => StderrRing::default(),
+        };
+
+        let mut rt = ClaudePersistentRuntime {
+            fingerprint,
+            session_id: cfg.session_id.trim().to_string(),
+            child,
+            stdin,
+            stream: ClaudeLineStream::new(BufReader::new(stdout).lines()),
+            stderr,
+        };
+
+        // 1. Handshake (`control_request: initialize`)
+        let init_outcome = async {
+            let init_id = "one_init_1";
+            let init_req = json!({
+                "type": "control_request",
+                "request_id": init_id,
+                "request": {
+                    "subtype": "initialize"
+                }
+            });
+            write_json_line(&mut rt.stdin, &init_req)
+                .await
+                .map_err(StdioReadErr::Io)?;
+
+            let mut init_ack = false;
+            while let Some(line) = rt.stream.next_line(&mut budget, &mut raw_stdout).await? {
+                let trimmed = line.trim();
+                if trimmed.is_empty() || !trimmed.starts_with('{') {
+                    continue;
+                }
+                if let Ok(msg) = serde_json::from_str::<Value>(trimmed) {
+                    if msg.get("type").and_then(|v| v.as_str()) == Some("control_response") {
+                        let resp_obj = msg.get("response").unwrap_or(&Value::Null);
+                        if resp_obj.get("request_id").and_then(|v| v.as_str()) == Some(init_id) {
+                            if resp_obj.get("subtype").and_then(|v| v.as_str()) == Some("error") {
+                                let emsg = resp_obj
+                                    .get("error")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("Claude control initialize failed");
+                                return Err(StdioReadErr::Io(emsg.to_string()));
+                            }
+                            init_ack = true;
+                            break;
                         }
-                        init_ack = true;
-                        break;
                     }
                 }
+                let delta = decoder.feed_line(trimmed);
+                emit_decoder_progress(&decoder, delta, &mut emitted_session_id, &cfg.on_stream);
             }
-            let delta = decoder.feed_line(trimmed);
-            emit_decoder_progress(&decoder, delta, &mut emitted_session_id, &cfg.on_stream);
+
+            if !init_ack {
+                return Err(StdioReadErr::Io(
+                    "Claude Code closed stdout before acknowledging control initialize".to_string(),
+                ));
+            }
+            Ok::<(), StdioReadErr>(())
+        }
+        .await;
+
+        if let Err(err) = init_outcome {
+            let timed_out = matches!(err, StdioReadErr::TimedOut);
+            let (_, raw_stderr) =
+                teardown_claude_runtime(rt, true, Duration::from_millis(500)).await;
+            let final_sid = if !decoder.session_id().is_empty() {
+                decoder.session_id().to_string()
+            } else {
+                cfg.session_id.to_string()
+            };
+            let final_text = decoder.best_text();
+            let final_thinking = decoder.thinking_text().trim().to_string();
+            let steps = decoder.steps().to_vec();
+            return match err {
+                StdioReadErr::TimedOut => {
+                    let _ = timed_out;
+                    (
+                        ProviderTurnResult {
+                            text: final_text,
+                            thinking: final_thinking,
+                            session_id: final_sid,
+                            raw_stdout,
+                            raw_stderr,
+                            returncode: 124,
+                            error: format!("CLI `claude` timed out after {}s", cfg.timeout_secs),
+                            error_code: "provider.cli_timeout".to_string(),
+                            error_params: json!({ "provider": "claude", "seconds": cfg.timeout_secs }),
+                            denied_actions,
+                            activity_steps: steps,
+                        },
+                        false,
+                    )
+                }
+                StdioReadErr::Io(err_msg) => {
+                    let err_detail = if !raw_stderr.trim().is_empty() {
+                        format!("{err_msg}\n{}", take_chars(raw_stderr.trim(), 400))
+                    } else {
+                        err_msg
+                    };
+                    (
+                        ProviderTurnResult {
+                            text: final_text,
+                            thinking: final_thinking,
+                            session_id: final_sid,
+                            raw_stdout,
+                            raw_stderr,
+                            returncode: 1,
+                            error: err_detail,
+                            denied_actions,
+                            activity_steps: steps,
+                            ..Default::default()
+                        },
+                        false,
+                    )
+                }
+            };
         }
 
-        if !init_ack {
-            return Err(StdioReadErr::Io(
-                "Claude Code closed stdout before acknowledging control initialize".to_string(),
-            ));
-        }
+        (rt, false)
+    };
 
-        // 2. Send user prompt over NDJSON stdin (keep stdin open for control responses)
+    // 2. Send user prompt over NDJSON stdin (keep stdin open for control responses & pooling)
+    let outcome = async {
         let user_msg = json!({
             "type": "user",
             "message": {
@@ -411,13 +636,13 @@ pub async fn run_claude_control_turn(cfg: ClaudeControlTurnConfig<'_>) -> Provid
                 "content": cfg.prompt
             }
         });
-        write_json_line(&mut stdin, &user_msg)
+        write_json_line(&mut rt.stdin, &user_msg)
             .await
             .map_err(StdioReadErr::Io)?;
 
         // 3. Stream deltas, tool steps, and interactive control requests until `type == "result"`
         while !turn_completed {
-            let Some(line) = stream.next_line(&mut budget, &mut raw_stdout).await? else {
+            let Some(line) = rt.stream.next_line(&mut budget, &mut raw_stdout).await? else {
                 break;
             };
             let trimmed = line.trim();
@@ -435,7 +660,7 @@ pub async fn run_claude_control_turn(cfg: ClaudeControlTurnConfig<'_>) -> Provid
                         .and_then(|v| v.as_str())
                         .unwrap_or("")
                         .to_string();
-                    if stream.take_cancelled(&req_id) {
+                    if rt.stream.take_cancelled(&req_id) {
                         continue;
                     }
                     let request = msg.get("request").unwrap_or(&Value::Null);
@@ -449,7 +674,7 @@ pub async fn run_claude_control_turn(cfg: ClaudeControlTurnConfig<'_>) -> Provid
                             &req_id,
                             &format!("Unsupported control request subtype `{subtype}`"),
                         );
-                        let _ = write_json_line(&mut stdin, &err_reply).await;
+                        let _ = write_json_line(&mut rt.stdin, &err_reply).await;
                         continue;
                     }
 
@@ -482,7 +707,7 @@ pub async fn run_claude_control_turn(cfg: ClaudeControlTurnConfig<'_>) -> Provid
                                 handler,
                                 ui_req,
                                 &req_id,
-                                &mut stream,
+                                &mut rt.stream,
                                 &mut raw_stdout,
                                 &mut decoder,
                                 &mut emitted_session_id,
@@ -553,7 +778,7 @@ pub async fn run_claude_control_turn(cfg: ClaudeControlTurnConfig<'_>) -> Provid
                                         handler,
                                         ui_req,
                                         &req_id,
-                                        &mut stream,
+                                        &mut rt.stream,
                                         &mut raw_stdout,
                                         &mut decoder,
                                         &mut emitted_session_id,
@@ -590,12 +815,12 @@ pub async fn run_claude_control_turn(cfg: ClaudeControlTurnConfig<'_>) -> Provid
                     };
 
                     if let Some(reply) = reply_opt {
-                        let _ = write_json_line(&mut stdin, &reply).await;
+                        let _ = write_json_line(&mut rt.stdin, &reply).await;
                     }
                 }
                 "control_cancel_request" => {
                     if let Some(cancel_id) = msg.get("request_id").and_then(|v| v.as_str()) {
-                        stream.mark_cancelled(cancel_id);
+                        rt.stream.mark_cancelled(cancel_id);
                     }
                 }
                 "control_response" => {}
@@ -638,36 +863,14 @@ pub async fn run_claude_control_turn(cfg: ClaudeControlTurnConfig<'_>) -> Provid
             }
         }
 
-        let _ = stdin.shutdown().await;
-        drop(stdin);
         Ok::<(), StdioReadErr>(())
     }
     .await;
 
-    // Close stdin & terminate lingering process cleanly after `result` or error.
-    let timed_out = matches!(outcome, Err(StdioReadErr::TimedOut));
-    let mut exit_code: Option<i32> = None;
-    if timed_out {
-        let _ = child.kill().await;
-    } else {
-        match tokio::time::timeout(Duration::from_millis(1500), child.wait()).await {
-            Ok(Ok(status)) => {
-                exit_code = status.code();
-            }
-            _ => {
-                let _ = child.kill().await;
-            }
-        }
-    }
-
-    let raw_stderr = tokio::time::timeout(Duration::from_millis(500), stderr_handle)
-        .await
-        .ok()
-        .and_then(|r| r.ok())
-        .unwrap_or_default();
-
     let final_sid = if !decoder.session_id().is_empty() {
         decoder.session_id().to_string()
+    } else if !rt.session_id.is_empty() {
+        rt.session_id.clone()
     } else {
         cfg.session_id.to_string()
     };
@@ -683,69 +886,37 @@ pub async fn run_claude_control_turn(cfg: ClaudeControlTurnConfig<'_>) -> Provid
     let steps = decoder.steps().to_vec();
 
     match outcome {
-        Err(StdioReadErr::TimedOut) => ProviderTurnResult {
-            text: final_text,
-            thinking: final_thinking,
-            session_id: final_sid,
-            raw_stdout,
-            raw_stderr,
-            returncode: 124,
-            error: format!("CLI `claude` timed out after {}s", cfg.timeout_secs),
-            error_code: "provider.cli_timeout".to_string(),
-            error_params: json!({ "provider": "claude", "seconds": cfg.timeout_secs }),
-            denied_actions,
-            activity_steps: steps,
-        },
-        Err(StdioReadErr::Io(err_msg)) => {
-            let err_detail = if !raw_stderr.trim().is_empty() {
-                format!("{err_msg}\n{}", take_chars(raw_stderr.trim(), 400))
-            } else {
-                err_msg
-            };
-            ProviderTurnResult {
-                text: final_text,
-                thinking: final_thinking,
-                session_id: final_sid,
-                raw_stdout,
-                raw_stderr,
-                returncode: 1,
-                error: err_detail,
-                denied_actions,
-                activity_steps: steps,
-                ..Default::default()
-            }
-        }
-        Ok(()) => {
-            if !turn_completed && (final_text.is_empty() || exit_code.is_some_and(|c| c != 0)) {
-                let err_detail = extract_stream_error_diagnostic(&raw_stdout)
-                    .or_else(|| {
-                        let s = raw_stderr.trim();
-                        (!s.is_empty()).then(|| take_chars(s, 400))
-                    })
-                    .unwrap_or_else(|| {
-                        "Claude Code process exited before completing the turn".to_string()
-                    });
-                return ProviderTurnResult {
+        Err(StdioReadErr::TimedOut) => {
+            let (_, raw_stderr) =
+                teardown_claude_runtime(rt, true, Duration::from_millis(500)).await;
+            (
+                ProviderTurnResult {
                     text: final_text,
                     thinking: final_thinking,
                     session_id: final_sid,
                     raw_stdout,
                     raw_stderr,
-                    returncode: exit_code.filter(|&c| c != 0).unwrap_or(1),
-                    error: err_detail,
+                    returncode: 124,
+                    error: format!("CLI `claude` timed out after {}s", cfg.timeout_secs),
+                    error_code: "provider.cli_timeout".to_string(),
+                    error_params: json!({ "provider": "claude", "seconds": cfg.timeout_secs }),
                     denied_actions,
                     activity_steps: steps,
-                    ..Default::default()
-                };
-            }
-            if result_is_error {
-                let err_detail = if !result_error_text.is_empty() {
-                    result_error_text
-                } else {
-                    extract_stream_error_diagnostic(&raw_stdout)
-                        .unwrap_or_else(|| "Claude Code returned an error result".to_string())
-                };
-                return ProviderTurnResult {
+                },
+                false,
+            )
+        }
+        Err(StdioReadErr::Io(err_msg)) => {
+            let (_, raw_stderr) =
+                teardown_claude_runtime(rt, true, Duration::from_millis(500)).await;
+            let retry_warm = was_warm && final_text.is_empty();
+            let err_detail = if !raw_stderr.trim().is_empty() {
+                format!("{err_msg}\n{}", take_chars(raw_stderr.trim(), 400))
+            } else {
+                err_msg
+            };
+            (
+                ProviderTurnResult {
                     text: final_text,
                     thinking: final_thinking,
                     session_id: final_sid,
@@ -756,20 +927,119 @@ pub async fn run_claude_control_turn(cfg: ClaudeControlTurnConfig<'_>) -> Provid
                     denied_actions,
                     activity_steps: steps,
                     ..Default::default()
+                },
+                retry_warm,
+            )
+        }
+        Ok(()) => {
+            if !turn_completed {
+                let (exit_code, raw_stderr) =
+                    teardown_claude_runtime(rt, false, Duration::from_millis(1500)).await;
+                if final_text.is_empty() || exit_code.is_some_and(|c| c != 0) {
+                    let retry_warm = was_warm && final_text.is_empty();
+                    let err_detail = extract_stream_error_diagnostic(&raw_stdout)
+                        .or_else(|| {
+                            let s = raw_stderr.trim();
+                            (!s.is_empty()).then(|| take_chars(s, 400))
+                        })
+                        .unwrap_or_else(|| {
+                            "Claude Code process exited before completing the turn".to_string()
+                        });
+                    return (
+                        ProviderTurnResult {
+                            text: final_text,
+                            thinking: final_thinking,
+                            session_id: final_sid,
+                            raw_stdout,
+                            raw_stderr,
+                            returncode: exit_code.filter(|&c| c != 0).unwrap_or(1),
+                            error: err_detail,
+                            denied_actions,
+                            activity_steps: steps,
+                            ..Default::default()
+                        },
+                        retry_warm,
+                    );
+                }
+                return (
+                    ProviderTurnResult {
+                        text: final_text,
+                        thinking: final_thinking,
+                        session_id: final_sid,
+                        raw_stdout,
+                        raw_stderr,
+                        returncode: 0,
+                        error: String::new(),
+                        denied_actions,
+                        activity_steps: steps,
+                        ..Default::default()
+                    },
+                    false,
+                );
+            }
+
+            if result_is_error {
+                let (_, raw_stderr) =
+                    teardown_claude_runtime(rt, false, Duration::from_millis(1500)).await;
+                let err_detail = if !result_error_text.is_empty() {
+                    result_error_text
+                } else {
+                    extract_stream_error_diagnostic(&raw_stdout)
+                        .unwrap_or_else(|| "Claude Code returned an error result".to_string())
                 };
+                return (
+                    ProviderTurnResult {
+                        text: final_text,
+                        thinking: final_thinking,
+                        session_id: final_sid,
+                        raw_stdout,
+                        raw_stderr,
+                        returncode: 1,
+                        error: err_detail,
+                        denied_actions,
+                        activity_steps: steps,
+                        ..Default::default()
+                    },
+                    false,
+                );
             }
-            ProviderTurnResult {
-                text: final_text,
-                thinking: final_thinking,
-                session_id: final_sid,
-                raw_stdout,
-                raw_stderr,
-                returncode: 0,
-                error: String::new(),
-                denied_actions,
-                activity_steps: steps,
-                ..Default::default()
-            }
+
+            // Healthy completed turn: return live Claude control process to pool without closing stdin.
+            let raw_stderr = if let Some((pool, slot_key)) = pool_slot {
+                if !final_sid.is_empty() && rt.is_alive() {
+                    let snap = rt.stderr.snapshot();
+                    rt.session_id = final_sid.clone();
+                    pool.checkin(
+                        RuntimeSlotMeta::from_slot(slot_key, "claude"),
+                        Box::new(rt),
+                    );
+                    snap
+                } else {
+                    let (_, stderr) =
+                        teardown_claude_runtime(rt, false, Duration::from_millis(1500)).await;
+                    stderr
+                }
+            } else {
+                let (_, stderr) =
+                    teardown_claude_runtime(rt, false, Duration::from_millis(1500)).await;
+                stderr
+            };
+
+            (
+                ProviderTurnResult {
+                    text: final_text,
+                    thinking: final_thinking,
+                    session_id: final_sid,
+                    raw_stdout,
+                    raw_stderr,
+                    returncode: 0,
+                    error: String::new(),
+                    denied_actions,
+                    activity_steps: steps,
+                    ..Default::default()
+                },
+                false,
+            )
         }
     }
 }

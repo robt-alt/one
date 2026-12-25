@@ -219,10 +219,16 @@ impl ProviderAdapter for QoderAdapter {
             let extra_env = collect_provider_env(self.meta().id, req.local_ctx);
             let platform_mcp = req.local_ctx.and_then(|c| c.platform_mcp.as_ref());
             let interaction_handler = req.local_ctx.and_then(|c| c.interaction_handler.as_ref());
+            let runtime_pool = req.local_ctx.and_then(|c| c.runtime_pool.as_ref());
+            let persistent_slot_key = req
+                .local_ctx
+                .and_then(|c| c.persistent_slot_key.as_deref());
 
-            // Preferred interactive path: Qoder CLI native ACP JSON-RPC stdio server (`qodercli --acp`).
+            // Preferred interactive / pooled path: Qoder CLI native ACP JSON-RPC stdio server (`qodercli --acp`).
             // Supports live streaming, session resume/fork, HTTP platform MCP, and interactive tool approvals.
-            if interaction_handler.is_some() && probe_acp_stdio(&exe, &["--acp"], &extra_env).await {
+            if (interaction_handler.is_some() || persistent_slot_key.is_some())
+                && probe_acp_stdio(&exe, &["--acp"], &extra_env).await
+            {
                 let acp_args =
                     build_qoder_acp_args(&cwd_str, sandbox_mode, &model, &effort, platform_mcp);
                 return run_acp_turn_with_config(AcpTurnConfig {
@@ -241,6 +247,8 @@ impl ProviderAdapter for QoderAdapter {
                     platform_mcp,
                     interaction_handler,
                     interaction_ctx: req.local_ctx.and_then(|c| c.interaction_ctx.as_ref()),
+                    runtime_pool,
+                    persistent_slot_key,
                     on_stream: req.on_stream,
                 })
                 .await;

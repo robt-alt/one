@@ -390,6 +390,8 @@ impl ExperienceDistiller {
                             platform_mcp: None,
                             interaction_handler: None,
                             interaction_ctx: None,
+                            runtime_pool: None,
+                            persistent_slot_key: None,
                         };
                         let mut readonly_admin = admin.clone();
                         readonly_admin.sandbox_mode = "readonly".to_string();
@@ -731,6 +733,8 @@ impl ExperienceDistiller {
                     platform_mcp: None,
                     interaction_handler: None,
                     interaction_ctx: None,
+                    runtime_pool: None,
+                    persistent_slot_key: None,
                 };
                 let res = run_provider_turn(
                     &readonly_runner.provider,

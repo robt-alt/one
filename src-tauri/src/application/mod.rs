@@ -44,6 +44,7 @@ use crate::application::{
 use crate::application::mcp_tools::build_default_platform_tool_groups;
 use crate::infra::local_runtime::sidecar::BuiltinSidecarManager;
 use crate::infra::mcp::OnePlatformMcpServer;
+use crate::infra::providers::runtime_pool::PersistentRuntimePool;
 use crate::infra::sqlite::Database;
 use crate::shared::events::EventBus;
 use crate::shared::paths::AppPaths;
@@ -73,6 +74,7 @@ pub struct AppServices {
     pub provider_activity: ProviderActivityHub,
     pub orchestrator: OrchestratorService,
     pub platform_mcp: Option<Arc<OnePlatformMcpServer>>,
+    pub runtime_pool: Arc<PersistentRuntimePool>,
     pub interactions: Arc<RuntimeInteractionHub>,
 }
 
@@ -85,12 +87,14 @@ impl AppServices {
             events.clone(),
             sidecar.clone(),
         );
+        let runtime_pool = Arc::new(PersistentRuntimePool::new());
         let provider_setup = ProviderSetupService::new(
             paths.clone(),
             db.clone(),
             events.clone(),
             sidecar.clone(),
-        );
+        )
+        .with_runtime_pool(runtime_pool.clone());
         let maintenance = MaintenanceService::new(
             paths.clone(),
             db.clone(),
@@ -112,6 +116,10 @@ impl AppServices {
         let platform_mcp = OnePlatformMcpServer::start(platform_tool_groups).map(Arc::new);
         if let Some(ref mcp) = platform_mcp {
             work.set_platform_mcp(mcp.clone());
+            let mcp_for_evict = mcp.clone();
+            runtime_pool.set_slot_evict_hook(Arc::new(move |slot_key| {
+                mcp_for_evict.evict_slot(slot_key);
+            }));
         }
         let provider_activity = ProviderActivityHub::new();
         let experience_distiller =
@@ -123,7 +131,8 @@ impl AppServices {
             provider_activity.clone(),
             events.clone(),
         )
-        .with_experience_distiller(experience_distiller.clone());
+        .with_experience_distiller(experience_distiller.clone())
+        .with_runtime_pool(runtime_pool.clone());
         let journal_scheduler = JournalScheduler::new(journals.clone());
         let orchestrator = OrchestratorService::new(
             db.clone(),
@@ -136,6 +145,7 @@ impl AppServices {
         orchestrator.set_provider_activity(provider_activity.clone());
         orchestrator.set_experience_distiller(experience_distiller.clone());
         orchestrator.set_milestones(milestones.clone());
+        orchestrator.set_runtime_pool(runtime_pool.clone());
         work.set_provider_activity(provider_activity.clone());
         work.set_experience_distiller(experience_distiller.clone());
         work.set_handoff_sink(Arc::new(orchestrator.clone()));
@@ -153,19 +163,26 @@ impl AppServices {
             provider_activity,
             orchestrator,
             platform_mcp,
+            runtime_pool: runtime_pool.clone(),
             interactions,
             work,
             paths,
             workspaces: WorkspaceService::new(db.clone(), events.clone()),
             project_docs,
             room_docs,
-            agents: AgentService::new(db.clone(), events.clone()),
-            rooms: RoomService::new(db.clone(), events.clone()),
+            agents: AgentService::new(db.clone(), events.clone())
+                .with_runtime_pool(runtime_pool.clone()),
+            rooms: RoomService::new(db.clone(), events.clone())
+                .with_runtime_pool(runtime_pool),
             vault: VaultService::new(db.clone(), events.clone()),
             settings: SettingsService::new(db.clone(), events.clone()),
             importer: ImporterService::new(db.clone(), events),
             db,
         }
+    }
+
+    pub fn shutdown_runtime_pool(&self) {
+        self.runtime_pool.shutdown_all_blocking();
     }
 
     pub fn shutdown_mcp(&self) {

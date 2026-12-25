@@ -865,6 +865,8 @@ pub async fn execute_work_unit(
             platform_mcp: mcp_lease.as_ref().map(|l| l.mount().clone()),
             interaction_handler,
             interaction_ctx,
+            runtime_pool: None,
+            persistent_slot_key: None,
         };
 
         let prompt = if is_review_stage {
@@ -1534,6 +1536,8 @@ pub async fn run_parent_synthesis(
         platform_mcp: mcp_lease.as_ref().map(|l| l.mount().clone()),
         interaction_handler: None,
         interaction_ctx: None,
+        runtime_pool: None,
+        persistent_slot_key: None,
     };
 
     let synth_room = Room {

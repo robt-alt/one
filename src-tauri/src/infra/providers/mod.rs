@@ -13,6 +13,7 @@ pub mod ollama;
 pub mod output_parser;
 pub mod process_runner;
 pub mod registry;
+pub mod runtime_pool;
 pub mod session_cleanup;
 pub(crate) mod stdio_rpc;
 pub mod stream_decoder;
@@ -62,4 +63,9 @@ pub struct LocalProviderContext {
     pub interaction_handler: Option<Arc<dyn RuntimeInteractionHandler>>,
     /// Caller metadata (`room_id`, `order_id`, `unit_id`, `agent_id`, `agent_name`) attached to emitted prompts.
     pub interaction_ctx: Option<RuntimeInteractionContext>,
+    /// Optional shared persistent subprocess pool reused across multi-turn chat slots.
+    pub runtime_pool: Option<Arc<runtime_pool::PersistentRuntimePool>>,
+    /// Optional canonical slot key (e.g. `slot:chat:{room_id}:{agent_id}`) opting this turn into
+    /// persistent subprocess reuse. Left `None` for ephemeral Workbench, Admin, and memory jobs.
+    pub persistent_slot_key: Option<String>,
 }

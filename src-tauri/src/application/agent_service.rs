@@ -3,6 +3,7 @@ use std::sync::Arc;
 use crate::domain::agent::{normalize_role_key, Agent, CreateAgentInput, UpdateAgentInput};
 use crate::domain::room::Room;
 use crate::infra::providers::registry::is_valid_provider;
+use crate::infra::providers::runtime_pool::PersistentRuntimePool;
 use crate::infra::sqlite::{
     agent_repo::AgentRepo,
     room_repo::{NewRoomRecord, RoomRepo},
@@ -21,6 +22,7 @@ pub struct AgentService {
     ws_repo: WorkspaceRepo,
     settings_repo: SettingsRepo,
     events: Arc<dyn EventBus>,
+    runtime_pool: Option<Arc<PersistentRuntimePool>>,
 }
 
 impl AgentService {
@@ -31,7 +33,13 @@ impl AgentService {
             ws_repo: WorkspaceRepo::new(db.clone()),
             settings_repo: SettingsRepo::new(db),
             events,
+            runtime_pool: None,
         }
+    }
+
+    pub fn with_runtime_pool(mut self, pool: Arc<PersistentRuntimePool>) -> Self {
+        self.runtime_pool = Some(pool);
+        self
     }
 
     pub fn list(&self) -> AppResult<Vec<Agent>> {
@@ -94,6 +102,17 @@ impl AgentService {
         if normalized_patch.title.is_some() {
             let _ = self.room_repo.ensure_role_leads_for_agent(agent_id);
         }
+        if patch.provider.is_some()
+            || patch.model.is_some()
+            || patch.reasoning_effort.is_some()
+            || patch.sandbox_mode.is_some()
+            || patch.role_prompt.is_some()
+            || patch.default_cwd.is_some()
+        {
+            if let Some(ref pool) = self.runtime_pool {
+                pool.evict_agent(agent_id);
+            }
+        }
         self.events.emit(DomainEvent::AgentsChanged {
             agents: self.agent_repo.list()?,
         });
@@ -115,6 +134,9 @@ impl AgentService {
             .unwrap_or_default();
         if !self.agent_repo.delete(agent_id)? {
             return Err(AppError::not_found("agent.not_found"));
+        }
+        if let Some(ref pool) = self.runtime_pool {
+            pool.evict_agent(agent_id);
         }
         for rid in affected_groups {
             let _ = self.room_repo.ensure_role_leads(&rid);

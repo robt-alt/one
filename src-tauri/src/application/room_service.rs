@@ -10,6 +10,7 @@ use crate::domain::room::{
 };
 use crate::infra::providers::adapter::ProbeContext;
 use crate::infra::providers::registry::find_adapter;
+use crate::infra::providers::runtime_pool::{chat_slot_key, PersistentRuntimePool};
 use crate::infra::sqlite::{
     agent_repo::AgentRepo,
     message_repo::MessageRepo,
@@ -32,6 +33,7 @@ pub struct RoomService {
     ws_repo: WorkspaceRepo,
     settings_repo: SettingsRepo,
     events: Arc<dyn EventBus>,
+    runtime_pool: Option<Arc<PersistentRuntimePool>>,
 }
 
 impl RoomService {
@@ -44,7 +46,13 @@ impl RoomService {
             ws_repo: WorkspaceRepo::new(db.clone()),
             settings_repo: SettingsRepo::new(db),
             events,
+            runtime_pool: None,
         }
+    }
+
+    pub fn with_runtime_pool(mut self, pool: Arc<PersistentRuntimePool>) -> Self {
+        self.runtime_pool = Some(pool);
+        self
     }
 
     pub fn list(&self) -> AppResult<Vec<Room>> {
@@ -320,6 +328,11 @@ impl RoomService {
             .ok_or_else(|| AppError::not_found("room.not_found"))?;
         let _ = self.room_repo.ensure_role_leads(room_id);
         let updated = self.room_repo.get(room_id)?.unwrap_or(updated);
+        if updated.cwd != existing.cwd || updated.workspace_id != existing.workspace_id {
+            if let Some(ref pool) = self.runtime_pool {
+                pool.evict_room(room_id);
+            }
+        }
         self.events.emit(DomainEvent::RoomUpdated {
             room: updated.clone(),
         });
@@ -327,6 +340,9 @@ impl RoomService {
     }
 
     pub fn delete(&self, room_id: &str) -> AppResult<()> {
+        if let Some(ref pool) = self.runtime_pool {
+            pool.evict_room(room_id);
+        }
         if !self.room_repo.delete(room_id)? {
             return Err(AppError::not_found("room.not_found"));
         }
@@ -398,6 +414,9 @@ impl RoomService {
         }
 
         let sessions_to_clean = self.collect_dissolvable_sessions(&room);
+        if let Some(ref pool) = self.runtime_pool {
+            pool.evict_room(room_id);
+        }
         let dissolved = self
             .room_repo
             .dissolve(room_id)?
@@ -679,6 +698,9 @@ impl RoomService {
             return Err(AppError::forbidden("room.admin_cannot_remove"));
         }
         let agent = self.agent_repo.get(agent_id)?;
+        if let Some(ref pool) = self.runtime_pool {
+            pool.evict_slot(&chat_slot_key(room_id, agent_id));
+        }
         let room = self
             .room_repo
             .remove_member(room_id, agent_id)?
@@ -715,6 +737,9 @@ impl RoomService {
             .agent_repo
             .get(agent_id)?
             .ok_or_else(|| AppError::not_found("agent.not_found"))?;
+        if let Some(ref pool) = self.runtime_pool {
+            pool.evict_slot(&chat_slot_key(room_id, agent_id));
+        }
         self.room_repo.reset_session(room_id, agent_id)?;
         let meta = sys_meta("session_reset", json!({ "name": agent.name }));
         let sys_msg = self.msg_repo.add(

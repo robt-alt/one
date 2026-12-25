@@ -2,7 +2,7 @@ use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
@@ -10,6 +10,7 @@ use crate::infra::mcp::types::{
     McpToolSpec, McpTurnEffects, McpTurnScope, PlatformMcpMount, PlatformToolGroup,
     ONE_MCP_SERVER_NAME,
 };
+use crate::infra::providers::runtime_pool::is_persistent_slot_key;
 
 const MAX_BODY_BYTES: usize = 1024 * 1024;
 const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
@@ -17,6 +18,8 @@ const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
 pub(crate) struct RegisteredTurn {
     pub scope: McpTurnScope,
     pub effects: McpTurnEffects,
+    pub lease_id: u64,
+    pub active: bool,
 }
 
 /// Loopback Streamable HTTP MCP server exposing One's upper-layer platform capabilities
@@ -28,13 +31,20 @@ pub struct OnePlatformMcpServer {
     shutdown_flag: Arc<AtomicBool>,
     groups: Arc<Vec<Arc<dyn PlatformToolGroup>>>,
     turns: Arc<StdMutex<HashMap<String, Arc<StdMutex<RegisteredTurn>>>>>,
+    next_lease_id: AtomicU64,
 }
 
-/// RAII lease for one active agent turn. Automatically unregisters the turn scope when dropped
-/// so aborted turns never leak state and expired turn URLs immediately return `401 Unauthorized`.
+/// RAII lease for one active agent turn.
+/// - For ephemeral turns (`turn_*`), dropping or finishing immediately removes the entry (`401`).
+/// - For persistent runtime slots (`slot:*`), dropping or finishing transitions the slot to
+///   dormant (`active = false`): control calls (`initialize`/`ping`/`tools/list`/`DELETE`) stay
+///   healthy for long-lived CLI MCP clients while `tools/call` is strictly rejected until the
+///   next turn re-activates the slot.
 pub struct McpTurnLease {
     turns: Arc<StdMutex<HashMap<String, Arc<StdMutex<RegisteredTurn>>>>>,
     turn_key: String,
+    lease_id: u64,
+    persistent_slot: bool,
     mount: PlatformMcpMount,
     tool_catalog: Vec<(String, String)>,
     consumed: bool,
@@ -104,15 +114,42 @@ impl McpTurnLease {
         };
     }
 
-    /// Consume and unregister this turn, returning all structured side effects recorded via MCP.
+    /// Consume and end this turn lease, returning all structured side effects recorded via MCP.
     pub fn finish(mut self) -> McpTurnEffects {
         self.consumed = true;
-        let Some(entry) = self
-            .turns
-            .lock()
-            .ok()
-            .and_then(|mut map| map.remove(&self.turn_key))
-        else {
+        if self.persistent_slot {
+            let Some(entry) = self
+                .turns
+                .lock()
+                .ok()
+                .and_then(|map| map.get(&self.turn_key).cloned())
+            else {
+                return McpTurnEffects::default();
+            };
+            return entry
+                .lock()
+                .ok()
+                .map(|mut guard| {
+                    if guard.lease_id == self.lease_id {
+                        guard.active = false;
+                        std::mem::take(&mut guard.effects)
+                    } else {
+                        McpTurnEffects::default()
+                    }
+                })
+                .unwrap_or_default();
+        }
+        let Some(entry) = self.turns.lock().ok().and_then(|mut map| {
+            let matches = map
+                .get(&self.turn_key)
+                .and_then(|e| e.lock().ok().map(|g| g.lease_id == self.lease_id))
+                .unwrap_or(false);
+            if matches {
+                map.remove(&self.turn_key)
+            } else {
+                None
+            }
+        }) else {
             return McpTurnEffects::default();
         };
         entry
@@ -126,8 +163,28 @@ impl McpTurnLease {
 impl Drop for McpTurnLease {
     fn drop(&mut self) {
         if !self.consumed {
-            if let Ok(mut map) = self.turns.lock() {
-                map.remove(&self.turn_key);
+            if self.persistent_slot {
+                let entry_opt = self
+                    .turns
+                    .lock()
+                    .ok()
+                    .and_then(|map| map.get(&self.turn_key).cloned());
+                if let Some(entry) = entry_opt {
+                    if let Ok(mut guard) = entry.lock() {
+                        if guard.lease_id == self.lease_id {
+                            guard.active = false;
+                            guard.effects = McpTurnEffects::default();
+                        }
+                    }
+                }
+            } else if let Ok(mut map) = self.turns.lock() {
+                let matches = map
+                    .get(&self.turn_key)
+                    .and_then(|e| e.lock().ok().map(|g| g.lease_id == self.lease_id))
+                    .unwrap_or(false);
+                if matches {
+                    map.remove(&self.turn_key);
+                }
             }
         }
     }
@@ -175,6 +232,7 @@ impl OnePlatformMcpServer {
             shutdown_flag,
             groups,
             turns,
+            next_lease_id: AtomicU64::new(1),
         })
     }
 
@@ -184,6 +242,9 @@ impl OnePlatformMcpServer {
 
     /// Register a single turn's server-side capability scope and return an RAII lease
     /// containing its scoped loopback URL and exact exposed tool allowlist.
+    ///
+    /// When `scope.turn_key` starts with `slot:`, the slot URL stays fixed across consecutive
+    /// turns so persistent CLI/ACP runtimes keep their MCP connection & KV cache warm.
     pub fn register_turn(&self, scope: McpTurnScope) -> McpTurnLease {
         let scoped_specs = collect_scoped_tools(&self.groups, &scope);
         let allowed_tool_names: Vec<String> = scoped_specs
@@ -195,6 +256,8 @@ impl OnePlatformMcpServer {
             .map(|spec| (spec.name.to_string(), spec.one_line_summary()))
             .collect();
         let turn_key = scope.turn_key.clone();
+        let lease_id = self.next_lease_id.fetch_add(1, Ordering::Relaxed);
+        let persistent_slot = is_persistent_slot_key(&turn_key);
         let url = format!(
             "http://{}/mcp?token={}&turn={}",
             self.addr,
@@ -202,17 +265,42 @@ impl OnePlatformMcpServer {
             percent_encode(&turn_key),
         );
         if let Ok(mut map) = self.turns.lock() {
-            map.insert(
-                turn_key.clone(),
-                Arc::new(StdMutex::new(RegisteredTurn {
-                    scope,
-                    effects: McpTurnEffects::default(),
-                })),
-            );
+            if persistent_slot {
+                if let Some(existing) = map.get(&turn_key).cloned() {
+                    if let Ok(mut guard) = existing.lock() {
+                        guard.scope = scope;
+                        guard.effects = McpTurnEffects::default();
+                        guard.lease_id = lease_id;
+                        guard.active = true;
+                    }
+                } else {
+                    map.insert(
+                        turn_key.clone(),
+                        Arc::new(StdMutex::new(RegisteredTurn {
+                            scope,
+                            effects: McpTurnEffects::default(),
+                            lease_id,
+                            active: true,
+                        })),
+                    );
+                }
+            } else {
+                map.insert(
+                    turn_key.clone(),
+                    Arc::new(StdMutex::new(RegisteredTurn {
+                        scope,
+                        effects: McpTurnEffects::default(),
+                        lease_id,
+                        active: true,
+                    })),
+                );
+            }
         }
         McpTurnLease {
             turns: self.turns.clone(),
             turn_key,
+            lease_id,
+            persistent_slot,
             mount: PlatformMcpMount {
                 server_name: ONE_MCP_SERVER_NAME.to_string(),
                 url,
@@ -220,6 +308,20 @@ impl OnePlatformMcpServer {
             },
             tool_catalog,
             consumed: false,
+        }
+    }
+
+    /// Remove a dormant persistent slot entry when its pooled runtime is evicted or shut down.
+    /// Never removes a slot whose turn is currently `active == true`.
+    pub fn evict_slot(&self, turn_key: &str) {
+        if let Ok(mut map) = self.turns.lock() {
+            let should_remove = map
+                .get(turn_key)
+                .and_then(|entry| entry.lock().ok().map(|g| !g.active))
+                .unwrap_or(false);
+            if should_remove {
+                map.remove(turn_key);
+            }
         }
     }
 
@@ -494,8 +596,13 @@ fn handle_http_exchange<R: BufRead, W: Write>(
                 return;
             }
         };
-        let RegisteredTurn { scope, effects } = &mut *guard;
-        handle_mcp_rpc_request(&payload, scope, groups, effects)
+        let RegisteredTurn {
+            scope,
+            effects,
+            active,
+            ..
+        } = &mut *guard;
+        handle_mcp_rpc_request_with_active(&payload, scope, groups, effects, *active)
     };
 
     match resp_opt {
@@ -530,6 +637,16 @@ pub fn handle_mcp_rpc_request(
     scope: &McpTurnScope,
     groups: &[Arc<dyn PlatformToolGroup>],
     effects: &mut McpTurnEffects,
+) -> Option<Value> {
+    handle_mcp_rpc_request_with_active(payload, scope, groups, effects, true)
+}
+
+fn handle_mcp_rpc_request_with_active(
+    payload: &Value,
+    scope: &McpTurnScope,
+    groups: &[Arc<dyn PlatformToolGroup>],
+    effects: &mut McpTurnEffects,
+    active: bool,
 ) -> Option<Value> {
     let id = payload.get("id").cloned();
     let method = payload
@@ -566,6 +683,13 @@ pub fn handle_mcp_rpc_request(
             }))
         }
         "tools/call" => {
+            if !active {
+                return Some(json!({
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "error": { "code": -32000, "message": "Turn is not active" }
+                }));
+            }
             let params = payload.get("params").and_then(|v| v.as_object());
             let tool_name = params
                 .and_then(|p| p.get("name"))
@@ -826,12 +950,16 @@ mod tests {
             Arc::new(StdMutex::new(RegisteredTurn {
                 scope: scope.clone(),
                 effects: McpTurnEffects::default(),
+                lease_id: 1,
+                active: true,
             })),
         );
         let scoped = collect_scoped_tools(&groups, &scope);
         let lease = McpTurnLease {
             turns: turns.clone(),
             turn_key: scope.turn_key.clone(),
+            lease_id: 1,
+            persistent_slot: false,
             mount: PlatformMcpMount {
                 server_name: ONE_MCP_SERVER_NAME.to_string(),
                 url: url.clone(),
@@ -899,5 +1027,113 @@ mod tests {
         // Expired turn must immediately reject subsequent calls.
         let (s7, _) = post_mcp_in_memory(token, &groups, &turns, &url, &rpc_call_tool(7, "test_write_doc"));
         assert_eq!(s7, 401);
+    }
+
+    #[test]
+    fn persistent_slot_stays_dormant_between_turns_and_blocks_tool_calls() {
+        let groups: Vec<Arc<dyn PlatformToolGroup>> = vec![Arc::new(SideEffectTestGroup)];
+        let turns: Arc<StdMutex<HashMap<String, Arc<StdMutex<RegisteredTurn>>>>> =
+            Arc::new(StdMutex::new(HashMap::new()));
+        let token = "slot_secret_token";
+        let slot_key = "slot:chat:rm_1:ag_1".to_string();
+        let scope = McpTurnScope {
+            turn_key: slot_key.clone(),
+            room_id: "rm_1".to_string(),
+            agent_id: "ag_1".to_string(),
+            agent_name: "方案专家".to_string(),
+            is_group_chat: true,
+            allow_room_docs: true,
+            ..Default::default()
+        };
+        let url = format!(
+            "http://127.0.0.1:0/mcp?token={}&turn={}",
+            percent_encode(token),
+            percent_encode(&slot_key)
+        );
+        turns.lock().unwrap().insert(
+            slot_key.clone(),
+            Arc::new(StdMutex::new(RegisteredTurn {
+                scope: scope.clone(),
+                effects: McpTurnEffects::default(),
+                lease_id: 1,
+                active: true,
+            })),
+        );
+        let scoped = collect_scoped_tools(&groups, &scope);
+        let lease1 = McpTurnLease {
+            turns: turns.clone(),
+            turn_key: slot_key.clone(),
+            lease_id: 1,
+            persistent_slot: true,
+            mount: PlatformMcpMount {
+                server_name: ONE_MCP_SERVER_NAME.to_string(),
+                url: url.clone(),
+                allowed_tools: scoped.iter().map(|s| s.name.to_string()).collect(),
+            },
+            tool_catalog: scoped
+                .iter()
+                .map(|s| (s.name.to_string(), s.one_line_summary()))
+                .collect(),
+            consumed: false,
+        };
+
+        // Turn 1 active: tool call works
+        let (st1, _) = post_mcp_in_memory(token, &groups, &turns, &url, &rpc_call_tool(1, "test_write_doc"));
+        assert_eq!(st1, 200);
+        let fx1 = lease1.finish();
+        assert_eq!(fx1.written_room_docs.len(), 1);
+
+        // Between turns (dormant): ping & tools/list succeed (HTTP 200), tools/call rejected (-32000)
+        let (st_ping, body_ping) = post_mcp_in_memory(
+            token,
+            &groups,
+            &turns,
+            &url,
+            &json!({"jsonrpc": "2.0", "id": 2, "method": "ping"}),
+        );
+        assert_eq!(st_ping, 200);
+        assert!(body_ping.contains("\"result\":{}"), "ping body: {body_ping}");
+
+        let (st_list, body_list) = post_mcp_in_memory(
+            token,
+            &groups,
+            &turns,
+            &url,
+            &json!({"jsonrpc": "2.0", "id": 3, "method": "tools/list"}),
+        );
+        assert_eq!(st_list, 200);
+        assert!(body_list.contains("test_write_doc"), "list body: {body_list}");
+
+        let (st_call, body_call) =
+            post_mcp_in_memory(token, &groups, &turns, &url, &rpc_call_tool(4, "test_write_doc"));
+        assert_eq!(st_call, 200);
+        assert!(body_call.contains("-32000") && body_call.contains("Turn is not active"), "dormant call body: {body_call}");
+
+        // Reactivate for Turn 2 on the exact same slot URL
+        {
+            let entry = turns.lock().unwrap().get(&slot_key).cloned().unwrap();
+            let mut g = entry.lock().unwrap();
+            g.lease_id = 2;
+            g.active = true;
+            g.effects = McpTurnEffects::default();
+        }
+        let lease2 = McpTurnLease {
+            turns: turns.clone(),
+            turn_key: slot_key.clone(),
+            lease_id: 2,
+            persistent_slot: true,
+            mount: PlatformMcpMount {
+                server_name: ONE_MCP_SERVER_NAME.to_string(),
+                url: url.clone(),
+                allowed_tools: scoped.iter().map(|s| s.name.to_string()).collect(),
+            },
+            tool_catalog: Vec::new(),
+            consumed: false,
+        };
+        let (st2, _) = post_mcp_in_memory(token, &groups, &turns, &url, &rpc_call_tool(5, "test_read_doc"));
+        assert_eq!(st2, 200);
+        let fx2 = lease2.finish();
+        assert_eq!(fx2.written_room_docs.len(), 0);
+        assert_eq!(fx2.fetched_room_docs.len(), 1);
     }
 }

@@ -80,6 +80,12 @@ pub fn run() {
             services.journal_scheduler.start();
             services.updater.attach_app(app.handle().clone());
             services.updater.start_scheduler();
+            {
+                let pool = services.runtime_pool.clone();
+                tauri::async_runtime::spawn(async move {
+                    pool.start_reaper();
+                });
+            }
 
             // Silently pre-warm slow CLI model catalogs (`agy`, `qodercli`) 4.5s after launch
             // so the first open of Agent/Model selectors renders instantaneously.
@@ -238,6 +244,7 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 if let Some(services) = app_handle.try_state::<AppServices>() {
                     services.work.abort_all_running();
+                    services.shutdown_runtime_pool();
                     services.shutdown_mcp();
                     services.local_runtime.shutdown_blocking();
                 }

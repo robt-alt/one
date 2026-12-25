@@ -13,6 +13,7 @@ use crate::infra::providers::installer::{
     uninstall_managed_npm_cli,
 };
 use crate::infra::providers::registry::{find_adapter, probe_provider_info};
+use crate::infra::providers::runtime_pool::PersistentRuntimePool;
 use crate::infra::sqlite::{settings_repo::SettingsRepo, Database};
 use crate::shared::error::{AppError, AppResult};
 use crate::shared::events::{DomainEvent, EventBus};
@@ -32,6 +33,7 @@ pub struct ProviderSetupService {
     sidecar: BuiltinSidecarManager,
     events: Arc<dyn EventBus>,
     install_states: Arc<Mutex<HashMap<String, ProviderInstallState>>>,
+    runtime_pool: Option<Arc<PersistentRuntimePool>>,
 }
 
 impl ProviderSetupService {
@@ -47,7 +49,13 @@ impl ProviderSetupService {
             sidecar,
             events,
             install_states: Arc::new(Mutex::new(HashMap::new())),
+            runtime_pool: None,
         }
+    }
+
+    pub fn with_runtime_pool(mut self, pool: Arc<PersistentRuntimePool>) -> Self {
+        self.runtime_pool = Some(pool);
+        self
     }
 
     pub fn has_active_operation(&self) -> bool {
@@ -124,6 +132,9 @@ impl ProviderSetupService {
         )?;
 
         invalidate_provider_catalog_cache(provider_id);
+        if let Some(ref pool) = self.runtime_pool {
+            pool.evict_provider(provider_id);
+        }
         self.events.emit(DomainEvent::SettingsChanged {
             settings: settings.clone(),
         });

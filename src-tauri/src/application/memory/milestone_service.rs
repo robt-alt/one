@@ -320,6 +320,8 @@ impl MilestoneService {
                 platform_mcp: None,
                 interaction_handler: None,
                 interaction_ctx: None,
+                runtime_pool: None,
+                persistent_slot_key: None,
             };
 
             let transcript = build_compact_transcript(&range_msgs, 40, 100, 120, locale);

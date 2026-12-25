@@ -251,6 +251,8 @@ pub async fn decide_next_speakers(
             platform_mcp: None,
             interaction_handler: None,
             interaction_ctx: None,
+            runtime_pool: None,
+            persistent_slot_key: None,
         };
         let coarse_res = run_provider_turn(
             provider,
@@ -366,6 +368,8 @@ pub async fn decide_next_speakers(
         platform_mcp: None,
         interaction_handler: None,
         interaction_ctx: None,
+        runtime_pool: None,
+        persistent_slot_key: None,
     };
 
     let invoke_once = |use_sid: String| {

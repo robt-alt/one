@@ -22,6 +22,7 @@ use crate::domain::reference::MessageReference;
 use crate::domain::room::{Room, UpdateRoomInput};
 use crate::infra::local_runtime::sidecar::BuiltinSidecarManager;
 use crate::infra::mcp::OnePlatformMcpServer;
+use crate::infra::providers::runtime_pool::PersistentRuntimePool;
 use crate::infra::sqlite::{
     message_repo::MessageRepo,
     milestone_repo::MilestoneRepo,
@@ -72,11 +73,18 @@ impl OrchestratorService {
         let _ = self.state.milestones.set(milestones);
     }
 
+    pub fn set_runtime_pool(&self, pool: Arc<PersistentRuntimePool>) {
+        let _ = self.state.runtime_pool.set(pool);
+    }
+
     /// Abort all active orchestration handles for a room and emit idle agent/admin statuses
     /// without posting a "paused" notice (used during room dissolution).
     pub fn abort_room_tasks_silently(&self, room_id: &str) -> usize {
         let room_repo = RoomRepo::new(self.state.db.clone());
         let cancelled = self.state.abort_room_handles(room_id);
+        if let Some(pool) = self.state.runtime_pool.get() {
+            pool.evict_room(room_id);
+        }
         if let Some(hub) = self.state.interactions.get() {
             hub.cancel_for_room(room_id);
         }

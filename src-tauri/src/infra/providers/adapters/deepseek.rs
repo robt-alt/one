@@ -201,6 +201,10 @@ impl ProviderAdapter for DeepSeekAdapter {
                 platform_mcp: req.local_ctx.and_then(|c| c.platform_mcp.as_ref()),
                 interaction_handler: req.local_ctx.and_then(|c| c.interaction_handler.as_ref()),
                 interaction_ctx: req.local_ctx.and_then(|c| c.interaction_ctx.as_ref()),
+                runtime_pool: req.local_ctx.and_then(|c| c.runtime_pool.as_ref()),
+                persistent_slot_key: req
+                    .local_ctx
+                    .and_then(|c| c.persistent_slot_key.as_deref()),
                 on_stream: req.on_stream,
             })
             .await

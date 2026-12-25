@@ -312,10 +312,16 @@ impl ProviderAdapter for ClaudeCodeAdapter {
             );
             let extra_env = collect_provider_env(self.meta().id, req.local_ctx);
             let interaction_handler = req.local_ctx.and_then(|c| c.interaction_handler.as_ref());
+            let runtime_pool = req.local_ctx.and_then(|c| c.runtime_pool.as_ref());
+            let persistent_slot_key = req
+                .local_ctx
+                .and_then(|c| c.persistent_slot_key.as_deref());
 
-            // Preferred path when interactive approval / user-input is wired: bidirectional
-            // Claude Code stdio control protocol (`--input-format stream-json --permission-prompt-tool stdio`).
-            if interaction_handler.is_some() && probe_claude_control_stdio(&exe, &extra_env).await {
+            // Preferred path when interactive approval / user-input or persistent chat pooling is wired:
+            // bidirectional Claude Code stdio control protocol (`--input-format stream-json --permission-prompt-tool stdio`).
+            if (interaction_handler.is_some() || persistent_slot_key.is_some())
+                && probe_claude_control_stdio(&exe, &extra_env).await
+            {
                 return run_claude_control_turn(ClaudeControlTurnConfig {
                     exe: &exe,
                     cwd: &cwd,
@@ -330,6 +336,8 @@ impl ProviderAdapter for ClaudeCodeAdapter {
                     platform_mcp: req.local_ctx.and_then(|c| c.platform_mcp.as_ref()),
                     interaction_handler,
                     interaction_ctx: req.local_ctx.and_then(|c| c.interaction_ctx.as_ref()),
+                    runtime_pool,
+                    persistent_slot_key,
                     on_stream: req.on_stream,
                 })
                 .await;

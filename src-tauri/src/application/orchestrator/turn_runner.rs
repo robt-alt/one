@@ -311,7 +311,14 @@ impl OrchestratorService {
         // knowledge proposals, project docs, room docs, room topics, and Workbench launches) are
         // exposed via the scoped loopback One Platform MCP server with strict server-side filtering.
         let mut turn_agent = agent.clone();
-        let turn_key = uid("turn");
+        // Persistent chat slot key shared by both the Platform MCP mount (fixed URL across turns
+        // for KV cache stability) and the PersistentRuntimePool (reuses live CLI/ACP subprocesses).
+        let slot_key = crate::infra::providers::runtime_pool::chat_slot_key(&room_id, &agent_id);
+        let turn_key = if room.is_dissolved() {
+            uid("turn")
+        } else {
+            slot_key.clone()
+        };
         if is_group_chat {
             turn_agent.sandbox_mode = "readonly".to_string();
         }
@@ -421,6 +428,9 @@ impl OrchestratorService {
             ..Default::default()
         });
         local_ctx.platform_mcp = mcp_lease.as_ref().map(|lease| lease.mount().clone());
+        if !room.is_dissolved() {
+            local_ctx.persistent_slot_key = Some(slot_key);
+        }
         if let Some(hub) = self.state.interactions.get() {
             let hub_dyn: Arc<dyn crate::domain::runtime_interaction::RuntimeInteractionHandler> =
                 hub.clone();

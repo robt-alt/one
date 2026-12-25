@@ -3,12 +3,15 @@ mod probe;
 mod updates;
 
 use serde_json::{json, Value};
+use std::any::Any;
+use std::future::Future;
 use std::path::Path;
+use std::pin::Pin;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{ChildStdin, Command};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, Command};
 
 use crate::domain::provider::ProviderTurnResult;
 use crate::domain::runtime_interaction::{
@@ -17,6 +20,9 @@ use crate::domain::runtime_interaction::{
 };
 use crate::infra::mcp::PlatformMcpMount;
 use crate::infra::providers::cli_locator::{build_augmented_path, is_windows_cmd_shim};
+use crate::infra::providers::runtime_pool::{
+    compute_fingerprint, PersistentRuntimePool, PooledRuntime, RuntimeSlotMeta, StderrRing,
+};
 use crate::infra::providers::stdio_rpc::{
     append_raw_line, format_rpc_error, write_json_line, ActiveTimeoutBudget, BufferedLineStream,
     StdioReadErr,
@@ -49,7 +55,141 @@ pub struct AcpTurnConfig<'a> {
     pub platform_mcp: Option<&'a PlatformMcpMount>,
     pub interaction_handler: Option<&'a Arc<dyn RuntimeInteractionHandler>>,
     pub interaction_ctx: Option<&'a RuntimeInteractionContext>,
+    pub runtime_pool: Option<&'a Arc<PersistentRuntimePool>>,
+    pub persistent_slot_key: Option<&'a str>,
     pub on_stream: Option<StreamCallback>,
+}
+
+/// Detect ACP / `agy` failures emitted as ordinary assistant text chunks with `stopReason = "end_turn"`
+/// instead of JSON-RPC errors (e.g. `⚠ failed to construct executor: unknown model key MODEL_PLACEHOLDER_M557: model not found`).
+pub fn is_disguised_acp_executor_error(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.len() > 600 {
+        return false;
+    }
+    let stripped = trimmed
+        .trim_start_matches('⚠')
+        .trim_start_matches('\u{fe0f}')
+        .trim_start();
+    let lower = stripped.to_ascii_lowercase();
+    lower.starts_with("failed to construct executor:")
+        || lower.starts_with("error: failed to construct executor:")
+}
+
+fn is_retryable_disguised_executor_error(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("unknown model key")
+        || lower.contains("model not found")
+        || lower.contains("loadcodeassist")
+}
+
+fn compute_acp_fingerprint(cfg: &AcpTurnConfig<'_>) -> String {
+    let mut owned: Vec<String> = Vec::new();
+    owned.push("acp".to_string());
+    owned.push(cfg.provider_id.to_string());
+    owned.push(cfg.exe.to_string_lossy().into_owned());
+    owned.push(cfg.cwd.to_string_lossy().into_owned());
+    owned.push(cfg.sandbox_mode.to_string());
+    owned.push(cfg.model.to_string());
+    owned.push(cfg.effort.to_string());
+    owned.push(format!("args:{}", cfg.extra_args.len()));
+    for a in cfg.extra_args {
+        owned.push(a.clone());
+    }
+    let mut env_sorted: Vec<(&str, &str)> = cfg
+        .extra_env
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    env_sorted.sort_unstable();
+    owned.push(format!("env:{}", env_sorted.len()));
+    for (k, v) in env_sorted {
+        owned.push(format!("{k}={v}"));
+    }
+    if let Some(mcp) = cfg
+        .platform_mcp
+        .filter(|m| !m.url.trim().is_empty() && !m.allowed_tools.is_empty())
+    {
+        owned.push("mcp:1".to_string());
+        owned.push(mcp.server_name.clone());
+        owned.push(mcp.url.clone());
+        let mut tools: Vec<&str> = mcp.allowed_tools.iter().map(String::as_str).collect();
+        tools.sort_unstable();
+        owned.push(tools.join(","));
+    } else {
+        owned.push("mcp:0".to_string());
+    }
+    let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
+    compute_fingerprint(&refs)
+}
+
+struct AcpPersistentRuntime {
+    provider_id: String,
+    fingerprint: String,
+    session_id: String,
+    child: Child,
+    stdin: ChildStdin,
+    stream: BufferedLineStream,
+    stderr: StderrRing,
+    next_rpc_id: u64,
+}
+
+impl PooledRuntime for AcpPersistentRuntime {
+    fn into_any(self: Box<Self>) -> Box<dyn Any + Send> {
+        self
+    }
+
+    fn runtime_kind(&self) -> &'static str {
+        "acp"
+    }
+
+    fn provider_id(&self) -> &str {
+        &self.provider_id
+    }
+
+    fn fingerprint(&self) -> &str {
+        &self.fingerprint
+    }
+
+    fn session_id(&self) -> &str {
+        &self.session_id
+    }
+
+    fn is_alive(&mut self) -> bool {
+        !self.stream.eof && matches!(self.child.try_wait(), Ok(None))
+    }
+
+    fn shutdown_graceful(mut self: Box<Self>) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        Box::pin(async move {
+            let _ = self.stdin.shutdown().await;
+            drop(self.stdin);
+            if tokio::time::timeout(Duration::from_millis(400), self.child.wait())
+                .await
+                .is_err()
+            {
+                let _ = self.child.kill().await;
+            }
+        })
+    }
+}
+
+async fn teardown_acp_runtime(mut rt: AcpPersistentRuntime, force_kill: bool) -> String {
+    let _ = rt.stdin.shutdown().await;
+    drop(rt.stdin);
+    if force_kill
+        || tokio::time::timeout(Duration::from_secs(2), rt.child.wait())
+            .await
+            .is_err()
+    {
+        let _ = rt.child.kill().await;
+    }
+    rt.stderr.flush_after_exit(Duration::from_millis(400)).await
+}
+
+enum AcpRetrySignal {
+    None,
+    WarmPipeFailed,
+    DisguisedExecutorError,
 }
 
 /// Await a human permission decision while concurrently monitoring ACP child stdout so
@@ -610,6 +750,8 @@ pub async fn run_acp_turn(
         platform_mcp,
         interaction_handler: None,
         interaction_ctx: None,
+        runtime_pool: None,
+        persistent_slot_key: None,
         on_stream,
     })
     .await
@@ -647,289 +789,186 @@ pub async fn run_acp_turn_with_interactions(
         platform_mcp,
         interaction_handler,
         interaction_ctx,
+        runtime_pool: None,
+        persistent_slot_key: None,
         on_stream,
     })
     .await
 }
 
 /// Execute one complete ACP JSON-RPC 2.0 stdio turn from an [`AcpTurnConfig`], supporting
-/// `session/load`, `session/fork`, `session/new`, standard mode/model/effort negotiation,
-/// live `session/update` streaming, and interactive `session/request_permission` pass-through.
+/// persistent subprocess pooling (`PersistentRuntimePool`), `session/load`, `session/fork`,
+/// `session/new`, standard mode/model/effort negotiation, live `session/update` streaming,
+/// interactive `session/request_permission` pass-through, and transparent 1-shot recovery on
+/// dead warm pipes or transient disguised executor errors (e.g. `agy` `loadCodeAssist` EOF).
 pub async fn run_acp_turn_with_config(cfg: AcpTurnConfig<'_>) -> ProviderTurnResult {
-    let mut cmd = if is_windows_cmd_shim(cfg.exe) {
-        let mut c = Command::new("cmd.exe");
-        c.arg("/C").arg(cfg.exe);
-        c
-    } else {
-        Command::new(cfg.exe)
-    };
-    cmd.args(cfg.extra_args)
-        .current_dir(cfg.cwd)
-        .env("PATH", build_augmented_path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-
-    for (k, v) in cfg.extra_env {
-        cmd.env(k, v);
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        cmd.creation_flags(0x08000000);
-    }
-
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(err) => {
-            return ProviderTurnResult {
-                session_id: cfg.session_id.to_string(),
-                returncode: 1,
-                error: format!(
-                    "Failed to spawn ACP command `{}`: {err}",
-                    cfg.exe.display()
-                ),
-                ..Default::default()
-            };
+    let (first_res, signal) = run_acp_turn_once(&cfg, true).await;
+    match signal {
+        AcpRetrySignal::None => first_res,
+        AcpRetrySignal::WarmPipeFailed => {
+            tracing::warn!(
+                "[acp] warm pooled runtime failed on `{}` (slot={:?}); cold-retrying once",
+                cfg.provider_id,
+                cfg.persistent_slot_key
+            );
+            let (retry_res, _) = run_acp_turn_once(&cfg, false).await;
+            retry_res
         }
-    };
-
-    let Some(mut stdin) = child.stdin.take() else {
-        return ProviderTurnResult {
-            session_id: cfg.session_id.to_string(),
-            returncode: 1,
-            error: "Failed to open ACP stdin pipe".to_string(),
-            ..Default::default()
-        };
-    };
-    let Some(stdout) = child.stdout.take() else {
-        return ProviderTurnResult {
-            session_id: cfg.session_id.to_string(),
-            returncode: 1,
-            error: "Failed to open ACP stdout pipe".to_string(),
-            ..Default::default()
-        };
-    };
-    let stderr_pipe = child.stderr.take();
-    let stderr_handle = tokio::spawn(async move {
-        let mut s = String::new();
-        if let Some(mut err) = stderr_pipe {
-            let _ = err.read_to_string(&mut s).await;
+        AcpRetrySignal::DisguisedExecutorError => {
+            tracing::warn!(
+                "[acp] transient disguised executor error on `{}` ({}); cold-retrying once",
+                cfg.provider_id,
+                first_res.error
+            );
+            if let Some(ref cb) = cfg.on_stream {
+                cb(StreamProgress::default());
+            }
+            let (retry_res, _) = run_acp_turn_once(&cfg, false).await;
+            retry_res
         }
-        s
-    });
+    }
+}
 
-    let cwd_str = cfg.cwd.to_string_lossy().into_owned();
-    let mut stream = BufferedLineStream::new(BufReader::new(stdout).lines());
+async fn run_acp_turn_once(
+    cfg: &AcpTurnConfig<'_>,
+    allow_warm: bool,
+) -> (ProviderTurnResult, AcpRetrySignal) {
+    let pool_slot = cfg.runtime_pool.zip(
+        cfg.persistent_slot_key
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+    );
+    let fingerprint = compute_acp_fingerprint(cfg);
+
     let mut raw_stdout = String::new();
     let mut buf = AcpTurnBuffer::default();
-    let mut active_session_id = cfg.session_id.to_string();
     let mut budget = ActiveTimeoutBudget::new(cfg.timeout_secs);
-    let mut next_rpc_id: u64 = 1;
 
-    let outcome = async {
-        // 1. Handshake (`initialize`)
-        let init_id = next_rpc_id;
-        next_rpc_id += 1;
-        let init_req = json!({
-            "jsonrpc": "2.0",
-            "id": init_id,
-            "method": "initialize",
-            "params": {
-                "protocolVersion": ACP_PROTOCOL_VERSION,
-                "clientCapabilities": {
-                    "fs": {
-                        "readTextFile": false,
-                        "writeTextFile": false
-                    },
-                    "terminal": false
-                },
-                "clientInfo": {
-                    "name": "one-desktop",
-                    "title": "One",
-                    "version": "0.1.0"
-                }
-            }
-        });
-        write_json_line(&mut stdin, &init_req)
-            .await
-            .map_err(StdioReadErr::Io)?;
-        let init_res = wait_for_rpc_response(
-            &mut stream,
-            &mut budget,
-            &mut stdin,
-            init_id,
-            false,
-            cfg.sandbox_mode,
-            cfg.platform_mcp,
-            cfg.interaction_handler,
-            cfg.interaction_ctx,
-            &mut raw_stdout,
-            &mut buf,
-            &cfg.on_stream,
-        )
-        .await?;
+    let warm_rt = if allow_warm {
+        pool_slot.and_then(|(pool, slot)| {
+            pool.checkout::<AcpPersistentRuntime>(slot, &fingerprint, cfg.session_id)
+        })
+    } else {
+        None
+    };
 
-        let agent_caps = init_res.get("agentCapabilities");
-        let supports_load_session = agent_caps
-            .and_then(|c| c.get("loadSession").or_else(|| c.get("load_session")))
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let supports_fork_session = agent_caps
-            .and_then(|c| {
-                c.get("sessionCapabilities")
-                    .or_else(|| c.get("session_capabilities"))
-            })
-            .and_then(|sc| sc.get("fork"))
-            .is_some_and(|v| !v.is_null() && v.as_bool() != Some(false));
-        let supports_http_mcp = agent_caps
-            .and_then(|c| {
-                c.get("mcpCapabilities")
-                    .or_else(|| c.get("mcp_capabilities"))
-            })
-            .and_then(|m| m.get("http"))
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let mcp_servers: Vec<Value> = if supports_http_mcp {
-            cfg.platform_mcp
-                .filter(|m| !m.url.trim().is_empty() && !m.allowed_tools.is_empty())
-                .map(|m| {
-                    vec![json!({
-                        "type": "http",
-                        "name": m.server_name,
-                        "url": m.url,
-                        "headers": []
-                    })]
-                })
-                .unwrap_or_default()
+    let (mut rt, was_warm) = if let Some(warm) = warm_rt {
+        warm.stderr.clear();
+        (*warm, true)
+    } else {
+        let mut cmd = if is_windows_cmd_shim(cfg.exe) {
+            let mut c = Command::new("cmd.exe");
+            c.arg("/C").arg(cfg.exe);
+            c
         } else {
-            Vec::new()
+            Command::new(cfg.exe)
         };
+        cmd.args(cfg.extra_args)
+            .current_dir(cfg.cwd)
+            .env("PATH", build_augmented_path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
 
-        // 2. Resume via `session/load`, fork via `session/fork`, or open `session/new`
-        let mut session_ready = false;
-        let mut session_meta = Value::Null;
-
-        if !cfg.session_id.trim().is_empty() && supports_load_session {
-            let load_id = next_rpc_id;
-            next_rpc_id += 1;
-            let load_req = json!({
-                "jsonrpc": "2.0",
-                "id": load_id,
-                "method": "session/load",
-                "params": {
-                    "sessionId": cfg.session_id.trim(),
-                    "cwd": cwd_str,
-                    "mcpServers": mcp_servers
-                }
-            });
-            write_json_line(&mut stdin, &load_req)
-                .await
-                .map_err(StdioReadErr::Io)?;
-            match wait_for_rpc_response(
-                &mut stream,
-                &mut budget,
-                &mut stdin,
-                load_id,
-                false, // Ignore history replay notifications
-                cfg.sandbox_mode,
-                cfg.platform_mcp,
-                cfg.interaction_handler,
-                cfg.interaction_ctx,
-                &mut raw_stdout,
-                &mut buf,
-                &cfg.on_stream,
-            )
-            .await
-            {
-                Ok(res) => {
-                    active_session_id = cfg.session_id.trim().to_string();
-                    session_meta = res;
-                    session_ready = true;
-                }
-                Err(StdioReadErr::TimedOut) => return Err(StdioReadErr::TimedOut),
-                Err(StdioReadErr::Io(err)) => {
-                    if stream.eof {
-                        return Err(StdioReadErr::Io(err));
-                    }
-                }
-            }
-        } else if cfg.session_id.trim().is_empty()
-            && !cfg.fork_from_session_id.trim().is_empty()
-            && supports_fork_session
-        {
-            let fork_id = next_rpc_id;
-            next_rpc_id += 1;
-            let fork_req = json!({
-                "jsonrpc": "2.0",
-                "id": fork_id,
-                "method": "session/fork",
-                "params": {
-                    "sessionId": cfg.fork_from_session_id.trim(),
-                    "cwd": cwd_str,
-                    "mcpServers": mcp_servers
-                }
-            });
-            write_json_line(&mut stdin, &fork_req)
-                .await
-                .map_err(StdioReadErr::Io)?;
-            match wait_for_rpc_response(
-                &mut stream,
-                &mut budget,
-                &mut stdin,
-                fork_id,
-                false,
-                cfg.sandbox_mode,
-                cfg.platform_mcp,
-                cfg.interaction_handler,
-                cfg.interaction_ctx,
-                &mut raw_stdout,
-                &mut buf,
-                &cfg.on_stream,
-            )
-            .await
-            {
-                Ok(res) => {
-                    if let Some(sid) = res
-                        .get("sessionId")
-                        .and_then(|v| v.as_str())
-                        .filter(|s| !s.is_empty())
-                    {
-                        active_session_id = sid.to_string();
-                        session_meta = res;
-                        session_ready = true;
-                    }
-                }
-                Err(StdioReadErr::TimedOut) => return Err(StdioReadErr::TimedOut),
-                Err(StdioReadErr::Io(err)) => {
-                    if stream.eof {
-                        return Err(StdioReadErr::Io(err));
-                    }
-                }
-            }
+        for (k, v) in cfg.extra_env {
+            cmd.env(k, v);
         }
 
-        if !session_ready {
-            let new_id = next_rpc_id;
-            next_rpc_id += 1;
-            let new_req = json!({
+        #[cfg(target_os = "windows")]
+        {
+            cmd.creation_flags(0x08000000);
+        }
+
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(err) => {
+                return (
+                    ProviderTurnResult {
+                        session_id: cfg.session_id.to_string(),
+                        returncode: 1,
+                        error: format!(
+                            "Failed to spawn ACP command `{}`: {err}",
+                            cfg.exe.display()
+                        ),
+                        ..Default::default()
+                    },
+                    AcpRetrySignal::None,
+                );
+            }
+        };
+
+        let Some(stdin) = child.stdin.take() else {
+            return (
+                ProviderTurnResult {
+                    session_id: cfg.session_id.to_string(),
+                    returncode: 1,
+                    error: "Failed to open ACP stdin pipe".to_string(),
+                    ..Default::default()
+                },
+                AcpRetrySignal::None,
+            );
+        };
+        let Some(stdout) = child.stdout.take() else {
+            return (
+                ProviderTurnResult {
+                    session_id: cfg.session_id.to_string(),
+                    returncode: 1,
+                    error: "Failed to open ACP stdout pipe".to_string(),
+                    ..Default::default()
+                },
+                AcpRetrySignal::None,
+            );
+        };
+        let stderr = match child.stderr.take() {
+            Some(pipe) => StderrRing::spawn(pipe),
+            None => StderrRing::default(),
+        };
+
+        let mut rt = AcpPersistentRuntime {
+            provider_id: cfg.provider_id.to_string(),
+            fingerprint,
+            session_id: cfg.session_id.to_string(),
+            child,
+            stdin,
+            stream: BufferedLineStream::new(BufReader::new(stdout).lines()),
+            stderr,
+            next_rpc_id: 1,
+        };
+
+        let cwd_str = cfg.cwd.to_string_lossy().into_owned();
+        let init_outcome = async {
+            // 1. Handshake (`initialize`)
+            let init_id = rt.next_rpc_id;
+            rt.next_rpc_id += 1;
+            let init_req = json!({
                 "jsonrpc": "2.0",
-                "id": new_id,
-                "method": "session/new",
+                "id": init_id,
+                "method": "initialize",
                 "params": {
-                    "cwd": cwd_str,
-                    "mcpServers": mcp_servers
+                    "protocolVersion": ACP_PROTOCOL_VERSION,
+                    "clientCapabilities": {
+                        "fs": {
+                            "readTextFile": false,
+                            "writeTextFile": false
+                        },
+                        "terminal": false
+                    },
+                    "clientInfo": {
+                        "name": "one-desktop",
+                        "title": "One",
+                        "version": "0.1.0"
+                    }
                 }
             });
-            write_json_line(&mut stdin, &new_req)
+            write_json_line(&mut rt.stdin, &init_req)
                 .await
                 .map_err(StdioReadErr::Io)?;
-            let new_res = wait_for_rpc_response(
-                &mut stream,
+            let init_res = wait_for_rpc_response(
+                &mut rt.stream,
                 &mut budget,
-                &mut stdin,
-                new_id,
+                &mut rt.stdin,
+                init_id,
                 false,
                 cfg.sandbox_mode,
                 cfg.platform_mcp,
@@ -940,38 +979,270 @@ pub async fn run_acp_turn_with_config(cfg: AcpTurnConfig<'_>) -> ProviderTurnRes
                 &cfg.on_stream,
             )
             .await?;
-            if let Some(sid) = new_res
-                .get("sessionId")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.is_empty())
+
+            let agent_caps = init_res.get("agentCapabilities");
+            let supports_load_session = agent_caps
+                .and_then(|c| c.get("loadSession").or_else(|| c.get("load_session")))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let supports_fork_session = agent_caps
+                .and_then(|c| {
+                    c.get("sessionCapabilities")
+                        .or_else(|| c.get("session_capabilities"))
+                })
+                .and_then(|sc| sc.get("fork"))
+                .is_some_and(|v| !v.is_null() && v.as_bool() != Some(false));
+            let supports_http_mcp = agent_caps
+                .and_then(|c| {
+                    c.get("mcpCapabilities")
+                        .or_else(|| c.get("mcp_capabilities"))
+                })
+                .and_then(|m| m.get("http"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let mcp_servers: Vec<Value> = if supports_http_mcp {
+                cfg.platform_mcp
+                    .filter(|m| !m.url.trim().is_empty() && !m.allowed_tools.is_empty())
+                    .map(|m| {
+                        vec![json!({
+                            "type": "http",
+                            "name": m.server_name,
+                            "url": m.url,
+                            "headers": []
+                        })]
+                    })
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+
+            // 2. Resume via `session/load`, fork via `session/fork`, or open `session/new`
+            let mut session_ready = false;
+            let mut session_meta = Value::Null;
+
+            if !cfg.session_id.trim().is_empty() && supports_load_session {
+                let load_id = rt.next_rpc_id;
+                rt.next_rpc_id += 1;
+                let load_req = json!({
+                    "jsonrpc": "2.0",
+                    "id": load_id,
+                    "method": "session/load",
+                    "params": {
+                        "sessionId": cfg.session_id.trim(),
+                        "cwd": cwd_str,
+                        "mcpServers": mcp_servers
+                    }
+                });
+                write_json_line(&mut rt.stdin, &load_req)
+                    .await
+                    .map_err(StdioReadErr::Io)?;
+                match wait_for_rpc_response(
+                    &mut rt.stream,
+                    &mut budget,
+                    &mut rt.stdin,
+                    load_id,
+                    false, // Ignore history replay notifications
+                    cfg.sandbox_mode,
+                    cfg.platform_mcp,
+                    cfg.interaction_handler,
+                    cfg.interaction_ctx,
+                    &mut raw_stdout,
+                    &mut buf,
+                    &cfg.on_stream,
+                )
+                .await
+                {
+                    Ok(res) => {
+                        rt.session_id = cfg.session_id.trim().to_string();
+                        session_meta = res;
+                        session_ready = true;
+                    }
+                    Err(StdioReadErr::TimedOut) => return Err(StdioReadErr::TimedOut),
+                    Err(StdioReadErr::Io(err)) => {
+                        if rt.stream.eof {
+                            return Err(StdioReadErr::Io(err));
+                        }
+                    }
+                }
+            } else if cfg.session_id.trim().is_empty()
+                && !cfg.fork_from_session_id.trim().is_empty()
+                && supports_fork_session
             {
-                active_session_id = sid.to_string();
+                let fork_id = rt.next_rpc_id;
+                rt.next_rpc_id += 1;
+                let fork_req = json!({
+                    "jsonrpc": "2.0",
+                    "id": fork_id,
+                    "method": "session/fork",
+                    "params": {
+                        "sessionId": cfg.fork_from_session_id.trim(),
+                        "cwd": cwd_str,
+                        "mcpServers": mcp_servers
+                    }
+                });
+                write_json_line(&mut rt.stdin, &fork_req)
+                    .await
+                    .map_err(StdioReadErr::Io)?;
+                match wait_for_rpc_response(
+                    &mut rt.stream,
+                    &mut budget,
+                    &mut rt.stdin,
+                    fork_id,
+                    false,
+                    cfg.sandbox_mode,
+                    cfg.platform_mcp,
+                    cfg.interaction_handler,
+                    cfg.interaction_ctx,
+                    &mut raw_stdout,
+                    &mut buf,
+                    &cfg.on_stream,
+                )
+                .await
+                {
+                    Ok(res) => {
+                        if let Some(sid) = res
+                            .get("sessionId")
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.is_empty())
+                        {
+                            rt.session_id = sid.to_string();
+                            session_meta = res;
+                            session_ready = true;
+                        }
+                    }
+                    Err(StdioReadErr::TimedOut) => return Err(StdioReadErr::TimedOut),
+                    Err(StdioReadErr::Io(err)) => {
+                        if rt.stream.eof {
+                            return Err(StdioReadErr::Io(err));
+                        }
+                    }
+                }
             }
-            session_meta = new_res;
+
+            if !session_ready {
+                let new_id = rt.next_rpc_id;
+                rt.next_rpc_id += 1;
+                let new_req = json!({
+                    "jsonrpc": "2.0",
+                    "id": new_id,
+                    "method": "session/new",
+                    "params": {
+                        "cwd": cwd_str,
+                        "mcpServers": mcp_servers
+                    }
+                });
+                write_json_line(&mut rt.stdin, &new_req)
+                    .await
+                    .map_err(StdioReadErr::Io)?;
+                let new_res = wait_for_rpc_response(
+                    &mut rt.stream,
+                    &mut budget,
+                    &mut rt.stdin,
+                    new_id,
+                    false,
+                    cfg.sandbox_mode,
+                    cfg.platform_mcp,
+                    cfg.interaction_handler,
+                    cfg.interaction_ctx,
+                    &mut raw_stdout,
+                    &mut buf,
+                    &cfg.on_stream,
+                )
+                .await?;
+                if let Some(sid) = new_res
+                    .get("sessionId")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                {
+                    rt.session_id = sid.to_string();
+                }
+                session_meta = new_res;
+            }
+
+            // 2b. Optional ACP session configuration (mode, model, effort)
+            negotiate_acp_session_options(
+                &rt.session_id,
+                &session_meta,
+                cfg,
+                &mut rt.next_rpc_id,
+                &mut rt.stream,
+                &mut budget,
+                &mut rt.stdin,
+                &mut raw_stdout,
+                &mut buf,
+            )
+            .await?;
+
+            Ok::<(), StdioReadErr>(())
+        }
+        .await;
+
+        if let Err(err) = init_outcome {
+            let sid = rt.session_id.clone();
+            let timed_out = matches!(err, StdioReadErr::TimedOut);
+            let raw_stderr = teardown_acp_runtime(rt, true).await;
+            let (final_thinking, final_text) = buf.merged_thinking_and_text();
+            let clean_text = final_text.trim().to_string();
+            return match err {
+                StdioReadErr::TimedOut => (
+                    ProviderTurnResult {
+                        text: clean_text,
+                        thinking: final_thinking,
+                        session_id: sid,
+                        raw_stdout,
+                        raw_stderr,
+                        returncode: 124,
+                        error: format!(
+                            "ACP agent `{}` timed out after {}s",
+                            cfg.provider_id, cfg.timeout_secs
+                        ),
+                        error_code: "provider.cli_timeout".to_string(),
+                        error_params: json!({ "provider": cfg.provider_id, "seconds": cfg.timeout_secs }),
+                        denied_actions: buf.denied_actions,
+                        activity_steps: buf.steps,
+                    },
+                    AcpRetrySignal::None,
+                ),
+                StdioReadErr::Io(rpc_err) => {
+                    let _ = timed_out;
+                    let err_detail = if !raw_stderr.trim().is_empty() {
+                        let snippet: String = raw_stderr.trim().chars().take(400).collect();
+                        format!("{rpc_err}\n{snippet}")
+                    } else {
+                        rpc_err
+                    };
+                    (
+                        ProviderTurnResult {
+                            text: String::new(),
+                            thinking: final_thinking,
+                            session_id: sid,
+                            raw_stdout,
+                            raw_stderr,
+                            returncode: 1,
+                            error: err_detail,
+                            denied_actions: buf.denied_actions,
+                            activity_steps: buf.steps,
+                            ..Default::default()
+                        },
+                        AcpRetrySignal::None,
+                    )
+                }
+            };
         }
 
-        // 2b. Optional ACP session configuration (mode, model, effort)
-        negotiate_acp_session_options(
-            &active_session_id,
-            &session_meta,
-            &cfg,
-            &mut next_rpc_id,
-            &mut stream,
-            &mut budget,
-            &mut stdin,
-            &mut raw_stdout,
-            &mut buf,
-        )
-        .await?;
+        (rt, false)
+    };
 
-        // 3. Send prompt turn (`session/prompt`) and stream live `session/update` chunks
-        let prompt_id = next_rpc_id;
+    // 3. Send prompt turn (`session/prompt`) and stream live `session/update` chunks
+    let outcome = async {
+        let prompt_id = rt.next_rpc_id;
+        rt.next_rpc_id += 1;
         let prompt_req = json!({
             "jsonrpc": "2.0",
             "id": prompt_id,
             "method": "session/prompt",
             "params": {
-                "sessionId": active_session_id,
+                "sessionId": rt.session_id,
                 "prompt": [
                     {
                         "type": "text",
@@ -980,23 +1251,23 @@ pub async fn run_acp_turn_with_config(cfg: AcpTurnConfig<'_>) -> ProviderTurnRes
                 ]
             }
         });
-        write_json_line(&mut stdin, &prompt_req)
+        write_json_line(&mut rt.stdin, &prompt_req)
             .await
             .map_err(StdioReadErr::Io)?;
         // Persist the newly opened/forked ACP session ID immediately once `session/prompt` is sent
         // so an interruption on Turn 1 can resume the exact native session on retry.
-        if !active_session_id.is_empty() && active_session_id != cfg.session_id.trim() {
+        if !was_warm && !rt.session_id.is_empty() && rt.session_id != cfg.session_id.trim() {
             if let Some(ref cb) = cfg.on_stream {
                 cb(StreamProgress {
-                    session_id: Some(active_session_id.clone()),
+                    session_id: Some(rt.session_id.clone()),
                     ..Default::default()
                 });
             }
         }
-        let prompt_res = wait_for_rpc_response(
-            &mut stream,
+        wait_for_rpc_response(
+            &mut rt.stream,
             &mut budget,
-            &mut stdin,
+            &mut rt.stdin,
             prompt_id,
             true,
             cfg.sandbox_mode,
@@ -1007,50 +1278,62 @@ pub async fn run_acp_turn_with_config(cfg: AcpTurnConfig<'_>) -> ProviderTurnRes
             &mut buf,
             &cfg.on_stream,
         )
-        .await?;
-
-        Ok::<Value, StdioReadErr>(prompt_res)
+        .await
     }
     .await;
 
-    // Close stdin cleanly to signal EOF before waiting/killing child.
-    let _ = stdin.shutdown().await;
-    drop(stdin);
-
-    let timed_out = matches!(outcome, Err(StdioReadErr::TimedOut));
-    if timed_out
-        || tokio::time::timeout(Duration::from_secs(2), child.wait())
-            .await
-            .is_err()
-    {
-        let _ = child.kill().await;
-    }
-
-    let raw_stderr = stderr_handle.await.unwrap_or_default();
+    let active_session_id = rt.session_id.clone();
     let (final_thinking, final_text) = buf.merged_thinking_and_text();
     let clean_text = final_text.trim().to_string();
 
-    if timed_out {
-        return ProviderTurnResult {
-            text: clean_text,
-            thinking: final_thinking,
-            session_id: active_session_id,
-            raw_stdout,
-            raw_stderr,
-            returncode: 124,
-            error: format!(
-                "ACP agent `{}` timed out after {}s",
-                cfg.provider_id, cfg.timeout_secs
-            ),
-            error_code: "provider.cli_timeout".to_string(),
-            error_params: json!({ "provider": cfg.provider_id, "seconds": cfg.timeout_secs }),
-            denied_actions: buf.denied_actions,
-            activity_steps: buf.steps,
-        };
-    }
-
     match outcome {
+        Err(StdioReadErr::TimedOut) => {
+            let raw_stderr = teardown_acp_runtime(rt, true).await;
+            (
+                ProviderTurnResult {
+                    text: clean_text,
+                    thinking: final_thinking,
+                    session_id: active_session_id,
+                    raw_stdout,
+                    raw_stderr,
+                    returncode: 124,
+                    error: format!(
+                        "ACP agent `{}` timed out after {}s",
+                        cfg.provider_id, cfg.timeout_secs
+                    ),
+                    error_code: "provider.cli_timeout".to_string(),
+                    error_params: json!({ "provider": cfg.provider_id, "seconds": cfg.timeout_secs }),
+                    denied_actions: buf.denied_actions,
+                    activity_steps: buf.steps,
+                },
+                AcpRetrySignal::None,
+            )
+        }
         Ok(prompt_res) => {
+            if is_disguised_acp_executor_error(&clean_text) {
+                let raw_stderr = teardown_acp_runtime(rt, false).await;
+                let signal = if is_retryable_disguised_executor_error(&clean_text) {
+                    AcpRetrySignal::DisguisedExecutorError
+                } else {
+                    AcpRetrySignal::None
+                };
+                return (
+                    ProviderTurnResult {
+                        text: String::new(),
+                        thinking: final_thinking,
+                        session_id: active_session_id,
+                        raw_stdout,
+                        raw_stderr,
+                        returncode: 1,
+                        error: clean_text,
+                        denied_actions: buf.denied_actions,
+                        activity_steps: buf.steps,
+                        ..Default::default()
+                    },
+                    signal,
+                );
+            }
+
             let stop_reason = prompt_res
                 .get("stopReason")
                 .or_else(|| prompt_res.get("stop_reason"))
@@ -1062,6 +1345,7 @@ pub async fn run_acp_turn_with_config(cfg: AcpTurnConfig<'_>) -> ProviderTurnRes
                 "cancelled" | "canceled" | "refusal" | "error"
             );
             if clean_text.is_empty() && (abnormal_stop || !buf.denied_actions.is_empty()) {
+                let raw_stderr = teardown_acp_runtime(rt, false).await;
                 let err_msg = if !buf.denied_actions.is_empty() {
                     format!(
                         "ACP agent `{}` ended with empty output after denied action(s): {}",
@@ -1074,34 +1358,40 @@ pub async fn run_acp_turn_with_config(cfg: AcpTurnConfig<'_>) -> ProviderTurnRes
                         cfg.provider_id
                     )
                 };
-                return ProviderTurnResult {
-                    text: String::new(),
-                    thinking: final_thinking,
-                    session_id: active_session_id,
-                    raw_stdout,
-                    raw_stderr,
-                    returncode: 1,
-                    error: err_msg,
-                    denied_actions: buf.denied_actions,
-                    activity_steps: buf.steps,
-                    ..Default::default()
-                };
+                return (
+                    ProviderTurnResult {
+                        text: String::new(),
+                        thinking: final_thinking,
+                        session_id: active_session_id,
+                        raw_stdout,
+                        raw_stderr,
+                        returncode: 1,
+                        error: err_msg,
+                        denied_actions: buf.denied_actions,
+                        activity_steps: buf.steps,
+                        ..Default::default()
+                    },
+                    AcpRetrySignal::None,
+                );
             }
-            ProviderTurnResult {
-                text: clean_text,
-                thinking: final_thinking,
-                session_id: active_session_id,
-                raw_stdout,
-                raw_stderr,
-                returncode: 0,
-                error: String::new(),
-                denied_actions: buf.denied_actions,
-                activity_steps: buf.steps,
-                ..Default::default()
-            }
-        }
-        Err(StdioReadErr::Io(rpc_err)) => {
-            if !clean_text.is_empty() {
+
+            // Healthy completed turn: return live runtime to pool if opted in, otherwise tear down.
+            let raw_stderr = if let Some((pool, slot_key)) = pool_slot {
+                if !active_session_id.is_empty() && !abnormal_stop && rt.is_alive() {
+                    let snap = rt.stderr.snapshot();
+                    pool.checkin(
+                        RuntimeSlotMeta::from_slot(slot_key, cfg.provider_id),
+                        Box::new(rt),
+                    );
+                    snap
+                } else {
+                    teardown_acp_runtime(rt, false).await
+                }
+            } else {
+                teardown_acp_runtime(rt, false).await
+            };
+
+            (
                 ProviderTurnResult {
                     text: clean_text,
                     thinking: final_thinking,
@@ -1113,7 +1403,28 @@ pub async fn run_acp_turn_with_config(cfg: AcpTurnConfig<'_>) -> ProviderTurnRes
                     denied_actions: buf.denied_actions,
                     activity_steps: buf.steps,
                     ..Default::default()
-                }
+                },
+                AcpRetrySignal::None,
+            )
+        }
+        Err(StdioReadErr::Io(rpc_err)) => {
+            let raw_stderr = teardown_acp_runtime(rt, true).await;
+            if !clean_text.is_empty() {
+                (
+                    ProviderTurnResult {
+                        text: clean_text,
+                        thinking: final_thinking,
+                        session_id: active_session_id,
+                        raw_stdout,
+                        raw_stderr,
+                        returncode: 0,
+                        error: String::new(),
+                        denied_actions: buf.denied_actions,
+                        activity_steps: buf.steps,
+                        ..Default::default()
+                    },
+                    AcpRetrySignal::None,
+                )
             } else {
                 let err_detail = if !raw_stderr.trim().is_empty() {
                     let snippet: String = raw_stderr.trim().chars().take(400).collect();
@@ -1121,20 +1432,27 @@ pub async fn run_acp_turn_with_config(cfg: AcpTurnConfig<'_>) -> ProviderTurnRes
                 } else {
                     rpc_err
                 };
-                ProviderTurnResult {
-                    text: String::new(),
-                    thinking: final_thinking,
-                    session_id: active_session_id,
-                    raw_stdout,
-                    raw_stderr,
-                    returncode: 1,
-                    error: err_detail,
-                    denied_actions: buf.denied_actions,
-                    activity_steps: buf.steps,
-                    ..Default::default()
-                }
+                let signal = if was_warm {
+                    AcpRetrySignal::WarmPipeFailed
+                } else {
+                    AcpRetrySignal::None
+                };
+                (
+                    ProviderTurnResult {
+                        text: String::new(),
+                        thinking: final_thinking,
+                        session_id: active_session_id,
+                        raw_stdout,
+                        raw_stderr,
+                        returncode: 1,
+                        error: err_detail,
+                        denied_actions: buf.denied_actions,
+                        activity_steps: buf.steps,
+                        ..Default::default()
+                    },
+                    signal,
+                )
             }
         }
-        Err(StdioReadErr::TimedOut) => unreachable!(),
     }
 }

@@ -453,6 +453,10 @@ impl ProviderAdapter for CodexAdapter {
                     preapprove_mcp_flag: caps.supports_mcp_default_approval_mode,
                     interaction_handler: req.local_ctx.and_then(|c| c.interaction_handler.as_ref()),
                     interaction_ctx: req.local_ctx.and_then(|c| c.interaction_ctx.as_ref()),
+                    runtime_pool: req.local_ctx.and_then(|c| c.runtime_pool.as_ref()),
+                    persistent_slot_key: req
+                        .local_ctx
+                        .and_then(|c| c.persistent_slot_key.as_deref()),
                     on_stream: req.on_stream,
                 })
                 .await;

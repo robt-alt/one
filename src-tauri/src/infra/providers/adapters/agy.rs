@@ -362,15 +362,21 @@ impl ProviderAdapter for AgyAdapter {
 
             let interaction_handler = req.local_ctx.and_then(|c| c.interaction_handler.as_ref());
             let platform_mcp = req.local_ctx.and_then(|c| c.platform_mcp.as_ref());
+            let runtime_pool = req.local_ctx.and_then(|c| c.runtime_pool.as_ref());
+            let persistent_slot_key = req
+                .local_ctx
+                .and_then(|c| c.persistent_slot_key.as_deref());
             let has_json_schema = req
                 .local_ctx
                 .and_then(|c| c.json_schema.as_ref())
                 .is_some();
 
-            // Preferred interactive / MCP path: Antigravity ACP stdio server (`agy acp --stdio`).
-            // Admin routing (no interaction handler & no Platform MCP) and schema-constrained turns
-            // stay on fast `agy -p`.
-            if (interaction_handler.is_some() || platform_mcp.is_some())
+            // Preferred interactive / MCP / pooled path: Antigravity ACP stdio server (`agy acp --stdio`).
+            // Admin routing (no interaction handler, no Platform MCP, no persistent slot) and
+            // schema-constrained turns stay on fast `agy -p`.
+            if (interaction_handler.is_some()
+                || platform_mcp.is_some()
+                || persistent_slot_key.is_some())
                 && !has_json_schema
                 && probe_acp_stdio(&exe, &["acp", "--stdio"], &extra_env).await
             {
@@ -391,6 +397,8 @@ impl ProviderAdapter for AgyAdapter {
                     platform_mcp,
                     interaction_handler,
                     interaction_ctx: req.local_ctx.and_then(|c| c.interaction_ctx.as_ref()),
+                    runtime_pool,
+                    persistent_slot_key,
                     on_stream: req.on_stream.clone(),
                 })
                 .await;

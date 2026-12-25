@@ -26,6 +26,7 @@ use crate::domain::settings::AppSettings;
 use crate::infra::local_runtime::sidecar::BuiltinSidecarManager;
 use crate::infra::providers::process_runner::run_provider_turn;
 use crate::infra::providers::registry::adapter_capabilities;
+use crate::infra::providers::runtime_pool::{chat_slot_key, PersistentRuntimePool};
 use crate::infra::providers::LocalProviderContext;
 use crate::infra::sqlite::{
     journal_repo::{JournalRepo, NewJournalRecord},
@@ -74,6 +75,7 @@ pub struct JournalService {
     activity: ProviderActivityHub,
     events: Arc<dyn EventBus>,
     experience_distiller: Option<ExperienceDistiller>,
+    runtime_pool: Option<Arc<PersistentRuntimePool>>,
     member_locks: MemberLockMap,
 }
 
@@ -95,8 +97,14 @@ impl JournalService {
             activity,
             events,
             experience_distiller: None,
+            runtime_pool: None,
             member_locks: Arc::new(StdMutex::new(HashMap::new())),
         }
+    }
+
+    pub fn with_runtime_pool(mut self, pool: Arc<PersistentRuntimePool>) -> Self {
+        self.runtime_pool = Some(pool);
+        self
     }
 
     pub fn with_experience_distiller(mut self, distiller: ExperienceDistiller) -> Self {
@@ -183,6 +191,9 @@ impl JournalService {
             return Err(AppError::not_found("room.member_not_found"));
         }
         let latest_id = self.msg_repo.latest_msg_id(room_id).unwrap_or(0);
+        if let Some(ref pool) = self.runtime_pool {
+            pool.evict_slot(&chat_slot_key(room_id, agent_id));
+        }
         self.room_repo
             .rollover_member_session_keep_memory(room_id, agent_id, latest_id)?;
         let updated = self
@@ -1188,6 +1199,8 @@ impl JournalService {
             platform_mcp: None,
             interaction_handler: None,
             interaction_ctx: None,
+            runtime_pool: None,
+            persistent_slot_key: None,
         }
     }
 }
