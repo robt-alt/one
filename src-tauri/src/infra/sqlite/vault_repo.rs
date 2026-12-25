@@ -135,9 +135,9 @@ impl VaultRepo {
             r#"
             SELECT * FROM memories
             WHERE scope = 'global'
-               OR (?1 != '' AND root_workspace_id = ?1)
-               OR (?1 = '' AND root_workspace_id = '')
-               OR (?2 != '' AND scope = 'agent' AND agent_id = ?2)
+               OR (scope = 'project' AND ?1 != '' AND root_workspace_id = ?1)
+               OR (scope = 'project' AND ?1 = '' AND root_workspace_id = '')
+               OR (scope = 'agent' AND ?2 != '' AND agent_id = ?2)
             ORDER BY updated_at DESC
             LIMIT 200
             "#,

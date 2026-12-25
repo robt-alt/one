@@ -340,6 +340,17 @@ impl OrchestratorService {
         req: &McpHuddleOpenRequest,
         parent_trigger_msg_id: Option<i64>,
     ) -> AppResult<Room> {
+        self.start_role_huddle_inner(parent_room_id, lead_agent_id, req, parent_trigger_msg_id, None)
+    }
+
+    fn start_role_huddle_inner(
+        &self,
+        parent_room_id: &str,
+        lead_agent_id: &str,
+        req: &McpHuddleOpenRequest,
+        parent_trigger_msg_id: Option<i64>,
+        extra_opening_meta: Option<Map<String, serde_json::Value>>,
+    ) -> AppResult<Room> {
         let room_repo = RoomRepo::new(self.state.db.clone());
         let msg_repo = MessageRepo::new(self.state.db.clone());
 
@@ -515,6 +526,11 @@ impl OrchestratorService {
         open_meta.insert("avatar_color".to_string(), json!(lead.agent.avatar_color));
         open_meta.insert("title".to_string(), json!(lead.agent.title));
         open_meta.insert("triggered_by_name".to_string(), json!("发起角色小群"));
+        if let Some(extra) = extra_opening_meta {
+            for (k, v) in extra {
+                open_meta.insert(k, v);
+            }
+        }
         let open_text = if trimmed_brief.chars().count() > HUDDLE_BRIEF_INLINE_MAX_CHARS {
             let doc_repo = RoomDocRepo::new(self.state.db.clone());
             let doc_title = format!("Brief: {}", take_chars(&huddle.name, 64));
@@ -710,6 +726,7 @@ impl OrchestratorService {
         let brief = format!(
             "TASK: Adversarial blind-spot peer review of Lead solo reply (main-group msg #{target_msg_id}{doc_hint}).\n\
              GOAL: Do NOT rubber-stamp. Hunt for hidden risks, missing trade-offs, cross-platform/concurrency/security/license blind spots, broken assumptions, and concrete overturners.\n\
+             VERDICT_TAG: If the original reply is completely solid with zero material blind spots or revisions needed, include standalone `[PEER_REVIEW_PASS]` in huddle notes; otherwise list concrete missed dimensions.\n\
              LEAD_EXCERPT:\n{excerpt}"
         );
 
@@ -721,24 +738,16 @@ impl OrchestratorService {
             journal_ids: Vec::new(),
             message_ranges: vec![(target_msg.id, target_msg.id)],
         };
-        let huddle = self.start_role_huddle(parent_room_id, &lead_id, &req, Some(target_msg.id))?;
-
-        // Tag the huddle opening message so `conclude_role_huddle` links conclusions back into
-        // the Lead's personal collaboration calibration loop.
-        if let Ok(msgs) = msg_repo.list(&huddle.id, 0, 5) {
-            if let Some(opening) = msgs.iter().find(|m| {
-                m.meta
-                    .get("is_huddle_opening")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false)
-            }) {
-                let mut patch = Map::new();
-                patch.insert("is_peer_review_huddle".to_string(), json!(true));
-                patch.insert("peer_review_target_msg_id".to_string(), json!(target_msg.id));
-                let _ = msg_repo.patch_meta(opening.id, &patch);
-            }
-        }
-        Ok(huddle)
+        let mut opening_extra = Map::new();
+        opening_extra.insert("is_peer_review_huddle".to_string(), json!(true));
+        opening_extra.insert("peer_review_target_msg_id".to_string(), json!(target_msg.id));
+        self.start_role_huddle_inner(
+            parent_room_id,
+            &lead_id,
+            &req,
+            Some(target_msg.id),
+            Some(opening_extra),
+        )
     }
 
     /// Transition an active Role Huddle to `awaiting_human` and update the parent-room progress
@@ -927,8 +936,9 @@ impl OrchestratorService {
                     .as_ref()
                     .map(|a| a.id.as_str())
                     .unwrap_or(&huddle.huddle_lead_agent_id);
+                let stripped_pass = strip_peer_review_pass_tag(&final_conclusion);
                 let rendered_conclusion = strip_self_directives(&render_member_key_mentions(
-                    &final_conclusion,
+                    &stripped_pass,
                     &parent.members,
                 ));
                 if let Ok(posted) = msg_repo.add(
@@ -998,7 +1008,9 @@ impl OrchestratorService {
         };
 
         // 4. If this huddle was triggered via one-click "找队友复核" on a solo Lead reply,
-        //    feed the peer-review findings into the Lead's personal collaboration calibration loop.
+        //    feed the peer-review outcome into the Lead's personal calibration loop:
+        //    - Verified solid (`[PEER_REVIEW_PASS]` without P0/VETO flags) -> `solo_ok` (fair decay)
+        //    - Material blind spots surfaced -> `solo_miss` (`peer_review_catch`)
         if let Some(opening) = huddle_messages.iter().find(|m| {
             m.meta
                 .get("is_peer_review_huddle")
@@ -1010,18 +1022,24 @@ impl OrchestratorService {
                 .get("peer_review_target_msg_id")
                 .and_then(|v| v.as_i64());
             if let Some(distiller) = self.state.experience_distiller.get() {
-                if !huddle.huddle_lead_agent_id.trim().is_empty()
-                    && !final_conclusion.trim().is_empty()
-                {
+                let clean_final = strip_peer_review_pass_tag(&final_conclusion);
+                if !huddle.huddle_lead_agent_id.trim().is_empty() && !clean_final.trim().is_empty() {
+                    let is_clean_pass =
+                        peer_review_marked_clean_pass(&huddle_messages, &final_conclusion);
+                    let defect_note = if is_clean_pass {
+                        String::new()
+                    } else {
+                        take_chars(clean_final.trim(), 240)
+                    };
                     distiller.record_role_lead_calibration_outcome(
                         &huddle.parent_room_id,
                         huddle.huddle_lead_agent_id.trim(),
-                        "solo_miss",
-                        "peer_review_catch",
-                        1,
+                        if is_clean_pass { "solo_ok" } else { "solo_miss" },
+                        if is_clean_pass { "peer_review_pass" } else { "peer_review_catch" },
+                        if is_clean_pass { 0 } else { 1 },
                         target_msg_id,
                         "",
-                        &take_chars(final_conclusion.trim(), 240),
+                        &defect_note,
                         0.0,
                         true,
                     );
@@ -1180,6 +1198,43 @@ impl OrchestratorService {
         }
         format!("角色小群「{}」已结束讨论并归档。", huddle.name)
     }
+}
+
+/// Remove internal `[PEER_REVIEW_PASS]` marker before posting a huddle conclusion to the main group.
+fn strip_peer_review_pass_tag(text: &str) -> String {
+    text.lines()
+        .map(|l| l.replace("[PEER_REVIEW_PASS]", "").replace("[peer_review_pass]", ""))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string()
+}
+
+/// True when a peer-review huddle explicitly confirmed no material blind spots (`[PEER_REVIEW_PASS]`
+/// in non-opening huddle turns or conclusion) without any P0 risk / VETO override.
+fn peer_review_marked_clean_pass(huddle_messages: &[Message], final_conclusion: &str) -> bool {
+    let mut saw_pass = final_conclusion
+        .to_ascii_uppercase()
+        .contains("[PEER_REVIEW_PASS]");
+    let mut saw_blocking_flag = false;
+    for m in huddle_messages {
+        if m.sender_type == "system"
+            || m.meta
+                .get("is_huddle_opening")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+        {
+            continue;
+        }
+        let upper = m.content.to_ascii_uppercase();
+        if upper.contains("[PEER_REVIEW_PASS]") {
+            saw_pass = true;
+        }
+        if upper.contains("RISK[P0]") || upper.contains("VETO:") {
+            saw_blocking_flag = true;
+        }
+    }
+    saw_pass && !saw_blocking_flag
 }
 
 /// Remove fenced code blocks and inline backtick spans so prose-level guardrails do not penalize

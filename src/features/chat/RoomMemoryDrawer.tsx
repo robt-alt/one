@@ -55,20 +55,30 @@ export const RoomMemoryDrawer: React.FC<RoomMemoryDrawerProps> = ({ room, onClos
   );
 
   const { pendingExpCount, effectiveExpCount } = useMemo(() => {
+    const memberIds = new Set(room.members.map((mem) => mem.id));
     let pending = 0;
     let effective = 0;
     for (const m of memories) {
       if (m.status === "dismissed") continue;
       if (m.status === "pending") {
-        if (rootWsId && m.root_workspace_id === rootWsId) pending += 1;
+        if (
+          (rootWsId && m.root_workspace_id === rootWsId) ||
+          (m.scope === "agent" && m.agent_id && memberIds.has(m.agent_id))
+        ) {
+          pending += 1;
+        }
       } else if (m.enabled) {
-        if (m.scope === "global" || (m.scope === "project" && rootWsId && m.root_workspace_id === rootWsId)) {
+        if (
+          m.scope === "global" ||
+          (m.scope === "project" && rootWsId && m.root_workspace_id === rootWsId) ||
+          (m.scope === "agent" && m.agent_id && memberIds.has(m.agent_id))
+        ) {
           effective += 1;
         }
       }
     }
     return { pendingExpCount: pending, effectiveExpCount: effective };
-  }, [memories, rootWsId]);
+  }, [memories, rootWsId, room.members]);
 
   const loadMemoryData = useCallback(async () => {
     setLoading(true);

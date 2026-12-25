@@ -220,28 +220,35 @@ export const RoomExperiencesTab: React.FC<RoomExperiencesTabProps> = ({
           </div>
         ) : (
           <div className="milestone-list">
-            {[...projectApprovedList, ...globalApprovedList].map((m) => (
-              <div key={m.id} className="milestone-card">
-                <div className="milestone-card-head">
-                  <div className="milestone-card-title-row">
-                    <span
-                      className={`milestone-seq-badge ${m.scope === "global" ? "is-weekly" : ""}`}
-                    >
-                      {m.scope === "global"
-                        ? t("vault:memories.globalTag")
-                        : t("vault:memories.projectTag")}
-                    </span>
-                    <span className="milestone-card-title">{m.title}</span>
+            {[...projectApprovedList, ...globalApprovedList].map((m) => {
+              const ownerName = (m.agent_id && agentNameById.get(m.agent_id)) || "";
+              const scopeLabel =
+                m.scope === "global"
+                  ? t("vault:memories.globalTag")
+                  : m.scope === "agent"
+                    ? t("vault:memories.agentTag", { name: ownerName })
+                    : t("vault:memories.projectTag");
+              return (
+                <div key={m.id} className="milestone-card">
+                  <div className="milestone-card-head">
+                    <div className="milestone-card-title-row">
+                      <span
+                        className={`milestone-seq-badge ${m.scope === "global" ? "is-weekly" : ""}`}
+                      >
+                        {scopeLabel}
+                      </span>
+                      <span className="milestone-card-title">{m.title}</span>
+                    </div>
+                    {m.evidence_count > 1 && (
+                      <span className="vault-evidence-badge">
+                        {t("vault:memories.evidenceCount", { count: m.evidence_count })}
+                      </span>
+                    )}
                   </div>
-                  {m.evidence_count > 1 && (
-                    <span className="vault-evidence-badge">
-                      {t("vault:memories.evidenceCount", { count: m.evidence_count })}
-                    </span>
-                  )}
+                  <div className="milestone-card-summary">{m.content}</div>
                 </div>
-                <div className="milestone-card-summary">{m.content}</div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>

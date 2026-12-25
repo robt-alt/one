@@ -504,13 +504,10 @@ impl ExperienceDistiller {
         }
     }
 
-    /// Record a deterministic collaboration calibration outcome (`solo_miss` or `solo_ok`) for a
-    /// Role Lead who operated solo despite having same-role peers in the main group.
-    /// When `solo_miss` crosses the high-signal gate (`rework_rounds >= 2` or `>= 2` unpromoted
-    /// misses within 30 days), asynchronously distills a cross-project personal pending Experience
-    /// bound to `agent_id` (`scope = "agent"`, `status = "pending"`).
+    /// Pure synchronous calibration event recorder (no background LLM spawn; used both by
+    /// `record_role_lead_calibration_outcome` and deterministic unit tests).
     #[allow(clippy::too_many_arguments)]
-    pub fn record_role_lead_calibration_outcome(
+    pub fn record_role_lead_calibration_event(
         &self,
         room_id: &str,
         lead_agent_id: &str,
@@ -571,7 +568,40 @@ impl ExperienceDistiller {
             recorded.rework_rounds,
             recorded.room_id
         );
+        Some(recorded)
+    }
 
+    /// Record a deterministic collaboration calibration outcome (`solo_miss` or `solo_ok`) for a
+    /// Role Lead who operated solo despite having same-role peers in the main group.
+    /// When `solo_miss` crosses the high-signal gate (`rework_rounds >= 2` or `>= 2` unpromoted
+    /// misses within 30 days), asynchronously distills a cross-project personal pending Experience
+    /// bound to `agent_id` (`scope = "agent"`, `status = "pending"`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_role_lead_calibration_outcome(
+        &self,
+        room_id: &str,
+        lead_agent_id: &str,
+        event_kind: &str,
+        trigger_source: &str,
+        rework_rounds: i32,
+        source_msg_id: Option<i64>,
+        work_order_id: &str,
+        defect_summary: &str,
+        huddle_window_since_epoch: f64,
+        skip_huddle_window_check: bool,
+    ) -> Option<AgentCalibrationEvent> {
+        let recorded = self.record_role_lead_calibration_event(
+            room_id,
+            lead_agent_id,
+            event_kind,
+            trigger_source,
+            rework_rounds,
+            source_msg_id,
+            work_order_id,
+            defect_summary,
+            huddle_window_since_epoch,
+            skip_huddle_window_check,
+        )?;
         if recorded.event_kind == "solo_miss" {
             self.maybe_spawn_agent_calibration_promotion(&recorded.agent_id);
         }
@@ -1162,7 +1192,7 @@ mod tests {
 
         // 1. A Role Lead with NO same-role peers (`solo_plan`) is never blamed.
         assert!(distiller
-            .record_role_lead_calibration_outcome(
+            .record_role_lead_calibration_event(
                 &room.id,
                 &solo_plan.id,
                 "solo_miss",
@@ -1179,7 +1209,7 @@ mod tests {
         // 2. First solo miss (rework=1) records calibration event + enables gentle prompt,
         //    but does NOT prematurely promote to Experience Vault yet.
         let ev1 = distiller
-            .record_role_lead_calibration_outcome(
+            .record_role_lead_calibration_event(
                 &room.id,
                 &lead.id,
                 "solo_miss",
@@ -1201,7 +1231,7 @@ mod tests {
 
         // 3. Second recurring solo miss crosses promotion gate -> creates pending `scope = "agent"` memory!
         let _ev2 = distiller
-            .record_role_lead_calibration_outcome(
+            .record_role_lead_calibration_event(
                 &room.id,
                 &lead.id,
                 "solo_miss",
@@ -1240,6 +1270,31 @@ mod tests {
         assert_eq!(approved.scope, "agent");
         assert_eq!(approved.agent_id.as_deref(), Some(lead.id.as_str()));
 
+        // Cross-agent dedup isolation: `lead`'s personal rule in `ws_proj_1` must NOT block or
+        // absorb an identical personal candidate for `peer` in the same project!
+        let peer_outcome = distiller
+            .ingest_candidate_for_agent(
+                "ws_proj_1",
+                Some(&peer.id),
+                &approved.title,
+                &approved.content,
+                "calibration",
+                &[],
+                &MemoryEvidenceRef {
+                    room_id: room.id.clone(),
+                    room_name: room.name.clone(),
+                    msg_id: Some(99),
+                    work_order_id: None,
+                    snippet: "peer test".into(),
+                    recorded_at: now_epoch(),
+                },
+            )
+            .unwrap();
+        assert!(
+            matches!(peer_outcome, ExperienceIngestOutcome::CreatedPending(ref m) if m.agent_id.as_deref() == Some(peer.id.as_str())),
+            "Agent A's personal memory must never cross-contaminate Agent B's dedup pool"
+        );
+
         let lead_in_other_proj = vault_repo
             .list_applicable_memories(&lead.id, "ws_proj_brand_new")
             .unwrap();
@@ -1251,7 +1306,7 @@ mod tests {
             .is_empty());
 
         // 5. Two consecutive clean solo approvals decay & clear the short-term gentle reminder!
-        let _ok1 = distiller.record_role_lead_calibration_outcome(
+        let _ok1 = distiller.record_role_lead_calibration_event(
             &room.id,
             &lead.id,
             "solo_ok",
@@ -1264,7 +1319,7 @@ mod tests {
             false,
         );
         assert!(build_active_calibration_prompt(&db, &lead.id, PromptLocale::ZhCn).is_some());
-        let _ok2 = distiller.record_role_lead_calibration_outcome(
+        let _ok2 = distiller.record_role_lead_calibration_event(
             &room.id,
             &lead.id,
             "solo_ok",

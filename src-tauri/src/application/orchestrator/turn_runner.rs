@@ -2088,100 +2088,110 @@ impl OrchestratorService {
                         }
                     }
                 }
-            } else if let Some(ref target_oid) = active_work_order_id {
-                let verdict_opt = if processed.handoff_status == "APPROVED" {
-                    Some("approved")
-                } else if processed.handoff_status == "BLOCK" {
-                    Some("changes_requested")
-                } else {
-                    None
-                };
-                if let Some(verdict) = verdict_opt {
-                    match self.state.work.record_chat_review_verdict(
-                        target_oid,
-                        &agent_id,
-                        &processed.display_name,
-                        verdict,
-                        &processed.clean_reply,
-                    ) {
-                        Ok(
-                            ChatReviewVerdictOutcome::ReadyToDeliver { .. }
-                            | ChatReviewVerdictOutcome::AutoDelivering { .. },
-                        ) => {
-                            processed.reply_done = true;
-                            processed.next_hint.clear();
-                            processed.mentioned_ids.clear();
-                        }
-                        Ok(ChatReviewVerdictOutcome::NeedsRework {
-                            parent_name,
-                            round_next,
-                            ..
-                        }) => {
-                            if processed.next_hint.trim().is_empty() {
-                                processed.next_hint = if parent_name.is_empty() {
-                                    format!("审查未通过（第 {round_next} 轮返工），请原负责人在原沙箱继续修复")
-                                } else {
-                                    format!("审查未通过（第 {round_next} 轮返工），请 {parent_name} 在原沙箱继续修复")
-                                };
+            } else {
+                let mut handled_work_order_verdict = false;
+                if let Some(ref target_oid) = active_work_order_id {
+                    let verdict_opt = if processed.handoff_status == "APPROVED" {
+                        Some("approved")
+                    } else if processed.handoff_status == "BLOCK" {
+                        Some("changes_requested")
+                    } else {
+                        None
+                    };
+                    if let Some(verdict) = verdict_opt {
+                        match self.state.work.record_chat_review_verdict(
+                            target_oid,
+                            &agent_id,
+                            &processed.display_name,
+                            verdict,
+                            &processed.clean_reply,
+                        ) {
+                            Ok(
+                                ChatReviewVerdictOutcome::ReadyToDeliver { .. }
+                                | ChatReviewVerdictOutcome::AutoDelivering { .. },
+                            ) => {
+                                handled_work_order_verdict = true;
+                                processed.reply_done = true;
+                                processed.next_hint.clear();
+                                processed.mentioned_ids.clear();
                             }
-                            processed.reply_done = false;
+                            Ok(ChatReviewVerdictOutcome::NeedsRework {
+                                parent_name,
+                                round_next,
+                                ..
+                            }) => {
+                                handled_work_order_verdict = true;
+                                if processed.next_hint.trim().is_empty() {
+                                    processed.next_hint = if parent_name.is_empty() {
+                                        format!("审查未通过（第 {round_next} 轮返工），请原负责人在原沙箱继续修复")
+                                    } else {
+                                        format!("审查未通过（第 {round_next} 轮返工），请 {parent_name} 在原沙箱继续修复")
+                                    };
+                                }
+                                processed.reply_done = false;
+                            }
+                            Ok(ChatReviewVerdictOutcome::MaxReworkReached { .. }) => {
+                                handled_work_order_verdict = true;
+                                processed.handoff_status = "NEED_HUMAN".to_string();
+                            }
+                            Err(_) => {}
                         }
-                        Ok(ChatReviewVerdictOutcome::MaxReworkReached { .. }) => {
-                            processed.handoff_status = "NEED_HUMAN".to_string();
-                        }
-                        Err(_) => {}
                     }
                 }
-            } else if is_group_chat
-                && matches!(processed.handoff_status.as_str(), "BLOCK" | "APPROVED")
-            {
-                // Chat-level review verdict (non-WorkOrder, e.g. Reviewer issuing `BLOCK` or
-                // `APPROVED` on a Role Lead's design/plan in the main group): feed back into
-                // the preceding Role Lead's personal collaboration calibration loop.
-                if let Some(distiller) = self.state.experience_distiller.get() {
-                    if let Ok(Some(cal_room)) = room_repo.get(&room_id) {
-                        if !cal_room.is_huddle() {
-                            let recent_topic_msgs = trace_id
-                                .and_then(|tid| topic_repo.get_topic_messages(&room_id, tid).ok())
-                                .unwrap_or_else(|| msg_repo.list(&room_id, 0, 12).unwrap_or_default());
-                            if let Some(prev_lead_msg) = recent_topic_msgs.iter().rev().find(|m| {
-                                m.id < out_msg.id
-                                    && m.sender_type == "agent"
-                                    && m.sender_id != agent_id
-                                    && !m.sender_id.trim().is_empty()
-                                    && cal_room.members.iter().any(|mem| {
-                                        mem.agent.id == m.sender_id
-                                            && mem.is_role_lead
-                                            && !cal_room.same_role_peers_for(&m.sender_id).is_empty()
-                                    })
-                            }) {
-                                let ev_kind = if processed.handoff_status == "BLOCK" {
-                                    "solo_miss"
-                                } else {
-                                    "solo_ok"
-                                };
-                                let trig_src = if processed.handoff_status == "BLOCK" {
-                                    "chat_block"
-                                } else {
-                                    "chat_approved"
-                                };
-                                let summary_text = if processed.handoff_status == "BLOCK" {
-                                    take_chars(processed.clean_reply.trim(), 240)
-                                } else {
-                                    String::new()
-                                };
-                                distiller.record_role_lead_calibration_outcome(
-                                    &room_id,
-                                    &prev_lead_msg.sender_id,
-                                    ev_kind,
-                                    trig_src,
-                                    if processed.handoff_status == "BLOCK" { 1 } else { 0 },
-                                    Some(prev_lead_msg.id),
-                                    "",
-                                    &summary_text,
-                                    (prev_lead_msg.created_at - 1800.0).max(0.0),
-                                    false,
-                                );
+                if !handled_work_order_verdict
+                    && is_group_chat
+                    && matches!(processed.handoff_status.as_str(), "BLOCK" | "APPROVED")
+                {
+                    // Cross-role chat-level review verdict (non-WorkOrder, e.g. Reviewer issuing
+                    // `BLOCK` or `APPROVED` on a Role Lead's design/plan in the main group): feed
+                    // back into the preceding Role Lead's personal collaboration calibration loop.
+                    let reviewer_role = normalize_role_key(&processed.agent.title);
+                    if let Some(distiller) = self.state.experience_distiller.get() {
+                        if let Ok(Some(cal_room)) = room_repo.get(&room_id) {
+                            if !cal_room.is_huddle() {
+                                let recent_topic_msgs = trace_id
+                                    .and_then(|tid| topic_repo.get_topic_messages(&room_id, tid).ok())
+                                    .unwrap_or_else(|| msg_repo.list(&room_id, 0, 12).unwrap_or_default());
+                                if let Some(prev_lead_msg) = recent_topic_msgs.iter().rev().find(|m| {
+                                    m.id < out_msg.id
+                                        && m.sender_type == "agent"
+                                        && m.sender_id != agent_id
+                                        && !m.sender_id.trim().is_empty()
+                                        && cal_room.members.iter().any(|mem| {
+                                            mem.agent.id == m.sender_id
+                                                && mem.is_role_lead
+                                                && normalize_role_key(&mem.agent.title) != reviewer_role
+                                                && !cal_room.same_role_peers_for(&m.sender_id).is_empty()
+                                        })
+                                }) {
+                                    let ev_kind = if processed.handoff_status == "BLOCK" {
+                                        "solo_miss"
+                                    } else {
+                                        "solo_ok"
+                                    };
+                                    let trig_src = if processed.handoff_status == "BLOCK" {
+                                        "chat_block"
+                                    } else {
+                                        "chat_approved"
+                                    };
+                                    let summary_text = if processed.handoff_status == "BLOCK" {
+                                        take_chars(processed.clean_reply.trim(), 240)
+                                    } else {
+                                        String::new()
+                                    };
+                                    distiller.record_role_lead_calibration_outcome(
+                                        &room_id,
+                                        &prev_lead_msg.sender_id,
+                                        ev_kind,
+                                        trig_src,
+                                        if processed.handoff_status == "BLOCK" { 1 } else { 0 },
+                                        Some(prev_lead_msg.id),
+                                        "",
+                                        &summary_text,
+                                        (prev_lead_msg.created_at - 1800.0).max(0.0),
+                                        false,
+                                    );
+                                }
                             }
                         }
                     }
