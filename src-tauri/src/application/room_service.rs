@@ -430,10 +430,10 @@ impl RoomService {
         let huddle_was_concluded = room.is_huddle() && room.huddle_status == "concluded";
         if room.is_huddle() {
             if !huddle_was_concluded {
-                let _ = self.room_repo.update_huddle_state(room_id, "concluded", None);
+                let _ = self.room_repo.update_huddle_state(room_id, "terminated", None);
             }
             if let Some(pmid) = room.parent_msg_id {
-                let already_concluded = self
+                let already_closed = self
                     .msg_repo
                     .get(pmid)
                     .ok()
@@ -442,10 +442,10 @@ impl RoomService {
                         m.meta
                             .get("huddle_status")
                             .and_then(|v| v.as_str())
-                            .map(|s| s == "concluded")
+                            .map(|s| matches!(s, "concluded" | "terminated"))
                     })
                     .unwrap_or(false);
-                if !already_concluded {
+                if !already_closed {
                     let lead_name = room
                         .members
                         .iter()
@@ -453,11 +453,11 @@ impl RoomService {
                         .map(|m| m.effective_name().to_string())
                         .unwrap_or_default();
                     let mut patch = serde_json::Map::new();
-                    patch.insert("huddle_status".to_string(), json!("concluded"));
+                    patch.insert("huddle_status".to_string(), json!("terminated"));
                     patch.insert("huddle_wait_reason".to_string(), json!(""));
                     attach_sys_msg(
                         &mut patch,
-                        "huddle_card_concluded",
+                        "huddle_card_terminated",
                         json!({ "title": room.name, "lead": lead_name }),
                     );
                     if let Ok(Some(updated_card)) = self.msg_repo.patch_meta(pmid, &patch) {

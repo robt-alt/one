@@ -63,12 +63,14 @@ export const HuddleProgressCard: React.FC<HuddleProgressCardProps> = ({ message 
     liveRoom?.huddle_status ||
     (liveRoom?.dissolved_at ? "concluded" : "") ||
     (typeof meta.huddle_status === "string" ? meta.huddle_status : "active");
-  const status: "active" | "awaiting_human" | "concluded" =
+  const status: "active" | "awaiting_human" | "concluded" | "terminated" =
     rawStatus === "awaiting_human"
       ? "awaiting_human"
-      : rawStatus === "concluded"
-        ? "concluded"
-        : "active";
+      : rawStatus === "terminated"
+        ? "terminated"
+        : rawStatus === "concluded"
+          ? "concluded"
+          : "active";
 
   const participants: HuddleParticipant[] = Array.isArray(meta.huddle_participants)
     ? (meta.huddle_participants as HuddleParticipant[])
@@ -83,14 +85,16 @@ export const HuddleProgressCard: React.FC<HuddleProgressCardProps> = ({ message 
   const statusLabel =
     status === "awaiting_human"
       ? t("chat:huddle.statusAwaitingHuman")
-      : status === "concluded"
-        ? t("chat:huddle.statusConcluded")
-        : t("chat:huddle.statusActive");
+      : status === "terminated"
+        ? t("chat:huddle.statusTerminated")
+        : status === "concluded"
+          ? t("chat:huddle.statusConcluded")
+          : t("chat:huddle.statusActive");
 
   const ctaLabel =
     status === "awaiting_human"
       ? t("chat:huddle.enterDecide")
-      : status === "concluded"
+      : status === "concluded" || status === "terminated"
         ? t("chat:huddle.viewArchive")
         : t("chat:huddle.enterWatch");
 
@@ -99,7 +103,9 @@ export const HuddleProgressCard: React.FC<HuddleProgressCardProps> = ({ message 
       ? waitReason
       : status === "concluded"
         ? conclusionPreview
-        : t("chat:huddle.activeAgentFirstHint");
+        : status === "terminated"
+          ? ""
+          : t("chat:huddle.activeAgentFirstHint");
   const bodyText = rawBodyText ? cleanMarkdownPreview(rawBodyText) : "";
 
   const handleOpen = () => {

@@ -103,7 +103,7 @@ export interface Room {
   parent_msg_id?: number | null;
   huddle_role_key?: string;
   huddle_lead_agent_id?: string;
-  huddle_status?: "active" | "awaiting_human" | "concluded" | string;
+  huddle_status?: "active" | "awaiting_human" | "concluded" | "terminated" | string;
   huddle_context_scope?: {
     room_doc_ids?: number[];
     journal_ids?: string[];

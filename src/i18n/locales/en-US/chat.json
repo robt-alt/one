@@ -282,6 +282,7 @@
     "statusActive": "Discussing",
     "statusAwaitingHuman": "Decision Needed",
     "statusConcluded": "Archived",
+    "statusTerminated": "Stopped",
     "concludeBtn": "Conclude & Report Back",
     "concluding": "Synthesizing…",
     "concludedToast": "Published huddle conclusion to the main group and archived this huddle",
@@ -378,6 +379,7 @@
     "huddle_card_active": "Opened role huddle \"{{title}}\" — discussing in parallel…",
     "huddle_card_awaiting_human": "Role huddle \"{{title}}\" needs your decision",
     "huddle_card_concluded": "Role huddle \"{{title}}\" converged — synthesized by {{lead}}",
+    "huddle_card_terminated": "Role huddle \"{{title}}\" was stopped and archived by the user",
     "huddle_concluded_notice": "Discussion converged. Final opinion was reported back to the main group by \"{{lead}}\", and this huddle is now read-only.",
     "huddle_dissolved_notice": "Role huddle closed and archived (cleaned up {{cleaned_sessions}} One-managed external CLI session(s)). History remains read-only."
   },

@@ -127,7 +127,7 @@ pub struct Room {
     /// Agent ID of the Role Lead chairing this Role Huddle.
     #[serde(default)]
     pub huddle_lead_agent_id: String,
-    /// Huddle lifecycle state: `""` (not a huddle) | `"active"` | `"awaiting_human"` | `"concluded"`.
+    /// Huddle lifecycle state: `""` (not a huddle) | `"active"` | `"awaiting_human"` | `"concluded"` | `"terminated"`.
     #[serde(default)]
     pub huddle_status: String,
     /// Lead-authorized read-only main-group context scope for this Role Huddle.

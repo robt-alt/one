@@ -244,9 +244,11 @@ export const ChatView: React.FC<ChatViewProps> = ({ renderFloatingWorkBar }) => 
               >
                 {huddleStatus === "awaiting_human"
                   ? t("chat:huddle.statusAwaitingHuman")
-                  : huddleStatus === "concluded"
-                    ? t("chat:huddle.statusConcluded")
-                    : t("chat:huddle.statusActive")}
+                  : huddleStatus === "terminated"
+                    ? t("chat:huddle.statusTerminated")
+                    : huddleStatus === "concluded"
+                      ? t("chat:huddle.statusConcluded")
+                      : t("chat:huddle.statusActive")}
               </span>
               <span
                 className="huddle-agent-first-chip"
@@ -255,7 +257,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ renderFloatingWorkBar }) => 
                 ⚡ {t("chat:huddle.agentFirstBadge")}
               </span>
             </div>
-            {!isDissolved && huddleStatus !== "concluded" && (
+            {!isDissolved && huddleStatus !== "concluded" && huddleStatus !== "terminated" && (
               <div className="huddle-top-banner-actions">
                 <button
                   type="button"

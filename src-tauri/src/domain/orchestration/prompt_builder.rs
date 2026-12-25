@@ -613,6 +613,53 @@ pub fn format_platform_mcp_tool_manifest(
     Some(lines.join("\n"))
 }
 
+/// Render a 1-line live Role Huddle lifecycle snapshot for a main-group Role Lead so resumed CLI
+/// sessions always know whether a prior huddle is still active, already concluded, or manually
+/// stopped by the user—eliminating stale-memory guessing and redundant history lookups.
+pub fn format_role_huddle_status_section(
+    latest_huddle: Option<&Room>,
+    locale: PromptLocale,
+) -> Option<String> {
+    let huddle = latest_huddle?;
+    let title = huddle.name.trim();
+    let status = if !huddle.is_dissolved() && huddle.huddle_status == "awaiting_human" {
+        "awaiting_human"
+    } else if huddle.is_active_huddle() {
+        "active"
+    } else if huddle.huddle_status == "terminated" {
+        "terminated"
+    } else {
+        "concluded"
+    };
+    let line = match (locale, status) {
+        (PromptLocale::ZhCn, "active") => format!(
+            "【本职责小群实时状态】进行中：「{title}」（讨论中），请勿重复发起新小群。"
+        ),
+        (PromptLocale::ZhCn, "awaiting_human") => format!(
+            "【本职责小群实时状态】进行中：「{title}」（等待用户拍板），请勿重复发起新小群。"
+        ),
+        (PromptLocale::ZhCn, "terminated") => format!(
+            "【本职责小群实时状态】当前无进行中小群；上一个小群「{title}」已由用户手动终止归档（未向主群汇回结论），无需查旧记录或等待旧结论——若本轮需内部讨论，可直接发起新的角色小群。"
+        ),
+        (PromptLocale::ZhCn, _) => format!(
+            "【本职责小群实时状态】当前无进行中小群；上一个小群「{title}」已归档。若本轮需重新或就新议题展开内部讨论，可直接发起新的角色小群。"
+        ),
+        (PromptLocale::EnUs, "active") => format!(
+            "[Role Huddle Live Status] Active: \"{title}\" (discussing). Do NOT open a duplicate huddle."
+        ),
+        (PromptLocale::EnUs, "awaiting_human") => format!(
+            "[Role Huddle Live Status] Active: \"{title}\" (awaiting user decision). Do NOT open a duplicate huddle."
+        ),
+        (PromptLocale::EnUs, "terminated") => format!(
+            "[Role Huddle Live Status] No active huddle. The previous huddle \"{title}\" was manually stopped/archived by the user without reporting back—do NOT search or wait for its conclusion; open a fresh huddle directly if needed."
+        ),
+        (PromptLocale::EnUs, _) => format!(
+            "[Role Huddle Live Status] No active huddle. The previous huddle \"{title}\" is already archived. Open a fresh huddle directly if internal debate is needed."
+        ),
+    };
+    Some(line)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn build_turn_prompt(
     agent: &Agent,
@@ -653,6 +700,7 @@ pub fn build_turn_prompt(
         ContextDeltaFlags::include_all(),
         GoalTurnPolicy::default(),
         &[],
+        None,
     )
 }
 
@@ -680,6 +728,7 @@ pub fn build_turn_prompt_with_memory(
     delta: ContextDeltaFlags,
     goal_policy: GoalTurnPolicy,
     mcp_tool_catalog: &[(String, String)],
+    role_huddle_status_section: Option<&str>,
 ) -> String {
     let my_name = room
         .members
@@ -957,6 +1006,12 @@ pub fn build_turn_prompt_with_memory(
                 };
                 sections.push(lead_open_note);
             }
+            if let Some(status_line) = role_huddle_status_section
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                sections.push(status_line.to_string());
+            }
         }
     } else {
         let roster_update_line = if delta.include_roster {
@@ -1119,6 +1174,12 @@ pub fn build_turn_prompt_with_memory(
                     };
                     sections.push(resume_huddle_note);
                 }
+            }
+            if let Some(status_line) = role_huddle_status_section
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                sections.push(status_line.to_string());
             }
         }
     }
@@ -2100,5 +2161,26 @@ mod tests {
         let synth = build_huddle_synthesize_prompt("内核选型", "开发专家", "A>B | P0:AGPL", PromptLocale::ZhCn);
         assert!(synth.contains("解码并翻译"));
         assert!(synth.contains("面向主群人类读者"));
+
+        // Verify live Role Huddle lifecycle snapshot handles all 4 states cleanly.
+        assert_eq!(format_role_huddle_status_section(None, PromptLocale::ZhCn), None);
+        let active_note =
+            format_role_huddle_status_section(Some(&huddle), PromptLocale::ZhCn).unwrap();
+        assert!(active_note.contains("进行中：「内核选型讨论」（讨论中）"));
+
+        let mut terminated = huddle.clone();
+        terminated.huddle_status = "terminated".into();
+        terminated.dissolved_at = Some(1.0);
+        let term_note =
+            format_role_huddle_status_section(Some(&terminated), PromptLocale::ZhCn).unwrap();
+        assert!(term_note.contains("已由用户手动终止归档"));
+        assert!(term_note.contains("可直接发起新的角色小群"));
+
+        let mut concluded = huddle.clone();
+        concluded.huddle_status = "concluded".into();
+        concluded.dissolved_at = Some(1.0);
+        let conc_note =
+            format_role_huddle_status_section(Some(&concluded), PromptLocale::EnUs).unwrap();
+        assert!(conc_note.contains("No active huddle"));
     }
 }

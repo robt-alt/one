@@ -671,7 +671,9 @@ impl OrchestratorService {
         if !huddle.is_huddle() {
             return Err(AppError::invalid("huddle.not_a_huddle"));
         }
-        if huddle.is_dissolved() || huddle.huddle_status == "concluded" {
+        if huddle.is_dissolved()
+            || matches!(huddle.huddle_status.as_str(), "concluded" | "terminated")
+        {
             return Ok(huddle);
         }
 

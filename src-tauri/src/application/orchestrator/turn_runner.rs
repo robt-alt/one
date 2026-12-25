@@ -38,8 +38,9 @@ use crate::domain::orchestration::loop_detector::{extract_trace_nodes, TurnTrace
 use crate::domain::orchestration::prompt_builder::{
     build_cloned_dm_prompt, build_fetched_docs_prompt, build_fetched_room_docs_prompt,
     build_fetched_topics_prompt, build_incoming_handoff_section, build_room_doc_toc_lines,
-    build_turn_prompt_with_memory, compute_static_context_fingerprints, GoalTurnPolicy,
-    HANDOFF_AUTO_LINK_BUDGET_CHARS, HANDOFF_AUTO_LINK_MAX_DOCS,
+    build_turn_prompt_with_memory, compute_static_context_fingerprints,
+    format_role_huddle_status_section, GoalTurnPolicy, HANDOFF_AUTO_LINK_BUDGET_CHARS,
+    HANDOFF_AUTO_LINK_MAX_DOCS,
 };
 use crate::domain::orchestration::prompt_templates::{render_template, PromptId, PromptLocale};
 use crate::domain::room_doc::{
@@ -321,15 +322,26 @@ impl OrchestratorService {
         } else {
             Vec::new()
         };
-        let has_active_role_huddle = if !same_role_peers.is_empty() {
+        let active_role_huddle = if !same_role_peers.is_empty() {
             let my_role = normalize_role_key(&agent.title);
             room_repo
                 .find_active_huddle_for_role(&room_id, my_role)
                 .ok()
                 .flatten()
-                .is_some()
         } else {
-            false
+            None
+        };
+        let has_active_role_huddle = active_role_huddle.is_some();
+        let latest_role_huddle = if active_role_huddle.is_some() {
+            active_role_huddle
+        } else if !same_role_peers.is_empty() {
+            let my_role = normalize_role_key(&agent.title);
+            room_repo
+                .find_latest_huddle_for_role(&room_id, my_role)
+                .ok()
+                .flatten()
+        } else {
+            None
         };
         let allow_open_huddle = is_group_chat
             && !room.is_dissolved()
@@ -650,6 +662,8 @@ impl OrchestratorService {
                 .as_ref()
                 .map(|lease| lease.tool_catalog())
                 .unwrap_or(&[]);
+            let role_huddle_status_section =
+                format_role_huddle_status_section(latest_role_huddle.as_ref(), prompt_locale);
             build_turn_prompt_with_memory(
                 &agent,
                 &room,
@@ -673,6 +687,7 @@ impl OrchestratorService {
                 delta_flags,
                 goal_policy,
                 mcp_tool_catalog,
+                role_huddle_status_section.as_deref(),
             )
         };
         if let Some((_, ref work_ctx_block)) = active_room_work {

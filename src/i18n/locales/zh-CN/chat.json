@@ -282,6 +282,7 @@
     "statusActive": "讨论中",
     "statusAwaitingHuman": "待拍板",
     "statusConcluded": "已归档",
+    "statusTerminated": "已终止",
     "concludeBtn": "汇总结论回主群",
     "concluding": "汇总中…",
     "concludedToast": "已将角色小群结论汇总回主群并归档",
@@ -378,6 +379,7 @@
     "huddle_card_active": "已发起角色小群「{{title}}」，正在并行讨论中…",
     "huddle_card_awaiting_human": "角色小群「{{title}}」存在关键分歧，等待你进入拍板",
     "huddle_card_concluded": "角色小群「{{title}}」已收敛并由 {{lead}} 汇总回主群",
+    "huddle_card_terminated": "角色小群「{{title}}」已被用户终止归档（未汇回主群）",
     "huddle_concluded_notice": "讨论已收敛，最终结论已由「{{lead}}」汇总回主群，本小群已自动归档为只读记录。",
     "huddle_dissolved_notice": "角色小群已关闭归档（已清理 {{cleaned_sessions}} 个 One 托管外部 CLI 会话）。当前仅支持查阅历史记录。"
   },

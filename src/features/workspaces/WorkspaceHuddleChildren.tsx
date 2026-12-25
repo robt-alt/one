@@ -110,6 +110,10 @@ export const WorkspaceHuddleChildren: React.FC<WorkspaceHuddleChildrenProps> = (
                 {hBusy ? "⏳ " : ""}
                 {t("chat:huddle.statusActive")}
               </span>
+            ) : hStatus === "terminated" ? (
+              <span className="ws-huddle-pill is-terminated">
+                {t("chat:huddle.statusTerminated")}
+              </span>
             ) : (
               <span className="ws-huddle-pill is-concluded">
                 {t("chat:huddle.statusConcluded")}

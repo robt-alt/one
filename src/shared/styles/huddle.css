@@ -157,12 +157,15 @@
   font-weight: 600;
 }
 
-.ws-huddle-row.is-concluded {
+.ws-huddle-row.is-concluded,
+.ws-huddle-row.is-terminated {
   opacity: 0.72;
 }
 
 .ws-huddle-row.is-concluded:hover,
-.ws-huddle-row.is-concluded.active {
+.ws-huddle-row.is-concluded.active,
+.ws-huddle-row.is-terminated:hover,
+.ws-huddle-row.is-terminated.active {
   opacity: 1;
 }
 
@@ -248,6 +251,11 @@
   background: var(--bg-side);
 }
 
+.ws-huddle-pill.is-terminated {
+  color: #b91c1c;
+  background: rgba(239, 68, 68, 0.08);
+}
+
 .ws-huddle-unread {
   min-width: 16px;
   height: 16px;
@@ -282,6 +290,10 @@
 
 .huddle-status-dot.is-concluded {
   background: #94a3b8;
+}
+
+.huddle-status-dot.is-terminated {
+  background: #f87171;
 }
 
 /* Main-room clickable Huddle Progress Card (aligned to agent message column) */
@@ -344,13 +356,18 @@
   background: #f59e0b;
 }
 
-.huddle-card.is-concluded {
+.huddle-card.is-concluded,
+.huddle-card.is-terminated {
   border-color: var(--border);
   background: #fbfcfe;
 }
 
 .huddle-card.is-concluded::before {
   background: #cbd5e1;
+}
+
+.huddle-card.is-terminated::before {
+  background: #fca5a5;
 }
 
 .huddle-card-head {
@@ -425,6 +442,11 @@
 .huddle-card-status.is-concluded {
   color: var(--text-muted);
   background: var(--bg-side);
+}
+
+.huddle-card-status.is-terminated {
+  color: #b91c1c;
+  background: rgba(239, 68, 68, 0.08);
 }
 
 .huddle-card-cta {

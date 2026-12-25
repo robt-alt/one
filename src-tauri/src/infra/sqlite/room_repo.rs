@@ -580,6 +580,32 @@ impl RoomRepo {
         Ok(room)
     }
 
+    /// Return the most recent child Role Huddle for `(parent_room_id, role_key)` regardless of
+    /// status (`active`, `awaiting_human`, `concluded`, `terminated`) so the Role Lead always
+    /// receives accurate live lifecycle context in the main group (especially on resumed sessions).
+    pub fn find_latest_huddle_for_role(
+        &self,
+        parent_room_id: &str,
+        role_key: &str,
+    ) -> AppResult<Option<Room>> {
+        let rk = normalize_role_key(role_key);
+        let conn = self.db.lock();
+        let room = conn
+            .query_row(
+                r#"
+                SELECT * FROM rooms
+                WHERE parent_room_id = ?1
+                  AND huddle_role_key = ?2
+                ORDER BY created_at DESC
+                LIMIT 1
+                "#,
+                params![parent_room_id, rk],
+                |row| Self::enrich_room(&conn, row),
+            )
+            .optional()?;
+        Ok(room)
+    }
+
     pub fn update(&self, room_id: &str, patch: &UpdateRoomInput) -> AppResult<Option<Room>> {
         let Some(existing) = self.get(room_id)? else {
             return Ok(None);
