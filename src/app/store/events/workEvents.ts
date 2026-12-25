@@ -93,10 +93,15 @@ export function handleWorkDomainEvent(payload: WorkDomainEvent, set: StoreSet): 
             const isUnitPotentiallyLive =
               isUnitActive || (ord.status === "running" && u.status === "pending");
             if (!isUnitPotentiallyLive && u.id in nextLive) {
-              const persistedSteps =
+              const rawSteps =
                 Array.isArray(u.activity_steps) && u.activity_steps.length > 0
                   ? u.activity_steps
                   : nextLive[u.id].steps || [];
+              const persistedSteps = rawSteps.map((step) =>
+                step.status === "running"
+                  ? { ...step, status: "error" as const, finished_at_ms: step.finished_at_ms ?? now }
+                  : step
+              );
               nextLogs[u.id] = {
                 ...nextLive[u.id],
                 status: u.status,

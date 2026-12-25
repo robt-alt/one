@@ -8,6 +8,7 @@ export type ApprovalPolicy =
 export type WorkOrderStatus =
   | "pending_approval"
   | "running"
+  | "paused"
   | "awaiting_stage_gate"
   | "awaiting_review"
   | "awaiting_rework"

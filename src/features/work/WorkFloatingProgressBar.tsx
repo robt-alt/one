@@ -37,14 +37,16 @@ function orderPriority(status: WorkOrder["status"]): number {
       return 3;
     case "awaiting_stage_gate":
       return 4;
-    case "pending_approval":
+    case "paused":
       return 5;
-    case "failed":
+    case "pending_approval":
       return 6;
-    case "delivered":
+    case "failed":
       return 7;
-    default:
+    case "delivered":
       return 8;
+    default:
+      return 9;
   }
 }
 
@@ -150,6 +152,7 @@ export const WorkFloatingProgressBar: React.FC<WorkFloatingProgressBarProps> = (
   const isActiveOrder =
     orderPendingCount > 0 ||
     order.status === "running" ||
+    order.status === "paused" ||
     order.status === "awaiting_review" ||
     order.status === "awaiting_rework" ||
     order.status === "pending_approval" ||
@@ -162,8 +165,10 @@ export const WorkFloatingProgressBar: React.FC<WorkFloatingProgressBarProps> = (
   const canStart =
     !isRoomDissolved &&
     (order.status === "pending_approval" ||
+      order.status === "paused" ||
       order.status === "awaiting_stage_gate" ||
       order.status === "failed");
+  const canStop = !isRoomDissolved && order.status === "running";
 
   // Build truthful progress nodes:
   // - Scoped Parent-Agent single-step orders display: Current Step -> [Parent Synthesis] -> [Chat Auto-Review / Return to Chat] -> [Deliver]
@@ -325,6 +330,20 @@ export const WorkFloatingProgressBar: React.FC<WorkFloatingProgressBarProps> = (
     }
   };
 
+  const handleQuickStop = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (isRoomDissolved) return;
+    setBusy(true);
+    try {
+      await ipc.stopWorkOrder(order.id);
+      toast(t("detail.stoppedToast"));
+    } catch (err) {
+      toast((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   if (collapsed) {
     return (
       <div className="wk-float-anchor">
@@ -441,6 +460,18 @@ export const WorkFloatingProgressBar: React.FC<WorkFloatingProgressBarProps> = (
               </div>
             )}
 
+            {canStop && (
+              <button
+                type="button"
+                className="btn btn-sm wk-stop-btn"
+                disabled={busy}
+                onClick={(e) => void handleQuickStop(e)}
+              >
+                <span className="wk-stop-square" aria-hidden="true" />
+                <span>{t("card.stopBtn")}</span>
+              </button>
+            )}
+
             {canStart && (
               <button
                 type="button"
@@ -450,9 +481,11 @@ export const WorkFloatingProgressBar: React.FC<WorkFloatingProgressBarProps> = (
               >
                 {order.status === "pending_approval"
                   ? t("card.approveBtn")
-                  : order.status === "failed"
-                    ? t("card.retryBtn")
-                    : t("card.continueBtn")}
+                  : order.status === "paused"
+                    ? t("card.resumeBtn")
+                    : order.status === "failed"
+                      ? t("card.retryBtn")
+                      : t("card.continueBtn")}
               </button>
             )}
 

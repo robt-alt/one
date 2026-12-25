@@ -67,6 +67,7 @@ fn emit_stream_progress(
                 thinking: buf.thinking_text.clone(),
                 activity: buf.activity.clone(),
                 step_update: Some(step),
+                session_id: None,
             });
         }
     } else if delta.changed {
@@ -75,6 +76,7 @@ fn emit_stream_progress(
             thinking: buf.thinking_text.clone(),
             activity: buf.activity.clone(),
             step_update: None,
+            session_id: None,
         });
     }
 }
@@ -566,6 +568,45 @@ pub async fn run_codex_app_server_turn(cfg: CodexAppServerTurnConfig<'_>) -> Pro
                     Err(other) => return Err(other),
                 }
             }
+            Err(StdioReadErr::Io(err))
+                if thread_method == "thread/resume"
+                    && !stream.eof
+                    && (err.to_ascii_lowercase().contains("not found")
+                        || err.to_ascii_lowercase().contains("no such")
+                        || err.to_ascii_lowercase().contains("does not exist")) =>
+            {
+                // Saved thread was pruned or interrupted before Codex persisted any turn state:
+                // cleanly start a fresh thread rather than trapping the user in a resume loop.
+                tracing::warn!(
+                    "Codex thread {} not found on resume; falling back to fresh thread/start",
+                    cfg.session_id
+                );
+                let mut fresh_params = thread_params;
+                fresh_params.remove("threadId");
+                let start_req = json!({
+                    "jsonrpc": "2.0",
+                    "id": 23,
+                    "method": "thread/start",
+                    "params": Value::Object(fresh_params)
+                });
+                write_json_line(&mut stdin, &start_req)
+                    .await
+                    .map_err(StdioReadErr::Io)?;
+                wait_for_rpc_response(
+                    &mut stream,
+                    &mut budget,
+                    &mut stdin,
+                    23,
+                    cfg.sandbox_mode,
+                    cfg.platform_mcp,
+                    cfg.interaction_handler,
+                    cfg.interaction_ctx,
+                    &mut raw_stdout,
+                    &mut buf,
+                    &cfg.on_stream,
+                )
+                .await?
+            }
             Err(other) => return Err(other),
         };
 
@@ -639,6 +680,17 @@ pub async fn run_codex_app_server_turn(cfg: CodexAppServerTurnConfig<'_>) -> Pro
             &cfg.on_stream,
         )
         .await?;
+
+        // Persist the live thread ID immediately once `turn/start` is acknowledged so an
+        // interruption on Turn 1 can still resume the exact Codex thread.
+        if !buf.thread_id.is_empty() && buf.thread_id != cfg.session_id.trim() {
+            if let Some(ref cb) = cfg.on_stream {
+                cb(StreamProgress {
+                    session_id: Some(buf.thread_id.clone()),
+                    ..Default::default()
+                });
+            }
+        }
 
         // 4. Stream live deltas & steps until `turn/completed` (or stdout EOF)
         while !buf.turn_completed {

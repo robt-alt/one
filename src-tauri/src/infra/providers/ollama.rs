@@ -343,6 +343,7 @@ pub async fn run_ollama_chat(
                                         thinking: merged_th,
                                         activity: act,
                                         step_update: None,
+                                        session_id: None,
                                     });
                                 }
                             }

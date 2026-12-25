@@ -127,6 +127,7 @@ export const AppShell: React.FC = () => {
         !(w.source_room_id && dissolvedRoomIds.has(w.source_room_id)) &&
         (pendingOrderIds.has(w.id) ||
           w.status === "running" ||
+          w.status === "paused" ||
           w.status === "pending_approval" ||
           w.status === "awaiting_stage_gate" ||
           w.status === "awaiting_review" ||

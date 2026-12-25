@@ -183,6 +183,7 @@
     "workOrderReworking": "Review requested changes — round {{round}} rework",
     "workOrderReady": "Ready for review & delivery",
     "workOrderPending": "Awaiting start approval",
+    "workOrderPaused": "Execution stopped — click to resume",
     "workOrderGate": "Stage done — awaiting gate approval",
     "workOrderFailed": "Execution interrupted or failed — click to inspect",
     "openWork": "Inspect",

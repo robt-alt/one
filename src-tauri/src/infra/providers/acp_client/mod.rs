@@ -252,6 +252,7 @@ async fn wait_for_rpc_response(
                                 thinking,
                                 activity,
                                 step_update: buf.pending_step_update.take(),
+                                session_id: None,
                             });
                         }
                     }
@@ -980,6 +981,16 @@ pub async fn run_acp_turn_with_config(cfg: AcpTurnConfig<'_>) -> ProviderTurnRes
         write_json_line(&mut stdin, &prompt_req)
             .await
             .map_err(StdioReadErr::Io)?;
+        // Persist the newly opened/forked ACP session ID immediately once `session/prompt` is sent
+        // so an interruption on Turn 1 can resume the exact native session on retry.
+        if !active_session_id.is_empty() && active_session_id != cfg.session_id.trim() {
+            if let Some(ref cb) = cfg.on_stream {
+                cb(StreamProgress {
+                    session_id: Some(active_session_id.clone()),
+                    ..Default::default()
+                });
+            }
+        }
         let _prompt_res = wait_for_rpc_response(
             &mut stream,
             &mut budget,

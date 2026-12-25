@@ -893,10 +893,42 @@ pub async fn execute_work_unit(
         };
         let synthetic_room = build_sandbox_room(&unit, cwd_for_turn);
         let ev_stream = events.clone();
+        let db_for_sid = db.clone();
+        let live_unit_sid = Arc::new(std::sync::Mutex::new(unit.provider_session_id.clone()));
+        let live_unit_sid_cb = live_unit_sid.clone();
         let oid = order.id.clone();
         let uid_s = unit.id.clone();
         let round_prefix = format!("r{next_round}:");
         let on_stream: StreamCallback = Arc::new(move |progress| {
+            if let Some(raw_sid) = progress
+                .session_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let should_persist = {
+                    let mut sid_guard = live_unit_sid_cb
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    if *sid_guard != raw_sid {
+                        *sid_guard = raw_sid.to_string();
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if should_persist {
+                    let _ = WorkRepo::new(db_for_sid.clone())
+                        .set_unit_provider_session_id(&uid_s, raw_sid);
+                }
+            }
+            if progress.text.is_empty()
+                && progress.thinking.is_empty()
+                && progress.activity.is_empty()
+                && progress.step_update.is_none()
+            {
+                return;
+            }
             let step_update = progress.step_update.map(|mut s| {
                 s.id = format!("{round_prefix}{}", s.id);
                 s
@@ -930,6 +962,14 @@ pub async fn execute_work_unit(
         unit.current_round = next_round;
         if !turn.session_id.trim().is_empty() {
             unit.provider_session_id = turn.session_id.clone();
+        } else {
+            let persisted = live_unit_sid
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if !persisted.is_empty() {
+                unit.provider_session_id = persisted;
+            }
         }
         for mut st in turn.activity_steps {
             st.id = format!("r{next_round}:{}", st.id);

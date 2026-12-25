@@ -9,6 +9,7 @@ export function workStatusBadgeClass(status: WorkOrderStatus | WorkUnitStatus | 
     case "awaiting_review":
       return "primary";
     case "ready_to_deliver":
+    case "paused":
     case "awaiting_stage_gate":
     case "awaiting_rework":
     case "pending_approval":

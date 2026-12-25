@@ -40,6 +40,7 @@
   "status": {
     "pending_approval": "Awaiting Start",
     "running": "Running",
+    "paused": "Stopped",
     "synthesizing": "Synthesizing",
     "awaiting_stage_gate": "Awaiting Gate",
     "awaiting_review": "Under Review",
@@ -142,6 +143,8 @@
     "unitsProgress": "{{done}}/{{total}} unit(s)",
     "approveBtn": "Approve & Start",
     "continueBtn": "Approve Next",
+    "resumeBtn": "Resume",
+    "stopBtn": "Stop",
     "retryBtn": "Retry",
     "inspectBtn": "Inspect",
     "deliverBtn": "Deliver"
@@ -198,6 +201,10 @@
     "saveConclusionToSpace": "Save to Project Space",
     "deliveringBtn": "Delivering…",
     "deliveredToast": "Delivered WorkOrder \"{{title}}\"",
+    "stopOrderBtn": "Stop Execution",
+    "stoppingBtn": "Stopping…",
+    "stoppedToast": "Execution stopped; completed nodes and progress are preserved.",
+    "pausedResumeNotice": "Execution stopped: completed nodes, sandboxes, and session context are preserved. Click Resume below to continue from the breakpoint.",
     "cancelOrderBtn": "Cancel & Clean",
     "cancelConfirmTitle": "Cancel WorkOrder",
     "cancelConfirmMsg": "Cancel \"{{title}}\" and remove its isolated sandboxes? Formal directories stay untouched.",

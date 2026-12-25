@@ -303,6 +303,7 @@ pub async fn execute_cli_invocation_with_decoder(
 
     let mut stdout_s = String::new();
     let mut stderr_s = String::new();
+    let mut emitted_session_id = session_id.trim().to_string();
 
     let timed_status = {
         let stream_fut = async {
@@ -315,6 +316,15 @@ pub async fn execute_cli_invocation_with_decoder(
                         }
                         stdout_s.push_str(&line);
                         let delta = decoder.feed_line(&line);
+                        let discovered_sid = decoder.session_id().trim();
+                        let mut fresh_sid = if !discovered_sid.is_empty()
+                            && discovered_sid != emitted_session_id
+                        {
+                            emitted_session_id = discovered_sid.to_string();
+                            Some(discovered_sid.to_string())
+                        } else {
+                            None
+                        };
                         if let Some(ref cb) = on_stream {
                             if !delta.step_updates.is_empty() {
                                 for step in delta.step_updates {
@@ -323,14 +333,16 @@ pub async fn execute_cli_invocation_with_decoder(
                                         thinking: decoder.thinking_text().to_string(),
                                         activity: decoder.activity().to_string(),
                                         step_update: Some(step),
+                                        session_id: fresh_sid.take(),
                                     });
                                 }
-                            } else if delta.changed {
+                            } else if delta.changed || fresh_sid.is_some() {
                                 cb(StreamProgress {
                                     text: decoder.current_text().to_string(),
                                     thinking: decoder.thinking_text().to_string(),
                                     activity: decoder.activity().to_string(),
                                     step_update: None,
+                                    session_id: fresh_sid.take(),
                                 });
                             }
                         }

@@ -98,6 +98,7 @@ export const WorkHubView: React.FC = () => {
           !isDissolved &&
           (hasPendingInteraction ||
             o.status === "pending_approval" ||
+            o.status === "paused" ||
             o.status === "awaiting_stage_gate" ||
             o.status === "failed")
         );

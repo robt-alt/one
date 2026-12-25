@@ -633,6 +633,26 @@ impl WorkRepo {
         Ok(())
     }
 
+    /// Persist a unit's provider-native session/thread ID as soon as it is discovered mid-stream,
+    /// without altering status, round, summary, or error fields.
+    pub fn set_unit_provider_session_id(
+        &self,
+        unit_id: &str,
+        provider_session_id: &str,
+    ) -> AppResult<()> {
+        let sid = provider_session_id.trim();
+        if sid.is_empty() {
+            return Ok(());
+        }
+        let ts = now_epoch();
+        let conn = self.db.lock();
+        conn.execute(
+            "UPDATE work_units SET provider_session_id = ?1, updated_at = ?2 WHERE id = ?3",
+            params![sid, ts, unit_id],
+        )?;
+        Ok(())
+    }
+
     pub fn record_checkpoint(
         &self,
         unit_id: &str,

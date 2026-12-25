@@ -40,6 +40,7 @@
   "status": {
     "pending_approval": "待动工审批",
     "running": "实施中",
+    "paused": "已停止",
     "synthesizing": "父级汇总中",
     "awaiting_stage_gate": "待阶段审批",
     "awaiting_review": "群聊审查中",
@@ -142,6 +143,8 @@
     "unitsProgress": "{{done}}/{{total}} 单元",
     "approveBtn": "批准执行",
     "continueBtn": "审批继续",
+    "resumeBtn": "继续执行",
+    "stopBtn": "停止",
     "retryBtn": "重试",
     "inspectBtn": "查看详情",
     "deliverBtn": "确认交付"
@@ -198,6 +201,10 @@
     "saveConclusionToSpace": "存入项目空间",
     "deliveringBtn": "交付中…",
     "deliveredToast": "工单「{{title}}」已成功交付",
+    "stopOrderBtn": "停止执行",
+    "stoppingBtn": "正在停止…",
+    "stoppedToast": "已停止执行，已完成节点与进度已保留，可随时继续",
+    "pausedResumeNotice": "执行已停止：已完成节点、沙箱与会话上下文均已保留，点击下方「继续执行」将直接从断点续跑。",
     "cancelOrderBtn": "取消并清理",
     "cancelConfirmTitle": "取消实施工单",
     "cancelConfirmMsg": "确定取消工单「{{title}}」并清理其临时隔离沙箱？正式目录不受影响。",

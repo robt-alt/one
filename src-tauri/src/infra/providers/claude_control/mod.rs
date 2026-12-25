@@ -85,8 +85,16 @@ impl ClaudeLineStream {
 fn emit_decoder_progress(
     decoder: &DefaultCliStreamDecoder,
     delta: crate::infra::providers::stream_decoder::StreamDecodeDelta,
+    emitted_session_id: &mut String,
     on_stream: &Option<StreamCallback>,
 ) {
+    let discovered_sid = decoder.session_id().trim();
+    let mut fresh_sid = if !discovered_sid.is_empty() && discovered_sid != emitted_session_id.as_str() {
+        *emitted_session_id = discovered_sid.to_string();
+        Some(discovered_sid.to_string())
+    } else {
+        None
+    };
     let Some(cb) = on_stream else {
         return;
     };
@@ -97,14 +105,16 @@ fn emit_decoder_progress(
                 thinking: decoder.thinking_text().to_string(),
                 activity: decoder.activity().to_string(),
                 step_update: Some(step),
+                session_id: fresh_sid.take(),
             });
         }
-    } else if delta.changed {
+    } else if delta.changed || fresh_sid.is_some() {
         cb(StreamProgress {
             text: decoder.current_text().to_string(),
             thinking: decoder.thinking_text().to_string(),
             activity: decoder.activity().to_string(),
             step_update: None,
+            session_id: fresh_sid.take(),
         });
     }
 }
@@ -112,6 +122,7 @@ fn emit_decoder_progress(
 /// Await a human response while concurrently monitoring Claude's stdout so subprocess crashes
 /// (`EOF`), `control_cancel_request`, or early `"type": "result"` immediately drop the pending
 /// Future (triggering RAII UI card cleanup) with zero timeout drift.
+#[allow(clippy::too_many_arguments)]
 async fn await_claude_interaction(
     handler: &Arc<dyn RuntimeInteractionHandler>,
     ui_req: RuntimeInteractionRequest,
@@ -119,6 +130,7 @@ async fn await_claude_interaction(
     stream: &mut ClaudeLineStream,
     raw_stdout: &mut String,
     decoder: &mut DefaultCliStreamDecoder,
+    emitted_session_id: &mut String,
     on_stream: &Option<StreamCallback>,
 ) -> Result<Option<RuntimeInteractionResponse>, String> {
     if stream.inner.eof {
@@ -158,7 +170,7 @@ async fn await_claude_interaction(
                             }
                             if mtype != "control_request" && mtype != "control_response" {
                                 let delta = decoder.feed_line(trimmed);
-                                emit_decoder_progress(decoder, delta, on_stream);
+                                emit_decoder_progress(decoder, delta, emitted_session_id, on_stream);
                                 continue;
                             }
                         }
@@ -332,6 +344,7 @@ pub async fn run_claude_control_turn(cfg: ClaudeControlTurnConfig<'_>) -> Provid
     let mut stream = ClaudeLineStream::new(BufReader::new(stdout).lines());
     let mut raw_stdout = String::new();
     let mut decoder = DefaultCliStreamDecoder::new();
+    let mut emitted_session_id = cfg.session_id.trim().to_string();
     let mut budget = ActiveTimeoutBudget::new(cfg.timeout_secs);
     let mut denied_actions: Vec<String> = Vec::new();
     let mut result_is_error = false;
@@ -376,7 +389,7 @@ pub async fn run_claude_control_turn(cfg: ClaudeControlTurnConfig<'_>) -> Provid
                 }
             }
             let delta = decoder.feed_line(trimmed);
-            emit_decoder_progress(&decoder, delta, &cfg.on_stream);
+            emit_decoder_progress(&decoder, delta, &mut emitted_session_id, &cfg.on_stream);
         }
 
         if !init_ack {
@@ -467,6 +480,7 @@ pub async fn run_claude_control_turn(cfg: ClaudeControlTurnConfig<'_>) -> Provid
                                 &mut stream,
                                 &mut raw_stdout,
                                 &mut decoder,
+                                &mut emitted_session_id,
                                 &cfg.on_stream,
                             )
                             .await
@@ -527,6 +541,7 @@ pub async fn run_claude_control_turn(cfg: ClaudeControlTurnConfig<'_>) -> Provid
                                         &mut stream,
                                         &mut raw_stdout,
                                         &mut decoder,
+                                        &mut emitted_session_id,
                                         &cfg.on_stream,
                                     )
                                     .await
@@ -571,7 +586,7 @@ pub async fn run_claude_control_turn(cfg: ClaudeControlTurnConfig<'_>) -> Provid
                 "control_response" => {}
                 "result" => {
                     let delta = decoder.feed_line(trimmed);
-                    emit_decoder_progress(&decoder, delta, &cfg.on_stream);
+                    emit_decoder_progress(&decoder, delta, &mut emitted_session_id, &cfg.on_stream);
                     if msg.get("is_error").and_then(|v| v.as_bool()).unwrap_or(false)
                         || msg
                             .get("subtype")
@@ -603,7 +618,7 @@ pub async fn run_claude_control_turn(cfg: ClaudeControlTurnConfig<'_>) -> Provid
                 }
                 _ => {
                     let delta = decoder.feed_line(trimmed);
-                    emit_decoder_progress(&decoder, delta, &cfg.on_stream);
+                    emit_decoder_progress(&decoder, delta, &mut emitted_session_id, &cfg.on_stream);
                 }
             }
         }

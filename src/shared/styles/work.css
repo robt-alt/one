@@ -193,10 +193,34 @@
 }
 
 .wk-float-lead-dot.is-pending_approval,
+.wk-float-lead-dot.is-paused,
 .wk-float-lead-dot.is-awaiting_stage_gate {
   width: 8px;
   height: 8px;
   background: #f59e0b;
+}
+
+.wk-stop-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border-color: rgba(217, 63, 52, 0.28);
+  color: #c8372d;
+  background: #fff;
+}
+
+.wk-stop-btn:hover:not(:disabled) {
+  background: #fff5f5;
+  border-color: rgba(217, 63, 52, 0.48);
+  color: #b42318;
+}
+
+.wk-stop-square {
+  width: 7px;
+  height: 7px;
+  border-radius: 1.5px;
+  background: currentColor;
+  flex-shrink: 0;
 }
 
 .wk-float-lead-dot.is-failed {

@@ -66,6 +66,7 @@ impl ApprovalPolicy {
 pub enum WorkOrderStatus {
     PendingApproval,
     Running,
+    Paused,
     AwaitingStageGate,
     AwaitingReview,
     AwaitingRework,
@@ -80,6 +81,7 @@ impl WorkOrderStatus {
         match self {
             Self::PendingApproval => "pending_approval",
             Self::Running => "running",
+            Self::Paused => "paused",
             Self::AwaitingStageGate => "awaiting_stage_gate",
             Self::AwaitingReview => "awaiting_review",
             Self::AwaitingRework => "awaiting_rework",
@@ -93,6 +95,7 @@ impl WorkOrderStatus {
     pub fn from_str_lossy(raw: &str) -> Self {
         match raw.trim().to_ascii_lowercase().as_str() {
             "running" => Self::Running,
+            "paused" => Self::Paused,
             "awaiting_stage_gate" => Self::AwaitingStageGate,
             "awaiting_review" => Self::AwaitingReview,
             "awaiting_rework" => Self::AwaitingRework,

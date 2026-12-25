@@ -45,6 +45,8 @@ export const workOrderTaskSource: TaskSource = {
         subtitle = i18n.t("common:tasks.workOrderReady");
       } else if (order.status === "pending_approval") {
         subtitle = i18n.t("common:tasks.workOrderPending");
+      } else if (order.status === "paused") {
+        subtitle = i18n.t("common:tasks.workOrderPaused");
       } else if (order.status === "awaiting_stage_gate") {
         subtitle = i18n.t("common:tasks.workOrderGate");
       } else if (order.status === "failed") {

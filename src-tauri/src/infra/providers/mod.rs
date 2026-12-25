@@ -37,6 +37,9 @@ pub struct StreamProgress {
     pub activity: String,
     /// Optional structured execution step delta emitted when a tool/command/edit starts or finishes.
     pub step_update: Option<ExecutionStep>,
+    /// Optional provider-native session/thread ID discovered as soon as the CLI/ACP session opens.
+    /// Callers persist it immediately so mid-turn interruption or app restart can resume seamlessly.
+    pub session_id: Option<String>,
 }
 
 /// Callback invoked by providers as live text or tool/thinking activity arrives.

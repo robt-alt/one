@@ -148,6 +148,17 @@ pub async fn cmd_deliver_work_order(
 }
 
 #[tauri::command]
+pub async fn cmd_stop_work_order(
+    services: State<'_, AppServices>,
+    order_id: String,
+) -> AppResult<WorkOrder> {
+    let svc = services.work.clone();
+    tokio::task::spawn_blocking(move || svc.stop_order(&order_id))
+        .await
+        .map_err(|e| AppError::internal(e.to_string()))?
+}
+
+#[tauri::command]
 pub async fn cmd_cancel_work_order(
     services: State<'_, AppServices>,
     order_id: String,

@@ -214,6 +214,7 @@ pub fn run() {
             ipc::work::cmd_list_checkpoint_artifacts,
             ipc::work::cmd_restore_work_checkpoint,
             ipc::work::cmd_deliver_work_order,
+            ipc::work::cmd_stop_work_order,
             ipc::work::cmd_cancel_work_order,
             ipc::work::cmd_delete_work_order,
             ipc::work::cmd_open_work_externally,

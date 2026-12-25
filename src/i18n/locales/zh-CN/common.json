@@ -183,6 +183,7 @@
     "workOrderReworking": "审查打回，待原沙箱第 {{round}} 轮返工修复",
     "workOrderReady": "已完成，等待审阅并交付",
     "workOrderPending": "等待你批准动工",
+    "workOrderPaused": "执行已停止，点击可继续执行",
     "workOrderGate": "阶段已完成，等待审批继续",
     "workOrderFailed": "执行异常中断，请点击查看并重试",
     "openWork": "查看工单",

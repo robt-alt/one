@@ -570,8 +570,12 @@ impl OrchestratorService {
             prompt.push_str(work_ctx_block);
         }
 
+        let live_session_id = Arc::new(StdMutex::new(provider_session_id.clone()));
         let make_stream_cb = |sub_turn: usize| -> StreamCallback {
             let events = self.state.events.clone();
+            let db_for_sid = self.state.db.clone();
+            let live_sid_ref = live_session_id.clone();
+            let has_fork = !fork_from_session_id.is_empty();
             let rid = room_id.clone();
             let aid = agent_id.clone();
             let disp = display_name.clone();
@@ -584,6 +588,37 @@ impl OrchestratorService {
                 String::new(),
             ));
             Arc::new(move |prog: StreamProgress| {
+                if let Some(raw_sid) = prog
+                    .session_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let should_persist = {
+                        let mut sid_guard = live_sid_ref.lock().unwrap_or_else(|e| e.into_inner());
+                        if *sid_guard != raw_sid {
+                            *sid_guard = raw_sid.to_string();
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if should_persist {
+                        let _ = RoomRepo::new(db_for_sid.clone()).update_session(
+                            &rid,
+                            &aid,
+                            &SessionPatch {
+                                provider_session_id: Some(raw_sid.to_string()),
+                                fork_from_session_id: if has_fork {
+                                    Some(String::new())
+                                } else {
+                                    None
+                                },
+                                ..Default::default()
+                            },
+                        );
+                    }
+                }
                 let clean =
                     sanitize_stream_preview(&prog.text, &[disp.as_str(), raw_name.as_str()], &role_zh);
                 let th = prog.thinking.trim().to_string();
@@ -1092,10 +1127,16 @@ impl OrchestratorService {
         }
 
         let duration_ms = started.elapsed().as_millis() as i64;
-        let final_sid = if result.session_id.is_empty() {
-            provider_session_id
-        } else {
+        let live_persisted_sid = live_session_id
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let final_sid = if !result.session_id.trim().is_empty() {
             result.session_id
+        } else if !live_persisted_sid.is_empty() {
+            live_persisted_sid
+        } else {
+            provider_session_id
         };
 
         if !result.error.is_empty() && result.text.is_empty() {

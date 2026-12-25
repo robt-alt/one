@@ -283,6 +283,7 @@ pub fn can_approve_or_resume(status: &WorkOrderStatus) -> bool {
     matches!(
         status,
         WorkOrderStatus::PendingApproval
+            | WorkOrderStatus::Paused
             | WorkOrderStatus::AwaitingStageGate
             | WorkOrderStatus::Failed
     )
@@ -301,9 +302,24 @@ pub fn can_rework(status: &WorkOrderStatus) -> bool {
     matches!(
         status,
         WorkOrderStatus::ReadyToDeliver
+            | WorkOrderStatus::Paused
             | WorkOrderStatus::AwaitingStageGate
             | WorkOrderStatus::AwaitingReview
             | WorkOrderStatus::AwaitingRework
             | WorkOrderStatus::Failed
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paused_order_supports_resume_and_rework_but_not_direct_delivery() {
+        assert_eq!(WorkOrderStatus::Paused.as_str(), "paused");
+        assert_eq!(WorkOrderStatus::from_str_lossy("paused"), WorkOrderStatus::Paused);
+        assert!(can_approve_or_resume(&WorkOrderStatus::Paused));
+        assert!(can_rework(&WorkOrderStatus::Paused));
+        assert!(!can_deliver(&WorkOrderStatus::Paused));
+    }
 }

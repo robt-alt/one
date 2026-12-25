@@ -390,9 +390,9 @@ impl WorkService {
                 }
             }
 
-            // Check if cancelled mid-flight.
+            // Check if cancelled or paused mid-flight.
             if let Ok(Some(cur_o)) = self.work_repo.get_order(order_id) {
-                if cur_o.status == WorkOrderStatus::Cancelled {
+                if matches!(cur_o.status, WorkOrderStatus::Cancelled | WorkOrderStatus::Paused) {
                     return;
                 }
             }
@@ -816,9 +816,12 @@ impl WorkService {
                             .unwrap_or_else(|| join_summary.clone())
                     };
 
-                    // Re-check cancellation in case the user cancelled while Parent Synthesis was running.
+                    // Re-check cancellation or pause in case the user stopped while Parent Synthesis was running.
                     if let Ok(Some(cur_o)) = self.work_repo.get_order(order_id) {
-                        if cur_o.status == WorkOrderStatus::Cancelled {
+                        if matches!(
+                            cur_o.status,
+                            WorkOrderStatus::Cancelled | WorkOrderStatus::Paused
+                        ) {
                             return;
                         }
                     }

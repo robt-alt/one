@@ -477,6 +477,7 @@ export const ipc = {
     call<WorkOrder>("cmd_restore_work_checkpoint", { orderId, unitId, checkpointId }),
   deliverWorkOrder: (orderId: string, input: DeliverWorkOrderInput) =>
     call<WorkDeliveryResult>("cmd_deliver_work_order", { orderId, input }),
+  stopWorkOrder: (orderId: string) => call<WorkOrder>("cmd_stop_work_order", { orderId }),
   cancelWorkOrder: (orderId: string, cleanupSandboxes = true) =>
     call<WorkOrder>("cmd_cancel_work_order", { orderId, cleanupSandboxes }),
   deleteWorkOrder: (orderId: string) =>

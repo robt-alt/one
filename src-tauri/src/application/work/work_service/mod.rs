@@ -460,21 +460,30 @@ impl WorkService {
             }
         }
 
-        // Reset units in the active stage back to Pending so they re-run cleanly.
-        // For a failed Review stage, reset ALL co-reviewers because early exit on `any_failed`
-        // skipped persisting completed reviewers' verdicts to `work_reviews`.
+        // Reset incomplete units in the active stage back to Pending so they re-run cleanly.
+        // Already-completed Produce sibling units stay intact (breakpoint resume); for an
+        // interrupted Review stage, reset ALL co-reviewers so every verdict is collected together.
         if let Some(st) = order.stages.get(stage_idx) {
-            let is_failed_review =
-                st.status == WorkStageStatus::Failed && st.stage_kind == WorkStageKind::Review;
-            if st.status == WorkStageStatus::Failed {
+            let is_interrupted_review = st.stage_kind == WorkStageKind::Review
+                && (st.status == WorkStageStatus::Failed || order.status == WorkOrderStatus::Paused);
+            if matches!(
+                st.status,
+                WorkStageStatus::Failed | WorkStageStatus::Running | WorkStageStatus::Synthesizing
+            ) {
                 let _ = self
                     .work_repo
                     .update_stage_state(&st.id, &WorkStageStatus::Pending, None);
             }
             for u in &st.units {
-                if is_failed_review
-                    || u.status == WorkUnitStatus::Failed
-                    || u.status == WorkUnitStatus::Cancelled
+                if is_interrupted_review
+                    || matches!(
+                        u.status,
+                        WorkUnitStatus::Failed
+                            | WorkUnitStatus::Cancelled
+                            | WorkUnitStatus::Preparing
+                            | WorkUnitStatus::Running
+                            | WorkUnitStatus::Verifying
+                    )
                 {
                     if u.sandbox_meta.contains_key("error_code")
                         || u.sandbox_meta.contains_key("error_params")
@@ -725,6 +734,7 @@ impl WorkService {
         if matches!(
             order.status,
             WorkOrderStatus::Running
+                | WorkOrderStatus::Paused
                 | WorkOrderStatus::Delivered
                 | WorkOrderStatus::Cancelled
                 | WorkOrderStatus::PendingApproval
@@ -878,6 +888,109 @@ impl WorkService {
         count
     }
 
+    /// Gracefully stop a running WorkOrder without destroying sandboxes or already-completed
+    /// sibling units. In-flight units are aborted, partial sandbox edits are checkpointed on a
+    /// best-effort basis, and only unfinished units reset to `Pending` with their persisted
+    /// `provider_session_id` preserved so Resume picks up from the breakpoint.
+    pub fn stop_order(&self, order_id: &str) -> AppResult<WorkOrder> {
+        let _mutation_guard = self.acquire_order_mutation_guard(order_id)?;
+        let order = self.get_order(order_id)?;
+        self.ensure_order_room_active(&order)?;
+        if order.status == WorkOrderStatus::Paused {
+            return Ok(order);
+        }
+        if order.status != WorkOrderStatus::Running {
+            return Err(AppError::with_detail(
+                "work.invalid_transition",
+                format!("Cannot stop order in status '{}'", order.status.as_str()),
+            ));
+        }
+
+        self.abort_running_pipeline(order_id);
+
+        // Re-read after abort so any unit that completed or persisted its session ID right before
+        // stopping is preserved accurately.
+        let latest = self.get_order(order_id)?;
+        let stop_ms = crate::domain::activity::now_epoch_ms();
+        for st in &latest.stages {
+            if matches!(
+                st.status,
+                WorkStageStatus::Running | WorkStageStatus::Synthesizing
+            ) {
+                let _ = self
+                    .work_repo
+                    .update_stage_state(&st.id, &WorkStageStatus::Pending, None);
+            }
+            for u in &st.units {
+                if matches!(
+                    u.status,
+                    WorkUnitStatus::Preparing
+                        | WorkUnitStatus::Running
+                        | WorkUnitStatus::Verifying
+                ) {
+                    if st.stage_kind == WorkStageKind::Produce
+                        && !u.driver_id.eq_ignore_ascii_case("knowledge_doc")
+                        && !u.sandbox_path.trim().is_empty()
+                    {
+                        let handle =
+                            crate::application::work::unit_runner::sandbox_handle_from_unit(
+                                u, &latest,
+                            );
+                        if let Some(driver) =
+                            crate::infra::work::registry::find_driver(&u.driver_id)
+                        {
+                            let round_num = (u.current_round + 1).max(1);
+                            if let Ok(cap) = driver.capture_checkpoint(&handle, round_num) {
+                                if !cap.artifacts.is_empty() {
+                                    let _ = self.work_repo.record_checkpoint(
+                                        &u.id,
+                                        round_num,
+                                        &cap.ref_token,
+                                        &cap.summary,
+                                        &cap.artifacts,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    if !u.activity_steps.is_empty() {
+                        let mut settled = u.activity_steps.clone();
+                        for step in &mut settled {
+                            if step.status == crate::domain::activity::StepStatus::Running {
+                                step.status = crate::domain::activity::StepStatus::Error;
+                                if step.finished_at_ms.is_none() {
+                                    step.finished_at_ms = Some(stop_ms);
+                                }
+                            }
+                        }
+                        let _ = self.work_repo.update_unit_activity_steps(&u.id, &settled);
+                    }
+                    let _ = self.work_repo.update_unit_state(
+                        &u.id,
+                        &WorkUnitStatus::Pending,
+                        None,
+                        None,
+                        None,
+                        None,
+                        Some(""),
+                    );
+                }
+            }
+        }
+
+        self.work_repo.update_order_state(
+            order_id,
+            &WorkOrderStatus::Paused,
+            latest.current_stage_index,
+            latest.rework_count,
+            None,
+        )?;
+        let updated = self.get_order(order_id)?;
+        self.emit_order_update(&updated);
+        self.emit_orders_list();
+        Ok(updated)
+    }
+
     pub fn cancel_order(&self, order_id: &str, cleanup_sandboxes: bool) -> AppResult<WorkOrder> {
         let order = self.get_order(order_id)?;
         self.ensure_order_room_active(&order)?;
@@ -926,5 +1039,144 @@ impl WorkService {
             self.emit_orders_list();
         }
         Ok(deleted)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::activity::{ExecutionStep, StepKind, StepStatus};
+    use crate::domain::work::{ApprovalPolicy, IsolationMode};
+    use tempfile::tempdir;
+
+    struct NoopBus;
+    impl EventBus for NoopBus {
+        fn emit(&self, _event: DomainEvent) {}
+    }
+
+    #[test]
+    fn stop_order_preserves_completed_units_and_early_session_id() {
+        let dir = tempdir().unwrap();
+        let paths = AppPaths::from_data_dir(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        let db = Database::open(&paths.db_path).unwrap();
+        let events: Arc<dyn EventBus> = Arc::new(NoopBus);
+        let sidecar = BuiltinSidecarManager::new(paths.clone());
+        let svc = WorkService::new(paths, db.clone(), events, sidecar);
+
+        let order = svc
+            .work_repo
+            .create_order(&NewWorkOrderRecord {
+                title: "Parallel audit".to_string(),
+                brief: "Inspect latency".to_string(),
+                root_workspace_id: String::new(),
+                source_room_id: String::new(),
+                source_msg_id: None,
+                source_doc_ids: Vec::new(),
+                isolation_mode: IsolationMode::Sandbox,
+                approval_policy: ApprovalPolicy::GateStartAndDeliver,
+                status: WorkOrderStatus::Running,
+                max_rework_rounds: 2,
+                parent_agent_id: String::new(),
+                next_role: String::new(),
+                target_order_id: String::new(),
+                stages: vec![NewWorkStageRecord {
+                    title: "Stage 1".to_string(),
+                    role_key: "review".to_string(),
+                    stage_kind: WorkStageKind::Produce,
+                    units: vec![
+                        NewWorkUnitRecord {
+                            title: "Unit Done".to_string(),
+                            brief_override: String::new(),
+                            workspace_id: String::new(),
+                            target_cwd: String::new(),
+                            driver_id: "knowledge_doc".to_string(),
+                            agent_id: "ag_1".to_string(),
+                        },
+                        NewWorkUnitRecord {
+                            title: "Unit Running".to_string(),
+                            brief_override: String::new(),
+                            workspace_id: String::new(),
+                            target_cwd: String::new(),
+                            driver_id: "knowledge_doc".to_string(),
+                            agent_id: "ag_1".to_string(),
+                        },
+                    ],
+                }],
+            })
+            .unwrap();
+
+        let stage = &order.stages[0];
+        let done_unit = &stage.units[0];
+        let run_unit = &stage.units[1];
+
+        svc.work_repo
+            .update_stage_state(&stage.id, &WorkStageStatus::Running, None)
+            .unwrap();
+        svc.work_repo
+            .update_unit_state(
+                &done_unit.id,
+                &WorkUnitStatus::Completed,
+                Some(1),
+                Some(0),
+                Some("sid_done_1"),
+                Some("Completed report"),
+                Some(""),
+            )
+            .unwrap();
+        svc.work_repo
+            .update_unit_state(
+                &run_unit.id,
+                &WorkUnitStatus::Running,
+                Some(0),
+                Some(0),
+                None,
+                None,
+                Some(""),
+            )
+            .unwrap();
+        // Simulate mid-stream Turn-1 session ID discovery before stop_order fires.
+        svc.work_repo
+            .set_unit_provider_session_id(&run_unit.id, "sid_live_turn1")
+            .unwrap();
+        svc.work_repo
+            .update_unit_activity_steps(
+                &run_unit.id,
+                &[ExecutionStep {
+                    id: "r1:tool_1".to_string(),
+                    kind: StepKind::Search,
+                    status: StepStatus::Running,
+                    title: "Reading repo".to_string(),
+                    file_path: String::new(),
+                    line_range: String::new(),
+                    added_lines: None,
+                    removed_lines: None,
+                    exit_code: None,
+                    command: String::new(),
+                    detail: String::new(),
+                    started_at_ms: 1000,
+                    finished_at_ms: None,
+                }],
+            )
+            .unwrap();
+
+        let stopped = svc.stop_order(&order.id).unwrap();
+        assert_eq!(stopped.status, WorkOrderStatus::Paused);
+        assert_eq!(stopped.stages[0].status, WorkStageStatus::Pending);
+
+        let u0 = &stopped.stages[0].units[0];
+        let u1 = &stopped.stages[0].units[1];
+        assert_eq!(u0.status, WorkUnitStatus::Completed);
+        assert_eq!(u0.summary, "Completed report");
+        assert_eq!(u0.provider_session_id, "sid_done_1");
+
+        assert_eq!(u1.status, WorkUnitStatus::Pending);
+        assert_eq!(u1.provider_session_id, "sid_live_turn1");
+        assert_eq!(u1.activity_steps[0].status, StepStatus::Error);
+        assert!(u1.activity_steps[0].finished_at_ms.is_some());
+
+        // Stopping an already-paused order is idempotent.
+        let stopped_again = svc.stop_order(&order.id).unwrap();
+        assert_eq!(stopped_again.status, WorkOrderStatus::Paused);
     }
 }

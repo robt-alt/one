@@ -13,6 +13,7 @@ interface WorkDeliveryFooterProps {
   isSourceRoomDissolved: boolean;
   canPostToSourceRoom: boolean;
   canStart: boolean;
+  canStop: boolean;
   canDeliverOrder: boolean;
   canAssignReview: boolean;
   isKnowledgeOnlyOrder: boolean;
@@ -45,6 +46,7 @@ interface WorkDeliveryFooterProps {
   applyDeletes: boolean;
   onChangeApplyDeletes: (checked: boolean) => void;
   onApprove: () => Promise<void>;
+  onStopOrder: () => Promise<void>;
   onDeliver: () => Promise<void>;
   onCancelOrder: () => void;
   onDeleteOrder: () => void;
@@ -63,6 +65,7 @@ export const WorkDeliveryFooter: React.FC<WorkDeliveryFooterProps> = ({
   isSourceRoomDissolved,
   canPostToSourceRoom,
   canStart,
+  canStop,
   canDeliverOrder,
   canAssignReview,
   isKnowledgeOnlyOrder,
@@ -95,6 +98,7 @@ export const WorkDeliveryFooter: React.FC<WorkDeliveryFooterProps> = ({
   applyDeletes,
   onChangeApplyDeletes,
   onApprove,
+  onStopOrder,
   onDeliver,
   onCancelOrder,
   onDeleteOrder,
@@ -278,6 +282,7 @@ export const WorkDeliveryFooter: React.FC<WorkDeliveryFooterProps> = ({
                 </button>
               )}
               {(order.status === "ready_to_deliver" ||
+                order.status === "paused" ||
                 order.status === "awaiting_stage_gate" ||
                 order.status === "awaiting_review" ||
                 order.status === "awaiting_rework" ||
@@ -320,6 +325,17 @@ export const WorkDeliveryFooter: React.FC<WorkDeliveryFooterProps> = ({
                 📄 {t("work:detail.saveConclusionToSpace")}
               </button>
             )}
+          {canStop && (
+            <button
+              type="button"
+              className="btn btn-sm wk-stop-btn"
+              disabled={busyAction}
+              onClick={() => void onStopOrder()}
+            >
+              <span className="wk-stop-square" aria-hidden="true" />
+              <span>{busyAction ? t("work:detail.stoppingBtn") : t("work:detail.stopOrderBtn")}</span>
+            </button>
+          )}
           {canStart && (
             <button
               type="button"
@@ -329,9 +345,11 @@ export const WorkDeliveryFooter: React.FC<WorkDeliveryFooterProps> = ({
             >
               {order.status === "pending_approval"
                 ? t("work:card.approveBtn")
-                : order.status === "failed"
-                  ? t("work:card.retryBtn")
-                  : t("work:card.continueBtn")}
+                : order.status === "paused"
+                  ? t("work:card.resumeBtn")
+                  : order.status === "failed"
+                    ? t("work:card.retryBtn")
+                    : t("work:card.continueBtn")}
             </button>
           )}
           {canDeliverOrder && (

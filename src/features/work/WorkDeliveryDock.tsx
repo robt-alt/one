@@ -39,11 +39,12 @@ function isUnitLiveActive(
   return false;
 }
 
-/** Pick the highest-priority unit within a stage: pending approval -> running -> failed/rework -> first. */
+/** Pick the highest-priority unit within a stage: pending approval -> running -> failed/rework -> paused pending -> first. */
 function pickPreferredUnitId(
   stage: WorkStage | null | undefined,
   orderId: string,
   orderRunning: boolean,
+  orderPaused: boolean,
   liveWorkProgress: Record<string, LiveWorkUnitState>,
   pendingInteractions: RuntimeInteractionRequest[]
 ): string | null {
@@ -64,6 +65,11 @@ function pickPreferredUnitId(
   const attentionHit = stage.units.find((u) => ATTENTION_UNIT_STATUSES.has(u.status));
   if (attentionHit) return attentionHit.id;
 
+  if (orderPaused) {
+    const pausedHit = stage.units.find((u) => u.status === "pending");
+    if (pausedHit) return pausedHit.id;
+  }
+
   return stage.units[0].id;
 }
 
@@ -77,6 +83,7 @@ function pickPreferredStageAndUnit(
     return { stageIdx: 0, unitId: null };
   }
   const orderRunning = order.status === "running";
+  const orderPaused = order.status === "paused";
   const pendingUnitIds = new Set(
     pendingInteractions
       .filter((i) => i.order_id === order.id && Boolean(i.unit_id))
@@ -110,6 +117,7 @@ function pickPreferredStageAndUnit(
       order.stages[defaultStage],
       order.id,
       orderRunning,
+      orderPaused,
       liveWorkProgress,
       pendingInteractions
     ),
@@ -363,8 +371,10 @@ export const WorkDeliveryDock: React.FC<WorkDeliveryDockProps> = ({
   const canStart =
     !isSourceRoomDissolved &&
     (order.status === "pending_approval" ||
+      order.status === "paused" ||
       order.status === "awaiting_stage_gate" ||
       order.status === "failed");
+  const canStop = !isSourceRoomDissolved && order.status === "running";
   const canDeliverOrder =
     !isSourceRoomDissolved &&
     (order.status === "ready_to_deliver" ||
@@ -413,6 +423,7 @@ export const WorkDeliveryDock: React.FC<WorkDeliveryDockProps> = ({
     !isSourceRoomDissolved &&
     hasIntactSandboxForReview &&
     order.status !== "running" &&
+    order.status !== "paused" &&
     order.status !== "delivered" &&
     order.status !== "cancelled" &&
     order.status !== "pending_approval";
@@ -460,6 +471,18 @@ export const WorkDeliveryDock: React.FC<WorkDeliveryDockProps> = ({
     setBusyAction(true);
     try {
       await ipc.approveWorkOrder(order.id);
+    } catch (e) {
+      toast((e as Error).message);
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleStopOrder = async () => {
+    setBusyAction(true);
+    try {
+      await ipc.stopWorkOrder(order.id);
+      toast(t("work:detail.stoppedToast"));
     } catch (e) {
       toast((e as Error).message);
     } finally {
@@ -706,6 +729,7 @@ export const WorkDeliveryDock: React.FC<WorkDeliveryDockProps> = ({
                     st,
                     order.id,
                     order.status === "running",
+                    order.status === "paused",
                     liveWorkProgress,
                     pendingInteractions
                   )
@@ -859,6 +883,14 @@ export const WorkDeliveryDock: React.FC<WorkDeliveryDockProps> = ({
               items={pendingInteractions.filter((i) => i.order_id === order.id)}
               variant="workbench"
             />
+
+            {order.status === "paused" && !isUnitRunning && (
+              <div className="wk-notice-banner">
+                <span className="wk-notice-banner-text">
+                  {t("work:detail.pausedResumeNotice")}
+                </span>
+              </div>
+            )}
 
             {showNoReviewerNotice && (
               <div className="wk-notice-banner">
@@ -1051,6 +1083,7 @@ export const WorkDeliveryDock: React.FC<WorkDeliveryDockProps> = ({
         isSourceRoomDissolved={isSourceRoomDissolved}
         canPostToSourceRoom={canPostToSourceRoom}
         canStart={canStart}
+        canStop={canStop}
         canDeliverOrder={canDeliverOrder}
         canAssignReview={canAssignReview}
         isKnowledgeOnlyOrder={isKnowledgeOnlyOrder}
@@ -1092,6 +1125,7 @@ export const WorkDeliveryDock: React.FC<WorkDeliveryDockProps> = ({
         applyDeletes={applyDeletes}
         onChangeApplyDeletes={setApplyDeletes}
         onApprove={handleApprove}
+        onStopOrder={handleStopOrder}
         onDeliver={handleDeliver}
         onCancelOrder={handleCancelOrder}
         onDeleteOrder={handleDeleteOrder}
