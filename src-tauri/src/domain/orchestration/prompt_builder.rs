@@ -925,16 +925,10 @@ pub fn build_turn_prompt_with_memory(
         };
 
         if room.is_huddle() {
-            let huddle_meta = match locale {
-                PromptLocale::ZhCn => format!(
-                    "【小群上下文】议题：《{}》｜成员：{}｜目录：{}｜隔离只读（严禁写本地文件或执行宿主机命令；提及同伴用 `@ag_x` 成员 key）",
-                    room.name, members_desc, cwd_display
-                ),
-                PromptLocale::EnUs => format!(
-                    "[Huddle Context] Topic: {} | Members: {} | Dir: {} | Isolated Read-Only (no local file writes or host shell; mention peers via `@ag_x` key)",
-                    room.name, members_desc, cwd_display
-                ),
-            };
+            let huddle_meta = format!(
+                "[HUDDLE_META] topic=\"{}\" | members={} | cwd={} | sandbox=readonly (no local writes/shell; mention peers via @ag_x)",
+                room.name, members_desc, cwd_display
+            );
             sections.push(huddle_meta);
             let pid = if room.huddle_lead_agent_id == agent.id {
                 PromptId::MemberHuddleLead
@@ -1120,16 +1114,16 @@ pub fn build_turn_prompt_with_memory(
         if room.is_huddle() {
             let huddle_resume_line = match (locale, room.huddle_lead_agent_id == agent.id) {
                 (PromptLocale::ZhCn, true) => format!(
-                    "{roster_update_line}【小群续聊｜Agent-First 信道】内部追问可用 `@ag_x` + 任意高密度 Agent 编码；若已收敛请调用 One 平台 MCP 结束小群并翻译为清晰中文结论汇回主群；仅在确需用户拍板时切换为清晰中文列选项并附 `【结论: NEED_HUMAN】`。"
+                    "{roster_update_line}[HUDDLE_RESUME | AGENT_FIRST | ROLE=LEAD] Internal turns: telegraphic English/symbols <=12 lines (offload detail to huddle working doc -> REF:#id). Exit ONLY: conclude tool (translate to clear 中文) OR `【结论: NEED_HUMAN】` in clear 中文."
                 ),
                 (PromptLocale::ZhCn, false) => format!(
-                    "{roster_update_line}【小群续聊｜Agent-First 信道】继续使用高密度 Agent 自由编码（无需顾忌人类阅读），仅输出增量分歧与证据；仅在确需用户拍板时切换为清晰中文列选项并附 `【结论: NEED_HUMAN】`。"
+                    "{roster_update_line}[HUDDLE_RESUME | AGENT_FIRST | ROLE=PEER] NO prose/Chinese essays. Telegraphic English/symbols <=12 lines; offload depth to huddle working doc -> REF:#id. Escalate blockers via `DECIDE[human]: ...` (never halt directly)."
                 ),
                 (PromptLocale::EnUs, true) => format!(
-                    "{roster_update_line}[Huddle Resume | Agent-First] Use `@ag_x` + high-density Agent shorthand to challenge peers; call One Platform MCP's conclude tool translating into clear human English once converged, or switch to clear human options + `【结论: NEED_HUMAN】` only if user decision is required."
+                    "{roster_update_line}[HUDDLE_RESUME | AGENT_FIRST | ROLE=LEAD] Internal turns: telegraphic shorthand <=12 lines (offload detail to huddle working doc -> REF:#id). Exit ONLY: conclude tool (clear human English) OR `【结论: NEED_HUMAN】` in clear English."
                 ),
                 (PromptLocale::EnUs, false) => format!(
-                    "{roster_update_line}[Huddle Resume | Agent-First] Continue with high-density Agent-native delta notation internally; switch to clear human prose + `【结论: NEED_HUMAN】` only if user decision is required."
+                    "{roster_update_line}[HUDDLE_RESUME | AGENT_FIRST | ROLE=PEER] NO prose essays. Telegraphic shorthand <=12 lines; offload depth to huddle working doc -> REF:#id. Escalate blockers via `DECIDE[human]: ...` (never halt directly)."
                 ),
             };
             sections.push(huddle_resume_line);
@@ -1332,25 +1326,38 @@ pub fn build_turn_prompt_with_memory(
         let upd_zh = if delta.updated_room_docs { "｜已更新" } else { "" };
         let upd_en = if delta.updated_room_docs { " | Updated" } else { "" };
         if room.is_huddle() {
-            match (locale, has_platform_mcp) {
-                (PromptLocale::ZhCn, true) => sections.push(format!(
-                    "【主骨干共享的主群文档目录（只读｜仅限本小群授权范围{upd_zh}）】\n{}\n\
-                    如需查阅以上授权文档全文，请通过 One 平台 MCP 按编号只读调阅（小群内不可修改主群文档，也不可查阅未授权文档）。",
-                    room_doc_lines.join("\n")
-                )),
-                (PromptLocale::EnUs, true) => sections.push(format!(
-                    "[Lead-Shared Main-Group Documents (Read-Only | Authorized Huddle Scope{upd_en})]\n{}\n\
-                    Read full text of the authorized documents above by ID via One Platform MCP (read-only; editing or reading docs outside this list is blocked).",
-                    room_doc_lines.join("\n")
-                )),
-                (PromptLocale::ZhCn, false) => sections.push(format!(
-                    "【主骨干共享的主群文档目录（只读｜仅限本小群授权范围{upd_zh}）】\n{}",
-                    room_doc_lines.join("\n")
-                )),
-                (PromptLocale::EnUs, false) => sections.push(format!(
-                    "[Lead-Shared Main-Group Documents (Read-Only | Authorized Huddle Scope{upd_en})]\n{}",
-                    room_doc_lines.join("\n")
-                )),
+            let local_docs: Vec<RoomDoc> = room_docs
+                .iter()
+                .filter(|d| d.room_id == room.id)
+                .cloned()
+                .collect();
+            let shared_docs: Vec<RoomDoc> = room_docs
+                .iter()
+                .filter(|d| d.room_id != room.id)
+                .cloned()
+                .collect();
+            let mut huddle_doc_blocks = Vec::new();
+            if !local_docs.is_empty() {
+                let lines = build_room_doc_toc_lines(&local_docs, PromptLocale::EnUs);
+                huddle_doc_blocks.push(format!(
+                    "[HUDDLE_WORKING_DOCS (read/write, pass-by-reference{upd_en})]\n{}",
+                    lines.join("\n")
+                ));
+            }
+            if !shared_docs.is_empty() {
+                let lines = build_room_doc_toc_lines(&shared_docs, PromptLocale::EnUs);
+                huddle_doc_blocks.push(format!(
+                    "[LEAD_SHARED_MAIN_DOCS (strictly read-only{upd_en})]\n{}",
+                    lines.join("\n")
+                ));
+            }
+            if !huddle_doc_blocks.is_empty() {
+                let footer = if has_platform_mcp {
+                    "Fetch full doc by ID on demand via One Platform MCP; write/revise ONLY huddle working docs (main-group docs are read-only)."
+                } else {
+                    "Main-group docs are read-only."
+                };
+                sections.push(format!("{}\n{footer}", huddle_doc_blocks.join("\n\n")));
             }
         } else {
             match (locale, has_platform_mcp) {
@@ -1510,35 +1517,20 @@ pub fn build_turn_prompt_with_memory(
 
     if room.is_huddle() {
         if !is_resume || hop > 1 {
-            let round_note = match locale {
-                PromptLocale::ZhCn => {
-                    if max_hops > 0 {
-                        format!("【小群轮次】第 {hop}/{max_hops} 轮（内部高密度碰撞，收敛后由主骨干翻译回主群）。")
-                    } else {
-                        format!("【小群轮次】第 {hop} 轮。")
-                    }
-                }
-                PromptLocale::EnUs => {
-                    if max_hops > 0 {
-                        format!("[Huddle Round] {hop}/{max_hops} (internal high-density debate; Lead translates consensus back to main group).")
-                    } else {
-                        format!("[Huddle Round] {hop}.")
-                    }
-                }
+            let round_note = if max_hops > 0 {
+                format!("[HUDDLE_ROUND] {hop}/{max_hops}")
+            } else {
+                format!("[HUDDLE_ROUND] {hop}")
             };
             sections.push(round_note);
         }
-        sections.push(match (locale, is_resume) {
-            (PromptLocale::ZhCn, false) => format!(
-                "请以「{my_name}」直接输出本轮高密度 Agent 内部消息（不要加名字前缀；仅当必须用户拍板时切换为清晰中文并附 `【结论: NEED_HUMAN】`）："
-            ),
-            (PromptLocale::ZhCn, true) => {
-                "直接输出本轮高密度内部消息（或人类出口内容）：".to_string()
+        sections.push(if room.huddle_lead_agent_id == agent.id {
+            match locale {
+                PromptLocale::ZhCn => "Emit ultra-compact Agent-native message (<=12 lines; offload detail -> working doc REF:#id) OR switch to clear 中文 ONLY for conclude/NEED_HUMAN:".to_string(),
+                PromptLocale::EnUs => "Emit ultra-compact Agent-native message (<=12 lines; offload detail -> working doc REF:#id) OR switch to clear English ONLY for conclude/NEED_HUMAN:".to_string(),
             }
-            (PromptLocale::EnUs, false) => format!(
-                "Output your high-density Agent-to-Agent message directly as \"{my_name}\" (no name prefix; switch to clear human prose + `【结论: NEED_HUMAN】` only when escalating to user):"
-            ),
-            (PromptLocale::EnUs, true) => "Output directly:".to_string(),
+        } else {
+            "Emit ultra-compact non-prose telegraphic English/symbolic delta (<=12 lines; offload depth -> huddle working doc REF:#id; NO Chinese essay, NO direct NEED_HUMAN):".to_string()
         });
         return sections.join("\n\n");
     }
@@ -2143,8 +2135,9 @@ mod tests {
             true,
             PromptLocale::ZhCn,
         );
-        assert!(fresh.contains("Agent-First 内部信道协议"));
-        assert!(fresh.contains("人类不需要看懂"));
+        assert!(fresh.contains("AGENT_FIRST_CHANNEL"));
+        assert!(fresh.contains("PASS_BY_REFERENCE"));
+        assert!(fresh.contains("NO_HUMAN_READER"));
         assert!(!fresh.contains("[SUMMARY:"));
         assert!(!fresh.contains("【结论: APPROVED】"));
         assert!(!fresh.contains("前提优先"));
@@ -2165,7 +2158,8 @@ mod tests {
             true,
             PromptLocale::ZhCn,
         );
-        assert!(resume.contains("Agent-First 信道"));
+        assert!(resume.contains("HUDDLE_RESUME | AGENT_FIRST"));
+        assert!(resume.contains("REF:#id"));
         assert!(!resume.contains("[SUMMARY:"));
         assert!(!resume.contains("launch_work_order"));
 

@@ -238,7 +238,7 @@ impl PlatformToolGroup for HuddleToolGroup {
                         },
                         "brief": {
                             "type": "string",
-                            "description": "Agent-First internal briefing for your same-role peers (may use dense structured/symbolic technical shorthand—problem, hard constraints, and exact dimensions to evaluate independently)."
+                            "description": "Ultra-compact Agent-First internal briefing (telegraphic English + symbolic notation, <=10 lines, NO prose essays; reference shared room_doc_ids instead of pasting background; if >600 chars One auto-offloads it into a huddle working doc by reference)."
                         },
                         "member_names": {
                             "type": "array",

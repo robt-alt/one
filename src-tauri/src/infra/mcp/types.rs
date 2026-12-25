@@ -99,6 +99,10 @@ pub struct McpTurnScope {
     pub allow_learnings: bool,
     pub allow_project_docs: bool,
     pub allow_room_docs: bool,
+    /// True inside an active Role Huddle: enables pass-by-reference huddle-local working docs
+    /// (`write_room_doc` strictly scoped to the huddle's own `room_id`, while parent main-group
+    /// docs remain strictly read-only and gated by `huddle_allowed_room_doc_ids`).
+    pub allow_huddle_working_docs: bool,
     pub allow_handoff: bool,
     pub allow_room_topics: bool,
     pub allow_review_verdict: bool,

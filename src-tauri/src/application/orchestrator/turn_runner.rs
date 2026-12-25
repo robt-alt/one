@@ -285,15 +285,18 @@ impl OrchestratorService {
         let room_doc_repo = RoomDocRepo::new(self.state.db.clone());
         let is_group_chat = room.kind == "group";
         let room_docs = if room.is_huddle() {
-            // In a child Role Huddle, surface ONLY main-group room documents explicitly authorized
-            // read-only by the Role Lead (strict least-privilege scoping).
-            let mut authorized = Vec::new();
+            // In a child Role Huddle, surface:
+            //   1. Huddle-local working drafts (pass-by-reference docs created inside this huddle), AND
+            //   2. Main-group room documents explicitly authorized read-only by the Role Lead.
+            let mut combined = room_doc_repo.list_by_room(&room_id, 16).unwrap_or_default();
             for &did in &room.huddle_context_scope.room_doc_ids {
-                if let Ok(Some(doc)) = room_doc_repo.get_in_room(&room.parent_room_id, did) {
-                    authorized.push(doc);
+                if !combined.iter().any(|d| d.id == did) {
+                    if let Ok(Some(doc)) = room_doc_repo.get_in_room(&room.parent_room_id, did) {
+                        combined.push(doc);
+                    }
                 }
             }
-            authorized
+            combined
         } else if is_group_chat {
             room_doc_repo.list_by_room(&room_id, 24).unwrap_or_default()
         } else {
@@ -374,6 +377,7 @@ impl OrchestratorService {
             allow_learnings: !room.is_dissolved(),
             allow_project_docs: !root_ws_id.is_empty(),
             allow_room_docs: is_group_chat && !room.is_dissolved() && !room.is_huddle(),
+            allow_huddle_working_docs: room.is_active_huddle(),
             allow_handoff: is_group_chat
                 && !room.is_dissolved()
                 && !room.is_huddle()
@@ -2143,12 +2147,15 @@ impl OrchestratorService {
 
         // Deterministic Agent-First Role Huddle routing: never send high-density Agent-native
         // shorthand through the 1.5B/3B Group Admin router. Star topology chaired by the Lead:
-        //   - NEED_HUMAN -> pause huddle awaiting human decision
+        //   - Lead NEED_HUMAN -> pause huddle awaiting human decision (Peers never halt the huddle
+        //     directly; they return compressed escalation signals to the Lead to consolidate first)
         //   - Peer wave complete -> return deterministically to Role Lead
         //   - Lead mentions peer(s) -> dispatch targeted peers in parallel
         //   - Lead finishes without mentions (or hop limit reached) -> synthesize & conclude back to main group
         if latest_room.is_active_huddle() {
-            if processed.handoff_status == "NEED_HUMAN" {
+            let lead_id = latest_room.huddle_lead_agent_id.trim();
+            let is_lead_speaker = lead_id.is_empty() || agent_id == lead_id;
+            if processed.handoff_status == "NEED_HUMAN" && is_lead_speaker {
                 self.mark_huddle_awaiting_human(&room_id, &processed.clean_reply);
                 return;
             }
@@ -2163,7 +2170,6 @@ impl OrchestratorService {
                 });
                 return;
             }
-            let lead_id = latest_room.huddle_lead_agent_id.trim();
             let admin_id = latest_room.admin_agent_id.trim();
             if !lead_id.is_empty() && agent_id != lead_id {
                 tracing::info!(

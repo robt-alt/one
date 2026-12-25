@@ -10,6 +10,7 @@ use crate::domain::orchestration::directives::{
 };
 use crate::domain::orchestration::prompt_builder::build_huddle_synthesize_prompt;
 use crate::domain::room::{HuddleContextScope, Room, RoomMember};
+use crate::domain::room_doc::CreateRoomDocInput;
 use crate::infra::mcp::McpHuddleOpenRequest;
 use crate::infra::providers::process_runner::run_provider_turn;
 use crate::infra::sqlite::{
@@ -402,11 +403,11 @@ impl OrchestratorService {
             auto_relay: true,
             max_hops: HUDDLE_DEFAULT_MAX_HOPS,
             pinned: false,
+            // Keep huddle blackboard ultra-lean (never duplicate full `req.brief` here!).
             blackboard: format!(
-                "# 角色小群议题：{huddle_title}\n\n来源主群：{}\n主导骨干：{}\n\n{}{scope_bb_note}",
+                "TOPIC: {huddle_title} | PARENT: {} | LEAD: {}{scope_bb_note}",
                 parent.name,
-                lead.effective_name(),
-                req.brief.trim()
+                lead.effective_name()
             ),
             user_nickname: parent.user_nickname.clone(),
             avatar_emoji: lead.agent.avatar_emoji.clone(),
@@ -498,6 +499,11 @@ impl OrchestratorService {
         }
 
         // Post the Lead's opening brief inside the huddle so Round 1 peers have complete context.
+        // Pass-by-reference offload: if the brief exceeds 600 chars, store full content in a
+        // huddle-local working doc so the huddle chat stream stays ultra-compact and peers read
+        // full details strictly on demand via MCP.
+        const HUDDLE_BRIEF_INLINE_MAX_CHARS: usize = 600;
+        let trimmed_brief = req.brief.trim();
         let mut open_meta = Map::new();
         open_meta.insert("is_huddle_opening".to_string(), json!(true));
         open_meta.insert("provider".to_string(), json!(lead.agent.provider));
@@ -505,7 +511,54 @@ impl OrchestratorService {
         open_meta.insert("avatar_color".to_string(), json!(lead.agent.avatar_color));
         open_meta.insert("title".to_string(), json!(lead.agent.title));
         open_meta.insert("triggered_by_name".to_string(), json!("发起角色小群"));
-        let open_text = format!("【议题】{}\n\n{}", huddle.name, req.brief.trim());
+        let open_text = if trimmed_brief.chars().count() > HUDDLE_BRIEF_INLINE_MAX_CHARS {
+            let doc_repo = RoomDocRepo::new(self.state.db.clone());
+            let doc_title = format!("Brief: {}", take_chars(&huddle.name, 64));
+            let doc_summary = take_chars(trimmed_brief, 84);
+            if let Ok(saved_doc) = doc_repo.create(
+                &huddle.id,
+                &CreateRoomDocInput {
+                    title: doc_title.clone(),
+                    category: "note".to_string(),
+                    summary: doc_summary.clone(),
+                    content: trimmed_brief.to_string(),
+                    author_agent_id: lead.agent.id.clone(),
+                    author_name: lead.effective_name().to_string(),
+                    source_msg_id: None,
+                    parent_doc_id: None,
+                    relation: String::new(),
+                },
+            ) {
+                open_meta.insert(
+                    "room_docs".to_string(),
+                    json!([{
+                        "id": saved_doc.id,
+                        "title": saved_doc.title,
+                        "category": saved_doc.category,
+                        "summary": saved_doc.summary,
+                        "version": saved_doc.version,
+                        "action": "created",
+                    }]),
+                );
+                if let Ok(docs) = doc_repo.list_by_room(&huddle.id, 50) {
+                    self.state.events.emit(DomainEvent::RoomDocsChanged {
+                        room_id: huddle.id.clone(),
+                        docs,
+                    });
+                }
+                format!(
+                    "[TOPIC] {}\n[REF:#{}] Full brief offloaded to huddle working doc #{} (fetch on demand via MCP)\n[SUMMARY] {}",
+                    huddle.name,
+                    saved_doc.id,
+                    saved_doc.id,
+                    take_chars(trimmed_brief, 220)
+                )
+            } else {
+                format!("[TOPIC] {}\n\n{}", huddle.name, trimmed_brief)
+            }
+        } else {
+            format!("[TOPIC] {}\n\n{}", huddle.name, trimmed_brief)
+        };
         let open_msg = msg_repo.add(
             &huddle.id,
             "agent",
@@ -944,7 +997,6 @@ mod tests {
 
     use crate::application::mcp_tools::knowledge_tools::KnowledgeToolGroup;
     use crate::application::mcp_tools::room_doc_tools::RoomDocToolGroup;
-    use crate::domain::room_doc::CreateRoomDocInput;
     use crate::infra::mcp::{handle_mcp_rpc_request, McpTurnEffects, McpTurnScope, PlatformToolGroup};
     use crate::infra::sqlite::journal_repo::NewJournalRecord;
     use crate::shared::events::EventBus;
@@ -1227,6 +1279,51 @@ mod tests {
         )
         .unwrap();
         assert_eq!(write_attempt["result"]["isError"].as_bool(), Some(true));
+
+        // 3b. Active huddle with `allow_huddle_working_docs = true` enables pass-by-reference
+        //     huddle-local working drafts while keeping ALL main-group docs strictly read-only.
+        let mut active_huddle_scope = huddle_scope.clone();
+        active_huddle_scope.allow_huddle_working_docs = true;
+        let mut fx_draft = McpTurnEffects::default();
+        let create_draft = handle_mcp_rpc_request(
+            &json!({"jsonrpc":"2.0","id":41,"method":"tools/call","params":{"name":"write_room_doc","arguments":{"title":"Kernel Matrix","summary":"pdf2docx vs LO","content":"MATRIX_DETAIL_BODY"}}}),
+            &active_huddle_scope,
+            &groups,
+            &mut fx_draft,
+        )
+        .unwrap();
+        assert_ne!(create_draft["result"]["isError"].as_bool(), Some(true));
+        let draft_id = fx_draft.written_room_docs[0].id;
+        assert!(doc_repo.get_in_room(&huddle.id, draft_id).unwrap().is_some());
+        assert!(doc_repo.get_in_room(&parent.id, draft_id).unwrap().is_none());
+
+        // Attempting to overwrite even an authorized main-group doc from inside the huddle is blocked!
+        let overwrite_main = handle_mcp_rpc_request(
+            &json!({"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"write_room_doc","arguments":{"doc_id":doc_shared.id,"content":"HACKED"}}}),
+            &active_huddle_scope,
+            &groups,
+            &mut fx_draft,
+        )
+        .unwrap();
+        assert_eq!(overwrite_main["result"]["isError"].as_bool(), Some(true));
+        assert_eq!(
+            doc_repo.get_in_room(&parent.id, doc_shared.id).unwrap().unwrap().content,
+            "SHARED_DOC_BODY"
+        );
+
+        // Reading both the huddle working draft and the Lead-shared main doc works; secret doc stays blocked.
+        let read_mixed = handle_mcp_rpc_request(
+            &json!({"jsonrpc":"2.0","id":43,"method":"tools/call","params":{"name":"read_room_doc","arguments":{"doc_ids":[draft_id, doc_shared.id, doc_secret.id]}}}),
+            &active_huddle_scope,
+            &groups,
+            &mut fx_draft,
+        )
+        .unwrap();
+        let read_mixed_text = read_mixed["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(read_mixed_text.contains("MATRIX_DETAIL_BODY"));
+        assert!(read_mixed_text.contains("SHARED_DOC_BODY"));
+        assert!(!read_mixed_text.contains("SECRET_DOC_BODY"));
+        assert!(read_mixed_text.contains("Access denied"));
 
         // 4. list_journals & read_journal return ONLY jrn_shared (and strip unauthorized doc_secret link), blocking jrn_secret.
         let list_jrn = handle_mcp_rpc_request(

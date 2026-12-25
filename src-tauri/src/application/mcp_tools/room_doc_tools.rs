@@ -54,10 +54,18 @@ impl RoomDocToolGroup {
         }
     }
 
-    fn is_huddle_readonly_mode(scope: &McpTurnScope) -> bool {
-        !scope.allow_room_docs
-            && !scope.parent_room_id.trim().is_empty()
-            && !scope.huddle_allowed_room_doc_ids.is_empty()
+    fn is_huddle_turn(scope: &McpTurnScope) -> bool {
+        !scope.parent_room_id.trim().is_empty()
+    }
+
+    fn can_read_room_docs(scope: &McpTurnScope) -> bool {
+        scope.allow_room_docs
+            || scope.allow_huddle_working_docs
+            || (Self::is_huddle_turn(scope) && !scope.huddle_allowed_room_doc_ids.is_empty())
+    }
+
+    fn can_write_room_docs(scope: &McpTurnScope) -> bool {
+        scope.allow_room_docs || scope.allow_huddle_working_docs
     }
 
     fn handle_list_room_docs(
@@ -65,8 +73,7 @@ impl RoomDocToolGroup {
         args: &Map<String, Value>,
         scope: &McpTurnScope,
     ) -> Result<String, String> {
-        let huddle_ro = Self::is_huddle_readonly_mode(scope);
-        if !scope.allow_room_docs && !huddle_ro {
+        if !Self::can_read_room_docs(scope) {
             return Err("Room documents are not available in this turn.".to_string());
         }
         if scope.room_id.trim().is_empty() {
@@ -78,23 +85,53 @@ impl RoomDocToolGroup {
             .map(|n| (n as usize).clamp(1, 50))
             .unwrap_or(24);
         let repo = RoomDocRepo::new(self.db.clone());
-        let docs = if huddle_ro {
-            let mut allowed_docs = Vec::new();
-            for &did in scope.huddle_allowed_room_doc_ids.iter().take(limit) {
-                if let Ok(Some(doc)) = repo.get_in_room(&scope.parent_room_id, did) {
-                    allowed_docs.push(doc);
+        let huddle_turn = Self::is_huddle_turn(scope);
+        let mut rows: Vec<Value> = Vec::new();
+        if huddle_turn {
+            // 1. Huddle-local working drafts (read/write inside this huddle only).
+            if scope.allow_huddle_working_docs {
+                let local_docs = repo
+                    .list_by_room(&scope.room_id, limit)
+                    .map_err(|e| format!("Failed to list huddle working documents: {}", e.detail))?;
+                for d in local_docs {
+                    rows.push(json!({
+                        "id": d.id,
+                        "title": d.title,
+                        "category": d.category,
+                        "version": d.version,
+                        "summary": d.summary,
+                        "author_name": d.author_name,
+                        "parent_doc_id": d.parent_doc_id,
+                        "relation": d.relation,
+                        "origin": "huddle",
+                        "read_only": false,
+                    }));
                 }
             }
-            allowed_docs
+            // 2. Main-group documents explicitly authorized read-only by the Role Lead.
+            for &did in scope.huddle_allowed_room_doc_ids.iter().take(limit) {
+                if let Ok(Some(d)) = repo.get_in_room(&scope.parent_room_id, did) {
+                    rows.push(json!({
+                        "id": d.id,
+                        "title": d.title,
+                        "category": d.category,
+                        "version": d.version,
+                        "summary": d.summary,
+                        "author_name": d.author_name,
+                        "parent_doc_id": d.parent_doc_id,
+                        "relation": d.relation,
+                        "origin": "main_group",
+                        "read_only": true,
+                    }));
+                }
+            }
         } else {
-            repo.list_by_room(&scope.room_id, limit)
-                .map_err(|e| format!("Failed to list room documents: {}", e.detail))?
-        };
-        let rows: Vec<Value> = docs
-            .into_iter()
-            .map(|d| {
+            let docs = repo
+                .list_by_room(&scope.room_id, limit)
+                .map_err(|e| format!("Failed to list room documents: {}", e.detail))?;
+            for d in docs {
                 let has_unpromoted_updates = d.has_unpromoted_updates();
-                json!({
+                rows.push(json!({
                     "id": d.id,
                     "title": d.title,
                     "category": d.category,
@@ -105,10 +142,10 @@ impl RoomDocToolGroup {
                     "relation": d.relation,
                     "promoted_project_doc_id": d.promoted_project_doc_id,
                     "has_unpromoted_updates": has_unpromoted_updates,
-                    "read_only": huddle_ro,
-                })
-            })
-            .collect();
+                    "read_only": false,
+                }));
+            }
+        }
         Ok(serde_json::to_string_pretty(&json!({ "docs": rows })).unwrap_or_else(|_| "[]".into()))
     }
 
@@ -118,8 +155,7 @@ impl RoomDocToolGroup {
         scope: &McpTurnScope,
         effects: &mut McpTurnEffects,
     ) -> Result<String, String> {
-        let huddle_ro = Self::is_huddle_readonly_mode(scope);
-        if !scope.allow_room_docs && !huddle_ro {
+        if !Self::can_read_room_docs(scope) {
             return Err("Room documents are not available in this turn.".to_string());
         }
         if scope.room_id.trim().is_empty() {
@@ -131,38 +167,75 @@ impl RoomDocToolGroup {
                 "Provide `doc_ids` (array of positive integer room document IDs).".to_string(),
             );
         }
-        let target_room_id = if huddle_ro {
-            scope.parent_room_id.as_str()
-        } else {
-            scope.room_id.as_str()
-        };
+        let huddle_turn = Self::is_huddle_turn(scope);
         let repo = RoomDocRepo::new(self.db.clone());
         let mut sections = Vec::new();
         for did in doc_ids {
-            if huddle_ro && !scope.huddle_allowed_room_doc_ids.contains(&did) {
-                sections.push(format!(
-                    "=== Room Doc #{did} ===\n(Access denied: outside the read-only document scope shared by the Role Lead for this huddle)"
-                ));
-                continue;
-            }
-            match repo.get_in_room(target_room_id, did) {
-                Ok(Some(doc)) => {
-                    effects.push_fetched_room_doc(doc.id, doc.title.clone(), doc.version);
-                    let body = take_chars(doc.content.trim(), MAX_ROOM_DOC_CONTENT_CHARS);
-                    let author_note = if doc.author_name.trim().is_empty() {
-                        String::new()
-                    } else {
-                        format!(" · by {}", doc.author_name.trim())
-                    };
-                    sections.push(format!(
-                        "=== Room Doc #{} (v{} · {}{}) : {} ===\n{}",
-                        doc.id, doc.version, doc.category, author_note, doc.title, body
-                    ));
+            if huddle_turn {
+                // First check huddle-local working drafts (strictly owned by this huddle).
+                if scope.allow_huddle_working_docs {
+                    if let Ok(Some(doc)) = repo.get_in_room(&scope.room_id, did) {
+                        effects.push_fetched_room_doc(doc.id, doc.title.clone(), doc.version);
+                        let body = take_chars(doc.content.trim(), MAX_ROOM_DOC_CONTENT_CHARS);
+                        let author_note = if doc.author_name.trim().is_empty() {
+                            String::new()
+                        } else {
+                            format!(" · by {}", doc.author_name.trim())
+                        };
+                        sections.push(format!(
+                            "=== Huddle Working Doc #{} (v{} · {}{}) : {} ===\n{}",
+                            doc.id, doc.version, doc.category, author_note, doc.title, body
+                        ));
+                        continue;
+                    }
                 }
-                _ => {
+                // Otherwise allow ONLY Lead-authorized main-group documents (strictly read-only).
+                if !scope.huddle_allowed_room_doc_ids.contains(&did) {
                     sections.push(format!(
-                        "=== Room Doc #{did} ===\n(Not found in the current room)"
+                        "=== Room Doc #{did} ===\n(Access denied: outside the read-only document scope shared by the Role Lead for this huddle)"
                     ));
+                    continue;
+                }
+                match repo.get_in_room(&scope.parent_room_id, did) {
+                    Ok(Some(doc)) => {
+                        effects.push_fetched_room_doc(doc.id, doc.title.clone(), doc.version);
+                        let body = take_chars(doc.content.trim(), MAX_ROOM_DOC_CONTENT_CHARS);
+                        let author_note = if doc.author_name.trim().is_empty() {
+                            String::new()
+                        } else {
+                            format!(" · by {}", doc.author_name.trim())
+                        };
+                        sections.push(format!(
+                            "=== Main-Group Doc #{} (Read-Only · v{} · {}{}) : {} ===\n{}",
+                            doc.id, doc.version, doc.category, author_note, doc.title, body
+                        ));
+                    }
+                    _ => {
+                        sections.push(format!(
+                            "=== Room Doc #{did} ===\n(Not found in the main group)"
+                        ));
+                    }
+                }
+            } else {
+                match repo.get_in_room(&scope.room_id, did) {
+                    Ok(Some(doc)) => {
+                        effects.push_fetched_room_doc(doc.id, doc.title.clone(), doc.version);
+                        let body = take_chars(doc.content.trim(), MAX_ROOM_DOC_CONTENT_CHARS);
+                        let author_note = if doc.author_name.trim().is_empty() {
+                            String::new()
+                        } else {
+                            format!(" · by {}", doc.author_name.trim())
+                        };
+                        sections.push(format!(
+                            "=== Room Doc #{} (v{} · {}{}) : {} ===\n{}",
+                            doc.id, doc.version, doc.category, author_note, doc.title, body
+                        ));
+                    }
+                    _ => {
+                        sections.push(format!(
+                            "=== Room Doc #{did} ===\n(Not found in the current room)"
+                        ));
+                    }
                 }
             }
         }
@@ -175,7 +248,7 @@ impl RoomDocToolGroup {
         scope: &McpTurnScope,
         effects: &mut McpTurnEffects,
     ) -> Result<String, String> {
-        if !scope.allow_room_docs {
+        if !Self::can_write_room_docs(scope) {
             return Err("Writing room documents is disabled in this turn (read-only scope).".to_string());
         }
         if scope.room_id.trim().is_empty() {
@@ -235,6 +308,13 @@ impl RoomDocToolGroup {
         let repo = RoomDocRepo::new(self.db.clone());
 
         let (saved, action) = if let Some(did) = doc_id {
+            if Self::is_huddle_turn(scope)
+                && repo.get_in_room(&scope.room_id, did).ok().flatten().is_none()
+            {
+                return Err(format!(
+                    "Cannot modify main-group or external document #{did} from inside a huddle (main-group docs are read-only). Omit `doc_id` to create a huddle-local working draft."
+                ));
+            }
             // Preserve existing parent linkage on in-place revisions unless explicitly specified
             // (and ignore invalid/cyclic parent IDs gracefully rather than failing the write).
             let valid_explicit_parent = explicit_parent_doc_id
@@ -273,16 +353,17 @@ impl RoomDocToolGroup {
             if title.is_empty() {
                 return Err("`title` is required when creating a new room document.".to_string());
             }
-            // Deterministic single-source lineage fallback: if the agent read or received via
-            // Handoff Card exactly ONE room document in this turn and omitted `parent_doc_id`,
-            // link this new document back to that upstream source automatically.
-            let inferred_parent_doc_id = explicit_parent_doc_id.or_else(|| {
-                if effects.fetched_room_docs.len() == 1 {
-                    Some(effects.fetched_room_docs[0].0)
-                } else {
-                    None
-                }
-            });
+            // Deterministic single-source lineage fallback: strictly restricted to docs inside
+            // `scope.room_id` so reading a main-group doc in a huddle never violates same-room lineage.
+            let inferred_parent_doc_id = explicit_parent_doc_id
+                .or_else(|| {
+                    if effects.fetched_room_docs.len() == 1 {
+                        Some(effects.fetched_room_docs[0].0)
+                    } else {
+                        None
+                    }
+                })
+                .filter(|&pid| repo.get_in_room(&scope.room_id, pid).ok().flatten().is_some());
             let resolved_relation = if inferred_parent_doc_id.is_some() {
                 infer_room_doc_relation(
                     explicit_relation.unwrap_or(""),
@@ -350,15 +431,18 @@ impl RoomDocToolGroup {
 
 impl PlatformToolGroup for RoomDocToolGroup {
     fn list_tools(&self, scope: &McpTurnScope) -> Vec<McpToolSpec> {
-        let huddle_ro = Self::is_huddle_readonly_mode(scope);
-        if (!scope.allow_room_docs && !huddle_ro) || scope.room_id.trim().is_empty() {
+        let can_read = Self::can_read_room_docs(scope);
+        let can_write = Self::can_write_room_docs(scope);
+        if (!can_read && !can_write) || scope.room_id.trim().is_empty() {
             return Vec::new();
         }
-        let mut tools = vec![
-            McpToolSpec {
+        let huddle_turn = Self::is_huddle_turn(scope);
+        let mut tools = Vec::new();
+        if can_read {
+            tools.push(McpToolSpec {
                 name: "list_room_docs",
-                description: if huddle_ro {
-                    "List the main-group collaborative documents explicitly shared read-only by the Role Lead for this huddle."
+                description: if huddle_turn {
+                    "List huddle-local working drafts (read/write) and Lead-authorized main-group documents (read-only) available in this huddle."
                 } else {
                     "List room-scoped collaborative documents (plans, designs, contracts, reports) created in the current group chat."
                 },
@@ -372,11 +456,11 @@ impl PlatformToolGroup for RoomDocToolGroup {
                     }
                 }),
                 annotations: McpToolAnnotations::READ_ONLY,
-            },
-            McpToolSpec {
+            });
+            tools.push(McpToolSpec {
                 name: "read_room_doc",
-                description: if huddle_ro {
-                    "Read the full Markdown content of 1-5 main-group documents explicitly authorized read-only by the Role Lead for this huddle."
+                description: if huddle_turn {
+                    "Read full content of 1-5 huddle working drafts or Lead-authorized main-group documents (on-demand pass-by-reference)."
                 } else {
                     "Read the full Markdown content of 1-5 room-scoped documents strictly inside the current group chat by document ID."
                 },
@@ -386,24 +470,28 @@ impl PlatformToolGroup for RoomDocToolGroup {
                         "doc_ids": {
                             "type": "array",
                             "items": { "type": "integer" },
-                            "description": "List of authorized room document IDs to read (1-5)."
+                            "description": "List of authorized document IDs to read (1-5)."
                         }
                     },
                     "required": ["doc_ids"]
                 }),
                 annotations: McpToolAnnotations::READ_ONLY,
-            },
-        ];
-        if scope.allow_room_docs {
+            });
+        }
+        if can_write {
             tools.push(McpToolSpec {
                 name: "write_room_doc",
-                description: "Create a new room-scoped Markdown document (omit doc_id) or revise an existing room document in place (pass doc_id to bump its version). Strictly scoped to the current group chat and invisible to Project Space until the user explicitly promotes it.",
+                description: if huddle_turn {
+                    "Offload detailed analysis, matrices, or multi-section drafts into a huddle-local working document (pass-by-reference) so huddle chat stays ultra-compact; main-group docs remain read-only."
+                } else {
+                    "Create a new room-scoped Markdown document (omit doc_id) or revise an existing room document in place (pass doc_id to bump its version). Strictly scoped to the current group chat and invisible to Project Space until the user explicitly promotes it."
+                },
                 input_schema: json!({
                     "type": "object",
                     "properties": {
                         "doc_id": {
                             "type": "integer",
-                            "description": "Optional existing room document ID to update in place (v1 -> v2). Omit to create a new document."
+                            "description": "Optional existing room document ID in the current room to update in place (v1 -> v2). Omit to create a new document."
                         },
                         "title": {
                             "type": "string",
@@ -420,7 +508,7 @@ impl PlatformToolGroup for RoomDocToolGroup {
                         },
                         "parent_doc_id": {
                             "type": "integer",
-                            "description": "Optional upstream room document ID in the current room that this document is derived from, reviews, or builds upon."
+                            "description": "Optional upstream document ID in the current room that this document is derived from, reviews, or builds upon."
                         },
                         "relation": {
                             "type": "string",
@@ -429,7 +517,7 @@ impl PlatformToolGroup for RoomDocToolGroup {
                         },
                         "content": {
                             "type": "string",
-                            "description": "Full structured Markdown content of the document."
+                            "description": "Full structured content of the document."
                         }
                     },
                     "required": ["content"]
