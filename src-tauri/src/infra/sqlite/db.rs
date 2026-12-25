@@ -346,8 +346,6 @@ impl Database {
             );
             CREATE INDEX IF NOT EXISTS idx_room_docs_room
                 ON room_docs(room_id, updated_at DESC);
-            CREATE INDEX IF NOT EXISTS idx_room_docs_parent
-                ON room_docs(room_id, parent_doc_id);
 
             CREATE TABLE IF NOT EXISTS work_orders (
                 id TEXT PRIMARY KEY,

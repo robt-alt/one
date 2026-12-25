@@ -421,4 +421,45 @@ mod tests {
         assert!(child_after.parent_doc_id.is_none());
         assert!(child_after.relation.is_empty());
     }
+
+    #[test]
+    fn legacy_room_docs_table_without_lineage_columns_migrates_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("legacy.sqlite3");
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                r#"
+                CREATE TABLE room_docs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    room_id TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    category TEXT NOT NULL DEFAULT 'design',
+                    summary TEXT NOT NULL DEFAULT '',
+                    content TEXT NOT NULL DEFAULT '',
+                    author_agent_id TEXT NOT NULL DEFAULT '',
+                    author_name TEXT NOT NULL DEFAULT '',
+                    source_msg_id INTEGER,
+                    version INTEGER NOT NULL DEFAULT 1,
+                    promoted_project_doc_id INTEGER,
+                    promoted_version INTEGER NOT NULL DEFAULT 0,
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
+                );
+                INSERT INTO room_docs (room_id, title, content, created_at, updated_at)
+                VALUES ('rm_1', '旧群文档', '# 正文', 1.0, 1.0);
+                "#,
+            )
+            .unwrap();
+        }
+
+        // Opening via `Database::open` must migrate columns BEFORE creating `idx_room_docs_parent`.
+        let db = Database::open(&db_path).unwrap();
+        let repo = RoomDocRepo::new(db);
+        let docs = repo.list_by_room("rm_1", 10).unwrap();
+        assert_eq!(docs.len(), 1);
+        assert_eq!(docs[0].title, "旧群文档");
+        assert!(docs[0].parent_doc_id.is_none());
+        assert!(docs[0].relation.is_empty());
+    }
 }
