@@ -376,9 +376,6 @@ impl OrchestratorService {
         }
 
         let mut member_ids: Vec<String> = Vec::new();
-        if !parent.admin_agent_id.trim().is_empty() {
-            member_ids.push(parent.admin_agent_id.clone());
-        }
         member_ids.push(lead.agent.id.clone());
         for p in &selected_peers {
             if !member_ids.contains(&p.agent.id) {
@@ -415,8 +412,9 @@ impl OrchestratorService {
             avatar_emoji: lead.agent.avatar_emoji.clone(),
             avatar_color: lead.agent.avatar_color.clone(),
             avatar_url: String::new(),
-            admin_enabled: parent.admin_enabled,
-            admin_agent_id: parent.admin_agent_id.clone(),
+            // Agent-First huddles use deterministic Lead-chaired routing (no Group Admin LLM).
+            admin_enabled: false,
+            admin_agent_id: String::new(),
             admin_provider: parent.admin_provider.clone(),
             admin_model: parent.admin_model.clone(),
             admin_effort: parent.admin_effort.clone(),

@@ -298,6 +298,9 @@
     "parentAwaitingPill": "{{count}} 待拍板",
     "parentActivePill": "{{count}} 讨论中",
     "cardSubtitle": "由主骨干 {{lead}} 发起 · {{role}}",
+    "agentFirstBadge": "Agent-First 信道",
+    "agentFirstTip": "小群内部采用 Agent 间高密度自由编码（无需人类看懂），仅在收敛汇回主群或触发待拍板时翻译为清晰人类语言。",
+    "activeAgentFirstHint": "内部 Agent 正在高密度并行碰撞，收敛后自动翻译为结论汇回主群；需你抉择时会切换为清晰选项提醒。",
     "archivedReadOnlyBar": "该角色小群已归档并自动清理本机孤儿会话；当前为只读讨论记录，可点击顶部返回主群继续协作。"
   },
   "userProfileModal": {

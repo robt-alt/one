@@ -248,6 +248,12 @@ export const ChatView: React.FC<ChatViewProps> = ({ renderFloatingWorkBar }) => 
                     ? t("chat:huddle.statusConcluded")
                     : t("chat:huddle.statusActive")}
               </span>
+              <span
+                className="huddle-agent-first-chip"
+                title={t("chat:huddle.agentFirstTip")}
+              >
+                ⚡ {t("chat:huddle.agentFirstBadge")}
+              </span>
             </div>
             {!isDissolved && huddleStatus !== "concluded" && (
               <div className="huddle-top-banner-actions">

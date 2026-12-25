@@ -746,6 +746,50 @@ impl OrchestratorService {
         let explicit_mentions = extract_mentions(&msg.content, &room.members, "", false);
         let user_display = room.effective_user_label("我").to_string();
 
+        // Deterministic ingress for Agent-First Role Huddles: bypass Group Admin LLM completely.
+        if room.is_huddle() {
+            let admin_id = room.admin_agent_id.trim();
+            let target_ids: Vec<String> = if !explicit_mentions.is_empty() {
+                explicit_mentions
+                    .into_iter()
+                    .filter(|id| admin_id.is_empty() || id != admin_id)
+                    .collect()
+            } else if trigger_all {
+                room.members
+                    .iter()
+                    .map(|m| m.agent.id.clone())
+                    .filter(|id| admin_id.is_empty() || id != admin_id)
+                    .collect()
+            } else if !room.huddle_lead_agent_id.trim().is_empty()
+                && room
+                    .members
+                    .iter()
+                    .any(|m| m.agent.id == room.huddle_lead_agent_id)
+            {
+                vec![room.huddle_lead_agent_id.clone()]
+            } else {
+                room.members
+                    .iter()
+                    .map(|m| m.agent.id.clone())
+                    .filter(|id| admin_id.is_empty() || id != admin_id)
+                    .take(1)
+                    .collect()
+            };
+            if !target_ids.is_empty() {
+                self.dispatch_wave(
+                    room_id,
+                    target_ids,
+                    1,
+                    Some(msg.id),
+                    Some(msg.id),
+                    "user",
+                    &user_display,
+                    false,
+                );
+            }
+            return;
+        }
+
         let ingress = evaluate_ingress_routing(&IngressContext {
             room: &room,
             content: &msg.content,

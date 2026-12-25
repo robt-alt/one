@@ -228,17 +228,17 @@ impl PlatformToolGroup for HuddleToolGroup {
             let items_schema = json!({ "type": "string" });
             specs.push(McpToolSpec {
                 name: "open_role_huddle",
-                description: "Open a temporary internal role huddle with your same-role teammates (potentially on different CLI models) when a problem is complex, high-risk, or benefits from diverse independent perspectives. As Role Lead, explicitly specify which main-group room_doc_ids, journal_ids, or message_ranges to share read-only so peers only read strictly relevant context. One will dispatch Round 1 in parallel and let you synthesize one unified conclusion back to the main group.",
+                description: "Open a temporary Agent-First internal role huddle with your same-role teammates (potentially on different CLI models) when a problem is complex, high-risk, or benefits from diverse independent perspectives. Internal huddle turns are Agent-to-Agent high-density reasoning (humans do not need to read them). Explicitly specify which main-group room_doc_ids, journal_ids, or message_ranges to share read-only so peers stay focused.",
                 input_schema: json!({
                     "type": "object",
                     "properties": {
                         "title": {
                             "type": "string",
-                            "description": "Concise huddle topic title (<= 40 chars)."
+                            "description": "Concise human-readable topic title (<= 40 chars, shown on sidebar & main-group card)."
                         },
                         "brief": {
                             "type": "string",
-                            "description": "Clear problem statement, constraints, and exact questions for your same-role peers to evaluate independently."
+                            "description": "Agent-First internal briefing for your same-role peers (may use dense structured/symbolic technical shorthand—problem, hard constraints, and exact dimensions to evaluate independently)."
                         },
                         "member_names": {
                             "type": "array",
@@ -276,13 +276,13 @@ impl PlatformToolGroup for HuddleToolGroup {
         if scope.allow_conclude_huddle {
             specs.push(McpToolSpec {
                 name: "conclude_role_huddle",
-                description: "Conclude this internal role huddle and publish the unified, synthesized conclusion back to the main group as the Role Lead (archiving this huddle read-only). Only call this when teammates have converged and no unresolved human decision is required.",
+                description: "Conclude this Agent-First internal role huddle and publish the decoded, human-readable final conclusion back to the main group as the Role Lead (archiving this huddle read-only). Only call this when teammates have converged and no unresolved human decision is required.",
                 input_schema: json!({
                     "type": "object",
                     "properties": {
                         "conclusion": {
                             "type": "string",
-                            "description": "Concise, actionable final opinion synthesized from the huddle discussion to deliver back to the main group."
+                            "description": "Clear, natural, human-readable final opinion translated from the internal huddle discussion for the main group (never leak cryptic internal shorthand)."
                         }
                     },
                     "required": ["conclusion"]

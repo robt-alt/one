@@ -298,6 +298,9 @@
     "parentAwaitingPill": "{{count}} to decide",
     "parentActivePill": "{{count}} active",
     "cardSubtitle": "Led by {{lead}} · {{role}}",
+    "agentFirstBadge": "Agent-First",
+    "agentFirstTip": "Internal huddle messages use unrestricted high-density Agent-to-Agent encoding; only conclusions reported back to the main group and human-decision escalations are translated into human prose.",
+    "activeAgentFirstHint": "Agents are debating in high-density shorthand in parallel; consensus will be translated back to the main group automatically.",
     "archivedReadOnlyBar": "This role huddle has been archived and its orphan local CLI sessions were cleaned up. Return to the main group above to continue collaborating."
   },
   "userProfileModal": {

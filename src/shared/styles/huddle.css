@@ -596,3 +596,18 @@
 .huddle-banner-sep {
   color: var(--text-muted);
 }
+
+.huddle-agent-first-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #4f46e5;
+  background: rgba(79, 70, 229, 0.08);
+  border: 1px solid rgba(79, 70, 229, 0.22);
+  white-space: nowrap;
+  cursor: help;
+}

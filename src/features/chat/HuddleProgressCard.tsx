@@ -79,8 +79,6 @@ export const HuddleProgressCard: React.FC<HuddleProgressCardProps> = ({ message 
     typeof meta.huddle_conclusion_preview === "string"
       ? meta.huddle_conclusion_preview.trim()
       : "";
-  const briefPreview =
-    typeof meta.huddle_brief_preview === "string" ? meta.huddle_brief_preview.trim() : "";
 
   const statusLabel =
     status === "awaiting_human"
@@ -99,9 +97,9 @@ export const HuddleProgressCard: React.FC<HuddleProgressCardProps> = ({ message 
   const rawBodyText =
     status === "awaiting_human" && waitReason
       ? waitReason
-      : status === "concluded" && conclusionPreview
+      : status === "concluded"
         ? conclusionPreview
-        : briefPreview;
+        : t("chat:huddle.activeAgentFirstHint");
   const bodyText = rawBodyText ? cleanMarkdownPreview(rawBodyText) : "";
 
   const handleOpen = () => {

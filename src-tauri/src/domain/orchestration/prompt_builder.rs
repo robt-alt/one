@@ -715,7 +715,8 @@ pub fn build_turn_prompt_with_memory(
         }
     }
     let my_role_label = role_label(&agent.title, locale);
-    let allow_reroute = room.kind == "group" && room.admin_enabled && !other_role_keys.is_empty();
+    let allow_reroute =
+        room.kind == "group" && !room.is_huddle() && room.admin_enabled && !other_role_keys.is_empty();
     let reroute_enum_pipe = other_role_keys.join("|");
     let reroute_roles_desc = other_role_keys
         .iter()
@@ -874,48 +875,31 @@ pub fn build_turn_prompt_with_memory(
                 })
         };
 
-        sections.push(render_template(
-            PromptId::MemberTurnRulesFresh,
-            locale,
-            &[
-                ("room_name", &room.name),
-                ("user_label", user_label),
-                ("my_name", my_name),
-                ("members_desc", &members_desc),
-                ("cwd_display", cwd_display),
-                ("reroute_rule", &reroute_rule),
-                ("goal_rule", &goal_rule),
-                ("room_doc_rule", &room_doc_rule),
-                ("handoff_rule", &handoff_rule),
-                ("workbench_rule", &workbench_rule),
-                ("self_tools_rule", &self_tools_rule),
-            ],
-        ));
-        if has_platform_mcp {
-            if let Some(manifest) =
-                format_platform_mcp_tool_manifest("one", mcp_tool_catalog, false, locale)
-            {
-                sections.push(manifest);
-            }
-        }
-        if !lead_huddle_peer_list.is_empty() {
-            let lead_open_note = match locale {
+        if room.is_huddle() {
+            let huddle_meta = match locale {
                 PromptLocale::ZhCn => format!(
-                    "【主骨干自治小群能力】你是本职责主骨干，同职责队友有：{lead_huddle_peer_list}。遇到高风险、架构权衡、多路线取舍或用户要求内部先讨论的复杂议题时，可通过 One 平台 MCP 的内部小群发起工具拉同职责队友开临时内部小群并行讨论（发起时请明确指定本议题需要共享给队友只读查阅的主群文档编号、阶段报告编号或消息区间，避免队友乱翻无关上下文；主群只发一句简短提示，勿提前下最终定论），待收敛后再把统一结论汇回主群；简单明确的问题直接作答，不必开小群。"
+                    "【小群上下文】议题：《{}》｜成员：{}｜目录：{}｜隔离只读（严禁写本地文件或执行宿主机命令；提及同伴用 `@ag_x` 成员 key）",
+                    room.name, members_desc, cwd_display
                 ),
                 PromptLocale::EnUs => format!(
-                    "[Role Lead Huddle Capability] You are this role's lead with same-role teammate(s): {lead_huddle_peer_list}. For complex, high-risk, or multi-perspective trade-offs (or when asked to discuss internally first), use One Platform MCP's role-huddle tool to convene a temporary parallel same-role huddle—explicitly pass only the main-group doc IDs, stage report IDs, or message ranges your peers need read-only so they stay focused (post only a brief notice in the main group; do not pre-emptively conclude), then report one unified conclusion back; answer simple questions directly without opening a huddle."
+                    "[Huddle Context] Topic: {} | Members: {} | Dir: {} | Isolated Read-Only (no local file writes or host shell; mention peers via `@ag_x` key)",
+                    room.name, members_desc, cwd_display
                 ),
             };
-            sections.push(lead_open_note);
-        }
-        if room.is_huddle() {
+            sections.push(huddle_meta);
             let pid = if room.huddle_lead_agent_id == agent.id {
                 PromptId::MemberHuddleLead
             } else {
                 PromptId::MemberHuddlePeer
             };
             sections.push(render_template(pid, locale, &[]));
+            if has_platform_mcp {
+                if let Some(manifest) =
+                    format_platform_mcp_tool_manifest("one", mcp_tool_catalog, false, locale)
+                {
+                    sections.push(manifest);
+                }
+            }
             if !room.huddle_context_scope.message_ranges.is_empty() {
                 let ranges = room
                     .huddle_context_scope
@@ -936,6 +920,42 @@ pub fn build_turn_prompt_with_memory(
                     ),
                 };
                 sections.push(range_note);
+            }
+        } else {
+            sections.push(render_template(
+                PromptId::MemberTurnRulesFresh,
+                locale,
+                &[
+                    ("room_name", &room.name),
+                    ("user_label", user_label),
+                    ("my_name", my_name),
+                    ("members_desc", &members_desc),
+                    ("cwd_display", cwd_display),
+                    ("reroute_rule", &reroute_rule),
+                    ("goal_rule", &goal_rule),
+                    ("room_doc_rule", &room_doc_rule),
+                    ("handoff_rule", &handoff_rule),
+                    ("workbench_rule", &workbench_rule),
+                    ("self_tools_rule", &self_tools_rule),
+                ],
+            ));
+            if has_platform_mcp {
+                if let Some(manifest) =
+                    format_platform_mcp_tool_manifest("one", mcp_tool_catalog, false, locale)
+                {
+                    sections.push(manifest);
+                }
+            }
+            if !lead_huddle_peer_list.is_empty() {
+                let lead_open_note = match locale {
+                    PromptLocale::ZhCn => format!(
+                        "【主骨干自治小群能力】你是本职责主骨干，同职责队友有：{lead_huddle_peer_list}。遇到高风险、架构权衡、多路线取舍或用户要求内部先讨论的复杂议题时，可通过 One 平台 MCP 的内部小群发起工具拉同职责队友开临时内部小群并行讨论（小群为 Agent-First 内部高密度信道，人类无需看懂过程；发起时标题给简短可读主题，内部 brief 可直接写高密度技术要点，并明确指定共享给队友只读查阅的主群文档编号、阶段报告编号或消息区间；主群只发一句简短提示，勿提前下最终定论），待收敛后再翻译成清晰中文汇回主群；简单明确的问题直接作答，不必开小群。"
+                    ),
+                    PromptLocale::EnUs => format!(
+                        "[Role Lead Huddle Capability] You are this role's lead with same-role teammate(s): {lead_huddle_peer_list}. For complex, high-risk, or multi-perspective trade-offs (or when asked to discuss internally first), use One Platform MCP's role-huddle tool to convene a temporary parallel same-role Agent-First huddle (short human-readable title; dense Agent-native brief; explicitly pass only the main-group doc IDs, stage report IDs, or message ranges peers need read-only; post only a brief notice in the main group without pre-emptively concluding), then translate one unified human-readable conclusion back; answer simple questions directly without opening a huddle."
+                    ),
+                };
+                sections.push(lead_open_note);
             }
         }
     } else {
@@ -1032,48 +1052,73 @@ pub fn build_turn_prompt_with_memory(
         } else {
             String::new()
         };
-        sections.push(render_template(
-            PromptId::MemberTurnRulesResume,
-            locale,
-            &[
-                ("roster_update_line", &roster_update_line),
-                ("reroute_rule", &reroute_rule),
-                ("goal_rule", &goal_rule),
-                ("room_doc_rule", &room_doc_rule),
-                ("handoff_rule", &handoff_rule),
-            ],
-        ));
-        if has_platform_mcp {
-            if let Some(manifest) =
-                format_platform_mcp_tool_manifest("one", mcp_tool_catalog, true, locale)
-            {
-                sections.push(manifest);
+        if room.is_huddle() {
+            let huddle_resume_line = match (locale, room.huddle_lead_agent_id == agent.id) {
+                (PromptLocale::ZhCn, true) => format!(
+                    "{roster_update_line}【小群续聊｜Agent-First 信道】内部追问可用 `@ag_x` + 任意高密度 Agent 编码；若已收敛请调用 One 平台 MCP 结束小群并翻译为清晰中文结论汇回主群；仅在确需用户拍板时切换为清晰中文列选项并附 `【结论: NEED_HUMAN】`。"
+                ),
+                (PromptLocale::ZhCn, false) => format!(
+                    "{roster_update_line}【小群续聊｜Agent-First 信道】继续使用高密度 Agent 自由编码（无需顾忌人类阅读），仅输出增量分歧与证据；仅在确需用户拍板时切换为清晰中文列选项并附 `【结论: NEED_HUMAN】`。"
+                ),
+                (PromptLocale::EnUs, true) => format!(
+                    "{roster_update_line}[Huddle Resume | Agent-First] Use `@ag_x` + high-density Agent shorthand to challenge peers; call One Platform MCP's conclude tool translating into clear human English once converged, or switch to clear human options + `【结论: NEED_HUMAN】` only if user decision is required."
+                ),
+                (PromptLocale::EnUs, false) => format!(
+                    "{roster_update_line}[Huddle Resume | Agent-First] Continue with high-density Agent-native delta notation internally; switch to clear human prose + `【结论: NEED_HUMAN】` only if user decision is required."
+                ),
+            };
+            sections.push(huddle_resume_line);
+            if has_platform_mcp {
+                if let Some(manifest) =
+                    format_platform_mcp_tool_manifest("one", mcp_tool_catalog, true, locale)
+                {
+                    sections.push(manifest);
+                }
             }
-        }
-        let my_is_role_lead = room
-            .members
-            .iter()
-            .any(|m| m.agent.id == agent.id && m.is_role_lead);
-        if room.kind == "group" && !room.is_huddle() && has_platform_mcp && my_is_role_lead {
-            let lead_huddle_peers = room.same_role_peers_for(&agent.id);
-            if !lead_huddle_peers.is_empty() {
-                let peer_list = lead_huddle_peers
-                    .iter()
-                    .map(|p| format!("@{} {} [{}]", p.agent.id, p.effective_name(), p.agent.provider))
-                    .collect::<Vec<_>>()
-                    .join(match locale {
-                        PromptLocale::ZhCn => "、",
-                        PromptLocale::EnUs => ", ",
-                    });
-                let resume_huddle_note = match locale {
-                    PromptLocale::ZhCn => format!(
-                        "【主骨干小群】同职责队友：{peer_list}；遇复杂权衡或用户要求内部先碰时，可通过 One 平台 MCP 发起临时内部小群（并按需指定共享只读的主群文档/阶段报告/消息区间）并行讨论后再汇总回主群。"
-                    ),
-                    PromptLocale::EnUs => format!(
-                        "[Role Huddle] Same-role peer(s): {peer_list}; for complex trade-offs or internal discussion requests, use One Platform MCP to open a temporary internal huddle (specifying only the main-group docs/reports/message ranges peers need read-only) and report back."
-                    ),
-                };
-                sections.push(resume_huddle_note);
+        } else {
+            sections.push(render_template(
+                PromptId::MemberTurnRulesResume,
+                locale,
+                &[
+                    ("roster_update_line", &roster_update_line),
+                    ("reroute_rule", &reroute_rule),
+                    ("goal_rule", &goal_rule),
+                    ("room_doc_rule", &room_doc_rule),
+                    ("handoff_rule", &handoff_rule),
+                ],
+            ));
+            if has_platform_mcp {
+                if let Some(manifest) =
+                    format_platform_mcp_tool_manifest("one", mcp_tool_catalog, true, locale)
+                {
+                    sections.push(manifest);
+                }
+            }
+            let my_is_role_lead = room
+                .members
+                .iter()
+                .any(|m| m.agent.id == agent.id && m.is_role_lead);
+            if room.kind == "group" && !room.is_huddle() && has_platform_mcp && my_is_role_lead {
+                let lead_huddle_peers = room.same_role_peers_for(&agent.id);
+                if !lead_huddle_peers.is_empty() {
+                    let peer_list = lead_huddle_peers
+                        .iter()
+                        .map(|p| format!("@{} {} [{}]", p.agent.id, p.effective_name(), p.agent.provider))
+                        .collect::<Vec<_>>()
+                        .join(match locale {
+                            PromptLocale::ZhCn => "、",
+                            PromptLocale::EnUs => ", ",
+                        });
+                    let resume_huddle_note = match locale {
+                        PromptLocale::ZhCn => format!(
+                            "【主骨干小群】同职责队友：{peer_list}；遇复杂权衡或用户要求内部先碰时，可通过 One 平台 MCP 发起 Agent-First 内部小群（按需指定共享只读的主群文档/阶段报告/消息区间）并行讨论后再翻译回主群。"
+                        ),
+                        PromptLocale::EnUs => format!(
+                            "[Role Huddle] Same-role peer(s): {peer_list}; for complex trade-offs or internal discussion requests, use One Platform MCP to open an Agent-First internal huddle (specifying only the main-group docs/reports/message ranges peers need read-only) and translate the conclusion back."
+                        ),
+                    };
+                    sections.push(resume_huddle_note);
+                }
             }
         }
     }
@@ -1389,6 +1434,41 @@ pub fn build_turn_prompt_with_memory(
                 sections.push(format!("{header}\n{}", msg_lines.join("\n\n")));
             }
         }
+    }
+
+    if room.is_huddle() {
+        if !is_resume || hop > 1 {
+            let round_note = match locale {
+                PromptLocale::ZhCn => {
+                    if max_hops > 0 {
+                        format!("【小群轮次】第 {hop}/{max_hops} 轮（内部高密度碰撞，收敛后由主骨干翻译回主群）。")
+                    } else {
+                        format!("【小群轮次】第 {hop} 轮。")
+                    }
+                }
+                PromptLocale::EnUs => {
+                    if max_hops > 0 {
+                        format!("[Huddle Round] {hop}/{max_hops} (internal high-density debate; Lead translates consensus back to main group).")
+                    } else {
+                        format!("[Huddle Round] {hop}.")
+                    }
+                }
+            };
+            sections.push(round_note);
+        }
+        sections.push(match (locale, is_resume) {
+            (PromptLocale::ZhCn, false) => format!(
+                "请以「{my_name}」直接输出本轮高密度 Agent 内部消息（不要加名字前缀；仅当必须用户拍板时切换为清晰中文并附 `【结论: NEED_HUMAN】`）："
+            ),
+            (PromptLocale::ZhCn, true) => {
+                "直接输出本轮高密度内部消息（或人类出口内容）：".to_string()
+            }
+            (PromptLocale::EnUs, false) => format!(
+                "Output your high-density Agent-to-Agent message directly as \"{my_name}\" (no name prefix; switch to clear human prose + `【结论: NEED_HUMAN】` only when escalating to user):"
+            ),
+            (PromptLocale::EnUs, true) => "Output directly:".to_string(),
+        });
+        return sections.join("\n\n");
     }
 
     // On resumed Hop-1 turns, skip redundant relay/identity footer boilerplate already established on Turn 1.
@@ -1913,5 +1993,112 @@ mod tests {
             resume_en,
             "[One Platform MCP (server: one) Tools This Turn] `launch_work_order`, `future_tool`"
         );
+    }
+
+    #[test]
+    fn huddle_prompts_use_agent_first_protocol_without_main_group_human_boilerplate() {
+        let lead = Agent {
+            id: "ag_lead".into(),
+            name: "开发专家".into(),
+            title: "execution".into(),
+            personality: String::new(),
+            avatar_emoji: "🛠".into(),
+            avatar_color: "#000".into(),
+            provider: "qodercli".into(),
+            model: String::new(),
+            reasoning_effort: String::new(),
+            role_prompt: String::new(),
+            default_cwd: String::new(),
+            sandbox_mode: "readonly".into(),
+            enabled_skills: vec![],
+            created_at: 0.0,
+            updated_at: 0.0,
+        };
+        let huddle = Room {
+            id: "rm_huddle".into(),
+            name: "内核选型讨论".into(),
+            kind: "group".into(),
+            cwd: "/tmp/proj".into(),
+            auto_relay: true,
+            max_hops: 6,
+            blackboard: String::new(),
+            active_goal: String::new(),
+            active_goal_since_msg_id: 0,
+            user_nickname: String::new(),
+            avatar_emoji: String::new(),
+            avatar_color: String::new(),
+            avatar_url: String::new(),
+            admin_enabled: false,
+            admin_agent_id: String::new(),
+            admin_agent: None,
+            admin_provider: String::new(),
+            admin_model: String::new(),
+            admin_effort: String::new(),
+            source_kind: String::new(),
+            source_session_id: String::new(),
+            workspace_id: "ws_1".into(),
+            pinned: false,
+            paused: false,
+            last_read_msg_id: 0,
+            unread_count: 0,
+            dissolved_at: None,
+            parent_room_id: "rm_parent".into(),
+            parent_msg_id: Some(10),
+            huddle_role_key: "execution".into(),
+            huddle_lead_agent_id: "ag_lead".into(),
+            huddle_status: "active".into(),
+            huddle_context_scope: Default::default(),
+            created_at: 0.0,
+            updated_at: 0.0,
+            members: vec![],
+            message_count: 0,
+            last_message: None,
+        };
+
+        let fresh = build_turn_prompt(
+            &lead,
+            &huddle,
+            &[],
+            &[],
+            "Proj",
+            &[],
+            &[],
+            &[],
+            &[],
+            false,
+            1,
+            6,
+            true,
+            PromptLocale::ZhCn,
+        );
+        assert!(fresh.contains("Agent-First 内部信道协议"));
+        assert!(fresh.contains("人类不需要看懂"));
+        assert!(!fresh.contains("[SUMMARY:"));
+        assert!(!fresh.contains("【结论: APPROVED】"));
+        assert!(!fresh.contains("前提优先"));
+
+        let resume = build_turn_prompt(
+            &lead,
+            &huddle,
+            &[],
+            &[],
+            "Proj",
+            &[],
+            &[],
+            &[],
+            &[],
+            true,
+            2,
+            6,
+            true,
+            PromptLocale::ZhCn,
+        );
+        assert!(resume.contains("Agent-First 信道"));
+        assert!(!resume.contains("[SUMMARY:"));
+        assert!(!resume.contains("launch_work_order"));
+
+        let synth = build_huddle_synthesize_prompt("内核选型", "开发专家", "A>B | P0:AGPL", PromptLocale::ZhCn);
+        assert!(synth.contains("解码并翻译"));
+        assert!(synth.contains("面向主群人类读者"));
     }
 }

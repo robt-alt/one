@@ -2126,6 +2126,88 @@ impl OrchestratorService {
             return;
         }
 
+        // Deterministic Agent-First Role Huddle routing: never send high-density Agent-native
+        // shorthand through the 1.5B/3B Group Admin router. Star topology chaired by the Lead:
+        //   - NEED_HUMAN -> pause huddle awaiting human decision
+        //   - Peer wave complete -> return deterministically to Role Lead
+        //   - Lead mentions peer(s) -> dispatch targeted peers in parallel
+        //   - Lead finishes without mentions (or hop limit reached) -> synthesize & conclude back to main group
+        if latest_room.is_active_huddle() {
+            if processed.handoff_status == "NEED_HUMAN" {
+                self.mark_huddle_awaiting_human(&room_id, &processed.clean_reply);
+                return;
+            }
+            if !completion.complete {
+                return;
+            }
+            if latest_room.max_hops > 0 && hop >= latest_room.max_hops {
+                let svc = self.clone();
+                let rid = room_id.clone();
+                spawn_background(async move {
+                    let _ = svc.conclude_role_huddle(&rid, None, false).await;
+                });
+                return;
+            }
+            let lead_id = latest_room.huddle_lead_agent_id.trim();
+            let admin_id = latest_room.admin_agent_id.trim();
+            if !lead_id.is_empty() && agent_id != lead_id {
+                tracing::info!(
+                    "[huddle:route] room={} hop={} peer={} -> lead={}",
+                    room_id,
+                    hop,
+                    agent_id,
+                    lead_id
+                );
+                self.dispatch_wave(
+                    &room_id,
+                    vec![lead_id.to_string()],
+                    hop + 1,
+                    trace_id,
+                    Some(out_msg.id),
+                    &agent_id,
+                    &processed.display_name,
+                    false,
+                );
+            } else {
+                let mentioned_peers: Vec<String> = processed
+                    .mentioned_ids
+                    .iter()
+                    .filter(|id| {
+                        id.as_str() != lead_id
+                            && (admin_id.is_empty() || id.as_str() != admin_id)
+                            && latest_room.members.iter().any(|m| m.agent.id == **id)
+                    })
+                    .cloned()
+                    .collect();
+                if !mentioned_peers.is_empty() {
+                    tracing::info!(
+                        "[huddle:route] room={} hop={} lead={} -> peers={:?}",
+                        room_id,
+                        hop,
+                        agent_id,
+                        mentioned_peers
+                    );
+                    self.dispatch_wave(
+                        &room_id,
+                        mentioned_peers,
+                        hop + 1,
+                        trace_id,
+                        Some(out_msg.id),
+                        &agent_id,
+                        &processed.display_name,
+                        false,
+                    );
+                } else {
+                    let svc = self.clone();
+                    let rid = room_id.clone();
+                    spawn_background(async move {
+                        let _ = svc.conclude_role_huddle(&rid, None, false).await;
+                    });
+                }
+            }
+            return;
+        }
+
         let pending_req_left = trace_id
             .map(|tid| self.state.has_pending_required(tid))
             .unwrap_or(false);
