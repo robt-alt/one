@@ -139,19 +139,15 @@ impl PlatformToolGroup for HuddleToolGroup {
         let mut specs = Vec::new();
         if scope.allow_open_huddle {
             let members_desc = if scope.huddle_peer_summary.trim().is_empty() {
-                "Optional subset of same-role teammates to invite. Omit to invite all same-role peers."
+                "Optional subset of same-role teammates (member key like \"ag_6\" or display name) to invite. Omit to invite all same-role peers."
                     .to_string()
             } else {
                 format!(
-                    "Optional subset of same-role teammates to invite (available: {}). Omit to invite all.",
+                    "Optional subset of same-role teammates (member key or display name; available: {}). Omit to invite all.",
                     scope.huddle_peer_summary
                 )
             };
-            let items_schema = if scope.huddle_peer_names.is_empty() {
-                json!({ "type": "string" })
-            } else {
-                json!({ "type": "string", "enum": scope.huddle_peer_names })
-            };
+            let items_schema = json!({ "type": "string" });
             specs.push(McpToolSpec {
                 name: "open_role_huddle",
                 description: "Open a temporary internal role huddle with your same-role teammates (potentially on different CLI models) when a problem is complex, high-risk, or benefits from diverse independent perspectives. One will dispatch Round 1 in parallel and let you synthesize one unified conclusion back to the main group.",

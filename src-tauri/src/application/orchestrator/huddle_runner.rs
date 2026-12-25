@@ -5,7 +5,9 @@ use crate::application::orchestrator::OrchestratorService;
 use crate::application::room_service::RoomService;
 use crate::domain::agent::{normalize_role_key, role_label_zh};
 use crate::domain::message::{attach_sys_msg, sys_meta, Message};
-use crate::domain::orchestration::directives::{extract_done_flag, extract_next_hint};
+use crate::domain::orchestration::directives::{
+    extract_done_flag, extract_next_hint, render_member_key_mentions,
+};
 use crate::domain::orchestration::prompt_builder::build_huddle_synthesize_prompt;
 use crate::domain::room::{Room, RoomMember};
 use crate::infra::mcp::McpHuddleOpenRequest;
@@ -34,17 +36,40 @@ pub fn select_huddle_peers<'a>(
     requested_names: &[String],
 ) -> Vec<&'a RoomMember> {
     if !requested_names.is_empty() {
-        let wanted: Vec<String> = requested_names
+        let wanted: Vec<(String, String)> = requested_names
             .iter()
-            .map(|s| s.trim().to_ascii_lowercase())
-            .filter(|s| !s.is_empty())
+            .filter_map(|s| {
+                let q = s
+                    .trim()
+                    .trim_start_matches('<')
+                    .trim_end_matches('>')
+                    .trim()
+                    .trim_start_matches('@')
+                    .trim()
+                    .to_ascii_lowercase();
+                if q.is_empty() {
+                    return None;
+                }
+                let leading = q
+                    .split(|c: char| {
+                        c.is_whitespace() || matches!(c, '(' | '（' | ')' | '）' | '[' | ']')
+                    })
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                Some((q, leading))
+            })
             .collect();
         let mut matched: Vec<&'a RoomMember> = Vec::new();
         for p in all_peers {
             let eff = p.effective_name().to_ascii_lowercase();
             let base = p.agent.name.trim().to_ascii_lowercase();
             let id = p.agent.id.to_ascii_lowercase();
-            if wanted.iter().any(|w| *w == eff || *w == base || *w == id) {
+            if wanted
+                .iter()
+                .any(|(w, lead_tok)| *w == eff || *w == base || *w == id || *lead_tok == id)
+            {
                 matched.push(*p);
             }
         }
@@ -487,12 +512,14 @@ impl OrchestratorService {
                     .as_ref()
                     .map(|a| a.id.as_str())
                     .unwrap_or(&huddle.huddle_lead_agent_id);
+                let rendered_conclusion =
+                    render_member_key_mentions(&final_conclusion, &parent.members);
                 if let Ok(posted) = msg_repo.add(
                     &parent.id,
                     "agent",
                     sender_id,
                     &lead_display_name,
-                    &final_conclusion,
+                    &rendered_conclusion,
                     &[],
                     &[],
                     &cmeta,

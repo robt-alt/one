@@ -330,7 +330,7 @@ impl OrchestratorService {
             .collect();
         let huddle_peer_summary = same_role_peers
             .iter()
-            .map(|p| format!("{} [{}]", p.effective_name(), p.agent.provider))
+            .map(|p| format!("{} ({}) [{}]", p.agent.id, p.effective_name(), p.agent.provider))
             .collect::<Vec<_>>()
             .join(", ");
         let allow_conclude_huddle =

@@ -786,6 +786,29 @@ pub fn build_turn_prompt_with_memory(
             )
         };
 
+        let my_is_role_lead = room
+            .members
+            .iter()
+            .any(|m| m.agent.id == agent.id && m.is_role_lead);
+        let lead_huddle_peers =
+            if room.kind == "group" && !room.is_huddle() && has_platform_mcp && my_is_role_lead {
+                room.same_role_peers_for(&agent.id)
+            } else {
+                Vec::new()
+            };
+        let lead_huddle_peer_list = if lead_huddle_peers.is_empty() {
+            String::new()
+        } else {
+            lead_huddle_peers
+                .iter()
+                .map(|p| format!("@{} {} [{}]", p.agent.id, p.effective_name(), p.agent.provider))
+                .collect::<Vec<_>>()
+                .join(match locale {
+                    PromptLocale::ZhCn => "、",
+                    PromptLocale::EnUs => ", ",
+                })
+        };
+
         sections.push(render_template(
             PromptId::MemberTurnRulesFresh,
             locale,
@@ -803,6 +826,17 @@ pub fn build_turn_prompt_with_memory(
                 ("self_tools_rule", &self_tools_rule),
             ],
         ));
+        if !lead_huddle_peer_list.is_empty() {
+            let lead_open_note = match locale {
+                PromptLocale::ZhCn => format!(
+                    "【主骨干自治小群能力】你是本职责主骨干，同职责队友有：{lead_huddle_peer_list}。遇到高风险、架构权衡、多路线取舍或用户要求内部先讨论的复杂议题时，可调用 MCP 工具 `open_role_huddle(title, brief)` 拉同职责队友开临时内部小群并行讨论（发一句简短提示告知主群已开启内部碰撞，勿自己提前下最终定论），待收敛后再把统一结论汇回主群；简单明确的问题直接作答，不必开小群。"
+                ),
+                PromptLocale::EnUs => format!(
+                    "[Role Lead Huddle Capability] You are this role's lead with same-role teammate(s): {lead_huddle_peer_list}. For complex, high-risk, or multi-perspective trade-offs (or when asked to discuss internally first), call MCP tool `open_role_huddle(title, brief)` to convene a temporary parallel same-role huddle (post only a brief notice in the main group; do not pre-emptively conclude), then report one unified conclusion back; answer simple questions directly without opening a huddle."
+                ),
+            };
+            sections.push(lead_open_note);
+        }
         if room.is_huddle() {
             let pid = if room.huddle_lead_agent_id == agent.id {
                 PromptId::MemberHuddleLead
@@ -916,6 +950,32 @@ pub fn build_turn_prompt_with_memory(
                 ("handoff_rule", &handoff_rule),
             ],
         ));
+        let my_is_role_lead = room
+            .members
+            .iter()
+            .any(|m| m.agent.id == agent.id && m.is_role_lead);
+        if room.kind == "group" && !room.is_huddle() && has_platform_mcp && my_is_role_lead {
+            let lead_huddle_peers = room.same_role_peers_for(&agent.id);
+            if !lead_huddle_peers.is_empty() {
+                let peer_list = lead_huddle_peers
+                    .iter()
+                    .map(|p| format!("@{} {} [{}]", p.agent.id, p.effective_name(), p.agent.provider))
+                    .collect::<Vec<_>>()
+                    .join(match locale {
+                        PromptLocale::ZhCn => "、",
+                        PromptLocale::EnUs => ", ",
+                    });
+                let resume_huddle_note = match locale {
+                    PromptLocale::ZhCn => format!(
+                        "【主骨干小群】同职责队友：{peer_list}；遇复杂权衡或用户要求内部先碰时，可调用 `open_role_huddle(title, brief)` 开临时内部小群并行讨论后再汇总回主群。"
+                    ),
+                    PromptLocale::EnUs => format!(
+                        "[Role Huddle] Same-role peer(s): {peer_list}; for complex trade-offs or internal discussion requests, call `open_role_huddle(title, brief)` to discuss in parallel and report back."
+                    ),
+                };
+                sections.push(resume_huddle_note);
+            }
+        }
     }
 
     if room.kind == "group"
