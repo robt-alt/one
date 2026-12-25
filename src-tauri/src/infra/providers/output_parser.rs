@@ -266,13 +266,17 @@ pub fn extract_denied_actions(stdout: &str) -> Vec<String> {
                         && b.get("is_error").and_then(|v| v.as_bool()).unwrap_or(false)
                     {
                         let text = b.get("content").map(extract_content_text).unwrap_or_default();
-                        let lower = text.to_ascii_lowercase();
-                        if lower.contains("plan mode")
-                            || lower.contains("permission")
-                            || lower.contains("read-only")
-                            || lower.contains("not allowed")
-                        {
-                            push_unique("write_tool");
+                        if let Some(tool) = extract_disallowed_readonly_tool_name(&text) {
+                            push_unique(tool);
+                        } else {
+                            let lower = text.to_ascii_lowercase();
+                            if lower.contains("plan mode")
+                                || lower.contains("permission")
+                                || lower.contains("read-only")
+                                || lower.contains("not allowed")
+                            {
+                                push_unique("write_tool");
+                            }
                         }
                     }
                 }
@@ -316,6 +320,48 @@ pub fn extract_denied_actions(stdout: &str) -> Vec<String> {
     }
 
     denied
+}
+
+/// Detect when a read-only CLI (`qodercli` / `claude`) rejected a disallowed local write/shell
+/// tool with a missing/disabled error such as `Tool "Bash" not found` or `Tool "Write" not found`.
+pub fn extract_disallowed_readonly_tool_name(err_text: &str) -> Option<&'static str> {
+    let lower = err_text.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return None;
+    }
+    let looks_missing_or_blocked = lower.contains("not found")
+        || lower.contains("disallowed")
+        || lower.contains("not available")
+        || lower.contains("not allowed")
+        || lower.contains("disabled")
+        || lower.contains("permission");
+    if !looks_missing_or_blocked {
+        return None;
+    }
+    for (needle, canonical) in [
+        ("multiedit", "MultiEdit"),
+        ("notebookedit", "NotebookEdit"),
+        ("write_to_file", "write_file"),
+        ("write_file", "write_file"),
+        ("edit_file", "edit_file"),
+        ("apply_patch", "apply_patch"),
+        ("write", "Write"),
+        ("edit", "Edit"),
+        ("bash", "Bash"),
+    ] {
+        let quoted_dq = format!("\"{needle}\"");
+        let quoted_sq = format!("'{needle}'");
+        let quoted_bt = format!("`{needle}`");
+        let prefixed = format!("tool {needle}");
+        if lower.contains(&quoted_dq)
+            || lower.contains(&quoted_sq)
+            || lower.contains(&quoted_bt)
+            || lower.contains(&prefixed)
+        {
+            return Some(canonical);
+        }
+    }
+    None
 }
 
 /// Classify whether any denied CLI tool action is an explicit file-mutation tool (rather than an
