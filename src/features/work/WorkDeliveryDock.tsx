@@ -11,12 +11,110 @@ import { WorkLiveActivityPanel } from "@/features/work/WorkLiveActivityPanel";
 import { WorkStageReviewSection } from "@/features/work/WorkStageReviewSection";
 import { WorkUnitToolbar } from "@/features/work/WorkUnitToolbar";
 import { ipc } from "@/shared/api/ipcClient";
-import type { WorkOrder } from "@/shared/types/domain";
+import type {
+  LiveWorkUnitState,
+  RuntimeInteractionRequest,
+  WorkOrder,
+  WorkStage,
+} from "@/shared/types/domain";
 import { MarkdownView } from "@/shared/ui/MarkdownView";
 import { RuntimeInteractionBanner } from "@/shared/ui/RuntimeInteractionBanner";
 import { Select } from "@/shared/ui/Select";
 import { normalizeAgentRoleKey } from "@/shared/utils/agentRoles";
 import { hasZeroDiskArtifactsDelivery, workStatusBadgeClass } from "@/shared/utils/workOrder";
+
+const ACTIVE_UNIT_STATUSES = new Set(["preparing", "running", "verifying"]);
+const ATTENTION_UNIT_STATUSES = new Set(["failed", "changes_requested"]);
+
+function isUnitLiveActive(
+  unit: { id: string; status: string },
+  orderRunning: boolean,
+  liveWorkProgress: Record<string, LiveWorkUnitState>
+): boolean {
+  if (ACTIVE_UNIT_STATUSES.has(unit.status)) return true;
+  if (orderRunning && unit.status === "pending") {
+    const liveStatus = liveWorkProgress[unit.id]?.status;
+    if (liveStatus && ACTIVE_UNIT_STATUSES.has(liveStatus)) return true;
+  }
+  return false;
+}
+
+/** Pick the highest-priority unit within a stage: pending approval -> running -> failed/rework -> first. */
+function pickPreferredUnitId(
+  stage: WorkStage | null | undefined,
+  orderId: string,
+  orderRunning: boolean,
+  liveWorkProgress: Record<string, LiveWorkUnitState>,
+  pendingInteractions: RuntimeInteractionRequest[]
+): string | null {
+  if (!stage || stage.units.length === 0) return null;
+  const pendingUnitIds = new Set(
+    pendingInteractions
+      .filter((i) => i.order_id === orderId && Boolean(i.unit_id))
+      .map((i) => i.unit_id)
+  );
+  const pendingHit = stage.units.find((u) => pendingUnitIds.has(u.id));
+  if (pendingHit) return pendingHit.id;
+
+  const runningHit = stage.units.find((u) =>
+    isUnitLiveActive(u, orderRunning, liveWorkProgress)
+  );
+  if (runningHit) return runningHit.id;
+
+  const attentionHit = stage.units.find((u) => ATTENTION_UNIT_STATUSES.has(u.status));
+  if (attentionHit) return attentionHit.id;
+
+  return stage.units[0].id;
+}
+
+/** Pick the active stage + unit when opening or switching to an order. */
+function pickPreferredStageAndUnit(
+  order: WorkOrder | null,
+  liveWorkProgress: Record<string, LiveWorkUnitState>,
+  pendingInteractions: RuntimeInteractionRequest[]
+): { stageIdx: number; unitId: string | null } {
+  if (!order || order.stages.length === 0) {
+    return { stageIdx: 0, unitId: null };
+  }
+  const orderRunning = order.status === "running";
+  const pendingUnitIds = new Set(
+    pendingInteractions
+      .filter((i) => i.order_id === order.id && Boolean(i.unit_id))
+      .map((i) => i.unit_id)
+  );
+
+  // 1. Any stage containing a unit awaiting human approval
+  if (pendingUnitIds.size > 0) {
+    for (let i = 0; i < order.stages.length; i += 1) {
+      const hit = order.stages[i].units.find((u) => pendingUnitIds.has(u.id));
+      if (hit) return { stageIdx: i, unitId: hit.id };
+    }
+  }
+
+  // 2. Any stage with an actively executing unit
+  for (let i = 0; i < order.stages.length; i += 1) {
+    const hit = order.stages[i].units.find((u) =>
+      isUnitLiveActive(u, orderRunning, liveWorkProgress)
+    );
+    if (hit) return { stageIdx: i, unitId: hit.id };
+  }
+
+  // 3. Fallback to the order's current_stage_index and its best unit
+  const defaultStage = Math.min(
+    Math.max(0, order.current_stage_index),
+    Math.max(0, order.stages.length - 1)
+  );
+  return {
+    stageIdx: defaultStage,
+    unitId: pickPreferredUnitId(
+      order.stages[defaultStage],
+      order.id,
+      orderRunning,
+      liveWorkProgress,
+      pendingInteractions
+    ),
+  };
+}
 
 interface WorkDeliveryDockProps {
   /** Explicit order ID (used in WorkHubView); if omitted, uses active/room orders. */
@@ -70,8 +168,13 @@ export const WorkDeliveryDock: React.FC<WorkDeliveryDockProps> = ({
     return scopedOrders[0] || null;
   }, [orderId, activeWorkOrderId, scopedOrders, workOrders]);
 
-  const [selectedStageIdx, setSelectedStageIdx] = useState(0);
-  const [selectedUnitId, setSelectedUnitId] = useState<string | null>(null);
+  const [initialSelection] = useState(() =>
+    pickPreferredStageAndUnit(order, liveWorkProgress, pendingInteractions)
+  );
+  const [selectedStageIdx, setSelectedStageIdx] = useState(initialSelection.stageIdx);
+  const [selectedUnitId, setSelectedUnitId] = useState<string | null>(initialSelection.unitId);
+  const activeStageTabRef = useRef<HTMLButtonElement | null>(null);
+  const activeUnitPillRef = useRef<HTMLButtonElement | null>(null);
   const [showVerifyLog, setShowVerifyLog] = useState(false);
   const [parentSummaryExpanded, setParentSummaryExpanded] = useState<boolean | null>(null);
   const [summaryExpanded, setSummaryExpanded] = useState<boolean | null>(null);
@@ -144,14 +247,13 @@ export const WorkDeliveryDock: React.FC<WorkDeliveryDockProps> = ({
     );
   }, [order, fileProduceArtifactPaths]);
 
-  // Keep stage/unit selections in sync when switching orders.
+  // Keep stage/unit selections in sync when opening or switching orders,
+  // auto-focusing the currently executing (or awaiting-approval) node.
   useEffect(() => {
     if (!order) return;
-    const defaultStage = Math.min(
-      Math.max(0, order.current_stage_index),
-      Math.max(0, order.stages.length - 1)
-    );
-    setSelectedStageIdx(defaultStage);
+    const picked = pickPreferredStageAndUnit(order, liveWorkProgress, pendingInteractions);
+    setSelectedStageIdx(picked.stageIdx);
+    setSelectedUnitId(picked.unitId);
     const anyGitProduce = order.stages.some(
       (s) => s.stage_kind === "produce" && s.units.some((u) => u.driver_id === "git_worktree")
     );
@@ -169,7 +271,7 @@ export const WorkDeliveryDock: React.FC<WorkDeliveryDockProps> = ({
     setSummaryExpanded(null);
     prevStageFollowRef.current = {
       orderId: order.id,
-      stageIdx: defaultStage,
+      stageIdx: picked.stageIdx,
       stageCount: order.stages.length,
     };
   }, [order?.id]);
@@ -188,8 +290,10 @@ export const WorkDeliveryDock: React.FC<WorkDeliveryDockProps> = ({
       order.status === "running" &&
       (clampedIdx !== prev.stageIdx || order.stages.length > prev.stageCount)
     ) {
-      setSelectedStageIdx(clampedIdx);
-      setSelectedUnitId(order.stages[clampedIdx]?.units[0]?.id || null);
+      const picked = pickPreferredStageAndUnit(order, liveWorkProgress, pendingInteractions);
+      setSelectedStageIdx(picked.stageIdx);
+      setSelectedUnitId(picked.unitId);
+      setUserBodyTab("auto");
       setSummaryExpanded(null);
     }
     prevStageFollowRef.current = {
@@ -204,6 +308,12 @@ export const WorkDeliveryDock: React.FC<WorkDeliveryDockProps> = ({
     if (!order || subdirTouchedRef.current || !suggestedOutputSubdir) return;
     setTargetSubdir(suggestedOutputSubdir);
   }, [order?.id, suggestedOutputSubdir]);
+
+  // Keep the focused stage tab and unit pill visible in horizontally scrollable strips.
+  useEffect(() => {
+    activeStageTabRef.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    activeUnitPillRef.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [order?.id, selectedStageIdx, activeUnit?.id]);
 
   const dockRoom = roomId ? rooms.find((r) => r.id === roomId) || null : null;
   if (!order) {
@@ -586,11 +696,21 @@ export const WorkDeliveryDock: React.FC<WorkDeliveryDockProps> = ({
           {order.stages.map((st, idx) => (
             <button
               key={st.id}
+              ref={selectedStageIdx === idx ? activeStageTabRef : undefined}
               type="button"
               className={`wk-stage-tab is-${st.status} ${selectedStageIdx === idx ? "active" : ""}`}
               onClick={() => {
                 setSelectedStageIdx(idx);
-                setSelectedUnitId(st.units[0]?.id || null);
+                setSelectedUnitId(
+                  pickPreferredUnitId(
+                    st,
+                    order.id,
+                    order.status === "running",
+                    liveWorkProgress,
+                    pendingInteractions
+                  )
+                );
+                setUserBodyTab("auto");
                 setSummaryExpanded(null);
               }}
             >
@@ -605,20 +725,33 @@ export const WorkDeliveryDock: React.FC<WorkDeliveryDockProps> = ({
       {/* Parallel Units switcher within active Stage */}
       {activeStage && activeStage.units.length > 1 && (
         <div className="wk-unit-pills">
-          {activeStage.units.map((u) => (
-            <button
-              key={u.id}
-              type="button"
-              className={`wk-unit-pill ${activeUnit?.id === u.id ? "active" : ""}`}
-              onClick={() => setSelectedUnitId(u.id)}
-            >
-              <span className={`wk-unit-dot is-${u.status}`} />
-              <span>{u.title}</span>
-              {activeStage.stage_kind === "produce" && u.driver_id !== "knowledge_doc" && (
-                <span className="wk-unit-pill-cnt">{u.latest_artifacts.length}</span>
-              )}
-            </button>
-          ))}
+          {activeStage.units.map((u) => {
+            const isSelected = activeUnit?.id === u.id;
+            const liveStatus =
+              order.status === "running" && u.status === "pending"
+                ? liveWorkProgress[u.id]?.status
+                : undefined;
+            const pillStatus =
+              liveStatus && ACTIVE_UNIT_STATUSES.has(liveStatus) ? liveStatus : u.status;
+            return (
+              <button
+                key={u.id}
+                ref={isSelected ? activeUnitPillRef : undefined}
+                type="button"
+                className={`wk-unit-pill ${isSelected ? "active" : ""}`}
+                onClick={() => {
+                  setSelectedUnitId(u.id);
+                  setUserBodyTab("auto");
+                }}
+              >
+                <span className={`wk-unit-dot is-${pillStatus}`} />
+                <span>{u.title}</span>
+                {activeStage.stage_kind === "produce" && u.driver_id !== "knowledge_doc" && (
+                  <span className="wk-unit-pill-cnt">{u.latest_artifacts.length}</span>
+                )}
+              </button>
+            );
+          })}
         </div>
       )}
 
