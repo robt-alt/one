@@ -17,9 +17,14 @@ export const RoomExperiencesTab: React.FC<RoomExperiencesTabProps> = ({
 }) => {
   const { t } = useTranslation(["chat", "vault", "common"]);
   const workspaces = useAppStore((s) => s.workspaces);
+  const agents = useAppStore((s) => s.agents);
   const memories = useAppStore((s) => s.memories);
   const openProjectVault = useAppStore((s) => s.openProjectVault);
   const toast = useAppStore((s) => s.toast);
+  const agentNameById = useMemo(
+    () => new Map(agents.map((a) => [a.id, a.name])),
+    [agents]
+  );
 
   const [busyId, setBusyId] = useState<string | null>(null);
   const isDissolved = Boolean(room.dissolved_at);
@@ -31,13 +36,17 @@ export const RoomExperiencesTab: React.FC<RoomExperiencesTabProps> = ({
   const rootWsId = rootWs?.id || room.workspace_id || "";
 
   const { pendingList, projectApprovedList, globalApprovedList } = useMemo(() => {
+    const memberIds = new Set(room.members.map((mem) => mem.id));
     const pending: Memory[] = [];
     const projectApproved: Memory[] = [];
     const globalApproved: Memory[] = [];
     for (const m of memories) {
       if (m.status === "dismissed") continue;
       if (m.status === "pending") {
-        if (rootWsId && m.root_workspace_id === rootWsId) {
+        if (
+          (rootWsId && m.root_workspace_id === rootWsId) ||
+          (m.scope === "agent" && m.agent_id && memberIds.has(m.agent_id))
+        ) {
           pending.push(m);
         }
         continue;
@@ -45,7 +54,7 @@ export const RoomExperiencesTab: React.FC<RoomExperiencesTabProps> = ({
       if (!m.enabled) continue;
       if (m.scope === "project" && rootWsId && m.root_workspace_id === rootWsId) {
         projectApproved.push(m);
-      } else if (m.scope === "global") {
+      } else if (m.scope === "global" || (m.scope === "agent" && m.agent_id && memberIds.has(m.agent_id))) {
         globalApproved.push(m);
       }
     }
@@ -54,7 +63,7 @@ export const RoomExperiencesTab: React.FC<RoomExperiencesTabProps> = ({
       projectApprovedList: projectApproved,
       globalApprovedList: globalApproved,
     };
-  }, [memories, rootWsId]);
+  }, [memories, rootWsId, room.members]);
 
   const handleQuickReview = async (mem: Memory, action: MemoryReviewAction) => {
     if (busyId || isDissolved) return;
@@ -65,7 +74,10 @@ export const RoomExperiencesTab: React.FC<RoomExperiencesTabProps> = ({
         action,
         action === "approve_project" ? rootWsId : null
       );
-      if (action === "approve_project") {
+      if (action === "approve_agent") {
+        const ownerName = (mem.agent_id && agentNameById.get(mem.agent_id)) || "";
+        toast(t("vault:memories.approvedAgentToast", { name: ownerName }));
+      } else if (action === "approve_project") {
         toast(t("vault:memories.approvedProjectToast"));
       } else if (action === "approve_global") {
         toast(t("vault:memories.approvedGlobalToast"));
@@ -123,11 +135,17 @@ export const RoomExperiencesTab: React.FC<RoomExperiencesTabProps> = ({
           <div className="milestone-list">
             {pendingList.map((m) => {
               const isBusy = busyId === m.id;
+              const ownerName = (m.agent_id && agentNameById.get(m.agent_id)) || "";
               return (
                 <div key={m.id} className="milestone-card is-pending-exp">
                   <div className="milestone-card-head">
                     <div className="milestone-card-title-row">
                       <span className="milestone-card-title">{m.title}</span>
+                      {ownerName && (
+                        <span className="vault-scope-tag is-agent">
+                          {t("vault:memories.agentTag", { name: ownerName })}
+                        </span>
+                      )}
                       {m.evidence_count > 1 && (
                         <span className="vault-evidence-badge">
                           {t("vault:memories.evidenceCount", { count: m.evidence_count })}
@@ -139,9 +157,19 @@ export const RoomExperiencesTab: React.FC<RoomExperiencesTabProps> = ({
                   {!isDissolved && (
                     <div className="milestone-card-footer">
                       <div className="memory-exp-quick-actions">
+                        {m.agent_id && ownerName && (
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-sm"
+                            disabled={isBusy}
+                            onClick={() => void handleQuickReview(m, "approve_agent")}
+                          >
+                            {t("vault:memories.approveAgentBtn", { name: ownerName })}
+                          </button>
+                        )}
                         <button
                           type="button"
-                          className="btn btn-primary btn-sm"
+                          className={`btn btn-sm ${m.agent_id && ownerName ? "" : "btn-primary"}`}
                           disabled={isBusy}
                           onClick={() => void handleQuickReview(m, "approve_project")}
                         >

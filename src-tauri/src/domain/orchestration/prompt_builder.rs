@@ -15,7 +15,7 @@ use crate::domain::reference::ResolvedReferenceBlock;
 use crate::domain::room::{Room, RoomMember};
 use crate::domain::room_doc::RoomDoc;
 use crate::domain::vault::{Memory, Skill};
-use crate::shared::text::take_chars;
+use crate::shared::text::{clean_short, take_chars};
 use crate::shared::time::format_prompt_timestamp;
 
 const CANONICAL_ROLE_DISPLAY_ORDER: &[&str] = &[
@@ -660,6 +660,39 @@ pub fn format_role_huddle_status_section(
     Some(line)
 }
 
+/// Render a gentle 1–2 line personal collaboration calibration reminder for a main-group Role Lead
+/// who recently had un-decayed solo misses (`solo_miss` without opening an available huddle).
+/// Follows the agent across all projects and clears automatically after 2 clean solo approvals.
+pub fn format_agent_calibration_section(
+    miss_count: usize,
+    latest_defect_summary: &str,
+    locale: PromptLocale,
+) -> Option<String> {
+    if miss_count == 0 {
+        return None;
+    }
+    let snippet = clean_short(latest_defect_summary.trim(), 96, "");
+    let detail_zh = if snippet.is_empty() {
+        String::new()
+    } else {
+        format!("（最近一次盲区：{snippet}）")
+    };
+    let detail_en = if snippet.is_empty() {
+        String::new()
+    } else {
+        format!(" (latest blind spot: {snippet})")
+    };
+    let line = match locale {
+        PromptLocale::ZhCn => format!(
+            "【个人协作校准】你近期有 {miss_count} 次在有同职责队友时未开小群独立交付，事后触发了审查打回/返工{detail_zh}。本轮若涉及同类选型、核心契约、多路线权衡或正式方案定稿，请优先拉同职责小群交叉校验（后续连续 2 次独立一次过审后自动解除提醒）。"
+        ),
+        PromptLocale::EnUs => format!(
+            "[Personal Calibration] You recently had {miss_count} solo delivery(s) without convening available same-role peers that led to rework or review rejection{detail_en}. If this turn involves similar tech choices, interface contracts, multi-option trade-offs, or formal specs, prefer convening a role huddle first (clears automatically after 2 clean solo approvals)."
+        ),
+    };
+    Some(line)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn build_turn_prompt(
     agent: &Agent,
@@ -992,10 +1025,10 @@ pub fn build_turn_prompt_with_memory(
             if !lead_huddle_peer_list.is_empty() {
                 let lead_open_note = match locale {
                     PromptLocale::ZhCn => format!(
-                        "【主骨干自治小群能力】你是本职责主骨干，同职责队友有：{lead_huddle_peer_list}。遇到高风险、架构权衡、多路线取舍或用户要求内部先讨论的复杂议题时，可通过 One 平台 MCP 的内部小群发起工具拉同职责队友开临时内部小群并行讨论（小群为 Agent-First 内部高密度信道，人类无需看懂过程；发起时标题给简短可读主题，内部 brief 可直接写高密度技术要点，并明确指定共享给队友只读查阅的主群文档编号、阶段报告编号或消息区间；主群只发一句简短提示，勿提前下最终定论），待收敛后再翻译成清晰中文汇回主群；简单明确的问题直接作答，不必开小群。"
+                        "【主骨干自治小群能力】你是本职责主骨干，同职责队友有：{lead_huddle_peer_list}。判断何时发起内部小群请遵守客观双边规则（勿凭主观感觉“我觉得不难”跳过）：① 命中任一高风险结构即默认优先通过 One 平台 MCP 拉同职责小群背靠背校验——(a) 高返工/不可逆决策（技术选型、外部依赖、核心数据结构/接口契约、架构拆分、安全或合规边界），(b) 无唯一解的多路线权衡，(c) 即将正式定稿写入主群方案或直接驱动下游实施，或用户明确要求内部先讨论；② 单点局部小事严禁开小群（改文案/样式、单点报错排查、查代码事实、按已锁方案线性改代码），直接单兵作答更准更快。小群为 Agent-First 内部高密度信道，发起时标题给简短可读主题，内部 brief 写高密度要点并明确指定共享只读的主群文档/阶段报告/消息区间；主群只发一句简短提示勿提前定论，收敛后再翻译为正常中文汇回主群。"
                     ),
                     PromptLocale::EnUs => format!(
-                        "[Role Lead Huddle Capability] You are this role's lead with same-role teammate(s): {lead_huddle_peer_list}. For complex, high-risk, or multi-perspective trade-offs (or when asked to discuss internally first), use One Platform MCP's role-huddle tool to convene a temporary parallel same-role Agent-First huddle (short human-readable title; dense Agent-native brief; explicitly pass only the main-group doc IDs, stage report IDs, or message ranges peers need read-only; post only a brief notice in the main group without pre-emptively concluding), then translate one unified human-readable conclusion back; answer simple questions directly without opening a huddle."
+                        "[Role Lead Huddle Capability] You are this role's lead with same-role teammate(s): {lead_huddle_peer_list}. Follow objective bilateral criteria (never skip on subjective overconfidence): (1) Prefer opening a parallel same-role Agent-First huddle via One Platform MCP whenever the task hits any high-blast-radius signal—(a) irreversible/high-rework decisions (tech selection, external dependencies, core schemas/API contracts, architecture splits, security/license boundaries), (b) multi-option trade-offs with no single right answer, (c) formal design/spec/review deliverables feeding downstream work, or explicit user request; (2) Do NOT open a huddle for localized single-point tasks (copy/CSS tweaks, isolated bug traces, factual code lookups, sequential coding on an already-locked plan). Pass a concise readable title, terse Agent-native brief, and explicit read-only main-group doc/journal/message scopes; post only a 1-line notice in the main group without pre-emptively concluding."
                     ),
                 };
                 sections.push(lead_open_note);
@@ -1171,10 +1204,10 @@ pub fn build_turn_prompt_with_memory(
                         });
                     let resume_huddle_note = match locale {
                         PromptLocale::ZhCn => format!(
-                            "【主骨干小群】同职责队友：{peer_list}；遇复杂权衡或用户要求内部先碰时，可通过 One 平台 MCP 发起 Agent-First 内部小群（按需指定共享只读的主群文档/阶段报告/消息区间）并行讨论后再翻译回主群。"
+                            "【主骨干小群】同职责队友：{peer_list}；涉及技术选型/依赖/接口契约/架构与合规边界、多路线权衡、正式方案定稿或用户要求内部先碰时，默认优先通过 One 平台 MCP 发起 Agent-First 内部小群（指定共享只读范围）并行校验后再翻译回主群；局部单点小改直接答，勿开小群。"
                         ),
                         PromptLocale::EnUs => format!(
-                            "[Role Huddle] Same-role peer(s): {peer_list}; for complex trade-offs or internal discussion requests, use One Platform MCP to open an Agent-First internal huddle (specifying only the main-group docs/reports/message ranges peers need read-only) and translate the conclusion back."
+                            "[Role Huddle] Same-role peer(s): {peer_list}; default to opening an Agent-First internal huddle via One Platform MCP (with explicit read-only scope) for tech selection, contracts, architecture/license boundaries, multi-option trade-offs, formal specs, or explicit user requests; handle localized single-point tasks directly without a huddle."
                         ),
                     };
                     sections.push(resume_huddle_note);

@@ -1,0 +1,15 @@
+[Background Personal Collaboration Calibration Distillation]
+Agent "{{agent_name}}" (role: {{role_label}}) recently delivered solo without convening available same-role peers and encountered the following rework, review rejections, or peer-review blind-spot findings.
+Distill 0–1 **cross-project reusable personal collaboration rule** bound to this agent:
+- Strip one-off project names, specific file paths, and trivial typos;
+- Clearly state **what class of decision/task triggers the blind spot -> what dimension tends to be missed -> when to convene a same-role huddle or verify upfront**;
+- If the existing experience list already covers this pattern, or the incidents are merely one-off slips/requirement changes with no cross-project value, output `{"lessons":[]}`.
+
+Existing experiences (avoid duplicates):
+{{existing_titles}}
+
+Recent solo-delivery blind-spot incidents:
+{{miss_events}}
+
+Output ONLY one JSON object (no Markdown fences, no extra prose):
+{"lessons":[{"title":"Concise personal collaboration rule (<=64 chars)","content":"Trigger scenario, blind-spot dimension, and concrete upfront check/huddle habit (1-3 sentences, project-agnostic)","tags":["calibration","keyword"]}]}

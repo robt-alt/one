@@ -228,7 +228,7 @@ impl PlatformToolGroup for HuddleToolGroup {
             let items_schema = json!({ "type": "string" });
             specs.push(McpToolSpec {
                 name: "open_role_huddle",
-                description: "Open a temporary Agent-First internal role huddle with your same-role teammates (potentially on different CLI models) when a problem is complex, high-risk, or benefits from diverse independent perspectives. Internal huddle turns are Agent-to-Agent high-density reasoning (humans do not need to read them). Explicitly specify which main-group room_doc_ids, journal_ids, or message_ranges to share read-only so peers stay focused.",
+                description: "Open a temporary Agent-First internal role huddle with your same-role teammates (potentially on different CLI models). Prefer opening one for irreversible/high-rework decisions (tech selection, dependencies, core schemas/API contracts, architecture/license boundaries), multi-option trade-offs, formal design/spec deliverables, or explicit user requests; skip for localized single-point edits or factual lookups. Explicitly specify which main-group room_doc_ids, journal_ids, or message_ranges to share read-only so peers stay focused.",
                 input_schema: json!({
                     "type": "object",
                     "properties": {

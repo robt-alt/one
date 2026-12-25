@@ -47,6 +47,10 @@ export const VaultView: React.FC = () => {
     () => new Map(rooms.map((r) => [r.id, r.name])),
     [rooms]
   );
+  const agentNameById = useMemo(
+    () => new Map(agents.map((a) => [a.id, a.name])),
+    [agents]
+  );
 
   const handleReview = async (
     mem: Memory,
@@ -57,7 +61,10 @@ export const VaultView: React.FC = () => {
     setBusyId(mem.id);
     try {
       await ipc.reviewMemory(mem.id, action, targetRootId);
-      if (action === "approve_project") {
+      if (action === "approve_agent") {
+        const ownerName = (mem.agent_id && agentNameById.get(mem.agent_id)) || "";
+        toast(t("vault:memories.approvedAgentToast", { name: ownerName }));
+      } else if (action === "approve_project") {
         toast(t("vault:memories.approvedProjectToast"));
       } else if (action === "approve_global") {
         toast(t("vault:memories.approvedGlobalToast"));
@@ -117,6 +124,13 @@ export const VaultView: React.FC = () => {
   };
 
   const renderSourceKindTag = (m: Memory) => {
+    if (m.source_kind === "calibration") {
+      return (
+        <span className="vault-kind-tag is-calibration">
+          {t("vault:memories.sourceCalibration")}
+        </span>
+      );
+    }
     if (m.source_kind === "critique") {
       return (
         <span className="vault-kind-tag is-critique">
@@ -412,11 +426,18 @@ export const VaultView: React.FC = () => {
                   const isBusy = busyId === m.id;
                   const targetRoot =
                     activeProject?.id || m.root_workspace_id || rootProjects[0]?.id || "";
+                  const targetAgentName =
+                    (m.agent_id && agentNameById.get(m.agent_id)) || "";
                   return (
                     <article key={m.id} className="vault-exp-card is-pending">
                       <div className="vault-exp-head">
                         <span className="vault-exp-title">{m.title}</span>
                         <div className="vault-card-tags">
+                          {targetAgentName && (
+                            <span className="vault-scope-tag is-agent">
+                              {t("vault:memories.agentTag", { name: targetAgentName })}
+                            </span>
+                          )}
                           {renderSourceKindTag(m)}
                           {m.evidence_count > 1 && (
                             <span className="vault-evidence-badge">
@@ -435,10 +456,20 @@ export const VaultView: React.FC = () => {
 
                       <div className="vault-exp-footer">
                         <div className="vault-exp-footer-left">
-                          {targetRoot && (
+                          {m.agent_id && targetAgentName && (
                             <button
                               type="button"
                               className="btn btn-primary btn-sm"
+                              disabled={isBusy}
+                              onClick={() => void handleReview(m, "approve_agent")}
+                            >
+                              {t("vault:memories.approveAgentBtn", { name: targetAgentName })}
+                            </button>
+                          )}
+                          {targetRoot && (
+                            <button
+                              type="button"
+                              className={`btn btn-sm ${m.agent_id && targetAgentName ? "" : "btn-primary"}`}
                               disabled={isBusy}
                               onClick={() => void handleReview(m, "approve_project", targetRoot)}
                             >

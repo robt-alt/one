@@ -222,7 +222,7 @@ export interface AgentJournal {
 
 export type MemoryScope = "global" | "project" | "agent";
 export type MemoryStatus = "pending" | "approved" | "dismissed";
-export type MemoryReviewAction = "approve_project" | "approve_global" | "dismiss";
+export type MemoryReviewAction = "approve_agent" | "approve_project" | "approve_global" | "dismiss";
 
 export type VaultSelection =
   | { kind: "global" }

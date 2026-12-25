@@ -157,6 +157,16 @@ pub async fn cmd_conclude_role_huddle(
 }
 
 #[tauri::command]
+pub async fn cmd_open_peer_review_huddle(
+    services: State<'_, AppServices>,
+    room_id: String,
+    msg_id: i64,
+) -> AppResult<Room> {
+    let orch = services.orchestrator.clone();
+    run_blocking(move || orch.start_peer_review_huddle(&room_id, msg_id)).await
+}
+
+#[tauri::command]
 pub async fn cmd_reset_member_session(
     services: State<'_, AppServices>,
     room_id: String,

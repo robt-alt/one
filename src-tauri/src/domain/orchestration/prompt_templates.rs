@@ -65,6 +65,7 @@ pub enum PromptId {
     MemoryWeeklyRollup,
     MemoryMilestoneClosingSummary,
     MemoryDistillCritique,
+    MemoryDistillAgentCalibration,
 }
 
 /// Complete list of all prompt template IDs (used for parity & placeholder tests).
@@ -106,6 +107,7 @@ pub const ALL_PROMPT_IDS: &[PromptId] = &[
     PromptId::MemoryWeeklyRollup,
     PromptId::MemoryMilestoneClosingSummary,
     PromptId::MemoryDistillCritique,
+    PromptId::MemoryDistillAgentCalibration,
 ];
 
 /// Header prefixes emitted by internal orchestration prompts (both zh-CN and en-US),
@@ -129,10 +131,12 @@ pub const INTERNAL_PROMPT_PREFIXES: &[&str] = &[
     "【后台个人周报提炼",
     "【后台里程碑结项纪要润色】",
     "【后台返工经验提炼】",
+    "【后台个人协作校准经验提炼】",
     "[Background Personal Stage Report",
     "[Background Weekly Rollup",
     "[Background Milestone Closing Summary]",
     "[Background Rework Experience Distillation]",
+    "[Background Personal Collaboration Calibration Distillation]",
 ];
 
 pub fn load_template(id: PromptId, locale: PromptLocale) -> &'static str {
@@ -248,6 +252,9 @@ pub fn load_template(id: PromptId, locale: PromptLocale) -> &'static str {
         (PromptLocale::ZhCn, PromptId::MemoryDistillCritique) => {
             include_str!("../../../prompts/zh-CN/memory_distill_critique.txt")
         }
+        (PromptLocale::ZhCn, PromptId::MemoryDistillAgentCalibration) => {
+            include_str!("../../../prompts/zh-CN/memory_distill_agent_calibration.txt")
+        }
 
         (PromptLocale::EnUs, PromptId::AdminLocalHop1Sys) => {
             include_str!("../../../prompts/en-US/admin_local_hop1_sys.txt")
@@ -359,6 +366,9 @@ pub fn load_template(id: PromptId, locale: PromptLocale) -> &'static str {
         }
         (PromptLocale::EnUs, PromptId::MemoryDistillCritique) => {
             include_str!("../../../prompts/en-US/memory_distill_critique.txt")
+        }
+        (PromptLocale::EnUs, PromptId::MemoryDistillAgentCalibration) => {
+            include_str!("../../../prompts/en-US/memory_distill_agent_calibration.txt")
         }
     }
 }

@@ -256,6 +256,25 @@ impl Database {
                 FOREIGN KEY (agent_id) REFERENCES agents(id) ON DELETE CASCADE
             );
 
+            CREATE TABLE IF NOT EXISTS agent_calibration_events (
+                id TEXT PRIMARY KEY,
+                agent_id TEXT NOT NULL,
+                role_key TEXT NOT NULL DEFAULT '',
+                room_id TEXT NOT NULL DEFAULT '',
+                root_workspace_id TEXT NOT NULL DEFAULT '',
+                event_kind TEXT NOT NULL,
+                trigger_source TEXT NOT NULL DEFAULT '',
+                rework_rounds INTEGER NOT NULL DEFAULT 0,
+                source_msg_id INTEGER,
+                work_order_id TEXT NOT NULL DEFAULT '',
+                defect_summary TEXT NOT NULL DEFAULT '',
+                promoted_memory_id TEXT NOT NULL DEFAULT '',
+                created_at REAL NOT NULL,
+                FOREIGN KEY (agent_id) REFERENCES agents(id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS idx_agent_calibration_agent_time
+                ON agent_calibration_events(agent_id, created_at DESC);
+
             CREATE TABLE IF NOT EXISTS skills (
                 id TEXT PRIMARY KEY,
                 name TEXT NOT NULL UNIQUE,

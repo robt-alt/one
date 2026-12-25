@@ -50,7 +50,10 @@ impl VaultService {
         root_workspace_id: Option<&str>,
     ) -> AppResult<Memory> {
         let clean_action = action.trim();
-        if !matches!(clean_action, "approve_project" | "approve_global" | "dismiss") {
+        if !matches!(
+            clean_action,
+            "approve_project" | "approve_global" | "approve_agent" | "dismiss"
+        ) {
             return Err(AppError::invalid("vault.invalid_review_action"));
         }
         let updated = self

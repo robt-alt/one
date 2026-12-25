@@ -564,6 +564,22 @@ impl WorkService {
                         );
                         if let Some(distiller) = self.experience_distiller.get() {
                             distiller.spawn_distill_from_verified_rework(refreshed.clone());
+                            if refreshed.rework_count == 0
+                                && !refreshed.parent_agent_id.trim().is_empty()
+                            {
+                                distiller.record_role_lead_calibration_outcome(
+                                    &refreshed.source_room_id,
+                                    refreshed.parent_agent_id.trim(),
+                                    "solo_ok",
+                                    "work_approved",
+                                    0,
+                                    refreshed.source_msg_id,
+                                    &refreshed.id,
+                                    "",
+                                    (refreshed.created_at - 1800.0).max(0.0),
+                                    false,
+                                );
+                            }
                         }
                         let is_auto_deliver = adv == StageAdvanceDecision::AutoDeliver;
                         if !self.apply_stage_advance(order_id, &refreshed, adv) {
@@ -637,6 +653,22 @@ impl WorkService {
                                 .unwrap_or_else(|| (String::new(), "execution".to_string()));
 
                             let round_next = refreshed.rework_count + 1;
+                            if let Some(distiller) = self.experience_distiller.get() {
+                                if !responsible_agent_id.is_empty() {
+                                    distiller.record_role_lead_calibration_outcome(
+                                        &refreshed.source_room_id,
+                                        &responsible_agent_id,
+                                        "solo_miss",
+                                        "work_rework",
+                                        round_next,
+                                        refreshed.source_msg_id,
+                                        &refreshed.id,
+                                        &join_summary,
+                                        (refreshed.created_at - 1800.0).max(0.0),
+                                        false,
+                                    );
+                                }
+                            }
                             let handoff_hint = match locale {
                                 PromptLocale::ZhCn => {
                                     if responsible_name.is_empty() {

@@ -283,6 +283,8 @@ export const ipc = {
     call<Room>("cmd_set_room_role_lead", { roomId, agentId }),
   concludeRoleHuddle: (roomId: string) =>
     call<Room>("cmd_conclude_role_huddle", { roomId }),
+  openPeerReviewHuddle: (roomId: string, msgId: number) =>
+    call<Room>("cmd_open_peer_review_huddle", { roomId, msgId }),
   resetMemberSession: (roomId: string, agentId: string) =>
     call<Room>("cmd_reset_member_session", { roomId, agentId }),
   stopRoom: (roomId: string) => call<number>("cmd_stop_room", { roomId }),

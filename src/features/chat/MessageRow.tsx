@@ -117,7 +117,43 @@ export const MessageRow: React.FC<MessageRowProps> = memo(
           s.rooms.some((r) => r.id === huddleConclusionRoomIdForCheck)
       )
     );
+    const canOpenPeerReview = useAppStore((s) => {
+      if (
+        roomKind !== "group" ||
+        isRoomDissolved ||
+        m.sender_type !== "agent" ||
+        !m.sender_id ||
+        Boolean(m.meta?.is_error) ||
+        Boolean(m.meta?.is_reroute) ||
+        Boolean(m.meta?.is_huddle_conclusion) ||
+        Boolean(m.meta?.is_huddle_opening)
+      ) {
+        return false;
+      }
+      const curRoom = s.rooms.find((r) => r.id === roomId);
+      if (!curRoom || (curRoom.parent_room_id || "").trim()) return false;
+      const senderMember = curRoom.members.find((mem) => mem.id === m.sender_id);
+      if (!senderMember?.is_role_lead) return false;
+      const roleKey = normalizeAgentRoleKey(senderMember.title);
+      const hasSameRolePeer = curRoom.members.some(
+        (mem) =>
+          mem.id !== senderMember.id &&
+          mem.id !== curRoom.admin_agent_id &&
+          normalizeAgentRoleKey(mem.title) === roleKey
+      );
+      if (!hasSameRolePeer) return false;
+      const hasLiveHuddleForRole = s.rooms.some(
+        (r) =>
+          (r.parent_room_id || "").trim() === curRoom.id &&
+          !r.dissolved_at &&
+          r.huddle_status !== "concluded" &&
+          r.huddle_status !== "terminated" &&
+          normalizeAgentRoleKey(r.huddle_role_key) === roleKey
+      );
+      return !hasLiveHuddleForRole;
+    });
     const retryingRef = useRef(false);
+    const peerReviewingRef = useRef(false);
 
     const resolveRoomRootWsId = () => {
       const wsList = useAppStore.getState().workspaces;
@@ -625,6 +661,24 @@ export const MessageRow: React.FC<MessageRowProps> = memo(
               });
             }
             if (!isReroute) {
+              if (canOpenPeerReview) {
+                agentActions.push({
+                  key: "peer-review",
+                  label: `🧩 ${t("chat:message.peerReviewBtn")}`,
+                  onClick: async () => {
+                    if (peerReviewingRef.current) return;
+                    peerReviewingRef.current = true;
+                    try {
+                      const created = await ipc.openPeerReviewHuddle(roomId, m.id);
+                      toast(t("chat:message.peerReviewOpenedToast", { title: created.name }));
+                    } catch (e) {
+                      toast((e as Error).message);
+                    } finally {
+                      peerReviewingRef.current = false;
+                    }
+                  },
+                });
+              }
               if (writtenRoomDocs.length === 0) {
                 agentActions.push({
                   key: "save-doc",

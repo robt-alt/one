@@ -699,6 +699,20 @@ impl WorkService {
             self.emit_orders_list();
             if let Some(distiller) = self.experience_distiller.get() {
                 distiller.spawn_distill_from_verified_rework(updated.clone());
+                if updated.rework_count == 0 && !updated.parent_agent_id.trim().is_empty() {
+                    distiller.record_role_lead_calibration_outcome(
+                        &updated.source_room_id,
+                        updated.parent_agent_id.trim(),
+                        "solo_ok",
+                        "work_approved",
+                        0,
+                        updated.source_msg_id,
+                        &updated.id,
+                        "",
+                        (updated.created_at - 1800.0).max(0.0),
+                        false,
+                    );
+                }
             }
             if updated.approval_policy == ApprovalPolicy::FullAuto {
                 self.spawn_auto_deliver(updated.id.clone());
@@ -734,6 +748,22 @@ impl WorkService {
             None,
         )?;
         let updated = self.get_order(&order.id)?;
+        if let Some(distiller) = self.experience_distiller.get() {
+            if !updated.parent_agent_id.trim().is_empty() {
+                distiller.record_role_lead_calibration_outcome(
+                    &updated.source_room_id,
+                    updated.parent_agent_id.trim(),
+                    "solo_miss",
+                    "work_rework",
+                    updated.rework_count + 1,
+                    updated.source_msg_id,
+                    &updated.id,
+                    summary.trim(),
+                    (updated.created_at - 1800.0).max(0.0),
+                    false,
+                );
+            }
+        }
         self.emit_order_update(&updated);
         let parent_name = self
             .agent_repo

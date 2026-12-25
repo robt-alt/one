@@ -38,6 +38,7 @@ fn normalize_source_kind(raw: &str) -> &'static str {
     match raw.trim() {
         "critique" => "critique",
         "agent_proposal" => "agent_proposal",
+        "calibration" => "calibration",
         _ => "manual",
     }
 }
@@ -117,9 +118,18 @@ impl VaultRepo {
     }
 
     /// Load the full dedup & blacklist comparison pool (`approved` + `pending` + `dismissed`)
-    /// across Global and the given `root_workspace_id`.
+    /// across Global, the given `root_workspace_id`, and (optionally) a target agent's personal rules.
     pub fn list_dedup_pool(&self, root_workspace_id: &str) -> AppResult<Vec<Memory>> {
+        self.list_dedup_pool_with_agent(root_workspace_id, None)
+    }
+
+    pub fn list_dedup_pool_with_agent(
+        &self,
+        root_workspace_id: &str,
+        target_agent_id: Option<&str>,
+    ) -> AppResult<Vec<Memory>> {
         let root_ws = root_workspace_id.trim();
+        let target_aid = target_agent_id.map(str::trim).unwrap_or("");
         let conn = self.db.lock();
         let mut stmt = conn.prepare(
             r#"
@@ -127,12 +137,13 @@ impl VaultRepo {
             WHERE scope = 'global'
                OR (?1 != '' AND root_workspace_id = ?1)
                OR (?1 = '' AND root_workspace_id = '')
+               OR (?2 != '' AND scope = 'agent' AND agent_id = ?2)
             ORDER BY updated_at DESC
             LIMIT 200
             "#,
         )?;
         let rows = stmt
-            .query_map(params![root_ws], Database::decode_memory)?
+            .query_map(params![root_ws, target_aid], Database::decode_memory)?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
     }
@@ -249,10 +260,44 @@ impl VaultRepo {
         tags: &[String],
         evidence: &MemoryEvidenceRef,
     ) -> AppResult<Memory> {
+        self.create_pending_candidate_for_agent(
+            root_workspace_id,
+            None,
+            title,
+            content,
+            source_kind,
+            tags,
+            evidence,
+        )
+    }
+
+    /// Create a brand-new `status = 'pending'` candidate experience optionally bound to a specific
+    /// agent (`scope = 'agent'`, following that agent across all projects once approved).
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_pending_candidate_for_agent(
+        &self,
+        root_workspace_id: &str,
+        target_agent_id: Option<&str>,
+        title: &str,
+        content: &str,
+        source_kind: &str,
+        tags: &[String],
+        evidence: &MemoryEvidenceRef,
+    ) -> AppResult<Memory> {
         let ts = now_epoch();
         let id = uid("mem");
         let root_ws = root_workspace_id.trim();
-        let scope = if root_ws.is_empty() { "global" } else { "project" };
+        let clean_agent_id = target_agent_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let scope = if clean_agent_id.is_some() {
+            "agent"
+        } else if root_ws.is_empty() {
+            "global"
+        } else {
+            "project"
+        };
         let clean_source = normalize_source_kind(source_kind);
         let tags_json = serde_json::to_string(tags)?;
         let refs_json = serde_json::to_string(&vec![evidence])?;
@@ -270,11 +315,12 @@ impl VaultRepo {
                     evidence_count, evidence_refs_json,
                     title, content, source_room_id, source_msg_id,
                     tags_json, enabled, created_at, updated_at
-                ) VALUES (?1, ?2, NULL, ?3, 'pending', ?4, 1, ?5, ?6, ?7, ?8, ?9, ?10, 1, ?11, ?11)
+                ) VALUES (?1, ?2, ?3, ?4, 'pending', ?5, 1, ?6, ?7, ?8, ?9, ?10, ?11, 1, ?12, ?12)
                 "#,
                 params![
                     id,
                     scope,
+                    clean_agent_id,
                     root_ws,
                     clean_source,
                     refs_json,
@@ -334,6 +380,7 @@ impl VaultRepo {
     }
 
     /// User review decision on a pending (or existing) memory:
+    /// - `"approve_agent"`: approve into `scope = 'agent'` bound to `existing.agent_id` (follows that agent across all projects)
     /// - `"approve_project"`: approve into `scope = 'project'` bound to `target_root_workspace_id` (or existing root)
     /// - `"approve_global"`: approve into `scope = 'global'` (applies to every project)
     /// - `"dismiss"`: mark `status = 'dismissed', enabled = 0` (retained as dedup blacklist)
@@ -348,6 +395,22 @@ impl VaultRepo {
         };
         let ts = now_epoch();
         let (next_status, next_scope, next_root, next_agent, next_enabled) = match action.trim() {
+            "approve_agent" => {
+                let target_agent = existing
+                    .agent_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from);
+                let scope = if target_agent.is_some() { "agent" } else { "global" };
+                (
+                    "approved",
+                    scope,
+                    existing.root_workspace_id.clone(),
+                    target_agent,
+                    1i64,
+                )
+            }
             "approve_project" => {
                 let root = target_root_workspace_id
                     .map(str::trim)

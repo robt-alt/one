@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
+use crate::application::memory::calibration_feedback::build_active_calibration_prompt;
 use crate::application::orchestrator::reply_processor::process_agent_reply_with_goal_policy;
 use crate::application::orchestrator::runtime_state::spawn_background;
 use crate::application::orchestrator::OrchestratorService;
@@ -666,8 +667,29 @@ impl OrchestratorService {
                 .as_ref()
                 .map(|lease| lease.tool_catalog())
                 .unwrap_or(&[]);
-            let role_huddle_status_section =
-                format_role_huddle_status_section(latest_role_huddle.as_ref(), prompt_locale);
+            let mut lead_status_lines: Vec<String> = Vec::new();
+            if let Some(huddle_status_line) =
+                format_role_huddle_status_section(latest_role_huddle.as_ref(), prompt_locale)
+            {
+                lead_status_lines.push(huddle_status_line);
+            }
+            if is_group_chat
+                && !room.is_huddle()
+                && !room.is_dissolved()
+                && my_is_role_lead
+                && !same_role_peers.is_empty()
+            {
+                if let Some(cal_line) =
+                    build_active_calibration_prompt(&self.state.db, &agent_id, prompt_locale)
+                {
+                    lead_status_lines.push(cal_line);
+                }
+            }
+            let role_huddle_status_section = if lead_status_lines.is_empty() {
+                None
+            } else {
+                Some(lead_status_lines.join("\n"))
+            };
             build_turn_prompt_with_memory(
                 &agent,
                 &room,
@@ -2108,6 +2130,60 @@ impl OrchestratorService {
                             processed.handoff_status = "NEED_HUMAN".to_string();
                         }
                         Err(_) => {}
+                    }
+                }
+            } else if is_group_chat
+                && matches!(processed.handoff_status.as_str(), "BLOCK" | "APPROVED")
+            {
+                // Chat-level review verdict (non-WorkOrder, e.g. Reviewer issuing `BLOCK` or
+                // `APPROVED` on a Role Lead's design/plan in the main group): feed back into
+                // the preceding Role Lead's personal collaboration calibration loop.
+                if let Some(distiller) = self.state.experience_distiller.get() {
+                    if let Ok(Some(cal_room)) = room_repo.get(&room_id) {
+                        if !cal_room.is_huddle() {
+                            let recent_topic_msgs = trace_id
+                                .and_then(|tid| topic_repo.get_topic_messages(&room_id, tid).ok())
+                                .unwrap_or_else(|| msg_repo.list(&room_id, 0, 12).unwrap_or_default());
+                            if let Some(prev_lead_msg) = recent_topic_msgs.iter().rev().find(|m| {
+                                m.id < out_msg.id
+                                    && m.sender_type == "agent"
+                                    && m.sender_id != agent_id
+                                    && !m.sender_id.trim().is_empty()
+                                    && cal_room.members.iter().any(|mem| {
+                                        mem.agent.id == m.sender_id
+                                            && mem.is_role_lead
+                                            && !cal_room.same_role_peers_for(&m.sender_id).is_empty()
+                                    })
+                            }) {
+                                let ev_kind = if processed.handoff_status == "BLOCK" {
+                                    "solo_miss"
+                                } else {
+                                    "solo_ok"
+                                };
+                                let trig_src = if processed.handoff_status == "BLOCK" {
+                                    "chat_block"
+                                } else {
+                                    "chat_approved"
+                                };
+                                let summary_text = if processed.handoff_status == "BLOCK" {
+                                    take_chars(processed.clean_reply.trim(), 240)
+                                } else {
+                                    String::new()
+                                };
+                                distiller.record_role_lead_calibration_outcome(
+                                    &room_id,
+                                    &prev_lead_msg.sender_id,
+                                    ev_kind,
+                                    trig_src,
+                                    if processed.handoff_status == "BLOCK" { 1 } else { 0 },
+                                    Some(prev_lead_msg.id),
+                                    "",
+                                    &summary_text,
+                                    (prev_lead_msg.created_at - 1800.0).max(0.0),
+                                    false,
+                                );
+                            }
+                        }
                     }
                 }
             }

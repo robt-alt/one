@@ -50,6 +50,8 @@
     "workConclusionBadge": "协作结论",
     "huddleConclusionBadge": "角色小群汇总",
     "viewHuddleLog": "查看小群讨论记录",
+    "peerReviewBtn": "找队友复核",
+    "peerReviewOpenedToast": "已发起同职责盲区复核小群「{{title}}」",
     "mentionReply": "@{{name}}",
     "retryAgent": "重试",
     "expandActionsTip": "展开全部操作",

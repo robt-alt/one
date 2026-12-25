@@ -627,6 +627,120 @@ impl OrchestratorService {
         Ok(huddle)
     }
 
+    /// User-triggered one-click adversarial blind-spot peer review ("找队友复核") targeting a
+    /// Role Lead's solo message in the main group. Opens a Role Huddle pre-scoped to that message
+    /// (and any room docs it produced) and flags it so concluding feeds back into personal calibration.
+    pub fn start_peer_review_huddle(
+        &self,
+        parent_room_id: &str,
+        target_msg_id: i64,
+    ) -> AppResult<Room> {
+        let room_repo = RoomRepo::new(self.state.db.clone());
+        let msg_repo = MessageRepo::new(self.state.db.clone());
+
+        let parent = room_repo
+            .get(parent_room_id)?
+            .ok_or_else(|| AppError::not_found("room.not_found"))?;
+        if parent.is_dissolved() {
+            return Err(AppError::forbidden("room.dissolved"));
+        }
+        if parent.kind != "group" || parent.is_huddle() {
+            return Err(AppError::invalid("huddle.parent_must_be_main_group"));
+        }
+        let target_msg = msg_repo
+            .get(target_msg_id)?
+            .filter(|m| m.room_id == parent.id)
+            .ok_or_else(|| AppError::not_found("message.not_found"))?;
+        if target_msg.sender_type != "agent" || target_msg.sender_id.trim().is_empty() {
+            return Err(AppError::invalid("huddle.lead_only"));
+        }
+        let lead_id = target_msg.sender_id.trim().to_string();
+        let lead = parent
+            .members
+            .iter()
+            .find(|m| m.agent.id == lead_id)
+            .ok_or_else(|| AppError::not_found("room.member_not_found"))?;
+        if !lead.is_role_lead {
+            return Err(AppError::forbidden("huddle.lead_only"));
+        }
+        if parent.same_role_peers_for(&lead_id).is_empty() {
+            return Err(AppError::invalid("huddle.no_peers"));
+        }
+
+        let mut doc_ids: Vec<i64> = Vec::new();
+        let mut first_doc_title = String::new();
+        if let Some(arr) = target_msg.meta.get("room_docs").and_then(|v| v.as_array()) {
+            for item in arr {
+                if let Some(id) = item.get("id").and_then(|v| v.as_i64()).filter(|&n| n > 0) {
+                    if !doc_ids.contains(&id) {
+                        doc_ids.push(id);
+                    }
+                    if first_doc_title.is_empty() {
+                        if let Some(t) = item.get("title").and_then(|v| v.as_str()) {
+                            first_doc_title = t.trim().to_string();
+                        }
+                    }
+                }
+            }
+        }
+        let topic_seed = if !first_doc_title.is_empty() {
+            first_doc_title
+        } else {
+            target_msg
+                .content
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .unwrap_or("方案")
+                .trim_start_matches(['#', '*', '-', '>', ' '])
+                .to_string()
+        };
+        let title = format!("复核：{}", take_chars(&topic_seed, 28));
+        let doc_hint = if doc_ids.is_empty() {
+            String::new()
+        } else {
+            let ids = doc_ids
+                .iter()
+                .map(|id| format!("#{id}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(" | DOCS: {ids}")
+        };
+        let excerpt = take_chars(target_msg.content.trim(), 480);
+        let brief = format!(
+            "TASK: Adversarial blind-spot peer review of Lead solo reply (main-group msg #{target_msg_id}{doc_hint}).\n\
+             GOAL: Do NOT rubber-stamp. Hunt for hidden risks, missing trade-offs, cross-platform/concurrency/security/license blind spots, broken assumptions, and concrete overturners.\n\
+             LEAD_EXCERPT:\n{excerpt}"
+        );
+
+        let req = McpHuddleOpenRequest {
+            title,
+            brief,
+            member_names: Vec::new(),
+            room_doc_ids: doc_ids,
+            journal_ids: Vec::new(),
+            message_ranges: vec![(target_msg.id, target_msg.id)],
+        };
+        let huddle = self.start_role_huddle(parent_room_id, &lead_id, &req, Some(target_msg.id))?;
+
+        // Tag the huddle opening message so `conclude_role_huddle` links conclusions back into
+        // the Lead's personal collaboration calibration loop.
+        if let Ok(msgs) = msg_repo.list(&huddle.id, 0, 5) {
+            if let Some(opening) = msgs.iter().find(|m| {
+                m.meta
+                    .get("is_huddle_opening")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+            }) {
+                let mut patch = Map::new();
+                patch.insert("is_peer_review_huddle".to_string(), json!(true));
+                patch.insert("peer_review_target_msg_id".to_string(), json!(target_msg.id));
+                let _ = msg_repo.patch_meta(opening.id, &patch);
+            }
+        }
+        Ok(huddle)
+    }
+
     /// Transition an active Role Huddle to `awaiting_human` and update the parent-room progress
     /// card so the user sees a prominent amber "待拍板" cue in both the main stream and sidebar.
     pub fn mark_huddle_awaiting_human(&self, huddle_room_id: &str, reason: &str) {
@@ -882,6 +996,38 @@ impl OrchestratorService {
             Ok(res) => res.room,
             Err(_) => room_repo.get(huddle_room_id)?.unwrap_or(huddle.clone()),
         };
+
+        // 4. If this huddle was triggered via one-click "找队友复核" on a solo Lead reply,
+        //    feed the peer-review findings into the Lead's personal collaboration calibration loop.
+        if let Some(opening) = huddle_messages.iter().find(|m| {
+            m.meta
+                .get("is_peer_review_huddle")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+        }) {
+            let target_msg_id = opening
+                .meta
+                .get("peer_review_target_msg_id")
+                .and_then(|v| v.as_i64());
+            if let Some(distiller) = self.state.experience_distiller.get() {
+                if !huddle.huddle_lead_agent_id.trim().is_empty()
+                    && !final_conclusion.trim().is_empty()
+                {
+                    distiller.record_role_lead_calibration_outcome(
+                        &huddle.parent_room_id,
+                        huddle.huddle_lead_agent_id.trim(),
+                        "solo_miss",
+                        "peer_review_catch",
+                        1,
+                        target_msg_id,
+                        "",
+                        &take_chars(final_conclusion.trim(), 240),
+                        0.0,
+                        true,
+                    );
+                }
+            }
+        }
 
         // 5. Hand back to parent room's Group Admin so the main discussion continues seamlessly.
         if let Some(cmsg) = conclusion_msg_opt {

@@ -485,6 +485,11 @@
   color: #b45309;
 }
 
+.vault-kind-tag.is-calibration {
+  background: rgba(124, 58, 237, 0.1);
+  color: #6d28d9;
+}
+
 .vault-kind-tag.is-proposal {
   background: var(--bg-active);
   color: var(--primary);

@@ -50,6 +50,8 @@
     "workConclusionBadge": "Summary",
     "huddleConclusionBadge": "Huddle Synthesis",
     "viewHuddleLog": "View Huddle Thread",
+    "peerReviewBtn": "Peer Review",
+    "peerReviewOpenedToast": "Opened peer blind-spot review huddle \"{{title}}\"",
     "mentionReply": "@{{name}}",
     "retryAgent": "Retry",
     "expandActionsTip": "Show all actions",
