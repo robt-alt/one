@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -12,6 +12,7 @@ use crate::domain::activity::{
 use crate::domain::orchestration::directives::strip_self_directives;
 use crate::domain::orchestration::prompt_templates::PromptLocale;
 use crate::domain::project_doc::ProjectDoc;
+use crate::domain::provider::ProviderTurnResult;
 use crate::domain::room::Room;
 use crate::domain::work::decider::effective_cli_sandbox_mode_for_unit;
 use crate::domain::work::{
@@ -19,6 +20,7 @@ use crate::domain::work::{
 };
 use crate::infra::local_runtime::sidecar::BuiltinSidecarManager;
 use crate::infra::mcp::{McpReviewVerdict, McpTurnScope, OnePlatformMcpServer};
+use crate::infra::providers::output_parser::has_explicit_write_denial;
 use crate::infra::providers::process_runner::{
     run_provider_turn, DEFAULT_TIMEOUT_SECS, NO_TIMEOUT_SECS,
 };
@@ -762,8 +764,17 @@ pub async fn execute_work_unit(
             step_update: None,
         });
 
-        let should_mount_mcp =
-            provider_supports_mcp && (is_review_stage || has_project_docs);
+        let is_readonly_unit = agent.sandbox_mode == "readonly";
+        let workspace_read_root = if is_readonly_unit
+            && !effective_cwd.trim().is_empty()
+            && Path::new(effective_cwd.trim()).is_dir()
+        {
+            effective_cwd.trim().to_string()
+        } else {
+            String::new()
+        };
+        let should_mount_mcp = provider_supports_mcp
+            && (is_review_stage || has_project_docs || !workspace_read_root.is_empty());
         let mcp_lease = if should_mount_mcp {
             platform_mcp.as_ref().and_then(|srv| {
                 let lease = srv.register_turn(McpTurnScope {
@@ -783,6 +794,7 @@ pub async fn execute_work_unit(
                     allow_room_topics: false,
                     allow_review_verdict: is_review_stage,
                     review_valid_unit_ids: review_valid_unit_ids.clone(),
+                    workspace_read_root: workspace_read_root.clone(),
                     ..Default::default()
                 });
                 if lease.mount().allowed_tools.is_empty() {
@@ -951,7 +963,7 @@ pub async fn execute_work_unit(
             });
         });
 
-        let turn = run_provider_turn(
+        let mut turn = run_provider_turn(
             &agent.provider,
             &agent,
             &synthetic_room,
@@ -964,7 +976,6 @@ pub async fn execute_work_unit(
             Some(on_stream),
         )
         .await;
-        let mcp_effects = mcp_lease.map(|l| l.finish()).unwrap_or_default();
 
         unit.current_round = next_round;
         if !turn.session_id.trim().is_empty() {
@@ -978,10 +989,75 @@ pub async fn execute_work_unit(
                 unit.provider_session_id = persisted;
             }
         }
-        for mut st in turn.activity_steps {
+        for mut st in std::mem::take(&mut turn.activity_steps) {
             st.id = format!("r{next_round}:{}", st.id);
             let _ = upsert_execution_step(&mut unit_steps, st, MAX_LIVE_EXECUTION_STEPS);
         }
+
+        // Deterministic 1-shot in-session recovery: if a read-only Workbench unit aborted with
+        // empty text after a non-file-write (e.g. shell/command) denial, keep the MCP lease alive
+        // and nudge the agent to complete its report using built-in file tools or MCP read tools.
+        if is_readonly_unit
+            && turn.text.trim().is_empty()
+            && !turn.denied_actions.is_empty()
+            && !has_explicit_write_denial(&turn.denied_actions)
+            && !cancel.load(Ordering::Relaxed)
+        {
+            let blocked_list = turn.denied_actions.join(", ");
+            let recovery_prompt = build_work_readonly_recovery_prompt(&blocked_list, prompt_locale);
+            let rec_prefix = format!("r{next_round}_rec:");
+            let ev_rec = events.clone();
+            let oid_rec = order.id.clone();
+            let uid_rec = unit.id.clone();
+            let on_rec_stream: StreamCallback = Arc::new(move |progress| {
+                if progress.text.is_empty()
+                    && progress.thinking.is_empty()
+                    && progress.activity.is_empty()
+                    && progress.step_update.is_none()
+                {
+                    return;
+                }
+                let step_update = progress.step_update.map(|mut s| {
+                    s.id = format!("{rec_prefix}{}", s.id);
+                    s
+                });
+                ev_rec.emit(DomainEvent::WorkUnitProgress {
+                    order_id: oid_rec.clone(),
+                    unit_id: uid_rec.clone(),
+                    status: "running".to_string(),
+                    activity: progress.activity,
+                    stream_text: progress.text,
+                    thinking_text: progress.thinking,
+                    step_update,
+                });
+            });
+            let mut rec_turn = run_provider_turn(
+                &agent.provider,
+                &agent,
+                &synthetic_room,
+                &recovery_prompt,
+                &unit.provider_session_id,
+                "",
+                &[],
+                NO_TIMEOUT_SECS,
+                Some(&local_ctx),
+                Some(on_rec_stream),
+            )
+            .await;
+            if !rec_turn.session_id.trim().is_empty() {
+                unit.provider_session_id = rec_turn.session_id.clone();
+            }
+            for mut st in std::mem::take(&mut rec_turn.activity_steps) {
+                st.id = format!("r{next_round}_rec:{}", st.id);
+                let _ = upsert_execution_step(&mut unit_steps, st, MAX_LIVE_EXECUTION_STEPS);
+            }
+            turn = ProviderTurnResult {
+                activity_steps: Vec::new(),
+                ..rec_turn
+            };
+        }
+
+        let mcp_effects = mcp_lease.map(|l| l.finish()).unwrap_or_default();
 
         let turn_failed = turn.returncode != 0 || !turn.error.trim().is_empty();
         if turn_failed {
@@ -1046,18 +1122,59 @@ pub async fn execute_work_unit(
 
         let reply_now = turn.text.clone();
         let mcp_verdict_now = mcp_effects.review_verdict;
+        let is_knowledge_unit = unit.driver_id.eq_ignore_ascii_case("knowledge_doc");
         // Pure read-only knowledge units deliver their full Markdown report via `summary`,
         // so preserve up to 16,000 chars instead of truncating to a short 1,600-char diff blurb.
-        let summary_cap = if unit.driver_id.eq_ignore_ascii_case("knowledge_doc") {
-            16_000
-        } else {
-            1_600
-        };
+        let summary_cap = if is_knowledge_unit { 16_000 } else { 1_600 };
         let mut summary_now = summarize_reply(&reply_now, summary_cap);
         if summary_now.trim().is_empty() {
             if let Some(ref mv) = mcp_verdict_now {
                 summary_now = mv.summary.clone();
             }
+        }
+
+        // Empty-report hard guard: a read-only `knowledge_doc` unit that produced zero visible
+        // report text must NEVER be marked Delivered or masked with a fake "done" placeholder.
+        if is_knowledge_unit && summary_now.trim().is_empty() && mcp_verdict_now.is_none() {
+            let err = if !turn.denied_actions.is_empty() {
+                match prompt_locale {
+                    PromptLocale::ZhCn => format!(
+                        "只读调研未产出正文报告：工具调用被只读模式拦截（{}），纠偏后仍无有效内容。",
+                        turn.denied_actions.join("、")
+                    ),
+                    PromptLocale::EnUs => format!(
+                        "Read-only research produced no report body after denied tool call(s): {}",
+                        turn.denied_actions.join(", ")
+                    ),
+                }
+            } else {
+                match prompt_locale {
+                    PromptLocale::ZhCn => "只读调研未产出正文报告（模型返回空内容）。".to_string(),
+                    PromptLocale::EnUs => "Read-only research produced an empty report.".to_string(),
+                }
+            };
+            mark_running_steps_error(&mut unit_steps);
+            persist_unit_steps(&work_repo, &unit.id, &unit_steps);
+            let _ = work_repo.update_unit_state(
+                &unit.id,
+                &WorkUnitStatus::Failed,
+                Some(unit.current_round),
+                Some(retries),
+                Some(&unit.provider_session_id),
+                Some(""),
+                Some(&err),
+            );
+            events.emit(DomainEvent::WorkUnitProgress {
+                order_id: order.id.clone(),
+                unit_id: unit.id.clone(),
+                status: "failed".to_string(),
+                activity: String::new(),
+                stream_text: String::new(),
+                thinking_text: String::new(),
+                step_update: None,
+            });
+            emit_order_snapshot(&work_repo, &events, &order.id);
+            return UnitRunOutcome::failed(unit.id, String::new(), String::new(), err);
         }
 
         // Capture immutable checkpoint & host-verified artifact list for Produce units.
@@ -1342,10 +1459,12 @@ pub async fn execute_work_unit(
 /// Invoke the initiating Parent Agent in strictly read-only mode to synthesize all completed
 /// background sub-agent reports into ONE clean Markdown report (`body + [SUMMARY: ...]`)
 /// ready to be posted back to the originating group chat.
+#[allow(clippy::too_many_arguments)]
 pub async fn run_parent_synthesis(
     paths: AppPaths,
     db: Database,
     sidecar: BuiltinSidecarManager,
+    platform_mcp: Option<Arc<OnePlatformMcpServer>>,
     order: &WorkOrder,
     stage: &WorkStage,
     linked_docs: &[ProjectDoc],
@@ -1363,18 +1482,6 @@ pub async fn run_parent_synthesis(
         .get(&fallback_ws)
         .unwrap_or_else(|_| crate::domain::settings::AppSettings::with_defaults(&fallback_ws));
     let prompt_locale = PromptLocale::from_code(&settings.locale);
-    let local_ctx = LocalProviderContext {
-        sidecar,
-        runtime_dir: Some(paths.runtime_dir.clone()),
-        ollama_base_url: settings.ollama_base_url.clone(),
-        builtin_default_model: settings.builtin_model_id.clone(),
-        acp_agents: settings.acp_agents.clone(),
-        provider_configs: settings.provider_configs.clone(),
-        json_schema: None,
-        platform_mcp: None,
-        interaction_handler: None,
-        interaction_ctx: None,
-    };
 
     let synth_cwd = stage
         .units
@@ -1387,6 +1494,48 @@ pub async fn run_parent_synthesis(
             }
         })
         .unwrap_or_default();
+    let workspace_read_root =
+        if !synth_cwd.trim().is_empty() && Path::new(synth_cwd.trim()).is_dir() {
+            synth_cwd.trim().to_string()
+        } else {
+            String::new()
+        };
+    let parent_supports_mcp = adapter_capabilities(&parent_agent.provider)
+        .map(|c| c.supports_platform_mcp)
+        .unwrap_or(false);
+    let mcp_lease = if parent_supports_mcp && !workspace_read_root.is_empty() {
+        platform_mcp.as_ref().and_then(|srv| {
+            let lease = srv.register_turn(McpTurnScope {
+                turn_key: format!("work_synth:{}", order.id),
+                room_id: order.source_room_id.clone(),
+                agent_id: parent_agent.id.clone(),
+                agent_name: parent_agent.name.clone(),
+                root_workspace_id: order.root_workspace_id.clone(),
+                workspace_read_root: workspace_read_root.clone(),
+                ..Default::default()
+            });
+            if lease.mount().allowed_tools.is_empty() {
+                None
+            } else {
+                Some(lease)
+            }
+        })
+    } else {
+        None
+    };
+    let local_ctx = LocalProviderContext {
+        sidecar,
+        runtime_dir: Some(paths.runtime_dir.clone()),
+        ollama_base_url: settings.ollama_base_url.clone(),
+        builtin_default_model: settings.builtin_model_id.clone(),
+        acp_agents: settings.acp_agents.clone(),
+        provider_configs: settings.provider_configs.clone(),
+        json_schema: None,
+        platform_mcp: mcp_lease.as_ref().map(|l| l.mount().clone()),
+        interaction_handler: None,
+        interaction_ctx: None,
+    };
+
     let synth_room = Room {
         id: format!("work_synth_{}", order.id),
         name: order.title.clone(),
@@ -1429,7 +1578,7 @@ pub async fn run_parent_synthesis(
     };
 
     let prompt = build_parent_synthesize_prompt(order, stage, &parent_agent, linked_docs, prompt_locale);
-    let turn = run_provider_turn(
+    let mut turn = run_provider_turn(
         &parent_agent.provider,
         &parent_agent,
         &synth_room,
@@ -1443,10 +1592,43 @@ pub async fn run_parent_synthesis(
     )
     .await;
 
+    if turn.text.trim().is_empty()
+        && !turn.denied_actions.is_empty()
+        && !has_explicit_write_denial(&turn.denied_actions)
+    {
+        let blocked_list = turn.denied_actions.join(", ");
+        let recovery_prompt = build_work_readonly_recovery_prompt(&blocked_list, prompt_locale);
+        turn = run_provider_turn(
+            &parent_agent.provider,
+            &parent_agent,
+            &synth_room,
+            &recovery_prompt,
+            &turn.session_id,
+            "",
+            &[],
+            DEFAULT_TIMEOUT_SECS,
+            Some(&local_ctx),
+            None,
+        )
+        .await;
+    }
+    let _ = mcp_lease.map(|l| l.finish());
+
     let reply = turn.text.trim();
     if reply.is_empty() {
         fallback_summary.to_string()
     } else {
         reply.to_string()
+    }
+}
+
+fn build_work_readonly_recovery_prompt(blocked_list: &str, locale: PromptLocale) -> String {
+    match locale {
+        PromptLocale::ZhCn => format!(
+            "【系统纠偏】当前只读任务单元已禁用本地写入与终端命令（{blocked_list}），请勿再次调用命令行。请改用内置只读文件工具或平台 MCP 提供的只读目录/检索工具（或直接基于已掌握的信息），输出完整的中文 Markdown 调研/汇总报告并在末尾附 `[SUMMARY: 不超过35字概括核心结论]`。"
+        ),
+        PromptLocale::EnUs => format!(
+            "[System Recovery] Local write and shell/command tools ({blocked_list}) are disabled in this read-only work unit. Do NOT run shell commands again. Use built-in read-only file tools or the read-only directory/search tools exposed via One Platform MCP (or existing context) to produce the complete Markdown report ending with `[SUMMARY: ≤35 chars]`."
+        ),
     }
 }

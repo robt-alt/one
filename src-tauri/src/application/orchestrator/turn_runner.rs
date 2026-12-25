@@ -365,6 +365,15 @@ impl OrchestratorService {
         let allow_conclude_huddle =
             room.is_active_huddle() && room.huddle_lead_agent_id == agent_id;
 
+        let workspace_read_root = if !room.is_dissolved()
+            && !room.cwd.trim().is_empty()
+            && std::path::Path::new(room.cwd.trim()).is_dir()
+        {
+            room.cwd.trim().to_string()
+        } else {
+            String::new()
+        };
+
         let mcp_lease = self.state.register_platform_mcp_turn(McpTurnScope {
             turn_key: turn_key.clone(),
             room_id: room_id.clone(),
@@ -408,6 +417,7 @@ impl OrchestratorService {
             } else {
                 Vec::new()
             },
+            workspace_read_root,
             ..Default::default()
         });
         local_ctx.platform_mcp = mcp_lease.as_ref().map(|lease| lease.mount().clone());

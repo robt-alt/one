@@ -119,6 +119,9 @@ pub struct McpTurnScope {
     pub huddle_allowed_journal_ids: Vec<String>,
     /// Inclusive main-group message ID ranges `(start, end)` explicitly shared read-only by the Role Lead.
     pub huddle_allowed_message_ranges: Vec<(i64, i64)>,
+    /// Canonicalizable local project directory exposed strictly read-only via `WorkspaceReadToolGroup`
+    /// (`list_workspace_files`, `search_workspace_text`). Empty string disables workspace exploration tools.
+    pub workspace_read_root: String,
 }
 
 /// User-confirmable memory suggestion proposed via `propose_learning` (never auto-persisted).

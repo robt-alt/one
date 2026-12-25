@@ -428,7 +428,11 @@ impl WorkService {
                         return format!(
                             "### {} (read-only report)\n{}",
                             u.title,
-                            if u.summary.trim().is_empty() { "done" } else { u.summary.trim() }
+                            if u.summary.trim().is_empty() {
+                                "(no report output)"
+                            } else {
+                                u.summary.trim()
+                            }
                         );
                     }
                     let mut block = format!(
@@ -827,6 +831,7 @@ impl WorkService {
                             self.paths.clone(),
                             self.db.clone(),
                             self.sidecar.clone(),
+                            self.platform_mcp.get().cloned(),
                             &refreshed,
                             refreshed_stage,
                             &linked_docs,

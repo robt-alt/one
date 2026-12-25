@@ -993,7 +993,7 @@ pub async fn run_acp_turn_with_config(cfg: AcpTurnConfig<'_>) -> ProviderTurnRes
                 });
             }
         }
-        let _prompt_res = wait_for_rpc_response(
+        let prompt_res = wait_for_rpc_response(
             &mut stream,
             &mut budget,
             &mut stdin,
@@ -1009,7 +1009,7 @@ pub async fn run_acp_turn_with_config(cfg: AcpTurnConfig<'_>) -> ProviderTurnRes
         )
         .await?;
 
-        Ok::<(), StdioReadErr>(())
+        Ok::<Value, StdioReadErr>(prompt_res)
     }
     .await;
 
@@ -1050,18 +1050,56 @@ pub async fn run_acp_turn_with_config(cfg: AcpTurnConfig<'_>) -> ProviderTurnRes
     }
 
     match outcome {
-        Ok(()) => ProviderTurnResult {
-            text: clean_text,
-            thinking: final_thinking,
-            session_id: active_session_id,
-            raw_stdout,
-            raw_stderr,
-            returncode: 0,
-            error: String::new(),
-            denied_actions: buf.denied_actions,
-            activity_steps: buf.steps,
-            ..Default::default()
-        },
+        Ok(prompt_res) => {
+            let stop_reason = prompt_res
+                .get("stopReason")
+                .or_else(|| prompt_res.get("stop_reason"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            let abnormal_stop = matches!(
+                stop_reason.to_ascii_lowercase().as_str(),
+                "cancelled" | "canceled" | "refusal" | "error"
+            );
+            if clean_text.is_empty() && (abnormal_stop || !buf.denied_actions.is_empty()) {
+                let err_msg = if !buf.denied_actions.is_empty() {
+                    format!(
+                        "ACP agent `{}` ended with empty output after denied action(s): {}",
+                        cfg.provider_id,
+                        buf.denied_actions.join(", ")
+                    )
+                } else {
+                    format!(
+                        "ACP agent `{}` terminated with empty output (stopReason={stop_reason})",
+                        cfg.provider_id
+                    )
+                };
+                return ProviderTurnResult {
+                    text: String::new(),
+                    thinking: final_thinking,
+                    session_id: active_session_id,
+                    raw_stdout,
+                    raw_stderr,
+                    returncode: 1,
+                    error: err_msg,
+                    denied_actions: buf.denied_actions,
+                    activity_steps: buf.steps,
+                    ..Default::default()
+                };
+            }
+            ProviderTurnResult {
+                text: clean_text,
+                thinking: final_thinking,
+                session_id: active_session_id,
+                raw_stdout,
+                raw_stderr,
+                returncode: 0,
+                error: String::new(),
+                denied_actions: buf.denied_actions,
+                activity_steps: buf.steps,
+                ..Default::default()
+            }
+        }
         Err(StdioReadErr::Io(rpc_err)) => {
             if !clean_text.is_empty() {
                 ProviderTurnResult {

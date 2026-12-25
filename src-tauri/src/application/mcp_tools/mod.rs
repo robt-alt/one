@@ -4,6 +4,7 @@ pub mod knowledge_tools;
 pub mod profile_tools;
 pub mod room_doc_tools;
 pub mod workbench_tools;
+pub mod workspace_read_tools;
 
 use std::sync::Arc;
 
@@ -14,6 +15,7 @@ use crate::application::mcp_tools::{
     profile_tools::ProfileToolGroup,
     room_doc_tools::RoomDocToolGroup,
     workbench_tools::WorkbenchToolGroup,
+    workspace_read_tools::WorkspaceReadToolGroup,
 };
 use crate::application::work::WorkService;
 use crate::infra::mcp::PlatformToolGroup;
@@ -35,5 +37,6 @@ pub fn build_default_platform_tool_groups(
         Arc::new(HandoffToolGroup::new(db.clone())),
         Arc::new(HuddleToolGroup::new(db)),
         Arc::new(WorkbenchToolGroup::new(work)),
+        Arc::new(WorkspaceReadToolGroup::new()),
     ]
 }

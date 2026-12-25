@@ -361,14 +361,16 @@ impl ProviderAdapter for AgyAdapter {
             extra_env.extend(collect_provider_env(self.meta().id, req.local_ctx));
 
             let interaction_handler = req.local_ctx.and_then(|c| c.interaction_handler.as_ref());
+            let platform_mcp = req.local_ctx.and_then(|c| c.platform_mcp.as_ref());
             let has_json_schema = req
                 .local_ctx
                 .and_then(|c| c.json_schema.as_ref())
                 .is_some();
 
-            // Preferred interactive path: Antigravity ACP stdio server (`agy acp --stdio`).
-            // Admin routing (no interaction handler) and schema-constrained turns stay on fast `agy -p`.
-            if interaction_handler.is_some()
+            // Preferred interactive / MCP path: Antigravity ACP stdio server (`agy acp --stdio`).
+            // Admin routing (no interaction handler & no Platform MCP) and schema-constrained turns
+            // stay on fast `agy -p`.
+            if (interaction_handler.is_some() || platform_mcp.is_some())
                 && !has_json_schema
                 && probe_acp_stdio(&exe, &["acp", "--stdio"], &extra_env).await
             {
@@ -386,7 +388,7 @@ impl ProviderAdapter for AgyAdapter {
                     sandbox_mode,
                     timeout_secs: req.timeout_secs,
                     extra_env: &extra_env,
-                    platform_mcp: req.local_ctx.and_then(|c| c.platform_mcp.as_ref()),
+                    platform_mcp,
                     interaction_handler,
                     interaction_ctx: req.local_ctx.and_then(|c| c.interaction_ctx.as_ref()),
                     on_stream: req.on_stream.clone(),
