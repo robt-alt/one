@@ -14,7 +14,7 @@ use crate::domain::orchestration::routing_pipeline::{
     CoarseRoleOutcome,
 };
 use crate::domain::orchestration::routing_rules::{
-    detect_hop1_continuation_subject, extract_json_object, parse_admin_decision, AdminDecision,
+    detect_hop1_prior_context, extract_json_object, parse_admin_decision, AdminDecision,
     RerouteHint,
 };
 use crate::domain::room::{Room, RoomMember};
@@ -126,7 +126,13 @@ pub async fn decide_next_speakers(
         .filter_map(|id| id_to_name.get(id.as_str()).cloned())
         .collect();
 
-    let prev_partner = detect_hop1_continuation_subject(recent_messages, room, hop, last_speakers);
+    let prior_ctx = detect_hop1_prior_context(
+        recent_messages,
+        room,
+        &ctx.all_eligible,
+        hop,
+        last_speakers,
+    );
     let last_handoff_status = extract_last_wave_handoff_status(recent_messages, last_speakers, hop);
     let id_to_name_owned: HashMap<String, String> = room
         .members
@@ -200,10 +206,11 @@ pub async fn decide_next_speakers(
         .unwrap_or(true);
     let allow_stop = hop > 1 && reroute_hints.is_empty();
     let must_pick = !reroute_hints.is_empty();
-    let has_prev_partner = hop == 1 && !prev_partner.trim().is_empty() && reroute_hints.is_empty();
+    let has_prior_speaker = hop == 1 && !must_pick && prior_ctx.has_prior_speaker();
+    let has_pending_handoff = hop == 1 && !must_pick && prior_ctx.has_pending_handoff();
 
     // Stage 2A: Large-group two-stage coarse role narrowing (> 8 candidates & >= 2 roles).
-    // Narrows by canonical role first (<= 7 options) and short-circuits in 0ms if unique.
+    // Narrows by canonical intent/role first (<= 7 roles) and short-circuits in 0ms if unique.
     if should_use_two_stage_routing(&ctx.candidates) {
         let coarse_roles = collect_distinct_roles(&ctx.candidates);
         let ctx_slice = &recent_messages[recent_messages.len().saturating_sub(10)..];
@@ -218,7 +225,7 @@ pub async fn decide_next_speakers(
             round_speaker_counts,
             &loop_warning,
             round_root_text,
-            &prev_partner,
+            &prior_ctx,
             hop,
             trigger_context,
             allow_stop,
@@ -243,7 +250,8 @@ pub async fn decide_next_speakers(
                     &coarse_roles,
                     allow_stop,
                     must_pick,
-                    has_prev_partner,
+                    has_prior_speaker,
+                    has_pending_handoff,
                 ))
             } else {
                 None
@@ -274,9 +282,8 @@ pub async fn decide_next_speakers(
                     &payload,
                     &ctx.candidates,
                     round_root_text,
-                    wave_hints,
                     last_speakers,
-                    &prev_partner,
+                    &prior_ctx,
                     allow_stop,
                     session_id,
                 ) {
@@ -292,7 +299,7 @@ pub async fn decide_next_speakers(
                                 room,
                                 round_root_text,
                                 last_speakers,
-                                prev_convo_partner: &prev_partner,
+                                prior_ctx: &prior_ctx,
                                 wave_hints,
                                 reroute_hints,
                                 required_ids,
@@ -360,7 +367,8 @@ pub async fn decide_next_speakers(
                 &candidate_roles,
                 allow_stop,
                 must_pick,
-                has_prev_partner,
+                has_prior_speaker,
+                has_pending_handoff,
             ))
         } else {
             None
@@ -375,7 +383,7 @@ pub async fn decide_next_speakers(
     let invoke_once = |use_sid: String| {
         let candidates_ref = candidates;
         let synth_ref = &synth_agent;
-        let prev_ref = &prev_partner;
+        let prior_ref = &prior_ctx;
         let req_names_ref = &required_names;
         let loop_warn_ref = loop_warning.as_str();
         let ctx_ref = &admin_local_ctx;
@@ -407,7 +415,7 @@ pub async fn decide_next_speakers(
                     round_speaker_counts,
                     loop_warn_ref,
                     round_root_text,
-                    prev_ref,
+                    prior_ref,
                     hop,
                     trigger_context,
                     allow_stop,
@@ -429,7 +437,7 @@ pub async fn decide_next_speakers(
                     round_speaker_counts,
                     loop_warn_ref,
                     round_root_text,
-                    prev_ref,
+                    prior_ref,
                     hop,
                     max_hops,
                     trigger_context,
@@ -514,12 +522,8 @@ pub async fn decide_next_speakers(
 
     if decision.raw_error.is_empty() {
         let mode = if use_compact_schema { "schema" } else { "prompt" };
-        let svo_tag = if !decision.declared_route.is_empty() || !decision.declared_subject.is_empty() {
-            format!(
-                ", route={}, subj={}",
-                decision.declared_route,
-                take_chars(&decision.declared_subject, 24)
-            )
+        let intent_tag = if !decision.declared_intent.is_empty() {
+            format!(", intent={}", decision.declared_intent)
         } else {
             String::new()
         };
@@ -528,7 +532,7 @@ pub async fn decide_next_speakers(
             "admin_llm",
             "matched",
             format!(
-                "provider={provider}, mode={mode}, pool={}, next=[{}], done={}, intervene={}{svo_tag}",
+                "provider={provider}, mode={mode}, pool={}, next=[{}], done={}, intervene={}{intent_tag}",
                 candidates.len(),
                 decision.next_ids.join(","),
                 decision.done,
@@ -550,7 +554,7 @@ pub async fn decide_next_speakers(
             room,
             round_root_text,
             last_speakers,
-            prev_convo_partner: &prev_partner,
+            prior_ctx: &prior_ctx,
             wave_hints,
             reroute_hints,
             required_ids,

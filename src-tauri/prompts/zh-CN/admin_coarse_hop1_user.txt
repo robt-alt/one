@@ -1,4 +1,3 @@
-群聊：《{{room_name}}》｜第 {{hop}} 轮｜{{trigger_context}}
 {{history_block}}【本群职责分工摘要】
 {{role_summary}}
 

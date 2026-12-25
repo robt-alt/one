@@ -8,52 +8,60 @@ use crate::infra::local_runtime::sidecar::BuiltinSidecarManager;
 use crate::infra::providers::output_parser::split_think_tags;
 use crate::infra::providers::{StreamCallback, StreamProgress};
 
-/// Build the ordered `work_type` enum for Hop-1 local small-model routing:
-/// - Normal Hop 1 (`!must_pick`): continuation/chat bucket FIRST (`"follow_up"` when there is
-///   an active prior speaker, else `"chat"`), followed by active canonical room roles, with
-///   `"stop"` strictly LAST so 1.5B–3B models never collapse ordinary queries into stop.
-/// - Reroute (`must_pick`): active canonical room roles only (never stop or follow_up).
-fn build_hop1_work_type_values(
+/// Build the ordered `intent` enum for Hop-1 local small-model routing:
+/// - Normal Hop 1 (`!must_pick`):
+///   1. `"follow_up"` (when there is an active prior speaker)
+///   2. active canonical worker roles present in candidates
+///   3. `"confirm_handoff"` (only when awaiting user decision with a distinct pending handoff target)
+///   4. `"broadcast"` (whole-group greetings, introductions, or asking everyone)
+///   5. `"others"` (when there is an active prior speaker)
+///   6. `"no_reply"` strictly LAST so 1.5B–3B models never collapse ordinary queries into silence.
+/// - Reroute (`must_pick`): active canonical worker roles only.
+fn build_hop1_intent_values(
     candidate_roles: &[String],
     must_pick: bool,
-    has_prev_partner: bool,
+    has_prior_speaker: bool,
+    has_pending_handoff: bool,
 ) -> Vec<String> {
-    let mut work_values: Vec<String> = Vec::new();
-    if !must_pick {
-        work_values.push(if has_prev_partner {
-            "follow_up".to_string()
-        } else {
-            "chat".to_string()
-        });
+    let mut intents: Vec<String> = Vec::new();
+    if !must_pick && has_prior_speaker {
+        intents.push("follow_up".to_string());
     }
     for rk in candidate_roles {
         let trimmed = rk.trim();
-        if !trimmed.is_empty() && !work_values.iter().any(|x| x == trimmed) {
-            work_values.push(trimmed.to_string());
+        if !trimmed.is_empty() && !intents.iter().any(|x| x == trimmed) {
+            intents.push(trimmed.to_string());
         }
     }
     if !must_pick {
-        work_values.push("stop".to_string());
-    } else if work_values.is_empty() {
-        work_values.push("general".to_string());
+        if has_pending_handoff {
+            intents.push("confirm_handoff".to_string());
+        }
+        intents.push("broadcast".to_string());
+        if has_prior_speaker {
+            intents.push("others".to_string());
+        }
+        intents.push("no_reply".to_string());
+    } else if intents.is_empty() {
+        intents.push("general".to_string());
     }
-    work_values
+    intents
 }
 
-/// Build an ultra-minimal JSON Schema constraining local small-model (0.5B–7B) routing
-/// directly to short permanent agent keys (e.g. `"ag_1"`, `"ag_2"`).
-/// - When `allow_stop == false` (hop 1 or fast-fail reroute): pure 2-axis extraction-first schema
-///   `{"subject":"<exact actor / 全体 / 其他人 / 无需回复 / 未点名>","work_type":"follow_up|chat|<role>|stop","agents":["ag_1"]}`.
-///   `must_pick` omits `"follow_up"`/`"chat"`/`"stop"` and sets `minItems: 1` (used during reroutes).
-///   `has_prev_partner` switches the non-specialist bucket between `"follow_up"` and `"chat"`.
-/// - When `allow_stop == true` (hop 2+): `{"action":"done"|"next"|"stop","agents":[...]}` with optional bounded `msg`
-///   only needed when `action == "stop"`.
+/// Build an ultra-minimal, zero-free-text JSON Schema constraining local small-model (0.5B–7B)
+/// routing directly to short permanent agent keys (e.g. `"ag_1"`, `"ag_2"`).
+/// - When `allow_stop == false` (Hop 1 or fast-fail reroute): strict 2-field schema
+///   `{"intent":"<enum>","agents":["ag_1"]}`.
+///   `must_pick` restricts `intent` to active worker roles and sets `agents.minItems = 1`.
+/// - When `allow_stop == true` (Hop 2+): `{"action":"done"|"next"|"stop","agents":[...]}` with
+///   optional bounded `msg` only needed when `action == "stop"`.
 pub fn admin_decision_json_schema_str(
     candidate_keys: &[String],
     candidate_roles: &[String],
     allow_stop: bool,
     must_pick: bool,
-    has_prev_partner: bool,
+    has_prior_speaker: bool,
+    has_pending_handoff: bool,
 ) -> String {
     let items_json = if candidate_keys.is_empty() {
         r#"{"type":"string"}"#.to_string()
@@ -63,17 +71,21 @@ pub fn admin_decision_json_schema_str(
     };
     let max_items = candidate_keys.len().max(1);
     if !allow_stop {
-        let work_values =
-            build_hop1_work_type_values(candidate_roles, must_pick, has_prev_partner);
-        let work_enum_json =
-            serde_json::to_string(&work_values).unwrap_or_else(|_| r#"["chat","stop"]"#.to_string());
+        let intent_values = build_hop1_intent_values(
+            candidate_roles,
+            must_pick,
+            has_prior_speaker,
+            has_pending_handoff,
+        );
+        let intent_enum_json = serde_json::to_string(&intent_values)
+            .unwrap_or_else(|_| r#"["general","broadcast","no_reply"]"#.to_string());
         let min_items = if must_pick && !candidate_keys.is_empty() {
             1
         } else {
             0
         };
         format!(
-            r#"{{"type":"object","properties":{{"subject":{{"type":"string","maxLength":24}},"work_type":{{"type":"string","enum":{work_enum_json}}},"agents":{{"type":"array","items":{items_json},"minItems":{min_items},"maxItems":{max_items}}}}},"required":["subject","work_type","agents"],"additionalProperties":false}}"#
+            r#"{{"type":"object","properties":{{"intent":{{"type":"string","enum":{intent_enum_json}}},"agents":{{"type":"array","items":{items_json},"minItems":{min_items},"maxItems":{max_items}}}}},"required":["intent","agents"],"additionalProperties":false}}"#
         )
     } else {
         format!(
@@ -88,25 +100,28 @@ pub fn admin_decision_json_schema(
     candidate_roles: &[String],
     allow_stop: bool,
     must_pick: bool,
-    has_prev_partner: bool,
+    has_prior_speaker: bool,
+    has_pending_handoff: bool,
 ) -> Value {
     serde_json::from_str(&admin_decision_json_schema_str(
         candidate_keys,
         candidate_roles,
         allow_stop,
         must_pick,
-        has_prev_partner,
+        has_prior_speaker,
+        has_pending_handoff,
     ))
     .unwrap_or(Value::Null)
 }
 
 /// Stage-1 coarse role-selection JSON Schema for large groups (> 8 candidates).
-/// Constrains the model strictly to 2-axis `subject` + `work_type`.
+/// On Hop 1, constrains the model strictly to the single zero-free-text `intent` enum.
 pub fn admin_coarse_role_json_schema_str(
     candidate_roles: &[String],
     allow_stop: bool,
     must_pick: bool,
-    has_prev_partner: bool,
+    has_prior_speaker: bool,
+    has_pending_handoff: bool,
 ) -> String {
     let mut role_values: Vec<String> = Vec::new();
     for rk in candidate_roles {
@@ -116,11 +131,16 @@ pub fn admin_coarse_role_json_schema_str(
         }
     }
     if !allow_stop {
-        let work_values = build_hop1_work_type_values(&role_values, must_pick, has_prev_partner);
-        let work_enum_json =
-            serde_json::to_string(&work_values).unwrap_or_else(|_| r#"["chat","stop"]"#.to_string());
+        let intent_values = build_hop1_intent_values(
+            &role_values,
+            must_pick,
+            has_prior_speaker,
+            has_pending_handoff,
+        );
+        let intent_enum_json = serde_json::to_string(&intent_values)
+            .unwrap_or_else(|_| r#"["general","broadcast","no_reply"]"#.to_string());
         format!(
-            r#"{{"type":"object","properties":{{"subject":{{"type":"string","maxLength":24}},"work_type":{{"type":"string","enum":{work_enum_json}}}}},"required":["subject","work_type"],"additionalProperties":false}}"#
+            r#"{{"type":"object","properties":{{"intent":{{"type":"string","enum":{intent_enum_json}}}}},"required":["intent"],"additionalProperties":false}}"#
         )
     } else {
         let roles_items = if role_values.is_empty() {
@@ -142,13 +162,15 @@ pub fn admin_coarse_role_json_schema(
     candidate_roles: &[String],
     allow_stop: bool,
     must_pick: bool,
-    has_prev_partner: bool,
+    has_prior_speaker: bool,
+    has_pending_handoff: bool,
 ) -> Value {
     serde_json::from_str(&admin_coarse_role_json_schema_str(
         candidate_roles,
         allow_stop,
         must_pick,
-        has_prev_partner,
+        has_prior_speaker,
+        has_pending_handoff,
     ))
     .unwrap_or(Value::Null)
 }

@@ -2,190 +2,12 @@ use std::collections::{HashMap, HashSet};
 
 use crate::domain::agent::{normalize_role_key, role_label, role_routing_hint, Agent};
 use crate::domain::message::Message;
-use crate::domain::orchestration::directives::is_waiting_for_user_hint_for;
 use crate::domain::orchestration::prompt_templates::{render_template, PromptId, PromptLocale};
-use crate::domain::orchestration::routing_rules::{member_short_aliases, RerouteHint};
+use crate::domain::orchestration::routing_rules::{
+    member_short_aliases, summarize_agent_for_admin, Hop1PriorContext, RerouteHint,
+};
 use crate::domain::room::{Room, RoomMember};
-use crate::shared::text::{clean_short, compact_gist, truncate_chars};
-
-/// Extract a strictly summary-only digest for an Agent message so small router models
-/// never receive verbose raw prose: prefers `meta.summary` (`[SUMMARY: ...]`), and when
-/// absent falls back to a concise single-line headline (<= `max_chars`).
-fn summarize_agent_for_admin(msg: &Message, max_chars: usize) -> String {
-    let self_sum = msg
-        .meta
-        .get("summary")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .unwrap_or("");
-    if !self_sum.is_empty() {
-        return truncate_chars(self_sum, max_chars);
-    }
-    let first_line = msg
-        .content
-        .lines()
-        .map(|line| {
-            line.trim()
-                .trim_start_matches(['#', '-', '*', '>', ' '])
-                .trim()
-        })
-        .find(|line| !line.is_empty() && !line.starts_with("```"))
-        .unwrap_or_else(|| msg.content.trim());
-    clean_short(first_line, max_chars, "[代码]")
-}
-
-/// Format a concise summary-only prior-context line for Hop 1.
-/// Only attaches `meta.next_hint` when `pending_hint` is explicitly supplied for an active
-/// waiting-for-user handoff immediately preceding the user's new reply.
-fn format_clean_hop1_prior_line(msg: &Message, pending_hint: Option<&str>) -> String {
-    let body = msg.content.trim();
-    if msg.sender_type == "user" {
-        return format!("用户: {}", clean_short(body, 60, "[代码]"));
-    }
-    let who = if msg.sender_name.trim().is_empty() {
-        "成员"
-    } else {
-        msg.sender_name.trim()
-    };
-    let gist = summarize_agent_for_admin(msg, 48);
-    if let Some(hint) = pending_hint.map(str::trim).filter(|h| !h.is_empty()) {
-        format!("{who}: {gist}（待确认后建议:{hint}）")
-    } else {
-        format!("{who}: {gist}")
-    }
-}
-
-/// Collect up to `max_lines` clean prior-context lines for Hop 1:
-/// - Stops scanning backwards at any `relay_paused` boundary so terminated threads never pollute new topics;
-/// - Skips `system`, `is_reroute`, `is_error`, and `is_admin_intervention` noise messages;
-/// - Slices the trailing `max_lines` window before the current user message and drops any prior
-///   `user` messages inside that window so older user turns (e.g. `"你们整理成文档"`) never leak
-///   stale pronouns or verbs into the current turn's routing;
-/// - Preserves the active waiting-for-user `next_hint` ONLY on the immediately preceding agent turn
-///   when that turn paused awaiting user input (`is_admin_intervention`, `NEED_HUMAN`, or waiting-for-user hint);
-/// - Omits trailing duplicate of the current `round_root_text`.
-pub fn collect_hop1_prior_lines_for_room(
-    recent_messages: &[Message],
-    round_root_text: &str,
-    user_label: &str,
-    admin_agent_id: &str,
-    hop: i32,
-    max_lines: usize,
-) -> Vec<String> {
-    let mut after_pause_start = 0usize;
-    for (idx, m) in recent_messages.iter().enumerate() {
-        if m.sender_type == "system"
-            && m.meta
-                .get("sys_code")
-                .and_then(|v| v.as_str())
-                .map(|c| c == "relay_paused")
-                .unwrap_or(false)
-        {
-            after_pause_start = idx + 1;
-        }
-    }
-    let admin_id = admin_agent_id.trim();
-    let tail_slice = &recent_messages[after_pause_start..];
-    let mut clean_slice: Vec<(&Message, bool)> = Vec::new();
-    let mut saw_admin_pause_after_last = false;
-    for m in tail_slice {
-        if m.sender_type == "system" {
-            continue;
-        }
-        let is_admin_pause = m.sender_type == "agent"
-            && (m
-                .meta
-                .get("is_admin_intervention")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false)
-                || (!admin_id.is_empty() && m.sender_id == admin_id));
-        if is_admin_pause {
-            saw_admin_pause_after_last = true;
-            continue;
-        }
-        let is_reroute = m
-            .meta
-            .get("is_reroute")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let is_error = m
-            .meta
-            .get("is_error")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        if is_reroute || is_error {
-            continue;
-        }
-        if let Some(last) = clean_slice.last_mut() {
-            if saw_admin_pause_after_last {
-                last.1 = true;
-            }
-        }
-        saw_admin_pause_after_last = false;
-        clean_slice.push((m, false));
-    }
-    if let Some(last) = clean_slice.last_mut() {
-        if saw_admin_pause_after_last {
-            last.1 = true;
-        }
-    }
-
-    let end = if hop == 1
-        && clean_slice
-            .last()
-            .map(|(m, _)| m.sender_type == "user" && m.content.trim() == round_root_text.trim())
-            .unwrap_or(false)
-    {
-        clean_slice.len().saturating_sub(1)
-    } else {
-        clean_slice.len()
-    };
-    let start = end.saturating_sub(max_lines);
-    let visible = &clean_slice[start..end];
-    let last_visible_idx = visible.len().saturating_sub(1);
-    visible
-        .iter()
-        .enumerate()
-        .filter(|(_, (m, _))| m.sender_type != "user")
-        .map(|(i, (m, followed_by_admin_pause))| {
-            let pending_hint = if i == last_visible_idx {
-                let nh = m
-                    .meta
-                    .get("next_hint")
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .unwrap_or("");
-                let hs = m
-                    .meta
-                    .get("handoff_status")
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .unwrap_or("");
-                if !nh.is_empty()
-                    && (*followed_by_admin_pause
-                        || hs == "NEED_HUMAN"
-                        || is_waiting_for_user_hint_for(nh, user_label))
-                {
-                    Some(nh)
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
-            format_clean_hop1_prior_line(m, pending_hint)
-        })
-        .collect()
-}
-
-pub fn collect_clean_hop1_prior_lines(
-    recent_messages: &[Message],
-    round_root_text: &str,
-    hop: i32,
-    max_lines: usize,
-) -> Vec<String> {
-    collect_hop1_prior_lines_for_room(recent_messages, round_root_text, "用户", "", hop, max_lines)
-}
+use crate::shared::text::compact_gist;
 
 pub fn format_context_line(msg: &Message) -> String {
     let body = msg.content.trim();
@@ -290,6 +112,69 @@ fn format_reroute_lines(
         .join(separator)
 }
 
+/// Format the clean, separated Hop-1 prior context block (`[Prior Speaker]` and optional
+/// `[Pending Handoff]`) so small routers never confuse who spoke last with who is conditionally
+/// suggested downstream.
+pub fn format_hop1_prior_block(prior_ctx: &Hop1PriorContext, locale: PromptLocale) -> String {
+    let mut parts = Vec::new();
+    if prior_ctx.has_prior_speaker() {
+        let id = prior_ctx.prior_speaker_id.trim();
+        let name = prior_ctx.prior_speaker_name.trim();
+        let summary = prior_ctx.prior_summary.trim();
+        match locale {
+            PromptLocale::ZhCn => {
+                if summary.is_empty() {
+                    parts.push(format!("【上轮发言者】{id}({name})"));
+                } else {
+                    parts.push(format!("【上轮发言者】{id}({name})：{summary}"));
+                }
+            }
+            PromptLocale::EnUs => {
+                if summary.is_empty() {
+                    parts.push(format!("[Prior Speaker] {id}({name})"));
+                } else {
+                    parts.push(format!("[Prior Speaker] {id}({name}): {summary}"));
+                }
+            }
+        }
+    }
+    if prior_ctx.has_pending_handoff() {
+        let sep = match locale {
+            PromptLocale::ZhCn => "、",
+            PromptLocale::EnUs => ", ",
+        };
+        let targets: Vec<String> = prior_ctx
+            .pending_handoff_ids
+            .iter()
+            .zip(prior_ctx.pending_handoff_names.iter())
+            .map(|(id, name)| format!("{id}({name})"))
+            .collect();
+        let target_desc = targets.join(sep);
+        let hint = prior_ctx.pending_handoff_hint.trim();
+        match locale {
+            PromptLocale::ZhCn => {
+                if hint.is_empty() {
+                    parts.push(format!("【待确认交接建议】{target_desc}"));
+                } else {
+                    parts.push(format!("【待确认交接建议】{target_desc}（{hint}）"));
+                }
+            }
+            PromptLocale::EnUs => {
+                if hint.is_empty() {
+                    parts.push(format!("[Pending Handoff] {target_desc}"));
+                } else {
+                    parts.push(format!("[Pending Handoff] {target_desc} ({hint})"));
+                }
+            }
+        }
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n\n", parts.join("\n"))
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn build_admin_prompt(
     room: &Room,
@@ -303,7 +188,7 @@ pub fn build_admin_prompt(
     round_speaker_counts: &HashMap<String, usize>,
     loop_warning: &str,
     round_root_text: &str,
-    prev_convo_partner: &str,
+    prior_ctx: &Hop1PriorContext,
     hop: i32,
     max_hops: i32,
     trigger_context: &str,
@@ -402,8 +287,18 @@ pub fn build_admin_prompt(
             extra_blocks.push_str(&format!("【本群黑板要点】{board_gist}\n"));
         }
     }
-    if !prev_convo_partner.is_empty() {
-        extra_blocks.push_str(&format!("【上文承接主语（省略主语的答复/追问默认承接对象）】{prev_convo_partner}\n"));
+    if prior_ctx.has_prior_speaker() {
+        extra_blocks.push_str(&format!(
+            "【上轮发言者（追问/质疑默认承接对象）】{}\n",
+            prior_ctx.prior_speaker_name
+        ));
+    }
+    if prior_ctx.has_pending_handoff() {
+        extra_blocks.push_str(&format!(
+            "【待确认交接建议（仅用户明确拍板确认时转交）】{}（{}）\n",
+            prior_ctx.pending_handoff_names.join("、"),
+            prior_ctx.pending_handoff_hint
+        ));
     }
     if !round_root_text.is_empty() && (hop > 1 || is_resume) {
         extra_blocks.push_str(&format!(
@@ -511,119 +406,128 @@ pub fn build_admin_prompt(
     )
 }
 
-fn hop1_work_type_header(has_prev_partner: bool, locale: PromptLocale) -> &'static str {
-    match (locale, has_prev_partner) {
-        (PromptLocale::ZhCn, true) => {
-            "2. work_type（先判断是否直接回应【上文】刚发言者，再判断是否新派给某类专业角色）："
-        }
-        (PromptLocale::ZhCn, false) => "2. work_type（用户要的最终产出本质是什么？）：",
-        (PromptLocale::EnUs, true) => {
-            "2. `work_type` (first decide if replying directly to the prior speaker in [Prior Context], otherwise assign a specialist role):"
-        }
-        (PromptLocale::EnUs, false) => {
-            "2. `work_type` (what final deliverable essence is requested?):"
-        }
-    }
-}
-
-/// Role scope hint specialized for Hop-1 routing: when continuing after a 1-on-1 prior speaker,
-/// frames specialist roles as explicit handoffs/new assignments so direct pushback/questioning
-/// aimed at the prior speaker stays cleanly in `"follow_up"` instead of collapsing into `"review"`.
-fn hop1_role_routing_hint(
-    role_key: &str,
-    has_prev_partner: bool,
-    locale: PromptLocale,
-) -> &'static str {
-    if !has_prev_partner {
-        return role_routing_hint(role_key, locale);
-    }
+/// Role scope hint specialized for Hop-1 routing: distinguishes explicit specialist handoffs
+/// from direct follow-up pushback aimed at `[Prior Speaker]`.
+fn hop1_role_routing_hint(role_key: &str, locale: PromptLocale) -> &'static str {
     match (locale, role_key) {
         (PromptLocale::ZhCn, "planning") => {
-            "新派架构设计、需求拆解、模块边界或技术选型任务，不动手写改代码"
+            "新派架构设计、方案规划、模块边界或技术选型任务（不动手改代码）"
+        }
+        (PromptLocale::ZhCn, "execution") => {
+            "新派动手写代码、写脚本、修bug、改文件或跑命令落地任务"
         }
         (PromptLocale::ZhCn, "review") => {
             "请专职评审角色审查方案或代码、排查漏洞风险或给出验收结论（不是直接反问刚发言者）"
         }
-        (PromptLocale::ZhCn, "execution") => {
-            "新派写代码、写脚本、修bug、改文件或跑命令落地任务"
+        (PromptLocale::ZhCn, "research") => "新派事实调研、查证数据或对比资料任务",
+        (PromptLocale::ZhCn, "creative") => "新派交互原型、视觉设计、文案或创意表达任务",
+        (PromptLocale::ZhCn, "companion") => {
+            "纯情绪陪伴、讲笑话、闲聊吐槽或加油打气（无专业工作任务）"
         }
-        (PromptLocale::ZhCn, "research") => {
-            "新派事实调研、查证数据或对比资料任务，不动手改代码"
-        }
-        (PromptLocale::ZhCn, "creative") => "新派文案、命名、视觉或内容表达创作任务",
         (PromptLocale::EnUs, "planning") => {
-            "assigning a new planning, architecture, module boundary, or tech choice task — no hands-on coding"
-        }
-        (PromptLocale::EnUs, "review") => {
-            "asking a dedicated reviewer to audit a plan/code, spot risks/bugs, or sign off (NOT pushing back directly on the prior speaker's reply)"
+            "assigning a new architecture, planning, module boundary, or tech choice task (no coding)"
         }
         (PromptLocale::EnUs, "execution") => {
-            "assigning a new hands-on coding, scripting, bug-fixing, file-editing, or command-running task"
+            "assigning a new hands-on coding, scripting, bug-fixing, or file-editing task"
+        }
+        (PromptLocale::EnUs, "review") => {
+            "asking a dedicated reviewer to audit a plan/code, find bugs/risks, or sign off (NOT pushing back directly on the prior speaker)"
         }
         (PromptLocale::EnUs, "research") => {
-            "assigning a new fact-checking, data lookup, or comparative research task — no code changes"
+            "assigning a new fact-checking or comparative research task"
         }
         (PromptLocale::EnUs, "creative") => {
-            "assigning a new copywriting, naming, visual design, or creative content task"
+            "assigning a new UX, visual design, copywriting, or creative task"
+        }
+        (PromptLocale::EnUs, "companion") => {
+            "pure emotional support, jokes, or casual banter with no specialist task"
         }
         _ => role_routing_hint(role_key, locale),
     }
 }
 
-fn build_hop1_work_type_rules(
+/// Render the ordered Hop-1 `intent` enum rule lines matching `build_hop1_intent_values`.
+pub fn build_hop1_intent_rules(
     active_roles: &[&'static str],
     include_non_task: bool,
-    has_prev_partner: bool,
+    has_prior_speaker: bool,
+    has_pending_handoff: bool,
     locale: PromptLocale,
 ) -> String {
-    let mut rules = String::new();
-    if include_non_task {
-        match (locale, has_prev_partner) {
-            (PromptLocale::ZhCn, true) => {
-                rules.push_str(
-                    "   - \"follow_up\"：直接回应【上文】刚发言者（追问细节、质疑或反问其刚才的输出异常/缺失、要求其解释/补充/重做、让其继续，或顺口打招呼）\n",
+    let mut lines: Vec<String> = Vec::new();
+    match locale {
+        PromptLocale::ZhCn => {
+            if include_non_task && has_prior_speaker {
+                lines.push(
+                    "   - \"follow_up\"：直接回应【上轮发言者】（追问、质疑/反问其输出异常或不满、补充信息、要求其解释/修改/继续）"
+                        .to_string(),
                 );
             }
-            (PromptLocale::ZhCn, false) => {
-                rules.push_str(
-                    "   - \"chat\"：仅打招呼、报到或普通闲聊，没有提出专业交付任务\n",
+            for &rk in active_roles {
+                lines.push(format!("   - \"{rk}\"：{}", hop1_role_routing_hint(rk, locale)));
+            }
+            if include_non_task {
+                if has_pending_handoff {
+                    lines.push(
+                        "   - \"confirm_handoff\"：用户给出了上轮所问的决定/选择（如选定方案/语言/方向或同意推进），转交【待确认交接建议】；若用户在反问或质疑则选 follow_up"
+                            .to_string(),
+                    );
+                }
+                lines.push(
+                    "   - \"broadcast\"：向全群所有人打招呼问好、全员报到/介绍，或请所有人一起发表看法"
+                        .to_string(),
+                );
+                if has_prior_speaker {
+                    lines.push(
+                        "   - \"others\"：明确排除【上轮发言者】，征询其余专业成员意见"
+                            .to_string(),
+                    );
+                }
+                lines.push(
+                    "   - \"no_reply\"：纯致谢/纯收到无新请求，或暂停/不用回复".to_string(),
                 );
             }
-            (PromptLocale::EnUs, true) => {
-                rules.push_str(
-                    "   - \"follow_up\": replying directly to the prior speaker in [Prior Context] (greetings, follow-up questions, questioning/pushing back on their broken or incomplete output, asking them to explain, supplement, redo, or continue)\n",
+        }
+        PromptLocale::EnUs => {
+            if include_non_task && has_prior_speaker {
+                lines.push(
+                    "   - \"follow_up\": replying directly to [Prior Speaker] (follow-up question, questioning/pushing back on their broken/incomplete reply, adding context, asking to explain/revise/continue)"
+                        .to_string(),
                 );
             }
-            (PromptLocale::EnUs, false) => {
-                rules.push_str(
-                    "   - \"chat\": greeting, check-in, or casual banter with no specialist deliverable\n",
+            for &rk in active_roles {
+                lines.push(format!("   - \"{rk}\": {}", hop1_role_routing_hint(rk, locale)));
+            }
+            if include_non_task {
+                if has_pending_handoff {
+                    lines.push(
+                        "   - \"confirm_handoff\": user gave the requested decision/choice (e.g. picked an option/language or approved proceeding) to hand off to [Pending Handoff]; use follow_up if questioning/asking"
+                            .to_string(),
+                    );
+                }
+                lines.push(
+                    "   - \"broadcast\": greeting the whole group, introductions, or asking everyone for input"
+                        .to_string(),
+                );
+                if has_prior_speaker {
+                    lines.push(
+                        "   - \"others\": explicitly excluding [Prior Speaker] and asking remaining specialists"
+                            .to_string(),
+                    );
+                }
+                lines.push(
+                    "   - \"no_reply\": bare thanks/ack with no request, or pause/no reply"
+                        .to_string(),
                 );
             }
         }
     }
-    for &rk in active_roles {
-        let hint = hop1_role_routing_hint(rk, has_prev_partner, locale);
-        match locale {
-            PromptLocale::ZhCn => rules.push_str(&format!("   - \"{rk}\"：{hint}\n")),
-            PromptLocale::EnUs => rules.push_str(&format!("   - \"{rk}\": {hint}\n")),
-        }
-    }
-    if include_non_task {
-        match locale {
-            PromptLocale::ZhCn => {
-                rules.push_str("   - \"stop\"：用户明确要求暂停、先这样、不用回复\n");
-            }
-            PromptLocale::EnUs => {
-                rules.push_str("   - \"stop\": user explicitly asks to pause, stop, or not reply\n");
-            }
-        }
-    }
-    rules.trim_end_matches('\n').to_string()
+    lines.join("\n")
 }
 
 /// Compact `(system_prompt, user_prompt)` tuned for 0.5B–7B local small models (`builtin` / `ollama`).
-/// Renders clean external templates from `src-tauri/prompts/<locale>/` using pure 2-axis
-/// extraction-first routing (`subject` -> `work_type` -> `agents` on Hop 1; `action` -> `agents` on Hop 2+).
+/// Renders clean external templates from `src-tauri/prompts/<locale>/` using strict zero-free-text
+/// routing (`intent` + `agents` on Hop 1; `action` + `agents` on Hop 2+).
 #[allow(clippy::too_many_arguments)]
 pub fn build_compact_local_admin_prompts(
     room: &Room,
@@ -636,9 +540,9 @@ pub fn build_compact_local_admin_prompts(
     _round_speaker_counts: &HashMap<String, usize>,
     loop_warning: &str,
     round_root_text: &str,
-    prev_convo_partner: &str,
+    prior_ctx: &Hop1PriorContext,
     hop: i32,
-    trigger_context: &str,
+    _trigger_context: &str,
     allow_stop: bool,
     locale: PromptLocale,
 ) -> (String, String) {
@@ -656,22 +560,22 @@ pub fn build_compact_local_admin_prompts(
         }
     }
 
-    let has_prev_partner = hop == 1 && !prev_convo_partner.trim().is_empty() && reroute_hints.is_empty();
+    let include_non_task = reroute_hints.is_empty();
+    let has_prior_speaker = hop == 1 && include_non_task && prior_ctx.has_prior_speaker();
+    let has_pending_handoff = hop == 1 && include_non_task && prior_ctx.has_pending_handoff();
+
     let system_prompt = if !allow_stop {
-        let work_type_header = hop1_work_type_header(has_prev_partner, locale);
-        let work_type_rules = build_hop1_work_type_rules(
+        let intent_rules = build_hop1_intent_rules(
             &active_roles,
-            reroute_hints.is_empty(),
-            has_prev_partner,
+            include_non_task,
+            has_prior_speaker,
+            has_pending_handoff,
             locale,
         );
         render_template(
             PromptId::AdminLocalHop1Sys,
             locale,
-            &[
-                ("work_type_header", work_type_header),
-                ("work_type_rules", &work_type_rules),
-            ],
+            &[("intent_rules", &intent_rules)],
         )
     } else {
         render_template(
@@ -737,20 +641,6 @@ pub fn build_compact_local_admin_prompts(
         }
     };
 
-    // Collect pause-isolated, summary-only prior context lines for Hop 1 (last 1–2 clean turns).
-    let msg_lines: Vec<String> = if !allow_stop {
-        collect_hop1_prior_lines_for_room(
-            recent_messages,
-            round_root_text,
-            user_label,
-            &room.admin_agent_id,
-            hop,
-            2,
-        )
-    } else {
-        Vec::new()
-    };
-
     let mut extra_blocks = String::new();
     if !required_names.is_empty() {
         let reqs: Vec<String> = required_names.iter().map(|n| label_with_key(n)).collect();
@@ -781,24 +671,16 @@ pub fn build_compact_local_admin_prompts(
                 .join("；");
             extra_blocks.push_str(&format!("【推进建议】{hints}\n"));
         }
-        let history_block = if msg_lines.is_empty() {
-            String::new()
+        let history_block = if include_non_task {
+            format_hop1_prior_block(prior_ctx, locale)
         } else {
-            let hdr = match locale {
-                PromptLocale::ZhCn => "【上文】",
-                PromptLocale::EnUs => "[Prior Context]",
-            };
-            format!("{hdr}\n{}\n\n", msg_lines.join("\n"))
+            String::new()
         };
-        let hop_str = hop.to_string();
         let root_gist = compact_gist(round_root_text, 160, 100);
         render_template(
             PromptId::AdminLocalHop1User,
             locale,
             &[
-                ("room_name", &room.name),
-                ("hop", &hop_str),
-                ("trigger_context", trigger_context),
                 ("history_block", &history_block),
                 ("roster", &roster_text),
                 ("extra_blocks", &extra_blocks),
@@ -867,9 +749,9 @@ pub fn build_coarse_role_admin_prompts(
     _round_speaker_counts: &HashMap<String, usize>,
     loop_warning: &str,
     round_root_text: &str,
-    prev_convo_partner: &str,
+    prior_ctx: &Hop1PriorContext,
     hop: i32,
-    trigger_context: &str,
+    _trigger_context: &str,
     allow_stop: bool,
     locale: PromptLocale,
 ) -> (String, String) {
@@ -927,22 +809,22 @@ pub fn build_coarse_role_admin_prompts(
         .collect();
     let role_summary = role_summary_lines.join("\n");
 
-    let has_prev_partner = hop == 1 && !prev_convo_partner.trim().is_empty() && reroute_hints.is_empty();
+    let include_non_task = reroute_hints.is_empty();
+    let has_prior_speaker = hop == 1 && include_non_task && prior_ctx.has_prior_speaker();
+    let has_pending_handoff = hop == 1 && include_non_task && prior_ctx.has_pending_handoff();
+
     let system_prompt = if !allow_stop {
-        let work_type_header = hop1_work_type_header(has_prev_partner, locale);
-        let work_type_rules = build_hop1_work_type_rules(
+        let intent_rules = build_hop1_intent_rules(
             &active_roles,
-            reroute_hints.is_empty(),
-            has_prev_partner,
+            include_non_task,
+            has_prior_speaker,
+            has_pending_handoff,
             locale,
         );
         render_template(
             PromptId::AdminCoarseHop1Sys,
             locale,
-            &[
-                ("work_type_header", work_type_header),
-                ("work_type_rules", &work_type_rules),
-            ],
+            &[("intent_rules", &intent_rules)],
         )
     } else {
         render_template(
@@ -950,19 +832,6 @@ pub fn build_coarse_role_admin_prompts(
             locale,
             &[("user_label", user_label)],
         )
-    };
-
-    let msg_lines: Vec<String> = if !allow_stop {
-        collect_hop1_prior_lines_for_room(
-            recent_messages,
-            round_root_text,
-            user_label,
-            &room.admin_agent_id,
-            hop,
-            2,
-        )
-    } else {
-        Vec::new()
     };
 
     let mut extra_blocks = String::new();
@@ -993,24 +862,16 @@ pub fn build_coarse_role_admin_prompts(
                 .join("；");
             extra_blocks.push_str(&format!("【推进建议】{hints}\n"));
         }
-        let history_block = if msg_lines.is_empty() {
-            String::new()
+        let history_block = if include_non_task {
+            format_hop1_prior_block(prior_ctx, locale)
         } else {
-            let hdr = match locale {
-                PromptLocale::ZhCn => "【上文】",
-                PromptLocale::EnUs => "[Prior Context]",
-            };
-            format!("{hdr}\n{}\n\n", msg_lines.join("\n"))
+            String::new()
         };
-        let hop_str = hop.to_string();
         let root_gist = compact_gist(round_root_text, 160, 100);
         render_template(
             PromptId::AdminCoarseHop1User,
             locale,
             &[
-                ("room_name", &room.name),
-                ("hop", &hop_str),
-                ("trigger_context", trigger_context),
                 ("history_block", &history_block),
                 ("role_summary", &role_summary),
                 ("extra_blocks", &extra_blocks),
@@ -1070,36 +931,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hop1_work_type_prompt_contrasts_direct_followup_only_with_prior_partner() {
+    fn hop1_intent_rules_expose_orthogonal_axes_only_when_context_present() {
         let roles = ["planning", "review", "execution", "creative"];
 
-        // Active 1-on-1 prior speaker (zh-CN): contrasts direct follow_up pushback vs new specialist handoff
-        let hdr_zh_prev = hop1_work_type_header(true, PromptLocale::ZhCn);
-        let rules_zh_prev = build_hop1_work_type_rules(&roles, true, true, PromptLocale::ZhCn);
-        assert!(hdr_zh_prev.contains("先判断是否直接回应【上文】刚发言者"));
-        assert!(rules_zh_prev.contains("\"follow_up\"：直接回应【上文】刚发言者"));
-        assert!(rules_zh_prev.contains("不是直接反问刚发言者"));
-        assert!(!rules_zh_prev.contains("\"chat\""));
+        // Prior speaker + pending handoff (zh-CN): includes follow_up, confirm_handoff, others, broadcast, no_reply (strictly last)
+        let rules_zh_handoff = build_hop1_intent_rules(&roles, true, true, true, PromptLocale::ZhCn);
+        assert!(rules_zh_handoff.starts_with("   - \"follow_up\""));
+        assert!(rules_zh_handoff.contains("\"confirm_handoff\""));
+        assert!(rules_zh_handoff.contains("\"broadcast\""));
+        assert!(rules_zh_handoff.contains("\"others\""));
+        assert!(rules_zh_handoff.lines().last().unwrap().contains("\"no_reply\""));
 
-        // Fresh room with no prior speaker (zh-CN): stays on deliverable essence + chat
-        let hdr_zh_fresh = hop1_work_type_header(false, PromptLocale::ZhCn);
-        let rules_zh_fresh = build_hop1_work_type_rules(&roles, true, false, PromptLocale::ZhCn);
-        assert!(hdr_zh_fresh.contains("最终产出本质"));
-        assert!(rules_zh_fresh.contains("\"chat\"：仅打招呼"));
+        // Fresh room (zh-CN): omits follow_up, confirm_handoff, others
+        let rules_zh_fresh = build_hop1_intent_rules(&roles, true, false, false, PromptLocale::ZhCn);
         assert!(!rules_zh_fresh.contains("\"follow_up\""));
-        assert!(!rules_zh_fresh.contains("不是直接反问刚发言者"));
+        assert!(!rules_zh_fresh.contains("\"confirm_handoff\""));
+        assert!(!rules_zh_fresh.contains("\"others\""));
+        assert!(rules_zh_fresh.contains("\"broadcast\""));
+        assert!(rules_zh_fresh.lines().last().unwrap().contains("\"no_reply\""));
 
         // English parity (en-US)
-        let hdr_en_prev = hop1_work_type_header(true, PromptLocale::EnUs);
-        let rules_en_prev = build_hop1_work_type_rules(&roles, true, true, PromptLocale::EnUs);
-        assert!(hdr_en_prev.contains("replying directly to the prior speaker"));
-        assert!(rules_en_prev.contains("\"follow_up\": replying directly to the prior speaker"));
-        assert!(rules_en_prev.contains("NOT pushing back directly on the prior speaker's reply"));
-
-        let hdr_en_fresh = hop1_work_type_header(false, PromptLocale::EnUs);
-        let rules_en_fresh = build_hop1_work_type_rules(&roles, true, false, PromptLocale::EnUs);
-        assert!(hdr_en_fresh.contains("final deliverable essence"));
-        assert!(rules_en_fresh.contains("\"chat\":"));
-        assert!(!rules_en_fresh.contains("\"follow_up\""));
+        let rules_en_handoff = build_hop1_intent_rules(&roles, true, true, true, PromptLocale::EnUs);
+        assert!(rules_en_handoff.starts_with("   - \"follow_up\""));
+        assert!(rules_en_handoff.contains("\"confirm_handoff\""));
+        assert!(rules_en_handoff.contains("\"broadcast\""));
+        assert!(rules_en_handoff.contains("\"others\""));
+        assert!(rules_en_handoff.lines().last().unwrap().contains("\"no_reply\""));
     }
 }

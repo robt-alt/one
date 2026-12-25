@@ -1,4 +1,3 @@
-Group: {{room_name}} | Hop {{hop}} | {{trigger_context}}
 {{history_block}}[Available Roles Summary]
 {{role_summary}}
 

@@ -8,7 +8,7 @@ use crate::domain::message::Message;
 use crate::domain::orchestration::directives::{extract_mentions, is_waiting_for_user_hint_for};
 use crate::domain::orchestration::routing_pipeline::RuleTraceEntry;
 use crate::domain::room::{Room, RoomMember};
-use crate::shared::text::take_chars;
+use crate::shared::text::{clean_short, take_chars, truncate_chars};
 
 static FENCE_STRIP_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?is)^```(?:json)?\s*|\s*```$").unwrap());
@@ -19,6 +19,28 @@ pub struct RerouteHint {
     pub from_name: String,
     pub suggested_role: String,
     pub reason: String,
+}
+
+/// Structured Hop-1 prior-turn context strictly separating who actually spoke last
+/// from any conditional pending handoff suggested while awaiting user confirmation.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Hop1PriorContext {
+    pub prior_speaker_id: String,
+    pub prior_speaker_name: String,
+    pub prior_summary: String,
+    pub pending_handoff_ids: Vec<String>,
+    pub pending_handoff_names: Vec<String>,
+    pub pending_handoff_hint: String,
+}
+
+impl Hop1PriorContext {
+    pub fn has_prior_speaker(&self) -> bool {
+        !self.prior_speaker_id.trim().is_empty()
+    }
+
+    pub fn has_pending_handoff(&self) -> bool {
+        !self.pending_handoff_ids.is_empty()
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -34,10 +56,10 @@ pub struct AdminDecision {
     pub raw_error: String,
     pub session_id: String,
     pub session_refreshed: bool,
-    /// Raw grammatical `subject` extracted by the Admin LLM (SVO Hop 1 routing).
-    pub declared_subject: String,
-    /// Raw `verb_role` / `route` classification declared by the Admin LLM.
-    pub declared_route: String,
+    /// Canonical Hop-1 `intent` declared by the compact schema router (`follow_up`,
+    /// `<worker_role>`, `confirm_handoff`, `broadcast`, `others`, `no_reply`).
+    /// Empty for Hop 2+ (`action`) and non-schema CLI admin prompts.
+    pub declared_intent: String,
     /// Name of the final rule in the routing chain that produced or overrode this decision.
     pub matched_rule: String,
     /// Ordered step-by-step evaluation trace of every rule node run for this hop.
@@ -47,6 +69,32 @@ pub struct AdminDecision {
 /// Returns true if the member's role enum is `companion`.
 pub fn is_companion_member(m: &RoomMember) -> bool {
     normalize_role_key(&m.agent.title) == "companion"
+}
+
+/// Extract a strictly summary-only digest for an Agent message so small router models
+/// never receive verbose raw prose: prefers `meta.summary` (`[SUMMARY: ...]`), and when
+/// absent falls back to a concise single-line headline (<= `max_chars`).
+pub fn summarize_agent_for_admin(msg: &Message, max_chars: usize) -> String {
+    let self_sum = msg
+        .meta
+        .get("summary")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("");
+    if !self_sum.is_empty() {
+        return truncate_chars(self_sum, max_chars);
+    }
+    let first_line = msg
+        .content
+        .lines()
+        .map(|line| {
+            line.trim()
+                .trim_start_matches(['#', '-', '*', '>', ' '])
+                .trim()
+        })
+        .find(|line| !line.is_empty() && !line.starts_with("```"))
+        .unwrap_or_else(|| msg.content.trim());
+    clean_short(first_line, max_chars, "[代码]")
 }
 
 /// Compute unique, human-readable routing labels for `candidate_members`.
@@ -93,103 +141,39 @@ pub fn member_short_aliases(m: &RoomMember) -> Vec<String> {
     aliases
 }
 
-/// Detect the single 1-on-1 agent partner from the immediately preceding user turn
-/// (never sticks after multi-agent broadcasts, skips reroutes/errors/admin pause notices).
-pub fn detect_prev_convo_partner(
-    recent_messages: &[Message],
-    hop: i32,
-    last_speakers: &[String],
-) -> String {
-    if hop != 1 || !last_speakers.is_empty() {
-        return String::new();
-    }
-    let Some(last_non_sys_idx) = recent_messages
-        .iter()
-        .rposition(|m| m.sender_type != "system")
-    else {
-        return String::new();
-    };
-    if recent_messages[last_non_sys_idx].sender_type != "user" {
-        return String::new();
-    }
-    let mut prev_agents = Vec::new();
-    for m in recent_messages[..last_non_sys_idx].iter().rev() {
-        if m.sender_type == "system" {
-            let is_pause = m
-                .meta
-                .get("sys_code")
-                .and_then(|v| v.as_str())
-                .map(|c| c == "relay_paused")
-                .unwrap_or(false);
-            if is_pause {
-                break;
-            }
-            continue;
-        }
-        if m.sender_type == "user" {
-            break;
-        }
-        if m.sender_type == "agent" {
-            let is_reroute = m
-                .meta
-                .get("is_reroute")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            let is_error = m
-                .meta
-                .get("is_error")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            let is_admin_pause = m
-                .meta
-                .get("is_admin_intervention")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            if is_reroute || is_error || is_admin_pause {
-                continue;
-            }
-            let name = m.sender_name.trim();
-            if !name.is_empty() && !prev_agents.iter().any(|x| x == name) {
-                prev_agents.push(name.to_string());
-            }
-        }
-    }
-    if prev_agents.len() == 1 {
-        prev_agents.remove(0)
-    } else {
-        String::new()
-    }
-}
-
-/// Resolve the grammatical continuation Subject for an elliptical Hop-1 user reply:
-/// - If the immediately preceding round ended waiting for the user (admin pause, `NEED_HUMAN`,
-///   or a waiting-for-user `[NEXT]` hint) AND its `[NEXT]` hint designates a concrete next
-///   collaborator (via explicit `@Member` or unique member alias), return that handoff Subject
-///   (e.g. Reviewer paused with `确认后请@鲁班定稿` -> continuation Subject is `鲁班`, not `审查官`).
-/// - Otherwise fall back to the single collaborator from a 1-on-1 preceding turn.
-pub fn detect_hop1_continuation_subject(
+/// Resolve structured Hop-1 prior context from `recent_messages`:
+/// - Stops scanning backwards at any `relay_paused` boundary or prior `user` message;
+/// - Skips `system`, `is_reroute`, `is_error`, and `is_admin_intervention` noise messages;
+/// - Sets `prior_speaker` to the immediately preceding eligible agent when the prior turn
+///   was 1-on-1 OR ended waiting for user confirmation (`saw_admin_pause`, `NEED_HUMAN`, or
+///   waiting-for-user `[NEXT]` hint) — NEVER sticks after a multi-agent non-waiting broadcast;
+/// - Sets `pending_handoff_*` ONLY when awaiting user confirmation AND the `[NEXT]` hint
+///   names distinct eligible collaborator(s) other than `[prior_speaker_id]` (never overwrites
+///   `prior_speaker` with the handoff target).
+pub fn detect_hop1_prior_context(
     recent_messages: &[Message],
     room: &Room,
+    eligible_candidates: &[RoomMember],
     hop: i32,
     last_speakers: &[String],
-) -> String {
-    if hop != 1 || !last_speakers.is_empty() {
-        return String::new();
+) -> Hop1PriorContext {
+    if hop != 1 || !last_speakers.is_empty() || eligible_candidates.is_empty() {
+        return Hop1PriorContext::default();
     }
     let Some(last_non_sys_idx) = recent_messages
         .iter()
         .rposition(|m| m.sender_type != "system")
     else {
-        return String::new();
+        return Hop1PriorContext::default();
     };
     if recent_messages[last_non_sys_idx].sender_type != "user" {
-        return String::new();
+        return Hop1PriorContext::default();
     }
 
     let admin_id = room.admin_agent_id.trim();
     let mut saw_admin_pause = false;
     let mut latest_agent_msg: Option<&Message> = None;
-    let mut prev_agents: Vec<String> = Vec::new();
+    let mut prev_agent_keys: Vec<String> = Vec::new();
 
     for m in recent_messages[..last_non_sys_idx].iter().rev() {
         if m.sender_type == "system" {
@@ -234,80 +218,103 @@ pub fn detect_hop1_continuation_subject(
             if latest_agent_msg.is_none() {
                 latest_agent_msg = Some(m);
             }
-            let name = m.sender_name.trim();
-            if !name.is_empty() && !prev_agents.iter().any(|x| x == name) {
-                prev_agents.push(name.to_string());
+            let key = if !m.sender_id.trim().is_empty() {
+                m.sender_id.trim().to_string()
+            } else {
+                m.sender_name.trim().to_string()
+            };
+            if !key.is_empty() && !prev_agent_keys.iter().any(|x| x == &key) {
+                prev_agent_keys.push(key);
             }
         }
     }
 
-    if let Some(last_ag) = latest_agent_msg {
-        let next_hint = last_ag
-            .meta
-            .get("next_hint")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .unwrap_or("");
-        let handoff_status = last_ag
-            .meta
-            .get("handoff_status")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .unwrap_or("");
-        let user_label = room.effective_user_label("用户");
-        let awaiting_user = saw_admin_pause
-            || handoff_status == "NEED_HUMAN"
-            || is_waiting_for_user_hint_for(next_hint, user_label);
+    let Some(last_ag) = latest_agent_msg else {
+        return Hop1PriorContext::default();
+    };
 
-        if awaiting_user && !next_hint.is_empty() {
-            let collaborators: Vec<RoomMember> = room
-                .members
-                .iter()
-                .filter(|m| admin_id.is_empty() || m.agent.id != admin_id)
-                .cloned()
-                .collect();
-            let id_to_name: HashMap<&str, &str> = collaborators
-                .iter()
-                .map(|m| (m.agent.id.as_str(), m.effective_name()))
-                .collect();
+    let next_hint = last_ag
+        .meta
+        .get("next_hint")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("");
+    let handoff_status = last_ag
+        .meta
+        .get("handoff_status")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("");
+    let user_label = room.effective_user_label("用户");
+    let awaiting_user = saw_admin_pause
+        || handoff_status == "NEED_HUMAN"
+        || is_waiting_for_user_hint_for(next_hint, user_label);
 
-            // 1. Prefer explicit `@Member` syntax inside the pending waiting-for-user hint.
-            let at_ids = extract_mentions(next_hint, &collaborators, "", false);
-            if !at_ids.is_empty() {
-                let names: Vec<&str> = at_ids
+    // Do not stick to one agent after an open multi-agent parallel wave unless paused awaiting user.
+    if prev_agent_keys.len() > 1 && !awaiting_user {
+        return Hop1PriorContext::default();
+    }
+
+    let prior_member = eligible_candidates
+        .iter()
+        .find(|m| !last_ag.sender_id.trim().is_empty() && m.agent.id == last_ag.sender_id.trim())
+        .or_else(|| {
+            let name = last_ag.sender_name.trim();
+            if name.is_empty() {
+                None
+            } else {
+                eligible_candidates
                     .iter()
-                    .filter_map(|id| id_to_name.get(id.as_str()).copied())
-                    .collect();
-                if !names.is_empty() {
-                    return names.join("和");
-                }
+                    .find(|m| m.effective_name() == name || m.agent.name == name)
             }
+        });
 
-            // 2. Fallback: unambiguous collaborator name mentioned in the pending hint (without `@`).
+    let mut ctx = Hop1PriorContext::default();
+    if let Some(pm) = prior_member {
+        ctx.prior_speaker_id = pm.agent.id.clone();
+        ctx.prior_speaker_name = pm.effective_name().to_string();
+        ctx.prior_summary = summarize_agent_for_admin(last_ag, 60);
+    }
+
+    if awaiting_user && !next_hint.is_empty() {
+        let id_to_name: HashMap<&str, &str> = eligible_candidates
+            .iter()
+            .map(|m| (m.agent.id.as_str(), m.effective_name()))
+            .collect();
+
+        // 1. Prefer explicit `@Member` syntax inside the pending waiting-for-user hint.
+        let mut handoff_ids = extract_mentions(next_hint, eligible_candidates, "", false);
+
+        // 2. Fallback: unambiguous collaborator alias mentioned in the pending hint.
+        if handoff_ids.is_empty() {
             let lower_hint = next_hint.to_lowercase();
-            let named: Vec<&RoomMember> = collaborators
+            handoff_ids = eligible_candidates
                 .iter()
                 .filter(|m| {
                     member_short_aliases(m)
                         .iter()
                         .any(|alias| lower_hint.contains(&alias.to_lowercase()))
                 })
+                .map(|m| m.agent.id.clone())
                 .collect();
-            if !named.is_empty() {
-                return named
-                    .iter()
-                    .map(|m| m.effective_name())
-                    .collect::<Vec<_>>()
-                    .join("和");
-            }
+        }
+
+        // Ignore self-handoff pointing solely back to `prior_speaker_id` (already handled by `follow_up`).
+        let is_self_only = handoff_ids.len() == 1
+            && !ctx.prior_speaker_id.is_empty()
+            && handoff_ids[0] == ctx.prior_speaker_id;
+
+        if !handoff_ids.is_empty() && !is_self_only {
+            ctx.pending_handoff_names = handoff_ids
+                .iter()
+                .filter_map(|id| id_to_name.get(id.as_str()).map(|s| (*s).to_string()))
+                .collect();
+            ctx.pending_handoff_ids = handoff_ids;
+            ctx.pending_handoff_hint = truncate_chars(next_hint, 90);
         }
     }
 
-    if prev_agents.len() == 1 {
-        prev_agents.remove(0)
-    } else {
-        String::new()
-    }
+    ctx
 }
 
 pub fn extract_json_object(text: &str) -> Option<Map<String, Value>> {
@@ -327,75 +334,13 @@ pub fn extract_json_object(text: &str) -> Option<Map<String, Value>> {
     None
 }
 
-/// Normalize Hop-1 routing JSON (supporting the pure 2-axis `subject` + `work_type` schema,
-/// legacy `addressing` + `target` + `work_type` schema, and legacy SVO `subject` + `verb_role`/`route`
-/// schema) into canonical `(route, subject)`.
-pub fn extract_canonical_route_and_subject(payload: &Map<String, Value>) -> (String, String) {
-    if let Some(addr_raw) = payload.get("addressing").and_then(|v| v.as_str()) {
-        let addr = addr_raw.trim().to_ascii_lowercase();
-        let target = payload
-            .get("target")
-            .or_else(|| payload.get("subject"))
-            .and_then(|v| v.as_str())
-            .map(|s| take_chars(s.trim(), 40))
-            .unwrap_or_default();
-        let work_type = payload
-            .get("work_type")
-            .and_then(|v| v.as_str())
-            .map(|s| s.trim().to_ascii_lowercase())
-            .unwrap_or_default();
-        return match addr.as_str() {
-            "none" => ("none".to_string(), String::new()),
-            "named" => ("by_subject".to_string(), target),
-            "continue" => ("follow_up".to_string(), target),
-            "all" => ("all".to_string(), String::new()),
-            "others" => ("others".to_string(), target),
-            "by_work" => (
-                if work_type.is_empty() || work_type == "none" {
-                    String::new()
-                } else {
-                    work_type
-                },
-                target,
-            ),
-            _ => (
-                if work_type.is_empty() || work_type == "none" {
-                    addr
-                } else {
-                    work_type
-                },
-                target,
-            ),
-        };
-    }
-
-    if let Some(wt_raw) = payload.get("work_type").and_then(|v| v.as_str()) {
-        let wt = wt_raw.trim().to_ascii_lowercase();
-        let subject = payload
-            .get("subject")
-            .and_then(|v| v.as_str())
-            .map(|s| take_chars(s.trim(), 40))
-            .unwrap_or_default();
-        let route = match wt.as_str() {
-            "stop" | "none" => "none".to_string(),
-            "chat" | "follow_up" => "follow_up".to_string(),
-            other => other.to_string(),
-        };
-        return (route, subject);
-    }
-
-    let route = payload
-        .get("verb_role")
-        .or_else(|| payload.get("route"))
+/// Extract the canonical Hop-1 `intent` enum token from a compact schema payload.
+pub fn extract_declared_intent(payload: &Map<String, Value>) -> String {
+    payload
+        .get("intent")
         .and_then(|v| v.as_str())
         .map(|s| s.trim().to_ascii_lowercase())
-        .unwrap_or_default();
-    let declared_subject = payload
-        .get("subject")
-        .and_then(|v| v.as_str())
-        .map(|s| take_chars(s.trim(), 40))
-        .unwrap_or_default();
-    (route, declared_subject)
+        .unwrap_or_default()
 }
 
 pub fn parse_admin_decision(
@@ -409,9 +354,9 @@ pub fn parse_admin_decision(
         .and_then(|v| v.as_str())
         .map(|s| s.trim().to_ascii_lowercase())
         .unwrap_or_default();
-    let (route, declared_subject) = extract_canonical_route_and_subject(payload);
+    let declared_intent = extract_declared_intent(payload);
     let mut done = action == "done"
-        || route == "none"
+        || declared_intent == "no_reply"
         || payload.get("done").and_then(|v| v.as_bool()).unwrap_or(false);
     let intervene = action == "stop"
         || payload
@@ -495,7 +440,7 @@ pub fn parse_admin_decision(
     let mut next_ids = Vec::new();
     let mut next_names = Vec::new();
     let mut seen = HashSet::new();
-    if action != "done" && route != "none" {
+    if action != "done" && declared_intent != "no_reply" {
         let selected_arr = payload
             .get("agents")
             .or_else(|| payload.get("next"))
@@ -519,7 +464,7 @@ pub fn parse_admin_decision(
                 }
             }
         }
-        if route == "all" && next_ids.is_empty() {
+        if declared_intent == "broadcast" && next_ids.is_empty() {
             for m in candidate_members {
                 if seen.insert(m.agent.id.clone()) {
                     next_ids.push(m.agent.id.clone());
@@ -547,8 +492,7 @@ pub fn parse_admin_decision(
         raw_error: String::new(),
         session_id,
         session_refreshed,
-        declared_subject,
-        declared_route: route,
+        declared_intent,
         ..Default::default()
     }
 }

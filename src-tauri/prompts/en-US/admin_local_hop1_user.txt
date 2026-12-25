@@ -1,4 +1,3 @@
-Group: {{room_name}} | Hop {{hop}} | {{trigger_context}}
 {{history_block}}[Candidates (pick by key)]
 {{roster}}
 
