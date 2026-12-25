@@ -282,7 +282,7 @@ impl PlatformToolGroup for HuddleToolGroup {
                     "properties": {
                         "conclusion": {
                             "type": "string",
-                            "description": "Clear, natural, human-readable final opinion translated from the internal huddle discussion for the main group (never leak cryptic internal shorthand)."
+                            "description": "Clear, natural, self-contained human-readable final report in the main group's language (natural Chinese if the main group is Chinese), fully decoded from the huddle discussion and all referenced huddle-local working docs. Strictly NEVER leak raw internal shorthand, telegraphic English, peer banter, or huddle-local REF:#N doc IDs (the main group cannot see huddle docs)."
                         }
                     },
                     "required": ["conclusion"]

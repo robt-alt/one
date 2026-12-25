@@ -6,11 +6,12 @@ use crate::application::room_service::RoomService;
 use crate::domain::agent::{normalize_role_key, role_label_zh};
 use crate::domain::message::{attach_sys_msg, sys_meta, Message};
 use crate::domain::orchestration::directives::{
-    extract_done_flag, extract_next_hint, render_member_key_mentions,
+    extract_done_flag, extract_next_hint, render_member_key_mentions, strip_self_directives,
 };
 use crate::domain::orchestration::prompt_builder::build_huddle_synthesize_prompt;
+use crate::domain::orchestration::prompt_templates::PromptLocale;
 use crate::domain::room::{HuddleContextScope, Room, RoomMember};
-use crate::domain::room_doc::CreateRoomDocInput;
+use crate::domain::room_doc::{CreateRoomDocInput, RoomDoc};
 use crate::infra::mcp::McpHuddleOpenRequest;
 use crate::infra::providers::process_runner::run_provider_turn;
 use crate::infra::sqlite::{
@@ -23,12 +24,15 @@ use crate::infra::sqlite::{
 };
 use crate::shared::error::{AppError, AppResult};
 use crate::shared::events::DomainEvent;
-use crate::shared::text::take_chars;
+use crate::shared::text::{strip_code, take_chars};
 
 /// Default hop ceiling for internal Role Huddles so discussions converge crisply.
 const HUDDLE_DEFAULT_MAX_HOPS: i32 = 6;
 /// Timeout for the Lead's read-only final synthesis turn (seconds).
 const HUDDLE_SYNTHESIS_TIMEOUT_SECS: u64 = 180;
+/// Per-document and total character budgets for inlining huddle-local working docs into synthesis.
+const HUDDLE_SYNTH_MAX_DOC_CHARS: usize = 8_000;
+const HUDDLE_SYNTH_MAX_TOTAL_DOC_CHARS: usize = 18_000;
 
 /// Select same-role peers for a Role Huddle:
 /// - Honors explicit `member_names` if any match existing same-role peers.
@@ -753,11 +757,38 @@ impl OrchestratorService {
             .unwrap_or_else(|| "主骨干".to_string());
 
         let huddle_messages = msg_repo.list(huddle_room_id, 0, 120).unwrap_or_default();
+        let huddle_docs = RoomDocRepo::new(self.state.db.clone())
+            .list_by_room(huddle_room_id, 16)
+            .unwrap_or_default();
+        let huddle_doc_ids: Vec<i64> = huddle_docs.iter().map(|d| d.id).collect();
+        let (_, locale) = self.state.build_local_provider_ctx();
         let final_conclusion = match explicit_conclusion.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(text) => text.to_string(),
+            Some(text) if !needs_human_decoding(text, locale, &huddle_doc_ids) => text.to_string(),
+            Some(raw_draft) => {
+                tracing::warn!(
+                    "[huddle:decode_guard] huddle={} explicit conclusion looked like raw Agent-First wire; running Lead human-translation synthesis",
+                    huddle.id
+                );
+                self.resolve_huddle_synthesis(
+                    &huddle,
+                    lead_agent.as_ref(),
+                    &lead_display_name,
+                    &huddle_messages,
+                    &huddle_docs,
+                    Some(raw_draft),
+                )
+                .await
+            }
             None => {
-                self.resolve_huddle_synthesis(&huddle, lead_agent.as_ref(), &lead_display_name, &huddle_messages)
-                    .await
+                self.resolve_huddle_synthesis(
+                    &huddle,
+                    lead_agent.as_ref(),
+                    &lead_display_name,
+                    &huddle_messages,
+                    &huddle_docs,
+                    None,
+                )
+                .await
             }
         };
 
@@ -782,8 +813,10 @@ impl OrchestratorService {
                     .as_ref()
                     .map(|a| a.id.as_str())
                     .unwrap_or(&huddle.huddle_lead_agent_id);
-                let rendered_conclusion =
-                    render_member_key_mentions(&final_conclusion, &parent.members);
+                let rendered_conclusion = strip_self_directives(&render_member_key_mentions(
+                    &final_conclusion,
+                    &parent.members,
+                ));
                 if let Ok(posted) = msg_repo.add(
                     &parent.id,
                     "agent",
@@ -900,6 +933,8 @@ impl OrchestratorService {
         lead_agent: Option<&crate::domain::agent::Agent>,
         lead_name: &str,
         messages: &[Message],
+        working_docs: &[RoomDoc],
+        lead_draft: Option<&str>,
     ) -> String {
         let substantive: Vec<&Message> = messages
             .iter()
@@ -919,20 +954,290 @@ impl OrchestratorService {
             })
             .collect();
 
-        // Fast path: if the Role Lead JUST authored the final substantive message after peers
-        // already spoke, reuse it directly instead of burning an extra synthesis LLM roundtrip.
-        if let Some(last) = substantive.last() {
-            let lead_id = huddle.huddle_lead_agent_id.as_str();
-            let peers_spoke = substantive.iter().any(|m| m.sender_id != lead_id);
-            if !lead_id.is_empty() && last.sender_id == lead_id && peers_spoke {
-                return last.content.trim().to_string();
+        // Always decode & translate through the Lead's clean stateless synthesis turn: internal
+        // huddle messages use Agent-First compressed notation and huddle-local `REF:#id` docs
+        // that must NEVER be copied verbatim into the main group.
+        let (local_ctx, locale) = self.state.build_local_provider_ctx();
+        let synth_input =
+            build_huddle_synthesis_input(messages, working_docs, lead_draft, locale);
+
+        if let Some(lead) = lead_agent {
+            if !synth_input.is_empty() {
+                let emit_parent_status = |status: &str| {
+                    if !huddle.parent_room_id.is_empty() {
+                        self.state.events.emit(DomainEvent::AgentStatus {
+                            room_id: huddle.parent_room_id.clone(),
+                            agent_id: lead.id.clone(),
+                            agent_name: lead_name.to_string(),
+                            avatar_emoji: lead.avatar_emoji.clone(),
+                            avatar_color: lead.avatar_color.clone(),
+                            status: status.to_string(),
+                            trace_id: None,
+                            parent_msg_id: huddle.parent_msg_id,
+                            hop: None,
+                            replace_msg_id: None,
+                            triggered_by_name: if status == "thinking" {
+                                "角色小群汇总".to_string()
+                            } else {
+                                String::new()
+                            },
+                            session_id: String::new(),
+                            error: String::new(),
+                            status_code: String::new(),
+                            status_params: Map::new(),
+                        });
+                    }
+                };
+
+                let mut readonly_lead = lead.clone();
+                readonly_lead.sandbox_mode = "readonly".to_string();
+                let synth_prompt =
+                    build_huddle_synthesize_prompt(&huddle.name, lead_name, &synth_input, locale);
+                emit_parent_status("thinking");
+                let turn = run_provider_turn(
+                    &readonly_lead.provider,
+                    &readonly_lead,
+                    huddle,
+                    &synth_prompt,
+                    "",
+                    "",
+                    &[],
+                    HUDDLE_SYNTHESIS_TIMEOUT_SECS,
+                    Some(&local_ctx),
+                    None,
+                )
+                .await;
+                emit_parent_status("idle");
+
+                if turn.error.is_empty() && !turn.text.trim().is_empty() {
+                    return turn.text.trim().to_string();
+                }
+                tracing::warn!(
+                    "[huddle:synth_failed] huddle={} lead={} err={}",
+                    huddle.id,
+                    lead.id,
+                    turn.error
+                );
             }
         }
 
-        let transcript = substantive
+        // Deterministic fallback if synthesis LLM failed or transcript was empty.
+        if let Some(raw) = lead_draft.map(str::trim).filter(|s| !s.is_empty()) {
+            return format!("【角色小群「{}」汇总】\n\n{}", huddle.name, raw);
+        }
+        if let Some(last) = substantive.last() {
+            return format!(
+                "【角色小群「{}」汇总】\n\n{}",
+                huddle.name,
+                last.content.trim()
+            );
+        }
+        format!("角色小群「{}」已结束讨论并归档。", huddle.name)
+    }
+}
+
+/// Remove fenced code blocks and inline backtick spans so prose-level guardrails do not penalize
+/// code symbols, file paths, or CLI flags.
+fn strip_inline_code_and_fences(text: &str) -> String {
+    let no_fences = strip_code(text);
+    let mut out = String::with_capacity(no_fences.len());
+    let mut in_tick = false;
+    for ch in no_fences.chars() {
+        if ch == '`' {
+            in_tick = !in_tick;
+            out.push(' ');
+        } else if !in_tick {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Detect wire `REF:#N` pointers or dangling huddle-local working doc `#N` references that do not
+/// exist in the parent main group. Main-group doc IDs (outside `huddle_doc_ids`) are unaffected.
+fn contains_huddle_doc_ref(plain: &str, huddle_doc_ids: &[i64]) -> bool {
+    let bytes = plain.as_bytes();
+    let upper = plain.to_ascii_uppercase();
+    let ubytes = upper.as_bytes();
+
+    // 1. Explicit pass-by-reference wire marker: `REF:#<digits>` (with optional space).
+    let mut idx = 0usize;
+    while idx + 4 <= ubytes.len() {
+        if &ubytes[idx..idx + 4] == b"REF:" {
+            let left_ok = idx == 0
+                || !(ubytes[idx - 1].is_ascii_alphanumeric() || ubytes[idx - 1] == b'_');
+            if left_ok {
+                let mut cur = idx + 4;
+                while cur < ubytes.len() && ubytes[cur].is_ascii_whitespace() {
+                    cur += 1;
+                }
+                if cur < ubytes.len() && ubytes[cur] == b'#' {
+                    cur += 1;
+                    if cur < ubytes.len() && ubytes[cur].is_ascii_digit() {
+                        return true;
+                    }
+                }
+            }
+        }
+        idx += 1;
+    }
+
+    if huddle_doc_ids.is_empty() {
+        return false;
+    }
+
+    // 2. Dangling `#<id>` reference matching one of this huddle's own working documents.
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'#' {
+            let left_ok =
+                i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+            if left_ok {
+                let mut end = i + 1;
+                while end < bytes.len() && bytes[end].is_ascii_digit() {
+                    end += 1;
+                }
+                if end > i + 1 {
+                    let right_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+                    if right_ok {
+                        if let Ok(id) = plain[i + 1..end].parse::<i64>() {
+                            if huddle_doc_ids.contains(&id) {
+                                return true;
+                            }
+                        }
+                    }
+                    i = end;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Deterministic exit-boundary guardrail: returns `true` if a candidate main-group conclusion still
+/// looks like raw Agent-First internal wire (dangling huddle-local `REF:#N` / doc IDs, symbolic
+/// wire markers, or non-Chinese telegraphic output on a `zh-CN` room) and therefore must be
+/// decoded & translated via `resolve_huddle_synthesis` before posting to the main group.
+pub(crate) fn needs_human_decoding(
+    text: &str,
+    locale: PromptLocale,
+    huddle_doc_ids: &[i64],
+) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let plain = strip_inline_code_and_fences(trimmed);
+    let upper = plain.to_ascii_uppercase();
+
+    if contains_huddle_doc_ref(&plain, huddle_doc_ids) {
+        return true;
+    }
+
+    if upper.contains("[AGENT_FIRST")
+        || upper.contains("EVID[")
+        || upper.contains("RISK[")
+        || upper.contains("DECIDE[")
+    {
+        return true;
+    }
+
+    let arrow_count = plain.chars().filter(|&c| c == '⇒').count();
+    if arrow_count >= 2 {
+        return true;
+    }
+
+    let mut wire_prefix_lines = 0usize;
+    for line in plain.lines() {
+        let stripped = line
+            .trim_start()
+            .trim_start_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | ')' | '-' | '*' | '•'))
+            .trim_start();
+        let line_upper = stripped.to_ascii_uppercase();
+        if line_upper.starts_with("POS:")
+            || line_upper.starts_with("VETO:")
+            || line_upper.starts_with("ACK:")
+            || line_upper.starts_with("DELTA:")
+            || stripped.starts_with("Δ:")
+        {
+            wire_prefix_lines += 1;
+        }
+    }
+    if wire_prefix_lines >= 2 || (wire_prefix_lines >= 1 && arrow_count >= 1) {
+        return true;
+    }
+
+    if locale == PromptLocale::ZhCn {
+        let mut cjk = 0usize;
+        let mut ascii_alpha = 0usize;
+        for ch in plain.chars() {
+            if ('\u{4E00}'..='\u{9FFF}').contains(&ch) {
+                cjk += 1;
+            } else if ch.is_ascii_alphabetic() {
+                ascii_alpha += 1;
+            }
+        }
+        let total = cjk + ascii_alpha;
+        if total >= 40 && cjk * 100 < total * 15 {
+            return true;
+        }
+    }
+
+    false
+}
+
+/// Assemble the complete synthesis input for `build_huddle_synthesize_prompt`, including:
+/// 1. Opening topic brief (constraints & original question)
+/// 2. Chronological internal huddle chat turns
+/// 3. Full huddle-local working docs (pass-by-reference drafts invisible to the main group)
+/// 4. Optional Lead raw draft (if `conclude_role_huddle` tripped `needs_human_decoding`)
+pub(crate) fn build_huddle_synthesis_input(
+    messages: &[Message],
+    working_docs: &[RoomDoc],
+    lead_draft: Option<&str>,
+    locale: PromptLocale,
+) -> String {
+    let mut blocks: Vec<String> = Vec::new();
+
+    if let Some(opening) = messages.iter().find(|m| {
+        m.meta
+            .get("is_huddle_opening")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+            && !m.content.trim().is_empty()
+    }) {
+        let label = match locale {
+            PromptLocale::ZhCn => "【小群开题背景与约束】",
+            PromptLocale::EnUs => "[Huddle Opening Brief & Constraints]",
+        };
+        blocks.push(format!("{label}\n{}", take_chars(opening.content.trim(), 1200)));
+    }
+
+    let substantive: Vec<&Message> = messages
+        .iter()
+        .filter(|m| {
+            m.sender_type != "system"
+                && !m
+                    .meta
+                    .get("is_huddle_opening")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+                && !m
+                    .meta
+                    .get("is_admin_intervention")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+                && !m.content.trim().is_empty()
+        })
+        .collect();
+
+    if !substantive.is_empty() {
+        let chat_transcript = substantive
             .iter()
             .rev()
-            .take(12)
+            .take(16)
             .collect::<Vec<_>>()
             .into_iter()
             .rev()
@@ -947,47 +1252,61 @@ impl OrchestratorService {
                 } else {
                     format!("{} ({prov})", m.sender_name)
                 };
-                format!("【{tag}】\n{}", take_chars(m.content.trim(), 1200))
+                format!("【{tag}】\n{}", take_chars(m.content.trim(), 1500))
             })
             .collect::<Vec<_>>()
             .join("\n\n");
-
-        if let Some(lead) = lead_agent {
-            if !transcript.is_empty() {
-                let (local_ctx, locale) = self.state.build_local_provider_ctx();
-                let mut readonly_lead = lead.clone();
-                readonly_lead.sandbox_mode = "readonly".to_string();
-                let synth_prompt =
-                    build_huddle_synthesize_prompt(&huddle.name, lead_name, &transcript, locale);
-                let turn = run_provider_turn(
-                    &readonly_lead.provider,
-                    &readonly_lead,
-                    huddle,
-                    &synth_prompt,
-                    "",
-                    "",
-                    &[],
-                    HUDDLE_SYNTHESIS_TIMEOUT_SECS,
-                    Some(&local_ctx),
-                    None,
-                )
-                .await;
-                if turn.error.is_empty() && !turn.text.trim().is_empty() {
-                    return turn.text.trim().to_string();
-                }
-            }
-        }
-
-        // Deterministic fallback if synthesis LLM failed or transcript was empty.
-        if let Some(last) = substantive.last() {
-            return format!(
-                "【角色小群「{}」汇总】\n\n{}",
-                huddle.name,
-                last.content.trim()
-            );
-        }
-        format!("角色小群「{}」已结束讨论并归档。", huddle.name)
+        blocks.push(chat_transcript);
     }
+
+    if !working_docs.is_empty() {
+        let mut sorted_docs: Vec<&RoomDoc> = working_docs.iter().collect();
+        sorted_docs.sort_by_key(|d| d.id);
+        let mut doc_entries = Vec::new();
+        let mut remaining_budget = HUDDLE_SYNTH_MAX_TOTAL_DOC_CHARS;
+        for doc in sorted_docs {
+            if remaining_budget < 200 {
+                break;
+            }
+            let cap = HUDDLE_SYNTH_MAX_DOC_CHARS.min(remaining_budget);
+            let body = take_chars(doc.content.trim(), cap);
+            remaining_budget = remaining_budget.saturating_sub(body.chars().count());
+            let author = if doc.author_name.trim().is_empty() {
+                "member"
+            } else {
+                doc.author_name.trim()
+            };
+            doc_entries.push(format!(
+                "--- Huddle Working Doc #{} (v{} · {} · by {}) ---\n{}",
+                doc.id, doc.version, doc.title, author, body
+            ));
+        }
+        if !doc_entries.is_empty() {
+            let docs_header = match locale {
+                PromptLocale::ZhCn => {
+                    "=== 小群内部工作文档（仅本小群可见，主群不可见；请完整消化并翻译其中结论，严禁在主群结论里残留 REF:#编号 或这些小群文档号） ==="
+                }
+                PromptLocale::EnUs => {
+                    "=== Huddle-Local Working Docs (NOT visible in main group; fully absorb & translate their conclusions—NEVER leave REF:#id or these huddle doc numbers in the main-group report) ==="
+                }
+            };
+            blocks.push(format!("{docs_header}\n\n{}", doc_entries.join("\n\n")));
+        }
+    }
+
+    if let Some(raw) = lead_draft.map(str::trim).filter(|s| !s.is_empty()) {
+        let draft_header = match locale {
+            PromptLocale::ZhCn => {
+                "【主骨干待解码原始草稿（含内部速记或小群引用，必须彻底翻译为面向主群的正常中文，严禁照抄）】"
+            }
+            PromptLocale::EnUs => {
+                "[Lead Raw Draft Requiring Human Translation (contains internal shorthand or huddle refs; fully rewrite into natural main-group prose)]"
+            }
+        };
+        blocks.push(format!("{draft_header}\n{}", take_chars(raw, 2400)));
+    }
+
+    blocks.join("\n\n")
 }
 
 #[cfg(test)]
@@ -1400,5 +1719,129 @@ mod tests {
         .unwrap();
         assert!(empty_listed["result"]["tools"].as_array().unwrap().is_empty());
         let _ = std::fs::remove_file(&db_path);
+    }
+
+    #[test]
+    fn needs_human_decoding_catches_agent_first_wire_and_huddle_doc_refs_without_false_positives() {
+        let huddle_docs = [6_i64, 7_i64];
+
+        // 1. Raw Agent-First wire with REF:#N, ⇒ arrows, and English telegraphic shorthand.
+        let leaked_wire = "REF:#7 (delta on #6)\n1. KERNEL: pdf2docx default, CONF 0.7 — conditional on scenario A.\n2. DECISIVE: soffice = external binary ⇒ 保留 as phase-2 optional engine.";
+        assert!(needs_human_decoding(leaked_wire, PromptLocale::ZhCn, &huddle_docs));
+        assert!(needs_human_decoding(leaked_wire, PromptLocale::EnUs, &huddle_docs));
+
+        // 2. Dangling huddle-local working doc ID (#7) fails even inside Chinese prose.
+        let dangling_huddle_ref = "经过内部对齐，我们综合了 #7 中的接口预留方案，建议一期先采用方案 A。";
+        assert!(needs_human_decoding(dangling_huddle_ref, PromptLocale::ZhCn, &huddle_docs));
+
+        // 3. Legitimate main-group doc citation (#3) + heavy code identifiers MUST pass!
+        let clean_zh = "基于主群文档 #3 v2 的约束，开发侧统一建议一期默认采用 `pdf2docx`，并将 `soffice --headless` 保留为二期可选引擎。\n- 接口预留：`ConverterEngine.convert()` 预留 `workdir` 与 `timeout_s`，原子重命名由外层 service 统一接管。\n- 许可风险：内部小工具使用无传播触发；若未来随产品分发需提前评估 PyMuPDF AGPL-3.0 隔离。";
+        assert!(!needs_human_decoding(clean_zh, PromptLocale::ZhCn, &huddle_docs));
+
+        // 4. Clean Chinese conclusion with high technical term density passes cleanly.
+        let code_heavy_zh = "最终建议采用 Redis 主存 + 30s 本地弱一致缓存，配合 `singleflight` 防击穿。";
+        assert!(!needs_human_decoding(code_heavy_zh, PromptLocale::ZhCn, &huddle_docs));
+
+        // 5. Explicit Agent-First protocol markers caught regardless of locale.
+        assert!(needs_human_decoding(
+            "POS: option A > option B\nEVID[inferred]: lower cold start latency.",
+            PromptLocale::EnUs,
+            &[]
+        ));
+        assert!(needs_human_decoding(
+            "建议如下：DECIDE[human]: choose license model A or B",
+            PromptLocale::ZhCn,
+            &[]
+        ));
+
+        // 6. English-only telegraphic conclusion on ZhCn room triggers Chinese decoding,
+        //    whereas normal English prose on EnUs room passes without extra roundtrip.
+        let english_prose = "We recommend keeping pdf2docx as the default phase-1 engine while reserving workdir and timeout parameters on the converter interface for optional phase-2 backends.";
+        assert!(needs_human_decoding(english_prose, PromptLocale::ZhCn, &[]));
+        assert!(!needs_human_decoding(english_prose, PromptLocale::EnUs, &[]));
+    }
+
+    #[test]
+    fn build_huddle_synthesis_input_inlines_opening_chat_working_docs_and_raw_draft() {
+        let mut opening_meta = Map::new();
+        opening_meta.insert("is_huddle_opening".into(), json!(true));
+        let messages = vec![
+            Message {
+                id: 10,
+                room_id: "h1".into(),
+                sender_type: "agent".into(),
+                sender_id: "ag_4".into(),
+                sender_name: "开发专家".into(),
+                content: "[TOPIC] 转换内核选型".into(),
+                attachments: vec![],
+                mentions: vec![],
+                meta: opening_meta,
+                created_at: 1.0,
+            },
+            Message {
+                id: 11,
+                room_id: "h1".into(),
+                sender_type: "agent".into(),
+                sender_id: "ag_5".into(),
+                sender_name: "开发老王".into(),
+                content: "REF:#6\nPOS: pdf2docx default".into(),
+                attachments: vec![],
+                mentions: vec![],
+                meta: Map::new(),
+                created_at: 2.0,
+            },
+        ];
+        let docs = vec![
+            RoomDoc {
+                id: 7,
+                room_id: "h1".into(),
+                title: "Lead delta notes".into(),
+                category: "note".into(),
+                summary: "delta".into(),
+                content: "DOC7_RESERVE_WORKDIR_AND_TIMEOUT".into(),
+                author_agent_id: "ag_4".into(),
+                author_name: "开发专家".into(),
+                source_msg_id: Some(12),
+                parent_doc_id: Some(6),
+                relation: "review".into(),
+                version: 1,
+                promoted_project_doc_id: None,
+                promoted_version: 0,
+                created_at: 3.0,
+                updated_at: 3.0,
+            },
+            RoomDoc {
+                id: 6,
+                room_id: "h1".into(),
+                title: "Peer kernel analysis".into(),
+                category: "decision".into(),
+                summary: "kernel".into(),
+                content: "DOC6_IN_PROCESS_REPRODUCIBILITY".into(),
+                author_agent_id: "ag_5".into(),
+                author_name: "开发老王".into(),
+                source_msg_id: Some(11),
+                parent_doc_id: None,
+                relation: String::new(),
+                version: 1,
+                promoted_project_doc_id: None,
+                promoted_version: 0,
+                created_at: 2.0,
+                updated_at: 2.0,
+            },
+        ];
+
+        let input = build_huddle_synthesis_input(
+            &messages,
+            &docs,
+            Some("REF:#7 raw shorthand draft"),
+            PromptLocale::ZhCn,
+        );
+        assert!(input.contains("转换内核选型"));
+        assert!(input.contains("REF:#6"));
+        assert!(input.contains("DOC6_IN_PROCESS_REPRODUCIBILITY"));
+        assert!(input.contains("DOC7_RESERVE_WORKDIR_AND_TIMEOUT"));
+        assert!(input.contains("REF:#7 raw shorthand draft"));
+        // Working docs are ordered chronologically (#6 before #7) for coherent decoding.
+        assert!(input.find("DOC6_IN_PROCESS_REPRODUCIBILITY").unwrap() < input.find("DOC7_RESERVE_WORKDIR_AND_TIMEOUT").unwrap());
     }
 }

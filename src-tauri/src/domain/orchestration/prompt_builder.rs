@@ -1114,13 +1114,13 @@ pub fn build_turn_prompt_with_memory(
         if room.is_huddle() {
             let huddle_resume_line = match (locale, room.huddle_lead_agent_id == agent.id) {
                 (PromptLocale::ZhCn, true) => format!(
-                    "{roster_update_line}[HUDDLE_RESUME | AGENT_FIRST | ROLE=LEAD] Internal turns: telegraphic English/symbols <=12 lines (offload detail to huddle working doc -> REF:#id). Exit ONLY: conclude tool (translate to clear 中文) OR `【结论: NEED_HUMAN】` in clear 中文."
+                    "{roster_update_line}[HUDDLE_RESUME | AGENT_FIRST | ROLE=LEAD] Internal turns: telegraphic English/symbols <=12 lines (offload detail to huddle working doc -> REF:#id; to challenge a peer add standalone `NEXT: @ag_x`). Exit ONLY: conclude tool (fully decoded self-contained 中文 for main group; NO REF:#id or raw shorthand) OR `【结论: NEED_HUMAN】` in clear 中文."
                 ),
                 (PromptLocale::ZhCn, false) => format!(
                     "{roster_update_line}[HUDDLE_RESUME | AGENT_FIRST | ROLE=PEER] NO prose/Chinese essays. Telegraphic English/symbols <=12 lines; offload depth to huddle working doc -> REF:#id. Escalate blockers via `DECIDE[human]: ...` (never halt directly)."
                 ),
                 (PromptLocale::EnUs, true) => format!(
-                    "{roster_update_line}[HUDDLE_RESUME | AGENT_FIRST | ROLE=LEAD] Internal turns: telegraphic shorthand <=12 lines (offload detail to huddle working doc -> REF:#id). Exit ONLY: conclude tool (clear human English) OR `【结论: NEED_HUMAN】` in clear English."
+                    "{roster_update_line}[HUDDLE_RESUME | AGENT_FIRST | ROLE=LEAD] Internal turns: telegraphic shorthand <=12 lines (offload detail to huddle working doc -> REF:#id; to challenge a peer add standalone `NEXT: @ag_x`). Exit ONLY: conclude tool (fully decoded self-contained human English for main group; NO REF:#id or raw shorthand) OR `【结论: NEED_HUMAN】` in clear English."
                 ),
                 (PromptLocale::EnUs, false) => format!(
                     "{roster_update_line}[HUDDLE_RESUME | AGENT_FIRST | ROLE=PEER] NO prose essays. Telegraphic shorthand <=12 lines; offload depth to huddle working doc -> REF:#id. Escalate blockers via `DECIDE[human]: ...` (never halt directly)."
