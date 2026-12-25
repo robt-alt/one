@@ -3,6 +3,12 @@ import type React from "react";
 import type { Editor } from "@tiptap/core";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
+import {
+  collectSelfAndDescendantIds,
+  normalizeRoomDocRelation,
+  roomDocRelationI18nKey,
+  type CanonicalRoomDocRelation,
+} from "@/features/chat/roomDocLineage";
 import { BlockHandleOverlay } from "@/features/projectSpace/editor/BlockHandleOverlay";
 import { DocOutlineNav } from "@/features/projectSpace/editor/DocOutlineNav";
 import { extractOutlineFromMarkdown } from "@/features/projectSpace/editor/docOutline";
@@ -413,8 +419,10 @@ interface RoomDocDockProps {
  */
 export const RoomDocDock: React.FC<RoomDocDockProps> = ({ room, docId, onCollapse }) => {
   const { t } = useTranslation(["chat", "projectSpace", "common"]);
+  const rooms = useAppStore((s) => s.rooms);
   const roomDocs = useAppStore((s) => s.roomDocsByRoom[room.id] || EMPTY_DOCS);
   const setRoomDocs = useAppStore((s) => s.setRoomDocs);
+  const upsertRoomDoc = useAppStore((s) => s.upsertRoomDoc);
   const removeRoomDoc = useAppStore((s) => s.removeRoomDoc);
   const openRoomDocDock = useAppStore((s) => s.openRoomDocDock);
   const openProjectSpaceDrawer = useAppStore((s) => s.openProjectSpaceDrawer);
@@ -425,19 +433,89 @@ export const RoomDocDock: React.FC<RoomDocDockProps> = ({ room, docId, onCollaps
   const [showList, setShowList] = useState(false);
   const [editing, setEditing] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [editingLineage, setEditingLineage] = useState(false);
+  const [savingLineage, setSavingLineage] = useState(false);
+  const derivingRef = useRef(false);
 
   const isDissolved = Boolean(room.dissolved_at);
+  const docById = useMemo(() => new Map(roomDocs.map((d) => [d.id, d])), [roomDocs]);
   const doc = useMemo(
-    () => roomDocs.find((d) => d.id === docId) || null,
-    [roomDocs, docId]
+    () => docById.get(docId) || null,
+    [docById, docId]
   );
+  const parentDoc = useMemo(
+    () => (doc && doc.parent_doc_id !== null ? docById.get(doc.parent_doc_id) || null : null),
+    [doc, docById]
+  );
+  const childDocs = useMemo(
+    () => (doc ? roomDocs.filter((d) => d.parent_doc_id === doc.id) : EMPTY_DOCS),
+    [doc, roomDocs]
+  );
+  const eligibleParents = useMemo(() => {
+    if (!doc) return EMPTY_DOCS;
+    const excluded = collectSelfAndDescendantIds(roomDocs, doc.id);
+    return roomDocs.filter((d) => !excluded.has(d.id));
+  }, [doc, roomDocs]);
 
   useEffect(() => {
     setShowList(false);
+    setEditingLineage(false);
     setEditing(Boolean(doc && !doc.content.trim() && !isDissolved));
     // Reset only when switching to another doc ID.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [docId, room.id]);
+
+  const handleUpdateLineage = async (
+    nextParentId: number | null,
+    nextRelation: CanonicalRoomDocRelation
+  ) => {
+    if (!doc || savingLineage || isDissolved) return;
+    setSavingLineage(true);
+    try {
+      const updated = await ipc.updateRoomDoc(room.id, doc.id, {
+        parent_doc_id: nextParentId,
+        relation: nextParentId !== null ? nextRelation : "",
+        bump_version: false,
+      });
+      upsertRoomDoc(updated);
+      toast(
+        nextParentId !== null
+          ? t("chat:roomDocs.lineage.parentUpdatedToast")
+          : t("chat:roomDocs.lineage.parentClearedToast")
+      );
+      if (nextParentId === null) {
+        setEditingLineage(false);
+      }
+    } catch (e) {
+      toast((e as Error).message);
+    } finally {
+      setSavingLineage(false);
+    }
+  };
+
+  const handleDeriveChildDoc = async () => {
+    if (!doc || derivingRef.current || isDissolved) return;
+    derivingRef.current = true;
+    try {
+      const selfName = resolveSelfNickname(rooms, room.id, t("common:labels.meShort"));
+      const created = await ipc.createRoomDoc(room.id, {
+        title: t("projectSpace:inline.untitledDoc"),
+        category: "design",
+        summary: "",
+        content: "",
+        author_agent_id: "user",
+        author_name: selfName,
+        parent_doc_id: doc.id,
+        relation: "derived",
+      });
+      upsertRoomDoc(created);
+      openRoomDocDock(room.id, created.id);
+    } catch (e) {
+      toast((e as Error).message);
+    } finally {
+      derivingRef.current = false;
+    }
+  };
 
   useEffect(() => {
     if (doc) return;
@@ -537,6 +615,8 @@ export const RoomDocDock: React.FC<RoomDocDockProps> = ({ room, docId, onCollaps
               const itemStale =
                 item.promoted_project_doc_id !== null && item.version > item.promoted_version;
               const itemPromoted = item.promoted_project_doc_id !== null && !itemStale;
+              const itemParent =
+                item.parent_doc_id !== null ? docById.get(item.parent_doc_id) || null : null;
               return (
                 <button
                   key={item.id}
@@ -562,6 +642,13 @@ export const RoomDocDock: React.FC<RoomDocDockProps> = ({ room, docId, onCollaps
                           : t("chat:roomDocs.statusRoomOnly")}
                     </span>
                   </div>
+                  {itemParent && (
+                    <div className="rdoc-dock-list-lineage">
+                      <span aria-hidden="true">↳</span>{" "}
+                      {t(roomDocRelationI18nKey(item.relation))}{" "}
+                      {t("chat:roomDocs.lineage.quotedTitle", { title: itemParent.title })}
+                    </div>
+                  )}
                   {item.summary && (
                     <div className="rdoc-dock-list-summary">{item.summary}</div>
                   )}
@@ -660,7 +747,114 @@ export const RoomDocDock: React.FC<RoomDocDockProps> = ({ room, docId, onCollaps
                     <span>{t("chat:roomDocs.locateSourceMsg", { id: doc.source_msg_id })}</span>
                   </button>
                 )}
+                {!isDissolved && eligibleParents.length > 0 && (
+                  <button
+                    type="button"
+                    className={`rdoc-dock-source-btn ${editingLineage ? "is-active" : ""}`}
+                    onClick={() => setEditingLineage((v) => !v)}
+                  >
+                    <span>
+                      {parentDoc
+                        ? t("chat:roomDocs.lineage.editLinkBtn")
+                        : t("chat:roomDocs.lineage.linkParentBtn")}
+                    </span>
+                  </button>
+                )}
+                {!isDissolved && (
+                  <button
+                    type="button"
+                    className="rdoc-dock-source-btn"
+                    onClick={() => void handleDeriveChildDoc()}
+                  >
+                    <span>{t("chat:roomDocs.lineage.deriveNewBtn")}</span>
+                  </button>
+                )}
               </div>
+
+              {(parentDoc || childDocs.length > 0 || editingLineage) && (
+                <div className="rdoc-dock-lineage">
+                  {parentDoc && (
+                    <div className="rdoc-dock-lineage-line">
+                      <button
+                        type="button"
+                        className="room-doc-lineage-btn"
+                        title={t("chat:roomDocs.lineage.openParentTip", { title: parentDoc.title })}
+                        onClick={() => openRoomDocDock(room.id, parentDoc.id)}
+                      >
+                        <span className="room-doc-lineage-arrow" aria-hidden="true">↳</span>
+                        <span className="room-doc-lineage-verb">
+                          {t(roomDocRelationI18nKey(doc.relation))}
+                        </span>
+                        <span className="room-doc-lineage-target">
+                          {t("chat:roomDocs.lineage.quotedTitle", { title: parentDoc.title })}
+                        </span>
+                      </button>
+                    </div>
+                  )}
+
+                  {childDocs.length > 0 && (
+                    <div className="rdoc-dock-lineage-children">
+                      <span className="rdoc-dock-lineage-label">
+                        {t("chat:roomDocs.lineage.childrenLabel")}：
+                      </span>
+                      {childDocs.map((child) => (
+                        <button
+                          key={child.id}
+                          type="button"
+                          className="rdoc-dock-child-chip"
+                          onClick={() => openRoomDocDock(room.id, child.id)}
+                        >
+                          <FileTextIcon size={11} />
+                          <span>{child.title}</span>
+                          <span className="rdoc-dock-child-ver">v{child.version}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {editingLineage && !isDissolved && (
+                    <div className="rdoc-dock-lineage-editor">
+                      <div className="rdoc-dock-lineage-select">
+                        <Select
+                          value={doc.parent_doc_id !== null ? String(doc.parent_doc_id) : ""}
+                          disabled={savingLineage}
+                          onChange={(val) => {
+                            const nextParent = val ? Number(val) : null;
+                            const nextRel = normalizeRoomDocRelation(doc.relation);
+                            void handleUpdateLineage(nextParent, nextRel);
+                          }}
+                          options={[
+                            { value: "", label: t("chat:roomDocs.lineage.parentNone") },
+                            ...eligibleParents.map((cand) => ({
+                              value: String(cand.id),
+                              label: `#${cand.id} ${cand.title}`,
+                            })),
+                          ]}
+                        />
+                      </div>
+                      {doc.parent_doc_id !== null && (
+                        <div className="rdoc-dock-lineage-rel-select">
+                          <Select
+                            value={normalizeRoomDocRelation(doc.relation)}
+                            disabled={savingLineage}
+                            onChange={(val) => {
+                              void handleUpdateLineage(
+                                doc.parent_doc_id,
+                                normalizeRoomDocRelation(val)
+                              );
+                            }}
+                            options={[
+                              { value: "derived", label: t("chat:roomDocs.lineage.relationDerived") },
+                              { value: "review", label: t("chat:roomDocs.lineage.relationReview") },
+                              { value: "reference", label: t("chat:roomDocs.lineage.relationReference") },
+                            ]}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {doc.summary && (
                 <div className="rdoc-dock-summary-box">{doc.summary}</div>

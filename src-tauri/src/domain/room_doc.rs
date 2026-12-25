@@ -1,6 +1,35 @@
 use serde::{Deserialize, Serialize};
 
-use crate::domain::project_doc::normalize_doc_category;
+use crate::domain::project_doc::{deserialize_double_option, normalize_doc_category};
+
+pub fn normalize_room_doc_relation(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "review" | "audit" | "qa" | "test" | "评审" | "审查" | "复审" | "验收" | "测试" => "review",
+        "reference" | "ref" | "based_on" | "参考" | "依据" | "调研" => "reference",
+        _ => "derived",
+    }
+}
+
+pub fn infer_room_doc_relation(raw: &str, title: &str, author_role_key: &str) -> &'static str {
+    let trimmed = raw.trim();
+    if !trimmed.is_empty() {
+        return normalize_room_doc_relation(trimmed);
+    }
+    let t_low = title.to_ascii_lowercase();
+    if author_role_key == "review"
+        || title.contains("评审")
+        || title.contains("审查")
+        || title.contains("复审")
+        || title.contains("验收")
+        || title.contains("测试报告")
+        || t_low.contains("review")
+        || t_low.contains("audit")
+    {
+        "review"
+    } else {
+        "derived"
+    }
+}
 
 /// Room-scoped collaborative document created during group discussions (like an Artifact / spec).
 /// Strictly isolated to its `room_id` and invisible to Project Space, other rooms, `@` project
@@ -16,6 +45,8 @@ pub struct RoomDoc {
     pub author_agent_id: String,
     pub author_name: String,
     pub source_msg_id: Option<i64>,
+    pub parent_doc_id: Option<i64>,
+    pub relation: String,
     pub version: i64,
     pub promoted_project_doc_id: Option<i64>,
     pub promoted_version: i64,
@@ -48,6 +79,10 @@ pub struct CreateRoomDocInput {
     pub author_name: String,
     #[serde(default)]
     pub source_msg_id: Option<i64>,
+    #[serde(default)]
+    pub parent_doc_id: Option<i64>,
+    #[serde(default)]
+    pub relation: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -58,6 +93,9 @@ pub struct UpdateRoomDocInput {
     pub content: Option<String>,
     pub author_agent_id: Option<String>,
     pub author_name: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub parent_doc_id: Option<Option<i64>>,
+    pub relation: Option<String>,
     /// Optional version bump control (default `true` when substantive fields change).
     #[serde(default)]
     pub bump_version: Option<bool>,

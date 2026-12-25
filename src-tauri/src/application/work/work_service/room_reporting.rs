@@ -183,6 +183,7 @@ impl WorkService {
                 author_agent_id: Some(author_agent_id.to_string()),
                 author_name: Some(author_name.to_string()),
                 bump_version: None,
+                ..Default::default()
             };
             repo.update(room_id, prev.id, &patch)
                 .ok()
@@ -199,6 +200,7 @@ impl WorkService {
                     author_agent_id: author_agent_id.to_string(),
                     author_name: author_name.to_string(),
                     source_msg_id: None,
+                    ..Default::default()
                 },
             )
             .ok()

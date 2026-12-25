@@ -41,7 +41,9 @@ use crate::domain::orchestration::prompt_builder::{
     HANDOFF_AUTO_LINK_BUDGET_CHARS, HANDOFF_AUTO_LINK_MAX_DOCS,
 };
 use crate::domain::orchestration::prompt_templates::{render_template, PromptId, PromptLocale};
-use crate::domain::room_doc::{CreateRoomDocInput, UpdateRoomDocInput};
+use crate::domain::room_doc::{
+    infer_room_doc_relation, normalize_room_doc_relation, CreateRoomDocInput, UpdateRoomDocInput,
+};
 use crate::domain::orchestration::routing_pipeline::{
     evaluate_relay_routing, trace_has_unapproved_write_permission, RelayAction, RelayContext,
 };
@@ -578,6 +580,13 @@ impl OrchestratorService {
                             inlined_docs.len(),
                             extra_doc_refs.len()
                         );
+                        if let Some(ref lease) = mcp_lease {
+                            let seeded: Vec<(i64, String, i64)> = auto_linked_room_docs
+                                .iter()
+                                .map(|(id, title, ver, _)| (*id, title.clone(), *ver))
+                                .collect();
+                            lease.seed_fetched_room_docs(&seeded);
+                        }
                         Some(build_incoming_handoff_section(
                             &pm.sender_name,
                             &card,
@@ -1008,7 +1017,25 @@ impl OrchestratorService {
         // event pipeline as `write_room_doc`.
         if is_group_chat && !room.is_dissolved() {
             let text_room_docs = extract_room_doc_directives(&result.text);
+            let caller_role_key = normalize_role_key(&agent.title);
             for rd in text_room_docs {
+                let inferred_parent = rd.parent_doc_id.or_else(|| {
+                    if mcp_effects.fetched_room_docs.len() == 1 {
+                        Some(mcp_effects.fetched_room_docs[0].0)
+                    } else {
+                        None
+                    }
+                });
+                let inferred_relation = if inferred_parent.is_some() {
+                    infer_room_doc_relation(
+                        rd.relation.as_deref().unwrap_or(""),
+                        &rd.title,
+                        caller_role_key,
+                    )
+                    .to_string()
+                } else {
+                    String::new()
+                };
                 let saved_pair = if let Some(did) = rd.doc_id {
                     match room_doc_repo.update(
                         &room_id,
@@ -1020,6 +1047,11 @@ impl OrchestratorService {
                             content: Some(rd.content.clone()),
                             author_agent_id: Some(agent_id.clone()),
                             author_name: Some(display_name.clone()),
+                            parent_doc_id: rd.parent_doc_id.filter(|&p| p != did).map(Some),
+                            relation: rd
+                                .relation
+                                .as_deref()
+                                .map(|r| normalize_room_doc_relation(r).to_string()),
                             bump_version: None,
                         },
                     ) {
@@ -1042,6 +1074,8 @@ impl OrchestratorService {
                                     author_agent_id: agent_id.clone(),
                                     author_name: display_name.clone(),
                                     source_msg_id: None,
+                                    parent_doc_id: inferred_parent,
+                                    relation: inferred_relation.clone(),
                                 },
                             )
                             .ok()
@@ -1062,6 +1096,8 @@ impl OrchestratorService {
                                 author_agent_id: agent_id.clone(),
                                 author_name: display_name.clone(),
                                 source_msg_id: None,
+                                parent_doc_id: inferred_parent,
+                                relation: inferred_relation,
                             },
                         )
                         .ok()

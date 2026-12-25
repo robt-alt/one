@@ -1,6 +1,7 @@
 import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
+import { roomDocRelationI18nKey } from "@/features/chat/roomDocLineage";
 import type { MessageRoomDocRef, RoomDoc } from "@/shared/types/domain";
 import { BookOpenIcon, ChevronRightIcon, FileTextIcon } from "@/shared/ui/Icons";
 
@@ -37,6 +38,10 @@ export const RoomDocCards: React.FC<RoomDocCardsProps> = ({
     <div className="msg-room-doc-cards">
       {refs.map((ref) => {
         const live = roomDocs.find((d) => d.id === ref.id) || null;
+        const parentDoc =
+          live && live.parent_doc_id !== null
+            ? roomDocs.find((d) => d.id === live.parent_doc_id) || null
+            : null;
         const isDeleted = hasLoadedRoomDocs && !live;
         const title = live?.title || ref.title || `#${ref.id}`;
         const category = live?.category || ref.category || "design";
@@ -112,6 +117,27 @@ export const RoomDocCards: React.FC<RoomDocCardsProps> = ({
                   </span>
                 )}
               </div>
+              {parentDoc && (
+                <div className="room-doc-lineage-row is-compact">
+                  <button
+                    type="button"
+                    className="room-doc-lineage-btn"
+                    title={t("chat:roomDocs.lineage.openParentTip", { title: parentDoc.title })}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      openRoomDocDock(roomId, parentDoc.id);
+                    }}
+                  >
+                    <span className="room-doc-lineage-arrow" aria-hidden="true">↳</span>
+                    <span className="room-doc-lineage-verb">
+                      {t(roomDocRelationI18nKey(live?.relation))}
+                    </span>
+                    <span className="room-doc-lineage-target">
+                      {t("chat:roomDocs.lineage.quotedTitle", { title: parentDoc.title })}
+                    </span>
+                  </button>
+                </div>
+              )}
             </div>
 
             <div

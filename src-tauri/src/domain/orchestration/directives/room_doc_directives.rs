@@ -2,6 +2,7 @@ use regex::Regex;
 use std::sync::LazyLock;
 
 use crate::domain::project_doc::normalize_doc_category;
+use crate::domain::room_doc::normalize_room_doc_relation;
 use crate::shared::text::strip_code;
 
 use super::NUMBER_RE;
@@ -22,6 +23,8 @@ pub struct RoomDocDirective {
     pub title: String,
     pub category: Option<String>,
     pub summary: Option<String>,
+    pub parent_doc_id: Option<i64>,
+    pub relation: Option<String>,
     pub content: String,
 }
 
@@ -51,11 +54,22 @@ static TRAILING_DIRECTIVE_GUARD_RE: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
-fn parse_room_doc_header(raw_header: &str) -> (Option<i64>, String, Option<String>, Option<String>) {
+fn parse_room_doc_header(
+    raw_header: &str,
+) -> (
+    Option<i64>,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<i64>,
+    Option<String>,
+) {
     let mut doc_id: Option<i64> = None;
     let mut title = String::new();
     let mut category: Option<String> = None;
     let mut summary: Option<String> = None;
+    let mut parent_doc_id: Option<i64> = None;
+    let mut relation: Option<String> = None;
     let mut positional: Vec<String> = Vec::new();
 
     for seg in raw_header.split(['|', '｜']) {
@@ -78,6 +92,22 @@ fn parse_room_doc_header(raw_header: &str) -> (Option<i64>, String, Option<Strin
                             }
                         }
                     }
+                }
+                "parent" | "parent_id" | "parent_doc_id" | "source_doc_id" | "来源" | "上游"
+                | "延伸自" | "评审自" => {
+                    if let Some(m) = NUMBER_RE.find(val) {
+                        if let Ok(n) = m.as_str().parse::<i64>() {
+                            if n > 0 {
+                                parent_doc_id = Some(n);
+                            }
+                        }
+                    }
+                    if key == "评审自" && relation.is_none() {
+                        relation = Some("review".to_string());
+                    }
+                }
+                "relation" | "rel" | "关系" => {
+                    relation = Some(normalize_room_doc_relation(val).to_string());
                 }
                 "title" | "标题" | "名称" => {
                     title = val.to_string();
@@ -112,7 +142,7 @@ fn parse_room_doc_header(raw_header: &str) -> (Option<i64>, String, Option<Strin
         }
     }
 
-    (doc_id, title, category, summary)
+    (doc_id, title, category, summary, parent_doc_id, relation)
 }
 
 /// Extract all `[ROOM_DOC: ...]...[/ROOM_DOC]` blocks outside outer Markdown code fences.
@@ -133,7 +163,8 @@ pub fn extract_room_doc_directives(text: &str) -> Vec<RoomDocDirective> {
         if !in_outer_fence {
             if let Some(caps) = ROOM_DOC_OPEN_RE.captures(line) {
                 let raw_header = caps.get(1).map(|m| m.as_str()).unwrap_or("");
-                let (doc_id, mut title, category, summary) = parse_room_doc_header(raw_header);
+                let (doc_id, mut title, category, summary, parent_doc_id, relation) =
+                    parse_room_doc_header(raw_header);
                 i += 1;
                 let mut body_lines: Vec<&str> = Vec::new();
                 let mut in_inner_fence = false;
@@ -186,6 +217,8 @@ pub fn extract_room_doc_directives(text: &str) -> Vec<RoomDocDirective> {
                     title,
                     category,
                     summary,
+                    parent_doc_id,
+                    relation,
                     content,
                 });
                 continue;

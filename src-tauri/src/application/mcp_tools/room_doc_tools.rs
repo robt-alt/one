@@ -1,7 +1,10 @@
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
 
-use crate::domain::room_doc::{CreateRoomDocInput, UpdateRoomDocInput};
+use crate::domain::agent::normalize_role_key;
+use crate::domain::room_doc::{
+    infer_room_doc_relation, normalize_room_doc_relation, CreateRoomDocInput, UpdateRoomDocInput,
+};
 use crate::infra::mcp::{
     McpToolAnnotations, McpToolSpec, McpTurnEffects, McpTurnScope, McpWrittenRoomDoc,
     PlatformToolGroup,
@@ -79,6 +82,8 @@ impl RoomDocToolGroup {
                     "version": d.version,
                     "summary": d.summary,
                     "author_name": d.author_name,
+                    "parent_doc_id": d.parent_doc_id,
+                    "relation": d.relation,
                     "promoted_project_doc_id": d.promoted_project_doc_id,
                     "has_unpromoted_updates": has_unpromoted_updates,
                 })
@@ -138,16 +143,32 @@ impl RoomDocToolGroup {
         if scope.room_id.trim().is_empty() {
             return Err("Room documents are only available inside a chat room.".to_string());
         }
-        if let Ok(Some(room)) = RoomRepo::new(self.db.clone()).get(&scope.room_id) {
+        let room_opt = RoomRepo::new(self.db.clone()).get(&scope.room_id).ok().flatten();
+        if let Some(ref room) = room_opt {
             if room.is_dissolved() {
                 return Err("Cannot write room documents in a dissolved room.".to_string());
             }
         }
+        let caller_role_key = room_opt
+            .as_ref()
+            .and_then(|r| r.members.iter().find(|m| m.agent.id == scope.agent_id))
+            .map(|m| normalize_role_key(&m.agent.title))
+            .unwrap_or("general");
 
         let doc_id = args
             .get("doc_id")
             .and_then(|v| v.as_i64())
             .filter(|&n| n > 0);
+        let explicit_parent_doc_id = args
+            .get("parent_doc_id")
+            .or_else(|| args.get("source_doc_id"))
+            .and_then(|v| v.as_i64())
+            .filter(|&n| n > 0);
+        let explicit_relation = args
+            .get("relation")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
         let title = args
             .get("title")
             .and_then(|v| v.as_str())
@@ -176,6 +197,11 @@ impl RoomDocToolGroup {
         let repo = RoomDocRepo::new(self.db.clone());
 
         let (saved, action) = if let Some(did) = doc_id {
+            // Preserve existing parent linkage on in-place revisions unless explicitly specified
+            // (and ignore invalid/cyclic parent IDs gracefully rather than failing the write).
+            let valid_explicit_parent = explicit_parent_doc_id
+                .filter(|&pid| pid != did)
+                .filter(|&pid| repo.get_in_room(&scope.room_id, pid).ok().flatten().is_some());
             let patch = UpdateRoomDocInput {
                 title: (!title.is_empty()).then(|| title.to_string()),
                 category: category.map(str::to_string),
@@ -183,21 +209,52 @@ impl RoomDocToolGroup {
                 content: Some(content.to_string()),
                 author_agent_id: Some(scope.agent_id.clone()),
                 author_name: Some(author_name),
+                parent_doc_id: valid_explicit_parent.map(Some),
+                relation: explicit_relation.map(|r| normalize_room_doc_relation(r).to_string()),
                 bump_version: None,
             };
-            let updated = repo
-                .update(&scope.room_id, did, &patch)
-                .map_err(|e| format!("Failed to update room document: {}", e.detail))?
-                .ok_or_else(|| {
-                    format!(
+            let updated = match repo.update(&scope.room_id, did, &patch) {
+                Ok(Some(doc)) => doc,
+                Ok(None) => {
+                    return Err(format!(
                         "Room document #{did} not found in the current room. Omit `doc_id` to create a new room document."
-                    )
-                })?;
+                    ));
+                }
+                Err(e) if e.code == "room_doc.invalid_parent" => {
+                    let mut fallback_patch = patch;
+                    fallback_patch.parent_doc_id = None;
+                    fallback_patch.relation = None;
+                    repo.update(&scope.room_id, did, &fallback_patch)
+                        .map_err(|e2| format!("Failed to update room document: {}", e2.detail))?
+                        .ok_or_else(|| format!("Room document #{did} not found in the current room."))?
+                }
+                Err(e) => return Err(format!("Failed to update room document: {}", e.detail)),
+            };
             (updated, "updated")
         } else {
             if title.is_empty() {
                 return Err("`title` is required when creating a new room document.".to_string());
             }
+            // Deterministic single-source lineage fallback: if the agent read or received via
+            // Handoff Card exactly ONE room document in this turn and omitted `parent_doc_id`,
+            // link this new document back to that upstream source automatically.
+            let inferred_parent_doc_id = explicit_parent_doc_id.or_else(|| {
+                if effects.fetched_room_docs.len() == 1 {
+                    Some(effects.fetched_room_docs[0].0)
+                } else {
+                    None
+                }
+            });
+            let resolved_relation = if inferred_parent_doc_id.is_some() {
+                infer_room_doc_relation(
+                    explicit_relation.unwrap_or(""),
+                    title,
+                    caller_role_key,
+                )
+                .to_string()
+            } else {
+                String::new()
+            };
             let created = repo
                 .create(
                     &scope.room_id,
@@ -209,6 +266,8 @@ impl RoomDocToolGroup {
                         author_agent_id: scope.agent_id.clone(),
                         author_name,
                         source_msg_id: None,
+                        parent_doc_id: inferred_parent_doc_id,
+                        relation: resolved_relation,
                     },
                 )
                 .map_err(|e| format!("Failed to create room document: {}", e.detail))?;
@@ -240,8 +299,12 @@ impl RoomDocToolGroup {
         } else {
             "Updated"
         };
+        let parent_note = saved
+            .parent_doc_id
+            .map(|pid| format!(" (linked to Room Doc #{pid}, relation={})", saved.relation))
+            .unwrap_or_default();
         Ok(format!(
-            "{verb} Room Document #{} \"{}\" (v{}, {}). It is attached as an interactive card to this reply (strictly room-scoped, NOT yet promoted to Project Space). Keep your chat reply concise (3-5 lines of key conclusions or changes) instead of repeating the full document text.",
+            "{verb} Room Document #{} \"{}\" (v{}, {}){parent_note}. It is attached as an interactive card to this reply (strictly room-scoped, NOT yet promoted to Project Space). Keep your chat reply concise (3-5 lines of key conclusions or changes) instead of repeating the full document text.",
             saved.id, saved.title, saved.version, saved.category
         ))
     }
@@ -305,6 +368,15 @@ impl PlatformToolGroup for RoomDocToolGroup {
                         "summary": {
                             "type": "string",
                             "description": "Optional 1-line summary (<= 96 chars) shown on the chat card and teammates' index."
+                        },
+                        "parent_doc_id": {
+                            "type": "integer",
+                            "description": "Optional upstream room document ID in the current room that this document is derived from, reviews, or builds upon."
+                        },
+                        "relation": {
+                            "type": "string",
+                            "enum": ["derived", "review", "reference"],
+                            "description": "Optional relationship to `parent_doc_id`: `derived` (follow-up/sub-spec), `review` (review/audit/QA report), or `reference` (supporting research)."
                         },
                         "content": {
                             "type": "string",
@@ -490,6 +562,26 @@ mod tests {
             .call_tool("write_room_doc", &update_args, &scope2, &mut effects_other)
             .unwrap();
         assert!(write_other.is_err());
+
+        // 5. Creating a review report after reading a single room doc auto-links `parent_doc_id`
+        let mut review_effects = McpTurnEffects::default();
+        review_effects.push_fetched_room_doc(doc_id, "接口加解密方案".to_string(), 2);
+        let mut review_args = Map::new();
+        review_args.insert("title".to_string(), json!("评审报告：接口加解密方案"));
+        review_args.insert("category".to_string(), json!("note"));
+        review_args.insert("content".to_string(), json!("# 评审结论\n通过。"));
+        let review_out = group
+            .call_tool("write_room_doc", &review_args, &scope1, &mut review_effects)
+            .unwrap()
+            .unwrap();
+        assert!(review_out.contains(&format!("Room Doc #{doc_id}")));
+        let review_id = review_effects.written_room_docs[0].id;
+        let saved_review = RoomDocRepo::new(db.clone())
+            .get_in_room(&r1.id, review_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved_review.parent_doc_id, Some(doc_id));
+        assert_eq!(saved_review.relation, "review");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

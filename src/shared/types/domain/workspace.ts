@@ -46,6 +46,8 @@ export interface ProjectDoc {
   updated_at: number;
 }
 
+export type RoomDocRelation = "derived" | "review" | "reference" | "";
+
 export interface RoomDoc {
   id: number;
   room_id: string;
@@ -56,6 +58,8 @@ export interface RoomDoc {
   author_agent_id: string;
   author_name: string;
   source_msg_id: number | null;
+  parent_doc_id: number | null;
+  relation: RoomDocRelation | string;
   version: number;
   promoted_project_doc_id: number | null;
   promoted_version: number;

@@ -250,6 +250,17 @@ pub fn build_room_doc_toc_lines(room_docs: &[RoomDoc], locale: PromptLocale) -> 
                 PromptLocale::EnUs => doc_category_label_en(&d.category),
             };
             let author = d.author_name.trim();
+            let lineage_part = d
+                .parent_doc_id
+                .map(|pid| match (locale, d.relation.as_str()) {
+                    (PromptLocale::ZhCn, "review") => format!("｜评审自 #{pid}"),
+                    (PromptLocale::ZhCn, "reference") => format!("｜参考自 #{pid}"),
+                    (PromptLocale::ZhCn, _) => format!("｜延伸自 #{pid}"),
+                    (PromptLocale::EnUs, "review") => format!(" | review of #{pid}"),
+                    (PromptLocale::EnUs, "reference") => format!(" | references #{pid}"),
+                    (PromptLocale::EnUs, _) => format!(" | derived from #{pid}"),
+                })
+                .unwrap_or_default();
             let sum_part = if d.summary.trim().is_empty() {
                 String::new()
             } else {
@@ -266,8 +277,8 @@ pub fn build_room_doc_toc_lines(room_docs: &[RoomDoc], locale: PromptLocale) -> 
                         format!("｜@{author}")
                     };
                     format!(
-                        "- [群文档 #{}｜{}｜v{}{}] {}{}",
-                        d.id, cat_label, d.version, by, d.title, sum_part
+                        "- [群文档 #{}｜{}｜v{}{}{}] {}{}",
+                        d.id, cat_label, d.version, by, lineage_part, d.title, sum_part
                     )
                 }
                 PromptLocale::EnUs => {
@@ -277,8 +288,8 @@ pub fn build_room_doc_toc_lines(room_docs: &[RoomDoc], locale: PromptLocale) -> 
                         format!(" | @{author}")
                     };
                     format!(
-                        "- [Room Doc #{} | {} | v{}{}] {}{}",
-                        d.id, cat_label, d.version, by, d.title, sum_part
+                        "- [Room Doc #{} | {} | v{}{}{}] {}{}",
+                        d.id, cat_label, d.version, by, lineage_part, d.title, sum_part
                     )
                 }
             }
@@ -736,8 +747,8 @@ pub fn build_turn_prompt_with_memory(
 
         let room_doc_rule = if room.kind == "group" && !room.is_huddle() {
             match (locale, has_platform_mcp) {
-                (PromptLocale::ZhCn, true) => "- **群内文档（防刷屏）**：交付完整结构化方案/设计/契约/评审报告，或用户明确要求沉淀/修订文档时，用 `write_room_doc` 写入群内文档（修订已有文档时传 `doc_id` 原位升版本，勿重复新建），群内只回 3~5 行核心结论或变更要点，不重复粘贴全文；普通问答、追问前提或简短确认直接回复，不要建文档。\n".to_string(),
-                (PromptLocale::EnUs, true) => "- **Room Documents (Keep Chat Concise)**: when delivering a complete structured design, plan, contract, or review report—or when asked to write/update a doc—save the full Markdown via `write_room_doc` (pass `doc_id` to revise an existing doc in place instead of creating duplicates) and post only a 3–5 line summary of key conclusions/changes in chat; do NOT create docs for normal Q&A, clarifying questions, or brief acknowledgments.\n".to_string(),
+                (PromptLocale::ZhCn, true) => "- **群内文档（防刷屏）**：交付完整结构化方案/设计/契约/评审报告，或用户明确要求沉淀/修订文档时，用 `write_room_doc` 写入群内文档（修订已有文档传 `doc_id` 原位升版本；基于已有群文档延伸/评审出新文档时传 `parent_doc_id` 与 `relation`），群内只回 3~5 行核心结论或变更要点，不重复粘贴全文；普通问答、追问前提或简短确认直接回复，不要建文档。\n".to_string(),
+                (PromptLocale::EnUs, true) => "- **Room Documents (Keep Chat Concise)**: when delivering a complete structured design, plan, contract, or review report—or when asked to write/update a doc—save the full Markdown via `write_room_doc` (pass `doc_id` to revise in place; pass `parent_doc_id` and `relation` when deriving or reviewing an existing room doc) and post only a 3–5 line summary of key conclusions/changes in chat; do NOT create docs for normal Q&A, clarifying questions, or brief acknowledgments.\n".to_string(),
                 (PromptLocale::ZhCn, false) => "- **群内文档（防刷屏）**：交付完整结构化方案/设计/契约/评审报告，或用户明确要求沉淀/修订文档时，群内只回 3~5 行核心结论或变更要点，完整 Markdown 正文用独立块 `[ROOM_DOC: 标题=简短标题|分类=design|摘要=一句话摘要]` 换行写正文并以 `[/ROOM_DOC]` 结尾（修订已有群文档加 `id=编号` 原位升版本，平台会自动隐藏块并生成文档卡片）；普通问答、追问前提或简短确认直接回复，不要建文档。\n".to_string(),
                 (PromptLocale::EnUs, false) => "- **Room Documents (Keep Chat Concise)**: when delivering a complete structured design, plan, contract, or review report—or when asked to write/update a doc—keep chat prose to a 3–5 line summary and place the full Markdown in a standalone `[ROOM_DOC: title=Short Title|category=design|summary=One-line summary]` ... `[/ROOM_DOC]` block (add `id=N` to revise an existing room doc in place; auto-converted into a card); do NOT create docs for normal Q&A or clarifying questions.\n".to_string(),
             }
@@ -1716,6 +1727,8 @@ mod tests {
             author_agent_id: "ag_arch".to_string(),
             author_name: "方案专家".to_string(),
             source_msg_id: Some(120),
+            parent_doc_id: None,
+            relation: String::new(),
             version: 2,
             promoted_project_doc_id: None,
             promoted_version: 0,

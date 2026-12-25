@@ -1,9 +1,11 @@
 use rusqlite::{params, OptionalExtension, Row};
 
 use crate::domain::project_doc::normalize_doc_category;
-use crate::domain::room_doc::{CreateRoomDocInput, RoomDoc, UpdateRoomDocInput};
+use crate::domain::room_doc::{
+    normalize_room_doc_relation, CreateRoomDocInput, RoomDoc, UpdateRoomDocInput,
+};
 use crate::infra::sqlite::db::Database;
-use crate::shared::error::AppResult;
+use crate::shared::error::{AppError, AppResult};
 use crate::shared::text::{clean_short, truncate_chars};
 use crate::shared::time::now_epoch;
 
@@ -39,6 +41,8 @@ fn decode_room_doc(row: &Row<'_>) -> rusqlite::Result<RoomDoc> {
         author_agent_id: row.get("author_agent_id").unwrap_or_default(),
         author_name: row.get("author_name").unwrap_or_default(),
         source_msg_id: row.get("source_msg_id").unwrap_or(None),
+        parent_doc_id: row.get("parent_doc_id").unwrap_or(None),
+        relation: row.get("relation").unwrap_or_default(),
         version: row.get("version").unwrap_or(1),
         promoted_project_doc_id: row.get("promoted_project_doc_id").unwrap_or(None),
         promoted_version: row.get("promoted_version").unwrap_or(0),
@@ -88,8 +92,48 @@ impl RoomDocRepo {
         Ok(row)
     }
 
+    /// Verify that `parent_id` exists strictly within `room_id`, is not `self_id`, and does not
+    /// form an ancestor cycle.
+    fn is_valid_parent_in_room(
+        conn: &rusqlite::Connection,
+        room_id: &str,
+        self_id: Option<i64>,
+        parent_id: i64,
+    ) -> AppResult<bool> {
+        if parent_id <= 0 || self_id == Some(parent_id) {
+            return Ok(false);
+        }
+        let mut cursor = Some(parent_id);
+        let mut depth = 0usize;
+        while let Some(cur) = cursor {
+            if depth >= 32 {
+                return Ok(false);
+            }
+            let row: Option<Option<i64>> = conn
+                .query_row(
+                    "SELECT parent_doc_id FROM room_docs WHERE id = ?1 AND room_id = ?2",
+                    params![cur, room_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(next_parent) = row else {
+                return Ok(false);
+            };
+            if self_id.is_some() && next_parent == self_id {
+                return Ok(false);
+            }
+            if next_parent == Some(parent_id) {
+                return Ok(false);
+            }
+            cursor = next_parent;
+            depth += 1;
+        }
+        Ok(true)
+    }
+
     pub fn create(&self, room_id: &str, input: &CreateRoomDocInput) -> AppResult<RoomDoc> {
         let ts = now_epoch();
+        let rid = room_id.trim();
         let title = truncate_chars(input.title.trim(), 120);
         let category = normalize_doc_category(&input.category);
         let content = input.content.trim();
@@ -97,17 +141,27 @@ impl RoomDocRepo {
 
         let doc_id = {
             let conn = self.db.lock();
+            let valid_parent = match input.parent_doc_id.filter(|&pid| pid > 0) {
+                Some(pid) if Self::is_valid_parent_in_room(&conn, rid, None, pid)? => Some(pid),
+                _ => None,
+            };
+            let relation = if valid_parent.is_some() {
+                normalize_room_doc_relation(&input.relation).to_string()
+            } else {
+                String::new()
+            };
             conn.execute(
                 r#"
                 INSERT INTO room_docs (
                     room_id, title, category, summary, content,
                     author_agent_id, author_name, source_msg_id,
+                    parent_doc_id, relation,
                     version, promoted_project_doc_id, promoted_version,
                     created_at, updated_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, NULL, 0, ?9, ?10)
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, NULL, 0, ?11, ?12)
                 "#,
                 params![
-                    room_id.trim(),
+                    rid,
                     title,
                     category,
                     summary,
@@ -115,6 +169,8 @@ impl RoomDocRepo {
                     input.author_agent_id.trim(),
                     input.author_name.trim(),
                     input.source_msg_id,
+                    valid_parent,
+                    relation,
                     ts,
                     ts
                 ],
@@ -191,6 +247,25 @@ impl RoomDocRepo {
         let ts = now_epoch();
         {
             let conn = self.db.lock();
+            let next_parent_doc_id = match patch.parent_doc_id {
+                None => existing.parent_doc_id,
+                Some(None) => None,
+                Some(Some(pid)) => {
+                    if !Self::is_valid_parent_in_room(&conn, room_id, Some(doc_id), pid)? {
+                        return Err(AppError::invalid("room_doc.invalid_parent"));
+                    }
+                    Some(pid)
+                }
+            };
+            let next_relation = if next_parent_doc_id.is_some() {
+                match patch.relation.as_deref() {
+                    Some(r) => normalize_room_doc_relation(r).to_string(),
+                    None if existing.relation.trim().is_empty() => "derived".to_string(),
+                    None => normalize_room_doc_relation(&existing.relation).to_string(),
+                }
+            } else {
+                String::new()
+            };
             conn.execute(
                 r#"
                 UPDATE room_docs
@@ -200,9 +275,11 @@ impl RoomDocRepo {
                     content = ?4,
                     author_agent_id = ?5,
                     author_name = ?6,
-                    version = ?7,
-                    updated_at = ?8
-                WHERE id = ?9 AND room_id = ?10
+                    parent_doc_id = ?7,
+                    relation = ?8,
+                    version = ?9,
+                    updated_at = ?10
+                WHERE id = ?11 AND room_id = ?12
                 "#,
                 params![
                     next_title,
@@ -211,6 +288,8 @@ impl RoomDocRepo {
                     next_content,
                     next_author_id,
                     next_author_name,
+                    next_parent_doc_id,
+                    next_relation,
                     next_version,
                     ts,
                     doc_id,
@@ -278,6 +357,11 @@ impl RoomDocRepo {
 
     pub fn delete(&self, room_id: &str, doc_id: i64) -> AppResult<bool> {
         let conn = self.db.lock();
+        // Safely detach any child docs derived from this doc before deleting it.
+        conn.execute(
+            "UPDATE room_docs SET parent_doc_id = NULL, relation = '' WHERE room_id = ?1 AND parent_doc_id = ?2",
+            params![room_id, doc_id],
+        )?;
         let n = conn.execute(
             "DELETE FROM room_docs WHERE id = ?1 AND room_id = ?2",
             params![doc_id, room_id],

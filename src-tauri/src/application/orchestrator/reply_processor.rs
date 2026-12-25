@@ -960,6 +960,8 @@ mod tests {
             author_agent_id: arch.id.clone(),
             author_name: "方案专家".to_string(),
             source_msg_id: Some(11),
+            parent_doc_id: None,
+            relation: String::new(),
             version: 3,
             promoted_project_doc_id: None,
             promoted_version: 0,

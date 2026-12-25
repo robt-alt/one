@@ -1894,6 +1894,7 @@ mod tests {
                     author_agent_id: arch.id.clone(),
                     author_name: "方案专家".to_string(),
                     source_msg_id: None,
+                    ..Default::default()
                 },
             )
             .unwrap();

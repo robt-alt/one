@@ -2062,9 +2062,92 @@ div.trace-step-row {
   cursor: pointer;
 }
 
-.rdoc-dock-source-btn:hover {
+.rdoc-dock-source-btn:hover,
+.rdoc-dock-source-btn.is-active {
   background: rgba(20, 86, 240, 0.08);
   border-color: rgba(20, 86, 240, 0.3);
+}
+
+.rdoc-dock-lineage {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 8px 10px;
+  margin-bottom: 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-side);
+}
+
+.rdoc-dock-lineage-line {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.rdoc-dock-lineage-children {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.rdoc-dock-lineage-label {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.rdoc-dock-child-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+  color: var(--text-main);
+  font-size: 11.5px;
+  font-family: inherit;
+  cursor: pointer;
+  transition: border-color 0.14s, background 0.14s, color 0.14s;
+}
+
+.rdoc-dock-child-chip > span:nth-child(2) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 200px;
+}
+
+.rdoc-dock-child-chip:hover {
+  border-color: rgba(20, 86, 240, 0.36);
+  background: rgba(20, 86, 240, 0.06);
+  color: var(--primary);
+}
+
+.rdoc-dock-child-ver {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.rdoc-dock-lineage-editor {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 2px;
+}
+
+.rdoc-dock-lineage-select {
+  flex: 1;
+  min-width: 180px;
+}
+
+.rdoc-dock-lineage-rel-select {
+  width: 106px;
+  flex-shrink: 0;
 }
 
 .rdoc-dock-summary-box {
@@ -2139,6 +2222,14 @@ div.trace-step-row {
   font-size: 13px;
   font-weight: 600;
   color: var(--text-main);
+}
+
+.rdoc-dock-list-lineage {
+  font-size: 11.5px;
+  color: var(--primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .rdoc-dock-list-summary {
@@ -2265,6 +2356,62 @@ div.trace-step-row {
   text-overflow: ellipsis;
   white-space: nowrap;
   flex: 1;
+}
+
+.room-doc-lineage-row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.room-doc-lineage-row.is-compact {
+  margin-top: 2px;
+}
+
+.room-doc-lineage-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 1px 6px 1px 4px;
+  border: none;
+  border-radius: 5px;
+  background: rgba(20, 86, 240, 0.06);
+  color: var(--primary);
+  font-size: 11.5px;
+  line-height: 1.45;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background 0.14s, color 0.14s;
+}
+
+.room-doc-lineage-btn:hover {
+  background: rgba(20, 86, 240, 0.13);
+}
+
+.room-doc-lineage-arrow,
+.room-doc-lineage-verb {
+  flex-shrink: 0;
+}
+
+.room-doc-lineage-target {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.room-doc-derived-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: rgba(20, 86, 240, 0.07);
+  color: var(--primary);
+  font-size: 11px;
+  font-weight: 500;
 }
 
 .room-doc-item-summary {

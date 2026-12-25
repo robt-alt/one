@@ -217,6 +217,8 @@ export const ipc = {
       author_agent_id?: string;
       author_name?: string;
       source_msg_id?: number | null;
+      parent_doc_id?: number | null;
+      relation?: string;
     }
   ) => call<RoomDoc>("cmd_create_room_doc", { roomId, input }),
   updateRoomDoc: (
@@ -229,6 +231,8 @@ export const ipc = {
       content?: string;
       author_agent_id?: string;
       author_name?: string;
+      parent_doc_id?: number | null;
+      relation?: string;
       bump_version?: boolean;
     }
   ) => call<RoomDoc>("cmd_update_room_doc", { roomId, docId, patch }),

@@ -2,6 +2,7 @@ import { useMemo, useRef, useState } from "react";
 import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
+import { roomDocRelationI18nKey } from "@/features/chat/roomDocLineage";
 import { ipc } from "@/shared/api/ipcClient";
 import type { Room, RoomDoc } from "@/shared/types/domain";
 import { BookOpenIcon, ChatRailIcon, FileTextIcon } from "@/shared/ui/Icons";
@@ -40,16 +41,30 @@ export const RoomDocsTab: React.FC<RoomDocsTabProps> = ({
   const creatingRef = useRef(false);
   const isDissolved = Boolean(room.dissolved_at);
 
+  const docById = useMemo(() => new Map(docs.map((d) => [d.id, d])), [docs]);
+  const childrenCountById = useMemo(() => {
+    const counts = new Map<number, number>();
+    for (const d of docs) {
+      if (d.parent_doc_id !== null && docById.has(d.parent_doc_id)) {
+        counts.set(d.parent_doc_id, (counts.get(d.parent_doc_id) || 0) + 1);
+      }
+    }
+    return counts;
+  }, [docs, docById]);
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return docs;
-    return docs.filter(
-      (d) =>
+    return docs.filter((d) => {
+      const parentTitle = d.parent_doc_id !== null ? docById.get(d.parent_doc_id)?.title || "" : "";
+      return (
         d.title.toLowerCase().includes(q) ||
         d.summary.toLowerCase().includes(q) ||
-        d.author_name.toLowerCase().includes(q)
-    );
-  }, [docs, query]);
+        d.author_name.toLowerCase().includes(q) ||
+        parentTitle.toLowerCase().includes(q)
+      );
+    });
+  }, [docs, query, docById]);
 
   const handleCreateDoc = async () => {
     if (creatingRef.current || isDissolved) return;
@@ -152,6 +167,9 @@ export const RoomDocsTab: React.FC<RoomDocsTabProps> = ({
             const catLabel = t(`projectSpace:categories.${doc.category}`, {
               defaultValue: doc.category,
             });
+            const parentDoc =
+              doc.parent_doc_id !== null ? docById.get(doc.parent_doc_id) || null : null;
+            const derivedCount = childrenCountById.get(doc.id) || 0;
             return (
               <div
                 key={doc.id}
@@ -191,6 +209,29 @@ export const RoomDocsTab: React.FC<RoomDocsTabProps> = ({
                   </span>
                 </div>
 
+                {parentDoc && (
+                  <div className="room-doc-lineage-row">
+                    <button
+                      type="button"
+                      className="room-doc-lineage-btn"
+                      title={t("chat:roomDocs.lineage.openParentTip", { title: parentDoc.title })}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onCloseDrawer();
+                        openRoomDocDock(room.id, parentDoc.id);
+                      }}
+                    >
+                      <span className="room-doc-lineage-arrow" aria-hidden="true">↳</span>
+                      <span className="room-doc-lineage-verb">
+                        {t(roomDocRelationI18nKey(doc.relation))}
+                      </span>
+                      <span className="room-doc-lineage-target">
+                        {t("chat:roomDocs.lineage.quotedTitle", { title: parentDoc.title })}
+                      </span>
+                    </button>
+                  </div>
+                )}
+
                 {doc.summary && (
                   <div className="room-doc-item-summary">{doc.summary}</div>
                 )}
@@ -200,6 +241,11 @@ export const RoomDocsTab: React.FC<RoomDocsTabProps> = ({
                     <span className="msg-room-doc-cat">{catLabel}</span>
                     {doc.author_name && <span>{doc.author_name}</span>}
                     <span>{formatTimestamp(doc.updated_at)}</span>
+                    {derivedCount > 0 && (
+                      <span className="room-doc-derived-tag">
+                        {t("chat:roomDocs.lineage.derivedCount", { count: derivedCount })}
+                      </span>
+                    )}
                     {doc.source_msg_id && (
                       <button
                         type="button"

@@ -336,6 +336,8 @@ impl Database {
                 author_agent_id TEXT NOT NULL DEFAULT '',
                 author_name TEXT NOT NULL DEFAULT '',
                 source_msg_id INTEGER,
+                parent_doc_id INTEGER,
+                relation TEXT NOT NULL DEFAULT '',
                 version INTEGER NOT NULL DEFAULT 1,
                 promoted_project_doc_id INTEGER,
                 promoted_version INTEGER NOT NULL DEFAULT 0,
@@ -344,6 +346,8 @@ impl Database {
             );
             CREATE INDEX IF NOT EXISTS idx_room_docs_room
                 ON room_docs(room_id, updated_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_room_docs_parent
+                ON room_docs(room_id, parent_doc_id);
 
             CREATE TABLE IF NOT EXISTS work_orders (
                 id TEXT PRIMARY KEY,
@@ -711,6 +715,21 @@ impl Database {
                 [],
             )?;
         }
+
+        let rdoc_cols = Self::table_columns(&conn, "room_docs")?;
+        if !rdoc_cols.contains("parent_doc_id") {
+            conn.execute("ALTER TABLE room_docs ADD COLUMN parent_doc_id INTEGER", [])?;
+        }
+        if !rdoc_cols.contains("relation") {
+            conn.execute(
+                "ALTER TABLE room_docs ADD COLUMN relation TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
+        let _ = conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_room_docs_parent ON room_docs(room_id, parent_doc_id)",
+            [],
+        );
 
         let wo_cols = Self::table_columns(&conn, "work_orders")?;
         if !wo_cols.contains("parent_agent_id") {

@@ -75,6 +75,28 @@ impl McpTurnLease {
             .unwrap_or(false)
     }
 
+    /// Pre-seed room documents auto-loaded into this turn (e.g. via an incoming Handoff Card)
+    /// so `write_room_doc` can infer single-source document lineage even when the agent does not
+    /// re-call `read_room_doc`.
+    pub fn seed_fetched_room_docs(&self, docs: &[(i64, String, i64)]) {
+        if docs.is_empty() {
+            return;
+        }
+        let Some(entry) = self
+            .turns
+            .lock()
+            .ok()
+            .and_then(|map| map.get(&self.turn_key).cloned())
+        else {
+            return;
+        };
+        if let Ok(mut guard) = entry.lock() {
+            for (id, title, ver) in docs {
+                guard.effects.push_fetched_room_doc(*id, title.clone(), *ver);
+            }
+        };
+    }
+
     /// Consume and unregister this turn, returning all structured side effects recorded via MCP.
     pub fn finish(mut self) -> McpTurnEffects {
         self.consumed = true;
