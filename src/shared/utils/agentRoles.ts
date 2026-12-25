@@ -34,6 +34,13 @@ export function getAgentRoleLabel(raw: string | null | undefined, t: AnyTFunctio
   return t(`common:roles.${key}.label`, { defaultValue: raw || key });
 }
 
+export function getAgentRoleShortLabel(raw: string | null | undefined, t: AnyTFunction): string {
+  const key = normalizeAgentRoleKey(raw);
+  return t(`common:roles.${key}.shortLabel`, {
+    defaultValue: getAgentRoleLabel(key, t),
+  });
+}
+
 export function getAgentRoleOptions(t: AnyTFunction): SelectOption[] {
   return AGENT_ROLE_KEYS.map((key) => ({
     value: key,

@@ -1,6 +1,11 @@
 import type React from "react";
 import { useTranslation } from "react-i18next";
 import type { Room } from "@/shared/types/domain";
+import {
+  getAgentRoleLabel,
+  getAgentRoleShortLabel,
+  normalizeAgentRoleKey,
+} from "@/shared/utils/agentRoles";
 import { formatUnreadBadge } from "@/shared/utils/formatters";
 
 export interface WorkspaceHuddleTogglePillProps {
@@ -57,19 +62,23 @@ export const WorkspaceHuddleChildren: React.FC<WorkspaceHuddleChildrenProps> = (
   activeRoomIds,
   onSelectRoom,
 }) => {
-  const { t } = useTranslation(["chat"]);
+  const { t } = useTranslation(["chat", "common"]);
   return (
     <div className="ws-huddle-children">
       {huddles.map((h) => {
         const hStatus = h.huddle_status || (h.dissolved_at ? "concluded" : "active");
         const hBusy = !h.dissolved_at && activeRoomIds.has(h.id);
         const hUnread = h.dissolved_at ? 0 : Math.max(0, Number(h.unread_count || 0));
+        const hasRoleKey = Boolean(h.huddle_role_key && h.huddle_role_key.trim());
+        const roleKey = hasRoleKey ? normalizeAgentRoleKey(h.huddle_role_key) : null;
+        const roleShort = roleKey ? getAgentRoleShortLabel(roleKey, t) : "";
+        const roleFull = roleKey ? getAgentRoleLabel(roleKey, t) : "";
         return (
           <button
             key={h.id}
             type="button"
             className={`ws-huddle-row is-${hStatus} ${h.id === activeRoomId ? "active" : ""}`}
-            title={h.name}
+            title={roleFull ? `[${roleFull}] ${h.name}` : h.name}
             onClick={() => onSelectRoom(h.id)}
           >
             <svg
@@ -88,6 +97,9 @@ export const WorkspaceHuddleChildren: React.FC<WorkspaceHuddleChildrenProps> = (
               />
             </svg>
             <span className={`huddle-status-dot is-${hStatus}`} aria-hidden="true" />
+            {roleShort && roleKey && (
+              <span className={`ws-huddle-role is-role-${roleKey}`}>{roleShort}</span>
+            )}
             <span className="ws-huddle-name">{h.name}</span>
             {hStatus === "awaiting_human" ? (
               <span className="ws-huddle-pill is-awaiting">

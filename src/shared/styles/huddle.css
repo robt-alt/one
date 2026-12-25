@@ -132,7 +132,7 @@
 .ws-huddle-row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   width: 100%;
   padding: 5px 8px 5px 4px;
   border: none;
@@ -171,6 +171,49 @@
   opacity: 0.65;
   flex-shrink: 0;
   margin-top: -4px;
+}
+
+.ws-huddle-role {
+  padding: 1px 5px;
+  border-radius: 5px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+  flex-shrink: 0;
+  color: var(--text-sub);
+  background: var(--bg-side);
+  border: 1px solid var(--border);
+}
+
+.ws-huddle-role.is-role-execution {
+  color: #1d4ed8;
+  background: rgba(37, 99, 235, 0.1);
+  border-color: rgba(37, 99, 235, 0.22);
+}
+
+.ws-huddle-role.is-role-planning {
+  color: #6d28d9;
+  background: rgba(124, 58, 237, 0.1);
+  border-color: rgba(124, 58, 237, 0.22);
+}
+
+.ws-huddle-role.is-role-review {
+  color: #0f766e;
+  background: rgba(13, 148, 136, 0.1);
+  border-color: rgba(13, 148, 136, 0.22);
+}
+
+.ws-huddle-role.is-role-research {
+  color: #0369a1;
+  background: rgba(2, 132, 199, 0.1);
+  border-color: rgba(2, 132, 199, 0.22);
+}
+
+.ws-huddle-role.is-role-creative {
+  color: #b45309;
+  background: rgba(217, 119, 6, 0.1);
+  border-color: rgba(217, 119, 6, 0.22);
 }
 
 .ws-huddle-name {
