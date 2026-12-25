@@ -16,7 +16,8 @@ use crate::domain::activity::{
 use crate::domain::agent::{normalize_role_key, role_label_zh};
 use crate::domain::handoff::{HandoffCard, HandoffDocRef};
 use crate::domain::journal::{
-    build_journal_handover_section, local_iso_week_key, select_tiered_journals_for_recall,
+    build_huddle_shared_journals_section, build_journal_handover_section, local_iso_week_key,
+    select_tiered_journals_for_recall,
 };
 use crate::domain::message::attach_sys_msg;
 use crate::domain::milestone::{
@@ -282,7 +283,17 @@ impl OrchestratorService {
         };
         let room_doc_repo = RoomDocRepo::new(self.state.db.clone());
         let is_group_chat = room.kind == "group";
-        let room_docs = if is_group_chat {
+        let room_docs = if room.is_huddle() {
+            // In a child Role Huddle, surface ONLY main-group room documents explicitly authorized
+            // read-only by the Role Lead (strict least-privilege scoping).
+            let mut authorized = Vec::new();
+            for &did in &room.huddle_context_scope.room_doc_ids {
+                if let Ok(Some(doc)) = room_doc_repo.get_in_room(&room.parent_room_id, did) {
+                    authorized.push(doc);
+                }
+            }
+            authorized
+        } else if is_group_chat {
             room_doc_repo.list_by_room(&room_id, 24).unwrap_or_default()
         } else {
             Vec::new()
@@ -360,6 +371,26 @@ impl OrchestratorService {
             huddle_peer_names,
             huddle_peer_summary,
             allow_conclude_huddle,
+            parent_room_id: if room.is_huddle() {
+                room.parent_room_id.clone()
+            } else {
+                String::new()
+            },
+            huddle_allowed_room_doc_ids: if room.is_huddle() {
+                room.huddle_context_scope.room_doc_ids.clone()
+            } else {
+                Vec::new()
+            },
+            huddle_allowed_journal_ids: if room.is_huddle() {
+                room.huddle_context_scope.journal_ids.clone()
+            } else {
+                Vec::new()
+            },
+            huddle_allowed_message_ranges: if room.is_huddle() {
+                room.huddle_context_scope.message_ranges.clone()
+            } else {
+                Vec::new()
+            },
             ..Default::default()
         });
         local_ctx.platform_mcp = mcp_lease.as_ref().map(|lease| lease.mount().clone());
@@ -512,7 +543,23 @@ impl OrchestratorService {
                     None
                 }
             };
-            let journal_handover_section = if !is_resume && is_group_chat {
+            let journal_handover_section = if !is_resume && room.is_huddle() {
+                let journal_repo = JournalRepo::new(self.state.db.clone());
+                let mut shared_journals = Vec::new();
+                for jid in &room.huddle_context_scope.journal_ids {
+                    if let Ok(Some(j)) = journal_repo.get(jid) {
+                        if j.room_id == room.parent_room_id {
+                            shared_journals.push(j);
+                        }
+                    }
+                }
+                build_huddle_shared_journals_section(
+                    &shared_journals,
+                    &room.huddle_context_scope.room_doc_ids,
+                    has_platform_mcp,
+                    prompt_locale,
+                )
+            } else if !is_resume && is_group_chat {
                 let raw_journals = JournalRepo::new(self.state.db.clone())
                     .list_recent_for_member(&room_id, &agent_id, 20)
                     .unwrap_or_default();

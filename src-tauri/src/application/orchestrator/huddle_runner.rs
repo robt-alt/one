@@ -9,13 +9,16 @@ use crate::domain::orchestration::directives::{
     extract_done_flag, extract_next_hint, render_member_key_mentions,
 };
 use crate::domain::orchestration::prompt_builder::build_huddle_synthesize_prompt;
-use crate::domain::room::{Room, RoomMember};
+use crate::domain::room::{HuddleContextScope, Room, RoomMember};
 use crate::infra::mcp::McpHuddleOpenRequest;
 use crate::infra::providers::process_runner::run_provider_turn;
 use crate::infra::sqlite::{
     agent_repo::AgentRepo,
+    journal_repo::JournalRepo,
     message_repo::MessageRepo,
+    room_doc_repo::RoomDocRepo,
     room_repo::{NewRoomRecord, RoomRepo, SessionPatch},
+    Database,
 };
 use crate::shared::error::{AppError, AppResult};
 use crate::shared::events::DomainEvent;
@@ -114,6 +117,213 @@ pub fn select_huddle_peers<'a>(
     ordered
 }
 
+const MAX_HUDDLE_SHARED_DOCS: usize = 8;
+const MAX_HUDDLE_SHARED_JOURNALS: usize = 6;
+const MAX_HUDDLE_SHARED_MSG_RANGES: usize = 4;
+const MAX_HUDDLE_MSG_RANGE_SPAN: i64 = 39;
+
+/// Extract unambiguous explicit room-document citations (`群文档 #3`, `群内文档 #3`, `Room Doc #3`)
+/// authored by the Role Lead inside their opening brief (never bare `#3`, to avoid false positives).
+fn extract_explicit_room_doc_ids_from_brief(brief: &str) -> Vec<i64> {
+    let mut out = Vec::new();
+    let lower = brief.to_ascii_lowercase();
+    let bytes = brief.as_bytes();
+    let lower_bytes = lower.as_bytes();
+    let prefixes: [&str; 4] = ["群内文档", "群文档", "room doc", "room_doc"];
+    let mut idx = 0usize;
+    while idx < bytes.len() {
+        let matched_len = prefixes
+            .iter()
+            .find(|p| lower_bytes[idx..].starts_with(p.as_bytes()))
+            .map(|p| p.len());
+        let Some(plen) = matched_len else {
+            // Advance by one UTF-8 scalar cleanly.
+            let ch_len = brief[idx..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+            idx += ch_len;
+            continue;
+        };
+        let mut cursor = idx + plen;
+        // Parse one or more `#N` citations immediately following the explicit prefix (e.g. `群文档 #3、#4`).
+        loop {
+            while let Some(ch) = brief[cursor..].chars().next() {
+                if ch.is_whitespace() || ch == '：' || ch == ':' {
+                    cursor += ch.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            let Some(hash_ch) = brief[cursor..].chars().next() else {
+                break;
+            };
+            if hash_ch != '#' && hash_ch != '＃' {
+                break;
+            }
+            cursor += hash_ch.len_utf8();
+            let num_start = cursor;
+            while cursor < bytes.len() && bytes[cursor].is_ascii_digit() {
+                cursor += 1;
+            }
+            if cursor == num_start {
+                break;
+            }
+            if let Ok(id) = brief[num_start..cursor].parse::<i64>() {
+                if id > 0 && !out.contains(&id) {
+                    out.push(id);
+                }
+            }
+            // Check if another `#M` follows a separator (`、`, `,`, `，`, `/`, `&`).
+            let mut sep_cursor = cursor;
+            while let Some(ch) = brief[sep_cursor..].chars().next() {
+                if ch.is_whitespace() {
+                    sep_cursor += ch.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            if let Some(sep) = brief[sep_cursor..].chars().next() {
+                if matches!(sep, ',' | '，' | '、' | '/' | '&') {
+                    cursor = sep_cursor + sep.len_utf8();
+                    continue;
+                }
+            }
+            break;
+        }
+        idx = cursor.max(idx + plen);
+    }
+    out
+}
+
+/// Extract unambiguous platform journal IDs (`jrn_...`) explicitly cited in the Lead's brief.
+fn extract_explicit_journal_ids_from_brief(brief: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let bytes = brief.as_bytes();
+    let mut idx = 0usize;
+    while idx + 4 <= bytes.len() {
+        if &bytes[idx..idx + 4] == b"jrn_" {
+            let prev_ok = idx == 0
+                || !(bytes[idx - 1].is_ascii_alphanumeric() || bytes[idx - 1] == b'_');
+            if prev_ok {
+                let mut end = idx + 4;
+                while end < bytes.len()
+                    && (bytes[end].is_ascii_alphanumeric()
+                        || bytes[end] == b'_'
+                        || bytes[end] == b'-')
+                {
+                    end += 1;
+                }
+                if end > idx + 4 {
+                    let cand = &brief[idx..end];
+                    if !out.iter().any(|x| x == cand) {
+                        out.push(cand.to_string());
+                    }
+                    idx = end;
+                    continue;
+                }
+            }
+        }
+        idx += 1;
+    }
+    out
+}
+
+/// Validate and normalize the Role Lead's requested main-group read-only context scope strictly
+/// against `parent_room_id`, dropping any cross-room or non-existent IDs.
+fn resolve_huddle_context_scope(
+    db: &Database,
+    parent_room_id: &str,
+    req: &McpHuddleOpenRequest,
+) -> HuddleContextScope {
+    let doc_repo = RoomDocRepo::new(db.clone());
+    let mut room_doc_ids = Vec::new();
+    for did in req
+        .room_doc_ids
+        .iter()
+        .copied()
+        .chain(extract_explicit_room_doc_ids_from_brief(&req.brief))
+    {
+        if did <= 0 || room_doc_ids.contains(&did) || room_doc_ids.len() >= MAX_HUDDLE_SHARED_DOCS {
+            continue;
+        }
+        if doc_repo
+            .get_in_room(parent_room_id, did)
+            .ok()
+            .flatten()
+            .is_some()
+        {
+            room_doc_ids.push(did);
+        }
+    }
+
+    let journal_repo = JournalRepo::new(db.clone());
+    let mut journal_ids = Vec::new();
+    for jid in req
+        .journal_ids
+        .iter()
+        .cloned()
+        .chain(extract_explicit_journal_ids_from_brief(&req.brief))
+    {
+        let trimmed = jid.trim();
+        if trimmed.is_empty()
+            || journal_ids.iter().any(|x| x == trimmed)
+            || journal_ids.len() >= MAX_HUDDLE_SHARED_JOURNALS
+        {
+            continue;
+        }
+        if let Ok(Some(journal)) = journal_repo.get(trimmed) {
+            if journal.room_id == parent_room_id {
+                journal_ids.push(journal.id);
+            }
+        }
+    }
+
+    let mut message_ranges = Vec::new();
+    for &(a, b) in &req.message_ranges {
+        if a <= 0 || b <= 0 || message_ranges.len() >= MAX_HUDDLE_SHARED_MSG_RANGES {
+            continue;
+        }
+        let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+        let capped_hi = hi.min(lo.saturating_add(MAX_HUDDLE_MSG_RANGE_SPAN));
+        if !message_ranges.contains(&(lo, capped_hi)) {
+            message_ranges.push((lo, capped_hi));
+        }
+    }
+
+    HuddleContextScope {
+        room_doc_ids,
+        journal_ids,
+        message_ranges,
+    }
+}
+
+fn format_huddle_scope_blackboard_note(scope: &HuddleContextScope) -> String {
+    if scope.is_empty() {
+        return String::new();
+    }
+    let mut parts = Vec::new();
+    if !scope.room_doc_ids.is_empty() {
+        let ids = scope
+            .room_doc_ids
+            .iter()
+            .map(|id| format!("#{id}"))
+            .collect::<Vec<_>>()
+            .join("、");
+        parts.push(format!("主群文档 {ids}"));
+    }
+    if !scope.journal_ids.is_empty() {
+        parts.push(format!("主群阶段报告 {}", scope.journal_ids.join("、")));
+    }
+    if !scope.message_ranges.is_empty() {
+        let ranges = scope
+            .message_ranges
+            .iter()
+            .map(|(a, b)| if a == b { format!("#{a}") } else { format!("#{a}~#{b}") })
+            .collect::<Vec<_>>()
+            .join("、");
+        parts.push(format!("主群消息区间 {ranges}"));
+    }
+    format!("\n\n主骨干授权只读范围：{}", parts.join("｜"))
+}
+
 impl OrchestratorService {
     /// Spawn a child Role Huddle under `parent_room_id`, insert a clickable progress card in the
     /// main group, post the Lead's opening brief in the huddle, and fan out Round 1 in parallel
@@ -183,6 +393,9 @@ impl OrchestratorService {
             huddle_title
         };
 
+        let context_scope = resolve_huddle_context_scope(&self.state.db, &parent.id, req);
+        let scope_bb_note = format_huddle_scope_blackboard_note(&context_scope);
+
         let mut huddle = room_repo.create(&NewRoomRecord {
             name: huddle_title.clone(),
             kind: "group".to_string(),
@@ -193,7 +406,7 @@ impl OrchestratorService {
             max_hops: HUDDLE_DEFAULT_MAX_HOPS,
             pinned: false,
             blackboard: format!(
-                "# 角色小群议题：{huddle_title}\n\n来源主群：{}\n主导骨干：{}\n\n{}",
+                "# 角色小群议题：{huddle_title}\n\n来源主群：{}\n主导骨干：{}\n\n{}{scope_bb_note}",
                 parent.name,
                 lead.effective_name(),
                 req.brief.trim()
@@ -212,6 +425,7 @@ impl OrchestratorService {
             huddle_role_key: role_key.to_string(),
             huddle_lead_agent_id: lead.agent.id.clone(),
             huddle_status: "active".to_string(),
+            huddle_context_scope: context_scope.clone(),
             ..Default::default()
         })?;
 
@@ -255,6 +469,9 @@ impl OrchestratorService {
             "huddle_brief_preview".to_string(),
             json!(take_chars(req.brief.trim(), 160)),
         );
+        if !context_scope.is_empty() {
+            card_meta.insert("huddle_context_scope".to_string(), json!(context_scope));
+        }
         if let Some(trig_id) = parent_trigger_msg_id {
             card_meta.insert("parent_trigger_msg_id".to_string(), json!(trig_id));
         }
@@ -717,5 +934,374 @@ impl OrchestratorService {
             );
         }
         format!("角色小群「{}」已结束讨论并归档。", huddle.name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    use crate::application::mcp_tools::knowledge_tools::KnowledgeToolGroup;
+    use crate::application::mcp_tools::room_doc_tools::RoomDocToolGroup;
+    use crate::domain::room_doc::CreateRoomDocInput;
+    use crate::infra::mcp::{handle_mcp_rpc_request, McpTurnEffects, McpTurnScope, PlatformToolGroup};
+    use crate::infra::sqlite::journal_repo::NewJournalRecord;
+    use crate::shared::events::EventBus;
+    use crate::shared::id::uid;
+
+    struct TestNoopBus;
+    impl EventBus for TestNoopBus {
+        fn emit(&self, _event: DomainEvent) {}
+    }
+
+    #[test]
+    fn explicit_brief_extractors_ignore_bare_hashes_and_capture_explicit_refs() {
+        let brief = "请看群文档 #3、#4 以及 Room Doc #12，顺便核查 jrn_alpha123 与任务板 #1 #2 的边界。";
+        assert_eq!(extract_explicit_room_doc_ids_from_brief(brief), vec![3, 4, 12]);
+        assert_eq!(
+            extract_explicit_journal_ids_from_brief(brief),
+            vec!["jrn_alpha123".to_string()]
+        );
+        // Bare `#1`, `#2`, or `群文档 3 份` without `#` must never false-match.
+        assert!(extract_explicit_room_doc_ids_from_brief("任务板 #1 和群文档 3 份").is_empty());
+    }
+
+    #[test]
+    fn huddle_lead_scoped_parent_context_is_strictly_enforced_readonly() {
+        let db_path = std::env::temp_dir().join(format!("one_huddle_scope_{}.db", uid("tst")));
+        let db = Database::open(&db_path).unwrap();
+        let room_repo = RoomRepo::new(db.clone());
+        let doc_repo = RoomDocRepo::new(db.clone());
+        let journal_repo = JournalRepo::new(db.clone());
+        let msg_repo = MessageRepo::new(db.clone());
+
+        let parent = room_repo
+            .create(&NewRoomRecord {
+                name: "主群".into(),
+                kind: "group".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let other = room_repo
+            .create(&NewRoomRecord {
+                name: "他群".into(),
+                kind: "group".into(),
+                ..Default::default()
+            })
+            .unwrap();
+
+        let doc_shared = doc_repo
+            .create(
+                &parent.id,
+                &CreateRoomDocInput {
+                    title: "实施方案".into(),
+                    category: "design".into(),
+                    summary: "共享给小群的方案".into(),
+                    content: "SHARED_DOC_BODY".into(),
+                    author_agent_id: "ag_1".into(),
+                    author_name: "方案专家".into(),
+                    source_msg_id: None,
+                    parent_doc_id: None,
+                    relation: String::new(),
+                },
+            )
+            .unwrap();
+        let doc_secret = doc_repo
+            .create(
+                &parent.id,
+                &CreateRoomDocInput {
+                    title: "未授权敏感草稿".into(),
+                    category: "note".into(),
+                    summary: "不应被小群读取".into(),
+                    content: "SECRET_DOC_BODY".into(),
+                    author_agent_id: "ag_1".into(),
+                    author_name: "方案专家".into(),
+                    source_msg_id: None,
+                    parent_doc_id: None,
+                    relation: String::new(),
+                },
+            )
+            .unwrap();
+        let doc_other = doc_repo
+            .create(
+                &other.id,
+                &CreateRoomDocInput {
+                    title: "他群文档".into(),
+                    category: "design".into(),
+                    summary: "跨群隔离".into(),
+                    content: "OTHER_ROOM_DOC".into(),
+                    author_agent_id: "ag_2".into(),
+                    author_name: "他群成员".into(),
+                    source_msg_id: None,
+                    parent_doc_id: None,
+                    relation: String::new(),
+                },
+            )
+            .unwrap();
+
+        let jrn_shared = journal_repo
+            .create(&NewJournalRecord {
+                room_id: parent.id.clone(),
+                agent_id: "ag_1".into(),
+                agent_name: "方案专家".into(),
+                role_key: "planning".into(),
+                kind: "stage".into(),
+                period_key: "2026-12-25".into(),
+                start_msg_id: 1,
+                end_msg_id: 2,
+                milestone_id: String::new(),
+                milestone_ids: vec![],
+                room_doc_ids: vec![doc_shared.id, doc_secret.id],
+                milestone_seq: 1,
+                summary: "SHARED_JOURNAL_SUMMARY".into(),
+                responsibilities: "架构设计".into(),
+                deliverables: vec!["实施方案".into()],
+                open_items: String::new(),
+                source_stage_ids: vec![],
+                author_mode: "self_fork".into(),
+                author_agent_name: "方案专家".into(),
+            })
+            .unwrap();
+        let jrn_secret = journal_repo
+            .create(&NewJournalRecord {
+                room_id: parent.id.clone(),
+                agent_id: "ag_3".into(),
+                agent_name: "审核专家".into(),
+                role_key: "review".into(),
+                kind: "stage".into(),
+                period_key: "2026-12-25".into(),
+                start_msg_id: 3,
+                end_msg_id: 4,
+                milestone_id: String::new(),
+                milestone_ids: vec![],
+                room_doc_ids: vec![],
+                milestone_seq: 1,
+                summary: "SECRET_JOURNAL_SUMMARY".into(),
+                responsibilities: String::new(),
+                deliverables: vec![],
+                open_items: String::new(),
+                source_stage_ids: vec![],
+                author_mode: "self_fork".into(),
+                author_agent_name: "审核专家".into(),
+            })
+            .unwrap();
+        let jrn_other = journal_repo
+            .create(&NewJournalRecord {
+                room_id: other.id.clone(),
+                agent_id: "ag_2".into(),
+                agent_name: "他群成员".into(),
+                role_key: "execution".into(),
+                kind: "stage".into(),
+                period_key: "2026-12-25".into(),
+                start_msg_id: 1,
+                end_msg_id: 1,
+                milestone_id: String::new(),
+                milestone_ids: vec![],
+                room_doc_ids: vec![],
+                milestone_seq: 1,
+                summary: "OTHER_ROOM_JOURNAL".into(),
+                responsibilities: String::new(),
+                deliverables: vec![],
+                open_items: String::new(),
+                source_stage_ids: vec![],
+                author_mode: "self_fork".into(),
+                author_agent_name: "他群成员".into(),
+            })
+            .unwrap();
+
+        let m1 = msg_repo
+            .add(&parent.id, "user", "user", "用户", "OUTSIDE_MSG_1", &[], &[], &Map::new(), None)
+            .unwrap();
+        let m2 = msg_repo
+            .add(&parent.id, "agent", "ag_1", "方案专家", "ALLOWED_MSG_2", &[], &[], &Map::new(), None)
+            .unwrap();
+        let m3 = msg_repo
+            .add(&parent.id, "agent", "ag_3", "审核专家", "ALLOWED_MSG_3", &[], &[], &Map::new(), None)
+            .unwrap();
+        let m4 = msg_repo
+            .add(&parent.id, "user", "user", "用户", "OUTSIDE_MSG_4", &[], &[], &Map::new(), None)
+            .unwrap();
+
+        // Lead cites doc_shared explicitly & tries cross-room IDs (which must be stripped).
+        let req = McpHuddleOpenRequest {
+            title: "技术路线讨论".into(),
+            brief: format!("基于群文档 #{} 与 {} 评估", doc_shared.id, jrn_shared.id),
+            member_names: vec![],
+            room_doc_ids: vec![doc_other.id],
+            journal_ids: vec![jrn_other.id.clone()],
+            message_ranges: vec![(m2.id, m3.id)],
+        };
+        let resolved = resolve_huddle_context_scope(&db, &parent.id, &req);
+        assert_eq!(resolved.room_doc_ids, vec![doc_shared.id]);
+        assert_eq!(resolved.journal_ids, vec![jrn_shared.id.clone()]);
+        assert_eq!(resolved.message_ranges, vec![(m2.id, m3.id)]);
+
+        let huddle = room_repo
+            .create(&NewRoomRecord {
+                name: "小群".into(),
+                kind: "group".into(),
+                parent_room_id: parent.id.clone(),
+                huddle_role_key: "execution".into(),
+                huddle_lead_agent_id: "ag_lead".into(),
+                huddle_status: "active".into(),
+                huddle_context_scope: resolved.clone(),
+                ..Default::default()
+            })
+            .unwrap();
+        let reloaded = room_repo.get(&huddle.id).unwrap().unwrap();
+        assert_eq!(reloaded.huddle_context_scope, resolved);
+
+        let groups: Vec<Arc<dyn PlatformToolGroup>> = vec![
+            Arc::new(RoomDocToolGroup::new(db.clone(), Arc::new(TestNoopBus))),
+            Arc::new(KnowledgeToolGroup::new(db.clone())),
+        ];
+        let huddle_scope = McpTurnScope {
+            turn_key: "t_huddle".into(),
+            room_id: huddle.id.clone(),
+            agent_id: "ag_peer".into(),
+            is_group_chat: true,
+            allow_room_docs: false,
+            allow_room_topics: true,
+            parent_room_id: parent.id.clone(),
+            huddle_allowed_room_doc_ids: resolved.room_doc_ids.clone(),
+            huddle_allowed_journal_ids: resolved.journal_ids.clone(),
+            huddle_allowed_message_ranges: resolved.message_ranges.clone(),
+            ..Default::default()
+        };
+        let mut fx = McpTurnEffects::default();
+
+        // 1. tools/list exposes ONLY read-only scoped tools (never write_room_doc / search_room_history / fetch_room_topic).
+        let listed = handle_mcp_rpc_request(
+            &json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
+            &huddle_scope,
+            &groups,
+            &mut fx,
+        )
+        .unwrap();
+        let names: Vec<&str> = listed["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v["name"].as_str())
+            .collect();
+        assert!(names.contains(&"list_room_docs"));
+        assert!(names.contains(&"read_room_doc"));
+        assert!(!names.contains(&"write_room_doc"));
+        assert!(names.contains(&"list_journals"));
+        assert!(names.contains(&"read_journal"));
+        assert!(names.contains(&"fetch_message_range"));
+        assert!(!names.contains(&"search_room_history"));
+        assert!(!names.contains(&"fetch_room_topic"));
+
+        // 2. list_room_docs & read_room_doc return ONLY doc_shared, blocking doc_secret.
+        let list_docs = handle_mcp_rpc_request(
+            &json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_room_docs","arguments":{}}}),
+            &huddle_scope,
+            &groups,
+            &mut fx,
+        )
+        .unwrap();
+        let list_docs_text = list_docs["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(list_docs_text.contains("实施方案"));
+        assert!(!list_docs_text.contains("未授权敏感草稿"));
+
+        let read_docs = handle_mcp_rpc_request(
+            &json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"read_room_doc","arguments":{"doc_ids":[doc_shared.id, doc_secret.id]}}}),
+            &huddle_scope,
+            &groups,
+            &mut fx,
+        )
+        .unwrap();
+        let read_docs_text = read_docs["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(read_docs_text.contains("SHARED_DOC_BODY"));
+        assert!(!read_docs_text.contains("SECRET_DOC_BODY"));
+        assert!(read_docs_text.contains("Access denied"));
+
+        // 3. write_room_doc is rejected in huddle.
+        let write_attempt = handle_mcp_rpc_request(
+            &json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"write_room_doc","arguments":{"title":"hack","content":"nope"}}}),
+            &huddle_scope,
+            &groups,
+            &mut fx,
+        )
+        .unwrap();
+        assert_eq!(write_attempt["result"]["isError"].as_bool(), Some(true));
+
+        // 4. list_journals & read_journal return ONLY jrn_shared (and strip unauthorized doc_secret link), blocking jrn_secret.
+        let list_jrn = handle_mcp_rpc_request(
+            &json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"list_journals","arguments":{}}}),
+            &huddle_scope,
+            &groups,
+            &mut fx,
+        )
+        .unwrap();
+        let list_jrn_text = list_jrn["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(list_jrn_text.contains("SHARED_JOURNAL_SUMMARY"));
+        assert!(!list_jrn_text.contains("SECRET_JOURNAL_SUMMARY"));
+
+        let read_jrn_ok = handle_mcp_rpc_request(
+            &json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"read_journal","arguments":{"journal_id":jrn_shared.id}}}),
+            &huddle_scope,
+            &groups,
+            &mut fx,
+        )
+        .unwrap();
+        let read_jrn_ok_text = read_jrn_ok["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(read_jrn_ok_text.contains("SHARED_JOURNAL_SUMMARY"));
+        assert!(read_jrn_ok_text.contains("实施方案"));
+        assert!(!read_jrn_ok_text.contains("未授权敏感草稿"));
+
+        let read_jrn_denied = handle_mcp_rpc_request(
+            &json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"read_journal","arguments":{"journal_id":jrn_secret.id}}}),
+            &huddle_scope,
+            &groups,
+            &mut fx,
+        )
+        .unwrap();
+        assert_eq!(read_jrn_denied["result"]["isError"].as_bool(), Some(true));
+
+        // 5. fetch_message_range allows [m2..m3] and rejects [m1..m4].
+        let range_ok = handle_mcp_rpc_request(
+            &json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"fetch_message_range","arguments":{"start_msg_id":m2.id,"end_msg_id":m3.id}}}),
+            &huddle_scope,
+            &groups,
+            &mut fx,
+        )
+        .unwrap();
+        let range_ok_text = range_ok["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(range_ok_text.contains("ALLOWED_MSG_2"));
+        assert!(range_ok_text.contains("ALLOWED_MSG_3"));
+        assert!(!range_ok_text.contains("OUTSIDE_MSG_1"));
+
+        let range_denied = handle_mcp_rpc_request(
+            &json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"fetch_message_range","arguments":{"start_msg_id":m1.id,"end_msg_id":m4.id}}}),
+            &huddle_scope,
+            &groups,
+            &mut fx,
+        )
+        .unwrap();
+        assert_eq!(range_denied["result"]["isError"].as_bool(), Some(true));
+
+        // 6. Empty Lead scope exposes ZERO room-doc, journal, or message-range tools.
+        let empty_scope = McpTurnScope {
+            turn_key: "t_empty".into(),
+            room_id: huddle.id.clone(),
+            agent_id: "ag_peer".into(),
+            is_group_chat: true,
+            allow_room_docs: false,
+            allow_room_topics: true,
+            parent_room_id: parent.id.clone(),
+            ..Default::default()
+        };
+        let empty_listed = handle_mcp_rpc_request(
+            &json!({"jsonrpc":"2.0","id":10,"method":"tools/list"}),
+            &empty_scope,
+            &groups,
+            &mut fx,
+        )
+        .unwrap();
+        assert!(empty_listed["result"]["tools"].as_array().unwrap().is_empty());
+        let _ = std::fs::remove_file(&db_path);
     }
 }

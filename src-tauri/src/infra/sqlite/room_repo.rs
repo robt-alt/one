@@ -3,7 +3,9 @@ use std::collections::{HashMap, HashSet};
 
 use crate::domain::agent::{normalize_role_key, Agent};
 use crate::domain::orchestration::context_delta::ContextFingerprints;
-use crate::domain::room::{Room, RoomMember, RoomSession, UpdateRoomInput};
+use crate::domain::room::{
+    HuddleContextScope, Room, RoomMember, RoomSession, UpdateRoomInput,
+};
 use crate::infra::sqlite::db::Database;
 use crate::shared::error::AppResult;
 use crate::shared::id::uid;
@@ -42,6 +44,7 @@ pub struct NewRoomRecord {
     pub huddle_role_key: String,
     pub huddle_lead_agent_id: String,
     pub huddle_status: String,
+    pub huddle_context_scope: HuddleContextScope,
     pub role_leads: HashMap<String, String>,
 }
 
@@ -210,6 +213,11 @@ impl RoomRepo {
             huddle_role_key: row.get("huddle_role_key").unwrap_or_default(),
             huddle_lead_agent_id: row.get("huddle_lead_agent_id").unwrap_or_default(),
             huddle_status: row.get("huddle_status").unwrap_or_default(),
+            huddle_context_scope: row
+                .get::<_, String>("huddle_context_scope_json")
+                .ok()
+                .and_then(|raw| serde_json::from_str::<HuddleContextScope>(&raw).ok())
+                .unwrap_or_default(),
             created_at: row.get("created_at")?,
             updated_at: row.get("updated_at")?,
             members,
@@ -271,6 +279,8 @@ impl RoomRepo {
         let room_id = uid("rm");
         {
             let conn = self.db.lock();
+            let scope_json = serde_json::to_string(&input.huddle_context_scope)
+                .unwrap_or_else(|_| "{}".to_string());
             conn.execute(
                 r#"
                 INSERT INTO rooms (
@@ -279,6 +289,7 @@ impl RoomRepo {
                     admin_enabled, admin_agent_id, admin_provider, admin_model, admin_effort,
                     source_kind, source_session_id, workspace_id,
                     parent_room_id, parent_msg_id, huddle_role_key, huddle_lead_agent_id, huddle_status,
+                    huddle_context_scope_json,
                     pinned, paused, last_read_msg_id, created_at, updated_at
                 ) VALUES (
                     ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
@@ -286,7 +297,8 @@ impl RoomRepo {
                     ?12, ?13, ?14, ?15, ?16,
                     ?17, ?18, ?19,
                     ?20, ?21, ?22, ?23, ?24,
-                    ?25, 0, 0, ?26, ?27
+                    ?25,
+                    ?26, 0, 0, ?27, ?28
                 )
                 "#,
                 params![
@@ -318,6 +330,7 @@ impl RoomRepo {
                     input.huddle_role_key.trim(),
                     input.huddle_lead_agent_id.trim(),
                     input.huddle_status.trim(),
+                    scope_json,
                     if input.pinned { 1 } else { 0 },
                     ts,
                     ts

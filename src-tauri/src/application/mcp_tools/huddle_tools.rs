@@ -89,13 +89,91 @@ impl HuddleToolGroup {
             })
             .unwrap_or_default();
 
+        let room_doc_ids: Vec<i64> = args
+            .get("room_doc_ids")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                let mut out = Vec::new();
+                for item in arr {
+                    let parsed = item
+                        .as_i64()
+                        .or_else(|| item.as_str().and_then(|s| s.trim().trim_start_matches('#').parse::<i64>().ok()));
+                    if let Some(id) = parsed.filter(|&n| n > 0) {
+                        if !out.contains(&id) && out.len() < 8 {
+                            out.push(id);
+                        }
+                    }
+                }
+                out
+            })
+            .unwrap_or_default();
+
+        let journal_ids: Vec<String> = args
+            .get("journal_ids")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                let mut out = Vec::new();
+                for item in arr {
+                    if let Some(id) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                        if !out.iter().any(|x| x == id) && out.len() < 6 {
+                            out.push(id.to_string());
+                        }
+                    }
+                }
+                out
+            })
+            .unwrap_or_default();
+
+        let message_ranges: Vec<(i64, i64)> = args
+            .get("message_ranges")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                let mut out = Vec::new();
+                for item in arr {
+                    let pair = if let Some(obj) = item.as_object() {
+                        let start = obj
+                            .get("start_msg_id")
+                            .and_then(|v| v.as_i64())
+                            .filter(|&n| n > 0);
+                        let end = obj
+                            .get("end_msg_id")
+                            .and_then(|v| v.as_i64())
+                            .filter(|&n| n > 0)
+                            .or(start);
+                        start.zip(end)
+                    } else if let Some(pair_arr) = item.as_array() {
+                        let start = pair_arr.first().and_then(|v| v.as_i64()).filter(|&n| n > 0);
+                        let end = pair_arr
+                            .get(1)
+                            .and_then(|v| v.as_i64())
+                            .filter(|&n| n > 0)
+                            .or(start);
+                        start.zip(end)
+                    } else {
+                        None
+                    };
+                    if let Some((a, b)) = pair {
+                        let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+                        let capped_hi = hi.min(lo.saturating_add(39));
+                        if !out.contains(&(lo, capped_hi)) && out.len() < 4 {
+                            out.push((lo, capped_hi));
+                        }
+                    }
+                }
+                out
+            })
+            .unwrap_or_default();
+
         effects.opened_huddle = Some(McpHuddleOpenRequest {
             title: title.to_string(),
             brief: brief.to_string(),
             member_names,
+            room_doc_ids,
+            journal_ids,
+            message_ranges,
         });
         Ok(format!(
-            "Accepted role huddle request «{title}». Once your turn finishes, One will open the internal same-role huddle and fan out your brief to your teammates in parallel. Keep your main-room message brief (let the main room know you opened an internal discussion; do not pre-emptively conclude)."
+            "Accepted role huddle request «{title}». Once your turn finishes, One will open the internal same-role huddle with your authorized read-only context scope and fan out your brief to your teammates in parallel. Keep your main-room message brief (let the main room know you opened an internal discussion; do not pre-emptively conclude)."
         ))
     }
 
@@ -150,7 +228,7 @@ impl PlatformToolGroup for HuddleToolGroup {
             let items_schema = json!({ "type": "string" });
             specs.push(McpToolSpec {
                 name: "open_role_huddle",
-                description: "Open a temporary internal role huddle with your same-role teammates (potentially on different CLI models) when a problem is complex, high-risk, or benefits from diverse independent perspectives. One will dispatch Round 1 in parallel and let you synthesize one unified conclusion back to the main group.",
+                description: "Open a temporary internal role huddle with your same-role teammates (potentially on different CLI models) when a problem is complex, high-risk, or benefits from diverse independent perspectives. As Role Lead, explicitly specify which main-group room_doc_ids, journal_ids, or message_ranges to share read-only so peers only read strictly relevant context. One will dispatch Round 1 in parallel and let you synthesize one unified conclusion back to the main group.",
                 input_schema: json!({
                     "type": "object",
                     "properties": {
@@ -166,6 +244,28 @@ impl PlatformToolGroup for HuddleToolGroup {
                             "type": "array",
                             "items": items_schema,
                             "description": members_desc
+                        },
+                        "room_doc_ids": {
+                            "type": "array",
+                            "items": { "type": "integer" },
+                            "description": "Optional list of main-group room document IDs (e.g. [3]) you explicitly share read-only with huddle peers. Only include docs needed for this discussion; peers cannot read any main-group doc outside this list."
+                        },
+                        "journal_ids": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "description": "Optional list of main-group stage report / weekly rollup journal IDs (e.g. [\"jrn_...\"]) you explicitly share read-only with huddle peers."
+                        },
+                        "message_ranges": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "start_msg_id": { "type": "integer" },
+                                    "end_msg_id": { "type": "integer" }
+                                },
+                                "required": ["start_msg_id"]
+                            },
+                            "description": "Optional list of inclusive main-group message ID windows ({start_msg_id, end_msg_id}, max 40 msgs each) you explicitly authorize huddle peers to inspect read-only."
                         }
                     },
                     "required": ["title", "brief"]

@@ -104,6 +104,11 @@ export interface Room {
   huddle_role_key?: string;
   huddle_lead_agent_id?: string;
   huddle_status?: "active" | "awaiting_human" | "concluded" | string;
+  huddle_context_scope?: {
+    room_doc_ids?: number[];
+    journal_ids?: string[];
+    message_ranges?: [number, number][];
+  };
   created_at: number;
   updated_at: number;
   members: RoomMember[];

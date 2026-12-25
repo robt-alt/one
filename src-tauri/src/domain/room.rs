@@ -41,6 +41,48 @@ impl RoomMember {
     }
 }
 
+/// Read-only main-group context scope explicitly authorized by the Role Lead when opening a huddle.
+/// Enforced deterministically at the Rust/MCP layer so huddle peers stay focused on what the Lead
+/// handed over instead of randomly rummaging through unrelated main-group docs, reports, or chat.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HuddleContextScope {
+    /// Authorized main-group room document IDs (validated strictly inside `parent_room_id`).
+    #[serde(default)]
+    pub room_doc_ids: Vec<i64>,
+    /// Authorized main-group stage report / weekly rollup journal IDs (validated strictly inside `parent_room_id`).
+    #[serde(default)]
+    pub journal_ids: Vec<String>,
+    /// Authorized inclusive main-group message ID windows `(start_msg_id, end_msg_id)`.
+    #[serde(default)]
+    pub message_ranges: Vec<(i64, i64)>,
+}
+
+impl HuddleContextScope {
+    pub fn is_empty(&self) -> bool {
+        self.room_doc_ids.is_empty()
+            && self.journal_ids.is_empty()
+            && self.message_ranges.is_empty()
+    }
+
+    pub fn allows_room_doc(&self, doc_id: i64) -> bool {
+        doc_id > 0 && self.room_doc_ids.contains(&doc_id)
+    }
+
+    pub fn allows_journal(&self, journal_id: &str) -> bool {
+        let jid = journal_id.trim();
+        !jid.is_empty() && self.journal_ids.iter().any(|allowed| allowed == jid)
+    }
+
+    pub fn allows_message_range(&self, start_msg_id: i64, end_msg_id: i64) -> bool {
+        if start_msg_id <= 0 || end_msg_id < start_msg_id {
+            return false;
+        }
+        self.message_ranges
+            .iter()
+            .any(|&(a, b)| start_msg_id >= a && end_msg_id <= b)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Room {
     pub id: String,
@@ -88,6 +130,9 @@ pub struct Room {
     /// Huddle lifecycle state: `""` (not a huddle) | `"active"` | `"awaiting_human"` | `"concluded"`.
     #[serde(default)]
     pub huddle_status: String,
+    /// Lead-authorized read-only main-group context scope for this Role Huddle.
+    #[serde(default)]
+    pub huddle_context_scope: HuddleContextScope,
     pub created_at: f64,
     pub updated_at: f64,
     pub members: Vec<RoomMember>,

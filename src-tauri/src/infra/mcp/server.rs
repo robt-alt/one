@@ -737,6 +737,7 @@ mod tests {
                         title: "PDF 解析选型讨论".to_string(),
                         brief: "对比 pdf2docx 与 PyMuPDF".to_string(),
                         member_names: vec!["ag_6".to_string()],
+                        ..Default::default()
                     });
                     Some(Ok("huddle requested".to_string()))
                 }

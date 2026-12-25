@@ -901,10 +901,10 @@ pub fn build_turn_prompt_with_memory(
         if !lead_huddle_peer_list.is_empty() {
             let lead_open_note = match locale {
                 PromptLocale::ZhCn => format!(
-                    "【主骨干自治小群能力】你是本职责主骨干，同职责队友有：{lead_huddle_peer_list}。遇到高风险、架构权衡、多路线取舍或用户要求内部先讨论的复杂议题时，可通过 One 平台 MCP 的内部小群发起工具拉同职责队友开临时内部小群并行讨论（发一句简短提示告知主群已开启内部碰撞，勿自己提前下最终定论），待收敛后再把统一结论汇回主群；简单明确的问题直接作答，不必开小群。"
+                    "【主骨干自治小群能力】你是本职责主骨干，同职责队友有：{lead_huddle_peer_list}。遇到高风险、架构权衡、多路线取舍或用户要求内部先讨论的复杂议题时，可通过 One 平台 MCP 的内部小群发起工具拉同职责队友开临时内部小群并行讨论（发起时请明确指定本议题需要共享给队友只读查阅的主群文档编号、阶段报告编号或消息区间，避免队友乱翻无关上下文；主群只发一句简短提示，勿提前下最终定论），待收敛后再把统一结论汇回主群；简单明确的问题直接作答，不必开小群。"
                 ),
                 PromptLocale::EnUs => format!(
-                    "[Role Lead Huddle Capability] You are this role's lead with same-role teammate(s): {lead_huddle_peer_list}. For complex, high-risk, or multi-perspective trade-offs (or when asked to discuss internally first), use One Platform MCP's role-huddle tool to convene a temporary parallel same-role huddle (post only a brief notice in the main group; do not pre-emptively conclude), then report one unified conclusion back; answer simple questions directly without opening a huddle."
+                    "[Role Lead Huddle Capability] You are this role's lead with same-role teammate(s): {lead_huddle_peer_list}. For complex, high-risk, or multi-perspective trade-offs (or when asked to discuss internally first), use One Platform MCP's role-huddle tool to convene a temporary parallel same-role huddle—explicitly pass only the main-group doc IDs, stage report IDs, or message ranges your peers need read-only so they stay focused (post only a brief notice in the main group; do not pre-emptively conclude), then report one unified conclusion back; answer simple questions directly without opening a huddle."
                 ),
             };
             sections.push(lead_open_note);
@@ -916,6 +916,27 @@ pub fn build_turn_prompt_with_memory(
                 PromptId::MemberHuddlePeer
             };
             sections.push(render_template(pid, locale, &[]));
+            if !room.huddle_context_scope.message_ranges.is_empty() {
+                let ranges = room
+                    .huddle_context_scope
+                    .message_ranges
+                    .iter()
+                    .map(|(a, b)| if a == b { format!("#{a}") } else { format!("#{a}~#{b}") })
+                    .collect::<Vec<_>>()
+                    .join(match locale {
+                        PromptLocale::ZhCn => "、",
+                        PromptLocale::EnUs => ", ",
+                    });
+                let range_note = match locale {
+                    PromptLocale::ZhCn => format!(
+                        "【主骨干授权的主群消息区间（只读）】{ranges}（如需核对主群原话，请通过 One 平台 MCP 仅在此区间内只读调阅；范围外的主群历史不可访问。）"
+                    ),
+                    PromptLocale::EnUs => format!(
+                        "[Lead-Authorized Main-Group Message Ranges (Read-Only)] {ranges} (inspect verbatim quotes strictly within these ranges via One Platform MCP; messages outside this scope are blocked)."
+                    ),
+                };
+                sections.push(range_note);
+            }
         }
     } else {
         let roster_update_line = if delta.include_roster {
@@ -1046,10 +1067,10 @@ pub fn build_turn_prompt_with_memory(
                     });
                 let resume_huddle_note = match locale {
                     PromptLocale::ZhCn => format!(
-                        "【主骨干小群】同职责队友：{peer_list}；遇复杂权衡或用户要求内部先碰时，可通过 One 平台 MCP 发起临时内部小群并行讨论后再汇总回主群。"
+                        "【主骨干小群】同职责队友：{peer_list}；遇复杂权衡或用户要求内部先碰时，可通过 One 平台 MCP 发起临时内部小群（并按需指定共享只读的主群文档/阶段报告/消息区间）并行讨论后再汇总回主群。"
                     ),
                     PromptLocale::EnUs => format!(
-                        "[Role Huddle] Same-role peer(s): {peer_list}; for complex trade-offs or internal discussion requests, use One Platform MCP to open a temporary internal huddle and report back."
+                        "[Role Huddle] Same-role peer(s): {peer_list}; for complex trade-offs or internal discussion requests, use One Platform MCP to open a temporary internal huddle (specifying only the main-group docs/reports/message ranges peers need read-only) and report back."
                     ),
                 };
                 sections.push(resume_huddle_note);
@@ -1193,27 +1214,50 @@ pub fn build_turn_prompt_with_memory(
     if !room_doc_lines.is_empty() {
         let upd_zh = if delta.updated_room_docs { "｜已更新" } else { "" };
         let upd_en = if delta.updated_room_docs { " | Updated" } else { "" };
-        match (locale, has_platform_mcp) {
-            (PromptLocale::ZhCn, true) => sections.push(format!(
-                "【本群内文档目录（仅本群可见｜按需调阅{upd_zh}）】\n{}\n\
-                如需全文或原位修订已有群文档，请通过 One 平台 MCP 对应的群文档工具按编号操作。",
-                room_doc_lines.join("\n")
-            )),
-            (PromptLocale::EnUs, true) => sections.push(format!(
-                "[Room Document Index (Room-Scoped | On-Demand{upd_en})]\n{}\n\
-                Read full text or revise an existing room doc in place by ID via One Platform MCP.",
-                room_doc_lines.join("\n")
-            )),
-            (PromptLocale::ZhCn, false) => sections.push(format!(
-                "【本群内文档目录（仅本群可见｜按需调阅{upd_zh}）】\n{}\n\
-                如需查阅某篇群文档全文，请**仅输出一行** `[READ_ROOM_DOC: #文档编号]`，平台会立刻把全文发给你；修订已有群文档请在 `[ROOM_DOC: id=编号|标题=...|摘要=...]` 块中写入新版正文。",
-                room_doc_lines.join("\n")
-            )),
-            (PromptLocale::EnUs, false) => sections.push(format!(
-                "[Room Document Index (Room-Scoped | On-Demand{upd_en})]\n{}\n\
-                To read full text, output **only one line** `[READ_ROOM_DOC: #ID]`; to revise an existing room doc in place, include `id=N` in `[ROOM_DOC: id=N|title=...|summary=...]`.",
-                room_doc_lines.join("\n")
-            )),
+        if room.is_huddle() {
+            match (locale, has_platform_mcp) {
+                (PromptLocale::ZhCn, true) => sections.push(format!(
+                    "【主骨干共享的主群文档目录（只读｜仅限本小群授权范围{upd_zh}）】\n{}\n\
+                    如需查阅以上授权文档全文，请通过 One 平台 MCP 按编号只读调阅（小群内不可修改主群文档，也不可查阅未授权文档）。",
+                    room_doc_lines.join("\n")
+                )),
+                (PromptLocale::EnUs, true) => sections.push(format!(
+                    "[Lead-Shared Main-Group Documents (Read-Only | Authorized Huddle Scope{upd_en})]\n{}\n\
+                    Read full text of the authorized documents above by ID via One Platform MCP (read-only; editing or reading docs outside this list is blocked).",
+                    room_doc_lines.join("\n")
+                )),
+                (PromptLocale::ZhCn, false) => sections.push(format!(
+                    "【主骨干共享的主群文档目录（只读｜仅限本小群授权范围{upd_zh}）】\n{}",
+                    room_doc_lines.join("\n")
+                )),
+                (PromptLocale::EnUs, false) => sections.push(format!(
+                    "[Lead-Shared Main-Group Documents (Read-Only | Authorized Huddle Scope{upd_en})]\n{}",
+                    room_doc_lines.join("\n")
+                )),
+            }
+        } else {
+            match (locale, has_platform_mcp) {
+                (PromptLocale::ZhCn, true) => sections.push(format!(
+                    "【本群内文档目录（仅本群可见｜按需调阅{upd_zh}）】\n{}\n\
+                    如需全文或原位修订已有群文档，请通过 One 平台 MCP 对应的群文档工具按编号操作。",
+                    room_doc_lines.join("\n")
+                )),
+                (PromptLocale::EnUs, true) => sections.push(format!(
+                    "[Room Document Index (Room-Scoped | On-Demand{upd_en})]\n{}\n\
+                    Read full text or revise an existing room doc in place by ID via One Platform MCP.",
+                    room_doc_lines.join("\n")
+                )),
+                (PromptLocale::ZhCn, false) => sections.push(format!(
+                    "【本群内文档目录（仅本群可见｜按需调阅{upd_zh}）】\n{}\n\
+                    如需查阅某篇群文档全文，请**仅输出一行** `[READ_ROOM_DOC: #文档编号]`，平台会立刻把全文发给你；修订已有群文档请在 `[ROOM_DOC: id=编号|标题=...|摘要=...]` 块中写入新版正文。",
+                    room_doc_lines.join("\n")
+                )),
+                (PromptLocale::EnUs, false) => sections.push(format!(
+                    "[Room Document Index (Room-Scoped | On-Demand{upd_en})]\n{}\n\
+                    To read full text, output **only one line** `[READ_ROOM_DOC: #ID]`; to revise an existing room doc in place, include `id=N` in `[ROOM_DOC: id=N|title=...|summary=...]`.",
+                    room_doc_lines.join("\n")
+                )),
+            }
         }
     }
 

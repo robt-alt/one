@@ -101,6 +101,7 @@ impl Database {
                 huddle_role_key TEXT NOT NULL DEFAULT '',
                 huddle_lead_agent_id TEXT NOT NULL DEFAULT '',
                 huddle_status TEXT NOT NULL DEFAULT '',
+                huddle_context_scope_json TEXT NOT NULL DEFAULT '{}',
                 created_at REAL NOT NULL,
                 updated_at REAL NOT NULL
             );
@@ -519,6 +520,12 @@ impl Database {
         }
         if !room_cols.contains("parent_msg_id") {
             conn.execute("ALTER TABLE rooms ADD COLUMN parent_msg_id INTEGER", [])?;
+        }
+        if !room_cols.contains("huddle_context_scope_json") {
+            conn.execute(
+                "ALTER TABLE rooms ADD COLUMN huddle_context_scope_json TEXT NOT NULL DEFAULT '{}'",
+                [],
+            )?;
         }
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_rooms_parent ON rooms(parent_room_id)",

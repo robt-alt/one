@@ -898,14 +898,107 @@ pub fn build_journal_handover_section(
 
     let header = match (locale, has_platform_mcp) {
         (PromptLocale::ZhCn, true) => {
-            "【你近期在本群的个人阶段报告 / 周报（换新会话衔接记忆；如需完整细节可调用 `read_journal` 或按 #区间 调用 `fetch_message_range`）】"
+            "【你近期在本群的个人阶段报告 / 周报（换新会话衔接记忆；如需完整细节或对应消息原文，可通过 One 平台 MCP 按编号调阅）】"
         }
         (PromptLocale::ZhCn, false) => "【你近期在本群的个人阶段报告 / 周报（换新会话衔接记忆）】",
         (PromptLocale::EnUs, true) => {
-            "[Your Recent Personal Stage Reports / Weekly Rollup (session continuity; call `read_journal` or `fetch_message_range` by #range for full history)]"
+            "[Your Recent Personal Stage Reports / Weekly Rollup (session continuity; fetch full details or message ranges via One Platform MCP if needed)]"
         }
         (PromptLocale::EnUs, false) => {
             "[Your Recent Personal Stage Reports / Weekly Rollup (session continuity)]"
+        }
+    };
+    Some(format!("{header}\n{}", lines.join("\n")))
+}
+
+/// Format main-group Stage Reports / Weekly Rollups explicitly shared read-only by the Role Lead
+/// into a child Role Huddle (strictly filtering linked room doc IDs to Lead-authorized docs).
+pub fn build_huddle_shared_journals_section(
+    journals: &[AgentJournal],
+    allowed_room_doc_ids: &[i64],
+    has_platform_mcp: bool,
+    locale: PromptLocale,
+) -> Option<String> {
+    if journals.is_empty() {
+        return None;
+    }
+    let mut lines: Vec<String> = Vec::new();
+    for j in journals.iter().take(6) {
+        let kind_label = match (locale, j.kind.as_str()) {
+            (PromptLocale::ZhCn, "weekly") => "周报",
+            (PromptLocale::ZhCn, _) => "阶段报告",
+            (PromptLocale::EnUs, "weekly") => "Weekly Rollup",
+            (PromptLocale::EnUs, _) => "Stage Report",
+        };
+        let author = if j.agent_name.trim().is_empty() {
+            j.agent_id.as_str()
+        } else {
+            j.agent_name.trim()
+        };
+        let deliv = if j.deliverables.is_empty() {
+            String::new()
+        } else {
+            let joined = j.deliverables.iter().take(4).cloned().collect::<Vec<_>>().join(
+                match locale {
+                    PromptLocale::ZhCn => "、",
+                    PromptLocale::EnUs => ", ",
+                },
+            );
+            match locale {
+                PromptLocale::ZhCn => format!("｜产物：{joined}"),
+                PromptLocale::EnUs => format!(" | Deliverables: {joined}"),
+            }
+        };
+        let visible_docs: Vec<String> = j
+            .room_doc_ids
+            .iter()
+            .filter(|id| allowed_room_doc_ids.contains(id))
+            .take(4)
+            .map(|id| format!("#{id}"))
+            .collect();
+        let rdocs = if visible_docs.is_empty() {
+            String::new()
+        } else {
+            let joined = visible_docs.join(match locale {
+                PromptLocale::ZhCn => "、",
+                PromptLocale::EnUs => ", ",
+            });
+            match locale {
+                PromptLocale::ZhCn => format!("｜关联授权群文档：{joined}"),
+                PromptLocale::EnUs => format!(" | Shared Docs: {joined}"),
+            }
+        };
+        let open = if j.open_items.trim().is_empty() {
+            String::new()
+        } else {
+            match locale {
+                PromptLocale::ZhCn => format!("｜待跟进：{}", take_chars(j.open_items.trim(), 80)),
+                PromptLocale::EnUs => format!(" | Open: {}", take_chars(j.open_items.trim(), 80)),
+            }
+        };
+        lines.push(format!(
+            "- [{} @{} · {} · {}] {}{}{}{}",
+            kind_label,
+            author,
+            j.period_key,
+            j.id,
+            take_chars(j.summary.trim(), 220),
+            deliv,
+            rdocs,
+            open
+        ));
+    }
+
+    let header = match (locale, has_platform_mcp) {
+        (PromptLocale::ZhCn, true) => {
+            "【主骨干共享的主群阶段报告（只读｜仅限本小群授权范围；如需完整详情可通过 One 平台 MCP 按编号调阅）】"
+        }
+        (PromptLocale::ZhCn, false) => "【主骨干共享的主群阶段报告（只读｜仅限本小群授权范围）】",
+        (PromptLocale::EnUs, true) => {
+            "[Lead-Shared Main-Group Stage Reports (Read-Only | Authorized Huddle Scope; fetch full details by ID via One Platform MCP if needed)]"
+        }
+        (PromptLocale::EnUs, false) => {
+            "[Lead-Shared Main-Group Stage Reports (Read-Only | Authorized Huddle Scope)]"
         }
     };
     Some(format!("{header}\n{}", lines.join("\n")))

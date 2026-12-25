@@ -31,6 +31,10 @@ impl KnowledgeToolGroup {
         Self { db }
     }
 
+    fn is_huddle_turn(scope: &McpTurnScope) -> bool {
+        !scope.parent_room_id.trim().is_empty()
+    }
+
     fn handle_propose_learning(
         &self,
         args: &Map<String, Value>,
@@ -134,6 +138,9 @@ impl KnowledgeToolGroup {
         scope: &McpTurnScope,
         effects: &mut McpTurnEffects,
     ) -> Result<String, String> {
+        if Self::is_huddle_turn(scope) {
+            return Err("Prior main-group topics are not browsable inside a role huddle.".to_string());
+        }
         let topic_ids =
             extract_positive_ids(args, "topic_ids", "topic_id", MAX_FETCH_TOPICS_PER_CALL);
         if topic_ids.is_empty() {
@@ -163,6 +170,9 @@ impl KnowledgeToolGroup {
         args: &Map<String, Value>,
         scope: &McpTurnScope,
     ) -> Result<String, String> {
+        if Self::is_huddle_turn(scope) {
+            return Err("Unbounded main-group history search is disabled inside a role huddle.".to_string());
+        }
         let query = args
             .get("query")
             .and_then(|v| v.as_str())
@@ -207,21 +217,63 @@ impl KnowledgeToolGroup {
             .and_then(|v| v.as_i64())
             .filter(|&n| n > 0)
             .unwrap_or(start_id);
+        let (lo, hi) = if start_id <= end_id {
+            (start_id, end_id)
+        } else {
+            (end_id, start_id)
+        };
         let repo = MessageRepo::new(self.db.clone());
+        if Self::is_huddle_turn(scope) {
+            let allowed = scope
+                .huddle_allowed_message_ranges
+                .iter()
+                .any(|&(a, b)| lo >= a && hi <= b);
+            if !allowed {
+                if scope.huddle_allowed_message_ranges.is_empty() {
+                    return Err(
+                        "No main-group message ranges were shared into this huddle by the Role Lead."
+                            .to_string(),
+                    );
+                }
+                let allowed_desc = scope
+                    .huddle_allowed_message_ranges
+                    .iter()
+                    .map(|(a, b)| format!("#{a}..#{b}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Err(format!(
+                    "Requested range #{lo}..#{hi} is outside the main-group message ranges authorized by the Role Lead ({allowed_desc})."
+                ));
+            }
+            let msgs = repo
+                .list_range(&scope.parent_room_id, lo, hi, 40)
+                .map_err(|e| format!("Failed to fetch authorized main-group message range: {}", e.detail))?;
+            if msgs.is_empty() {
+                return Ok(format!(
+                    "No visible messages found in authorized main-group range #{lo}..#{hi}."
+                ));
+            }
+            let body = format_mcp_message_lines(&msgs, MAX_TOPIC_MSG_CHARS);
+            return Ok(format!(
+                "=== Authorized Main-Group Messages #{lo}..#{hi} ({} msg(s)) ===\n{body}",
+                msgs.len()
+            ));
+        }
+
         let msgs = repo
-            .list_range(&scope.room_id, start_id, end_id, 40)
+            .list_range(&scope.room_id, lo, hi, 40)
             .map_err(|e| format!("Failed to fetch message range: {}", e.detail))?;
         if msgs.is_empty() {
             return Ok(format!(
-                "No visible messages found in range #{start_id}..#{end_id} for the current room."
+                "No visible messages found in range #{lo}..#{hi} for the current room."
             ));
         }
         // ACT-R reinforcement: inspecting verbatim messages inside a closed milestone boosts its recall stability.
         let _ = MilestoneRepo::new(self.db.clone())
-            .increment_access_for_range(&scope.room_id, start_id, end_id);
+            .increment_access_for_range(&scope.room_id, lo, hi);
         let body = format_mcp_message_lines(&msgs, MAX_TOPIC_MSG_CHARS);
         Ok(format!(
-            "=== Room Messages #{start_id}..#{end_id} ({} msg(s)) ===\n{body}",
+            "=== Room Messages #{lo}..#{hi} ({} msg(s)) ===\n{body}",
             msgs.len()
         ))
     }
@@ -249,9 +301,32 @@ impl KnowledgeToolGroup {
             .unwrap_or(12);
 
         let repo = JournalRepo::new(self.db.clone());
-        let mut items = repo
-            .list_by_room(&scope.room_id, None, kind, 80)
-            .map_err(|e| format!("Failed to list journals: {}", e.detail))?;
+        let huddle_turn = Self::is_huddle_turn(scope);
+        let mut items = if huddle_turn {
+            if scope.huddle_allowed_journal_ids.is_empty() {
+                return Err(
+                    "No main-group stage reports were shared into this huddle by the Role Lead."
+                        .to_string(),
+                );
+            }
+            let mut allowed = Vec::new();
+            for jid in &scope.huddle_allowed_journal_ids {
+                if let Ok(Some(j)) = repo.get(jid) {
+                    if j.room_id == scope.parent_room_id {
+                        if let Some(k) = kind {
+                            if j.kind != k {
+                                continue;
+                            }
+                        }
+                        allowed.push(j);
+                    }
+                }
+            }
+            allowed
+        } else {
+            repo.list_by_room(&scope.room_id, None, kind, 80)
+                .map_err(|e| format!("Failed to list journals: {}", e.detail))?
+        };
         if let Some(ref name_q) = agent_filter {
             items.retain(|j| {
                 j.agent_name.to_ascii_lowercase().contains(name_q)
@@ -260,7 +335,7 @@ impl KnowledgeToolGroup {
         }
         // In mixed recall (`kind` omitted), deduplicate hierarchically: prefer granular Stage
         // Reports for the current ISO week and distilled Weekly Rollups for completed past weeks.
-        if kind.is_none() {
+        if !huddle_turn && kind.is_none() {
             let current_week = local_iso_week_key(now_epoch());
             items = select_tiered_journals_for_recall(&items, &current_week, limit);
         } else {
@@ -269,6 +344,14 @@ impl KnowledgeToolGroup {
         let rows: Vec<Value> = items
             .into_iter()
             .map(|j| {
+                let visible_doc_ids: Vec<i64> = if huddle_turn {
+                    j.room_doc_ids
+                        .into_iter()
+                        .filter(|id| scope.huddle_allowed_room_doc_ids.contains(id))
+                        .collect()
+                } else {
+                    j.room_doc_ids
+                };
                 json!({
                     "id": j.id,
                     "kind": j.kind,
@@ -278,7 +361,7 @@ impl KnowledgeToolGroup {
                     "range": format!("#{}..#{}", j.start_msg_id, j.end_msg_id),
                     "summary": take_chars(&j.summary, 180),
                     "deliverables": j.deliverables,
-                    "room_doc_ids": j.room_doc_ids,
+                    "room_doc_ids": visible_doc_ids,
                 })
             })
             .collect();
@@ -297,6 +380,12 @@ impl KnowledgeToolGroup {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| "Provide non-empty `journal_id`.".to_string())?;
+        let huddle_turn = Self::is_huddle_turn(scope);
+        if huddle_turn && !scope.huddle_allowed_journal_ids.iter().any(|x| x == jid) {
+            return Err(format!(
+                "Journal `{jid}` is outside the read-only scope shared by the Role Lead for this huddle."
+            ));
+        }
         let repo = JournalRepo::new(self.db.clone());
         let Some(j) = repo
             .get(jid)
@@ -304,7 +393,12 @@ impl KnowledgeToolGroup {
         else {
             return Err(format!("Journal `{jid}` not found in the current room."));
         };
-        if j.room_id != scope.room_id {
+        let expected_room_id = if huddle_turn {
+            scope.parent_room_id.as_str()
+        } else {
+            scope.room_id.as_str()
+        };
+        if j.room_id != expected_room_id {
             return Err(format!("Journal `{jid}` not found in the current room."));
         }
         let _ = repo.increment_access_count(&j.id);
@@ -333,17 +427,20 @@ impl KnowledgeToolGroup {
             let doc_lines: Vec<String> = j
                 .room_doc_ids
                 .iter()
-                .map(|&did| match rdoc_repo.get_in_room(&scope.room_id, did) {
+                .filter(|did| !huddle_turn || scope.huddle_allowed_room_doc_ids.contains(did))
+                .map(|&did| match rdoc_repo.get_in_room(expected_room_id, did) {
                     Ok(Some(d)) => format!(
-                        "- Room Doc #{} \"{}\" (v{}) — call read_room_doc([{}]) for full text",
-                        d.id, d.title, d.version, d.id
+                        "- Room Doc #{} \"{}\" (v{})",
+                        d.id, d.title, d.version
                     ),
                     _ => format!("- Room Doc #{did}"),
                 })
                 .collect();
-            out.push_str(&format!("\n\nLinked Room Docs:\n{}", doc_lines.join("\n")));
+            if !doc_lines.is_empty() {
+                out.push_str(&format!("\n\nLinked Room Docs:\n{}", doc_lines.join("\n")));
+            }
         }
-        if !j.source_stage_ids.is_empty() {
+        if !j.source_stage_ids.is_empty() && !huddle_turn {
             out.push_str(&format!(
                 "\n\nSource Stage Report IDs: {}",
                 j.source_stage_ids.join(", ")
@@ -409,7 +506,8 @@ impl PlatformToolGroup for KnowledgeToolGroup {
                 annotations: McpToolAnnotations::READ_ONLY,
             });
         }
-        if scope.allow_room_topics {
+        let huddle_turn = Self::is_huddle_turn(scope);
+        if scope.allow_room_topics && !huddle_turn {
             tools.push(McpToolSpec {
                 name: "fetch_room_topic",
                 description: "Fetch the full transcript of 1-5 prior conversation topics strictly inside the current chat room by topic ID.",
@@ -445,9 +543,17 @@ impl PlatformToolGroup for KnowledgeToolGroup {
                 }),
                 annotations: McpToolAnnotations::READ_ONLY,
             });
+        }
+        if (scope.allow_room_topics && !huddle_turn)
+            || (huddle_turn && !scope.huddle_allowed_message_ranges.is_empty())
+        {
             tools.push(McpToolSpec {
                 name: "fetch_message_range",
-                description: "Fetch verbatim messages in an inclusive ID range [start_msg_id..end_msg_id] strictly inside the current room (e.g. to inspect full text behind a meeting minute or report anchor).",
+                description: if huddle_turn {
+                    "Fetch verbatim messages strictly within the main-group message ID ranges explicitly authorized read-only by the Role Lead for this huddle."
+                } else {
+                    "Fetch verbatim messages in an inclusive ID range [start_msg_id..end_msg_id] strictly inside the current room (e.g. to inspect full text behind a meeting minute or report anchor)."
+                },
                 input_schema: json!({
                     "type": "object",
                     "properties": {
@@ -464,9 +570,17 @@ impl PlatformToolGroup for KnowledgeToolGroup {
                 }),
                 annotations: McpToolAnnotations::READ_ONLY,
             });
+        }
+        if (scope.allow_room_topics && !huddle_turn)
+            || (huddle_turn && !scope.huddle_allowed_journal_ids.is_empty())
+        {
             tools.push(McpToolSpec {
                 name: "list_journals",
-                description: "List personal Stage Reports and Weekly Rollups strictly inside the current chat room (with message ID anchors for traceback).",
+                description: if huddle_turn {
+                    "List the main-group Stage Reports or Weekly Rollups explicitly shared read-only by the Role Lead for this huddle."
+                } else {
+                    "List personal Stage Reports and Weekly Rollups strictly inside the current chat room (with message ID anchors for traceback)."
+                },
                 input_schema: json!({
                     "type": "object",
                     "properties": {
@@ -489,7 +603,11 @@ impl PlatformToolGroup for KnowledgeToolGroup {
             });
             tools.push(McpToolSpec {
                 name: "read_journal",
-                description: "Read full details of a Stage Report or Weekly Rollup strictly inside the current room by journal_id (including source stage IDs and #start..#end anchors for fetch_message_range).",
+                description: if huddle_turn {
+                    "Read full details of a main-group Stage Report or Weekly Rollup explicitly authorized read-only by the Role Lead for this huddle."
+                } else {
+                    "Read full details of a Stage Report or Weekly Rollup strictly inside the current room by journal_id (including source stage IDs and #start..#end anchors)."
+                },
                 input_schema: json!({
                     "type": "object",
                     "properties": {

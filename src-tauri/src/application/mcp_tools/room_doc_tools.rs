@@ -54,11 +54,21 @@ impl RoomDocToolGroup {
         }
     }
 
+    fn is_huddle_readonly_mode(scope: &McpTurnScope) -> bool {
+        !scope.allow_room_docs
+            && !scope.parent_room_id.trim().is_empty()
+            && !scope.huddle_allowed_room_doc_ids.is_empty()
+    }
+
     fn handle_list_room_docs(
         &self,
         args: &Map<String, Value>,
         scope: &McpTurnScope,
     ) -> Result<String, String> {
+        let huddle_ro = Self::is_huddle_readonly_mode(scope);
+        if !scope.allow_room_docs && !huddle_ro {
+            return Err("Room documents are not available in this turn.".to_string());
+        }
         if scope.room_id.trim().is_empty() {
             return Err("Room documents are only available inside a chat room.".to_string());
         }
@@ -68,9 +78,18 @@ impl RoomDocToolGroup {
             .map(|n| (n as usize).clamp(1, 50))
             .unwrap_or(24);
         let repo = RoomDocRepo::new(self.db.clone());
-        let docs = repo
-            .list_by_room(&scope.room_id, limit)
-            .map_err(|e| format!("Failed to list room documents: {}", e.detail))?;
+        let docs = if huddle_ro {
+            let mut allowed_docs = Vec::new();
+            for &did in scope.huddle_allowed_room_doc_ids.iter().take(limit) {
+                if let Ok(Some(doc)) = repo.get_in_room(&scope.parent_room_id, did) {
+                    allowed_docs.push(doc);
+                }
+            }
+            allowed_docs
+        } else {
+            repo.list_by_room(&scope.room_id, limit)
+                .map_err(|e| format!("Failed to list room documents: {}", e.detail))?
+        };
         let rows: Vec<Value> = docs
             .into_iter()
             .map(|d| {
@@ -86,6 +105,7 @@ impl RoomDocToolGroup {
                     "relation": d.relation,
                     "promoted_project_doc_id": d.promoted_project_doc_id,
                     "has_unpromoted_updates": has_unpromoted_updates,
+                    "read_only": huddle_ro,
                 })
             })
             .collect();
@@ -98,6 +118,10 @@ impl RoomDocToolGroup {
         scope: &McpTurnScope,
         effects: &mut McpTurnEffects,
     ) -> Result<String, String> {
+        let huddle_ro = Self::is_huddle_readonly_mode(scope);
+        if !scope.allow_room_docs && !huddle_ro {
+            return Err("Room documents are not available in this turn.".to_string());
+        }
         if scope.room_id.trim().is_empty() {
             return Err("Room documents are only available inside a chat room.".to_string());
         }
@@ -107,10 +131,21 @@ impl RoomDocToolGroup {
                 "Provide `doc_ids` (array of positive integer room document IDs).".to_string(),
             );
         }
+        let target_room_id = if huddle_ro {
+            scope.parent_room_id.as_str()
+        } else {
+            scope.room_id.as_str()
+        };
         let repo = RoomDocRepo::new(self.db.clone());
         let mut sections = Vec::new();
         for did in doc_ids {
-            match repo.get_in_room(&scope.room_id, did) {
+            if huddle_ro && !scope.huddle_allowed_room_doc_ids.contains(&did) {
+                sections.push(format!(
+                    "=== Room Doc #{did} ===\n(Access denied: outside the read-only document scope shared by the Role Lead for this huddle)"
+                ));
+                continue;
+            }
+            match repo.get_in_room(target_room_id, did) {
                 Ok(Some(doc)) => {
                     effects.push_fetched_room_doc(doc.id, doc.title.clone(), doc.version);
                     let body = take_chars(doc.content.trim(), MAX_ROOM_DOC_CONTENT_CHARS);
@@ -140,6 +175,9 @@ impl RoomDocToolGroup {
         scope: &McpTurnScope,
         effects: &mut McpTurnEffects,
     ) -> Result<String, String> {
+        if !scope.allow_room_docs {
+            return Err("Writing room documents is disabled in this turn (read-only scope).".to_string());
+        }
         if scope.room_id.trim().is_empty() {
             return Err("Room documents are only available inside a chat room.".to_string());
         }
@@ -312,13 +350,18 @@ impl RoomDocToolGroup {
 
 impl PlatformToolGroup for RoomDocToolGroup {
     fn list_tools(&self, scope: &McpTurnScope) -> Vec<McpToolSpec> {
-        if !scope.allow_room_docs || scope.room_id.trim().is_empty() {
+        let huddle_ro = Self::is_huddle_readonly_mode(scope);
+        if (!scope.allow_room_docs && !huddle_ro) || scope.room_id.trim().is_empty() {
             return Vec::new();
         }
-        vec![
+        let mut tools = vec![
             McpToolSpec {
                 name: "list_room_docs",
-                description: "List room-scoped collaborative documents (plans, designs, contracts, reports) created in the current group chat.",
+                description: if huddle_ro {
+                    "List the main-group collaborative documents explicitly shared read-only by the Role Lead for this huddle."
+                } else {
+                    "List room-scoped collaborative documents (plans, designs, contracts, reports) created in the current group chat."
+                },
                 input_schema: json!({
                     "type": "object",
                     "properties": {
@@ -332,21 +375,27 @@ impl PlatformToolGroup for RoomDocToolGroup {
             },
             McpToolSpec {
                 name: "read_room_doc",
-                description: "Read the full Markdown content of 1-5 room-scoped documents strictly inside the current group chat by document ID.",
+                description: if huddle_ro {
+                    "Read the full Markdown content of 1-5 main-group documents explicitly authorized read-only by the Role Lead for this huddle."
+                } else {
+                    "Read the full Markdown content of 1-5 room-scoped documents strictly inside the current group chat by document ID."
+                },
                 input_schema: json!({
                     "type": "object",
                     "properties": {
                         "doc_ids": {
                             "type": "array",
                             "items": { "type": "integer" },
-                            "description": "List of current room document IDs to read (1-5)."
+                            "description": "List of authorized room document IDs to read (1-5)."
                         }
                     },
                     "required": ["doc_ids"]
                 }),
                 annotations: McpToolAnnotations::READ_ONLY,
             },
-            McpToolSpec {
+        ];
+        if scope.allow_room_docs {
+            tools.push(McpToolSpec {
                 name: "write_room_doc",
                 description: "Create a new room-scoped Markdown document (omit doc_id) or revise an existing room document in place (pass doc_id to bump its version). Strictly scoped to the current group chat and invisible to Project Space until the user explicitly promotes it.",
                 input_schema: json!({
@@ -386,8 +435,9 @@ impl PlatformToolGroup for RoomDocToolGroup {
                     "required": ["content"]
                 }),
                 annotations: McpToolAnnotations::PLATFORM_ACTION,
-            },
-        ]
+            });
+        }
+        tools
     }
 
     fn call_tool(

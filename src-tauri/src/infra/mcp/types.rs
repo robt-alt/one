@@ -107,6 +107,14 @@ pub struct McpTurnScope {
     pub huddle_peer_names: Vec<String>,
     pub huddle_peer_summary: String,
     pub allow_conclude_huddle: bool,
+    /// Parent main group ID when the current turn runs inside a child Role Huddle (`""` otherwise).
+    pub parent_room_id: String,
+    /// Main-group room document IDs explicitly shared read-only by the Role Lead for this huddle.
+    pub huddle_allowed_room_doc_ids: Vec<i64>,
+    /// Main-group stage report / journal IDs explicitly shared read-only by the Role Lead for this huddle.
+    pub huddle_allowed_journal_ids: Vec<String>,
+    /// Inclusive main-group message ID ranges `(start, end)` explicitly shared read-only by the Role Lead.
+    pub huddle_allowed_message_ranges: Vec<(i64, i64)>,
 }
 
 /// User-confirmable memory suggestion proposed via `propose_learning` (never auto-persisted).
@@ -137,11 +145,17 @@ pub struct McpWrittenRoomDoc {
 }
 
 /// Structured request from a Role Lead to open an internal same-role discussion huddle.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct McpHuddleOpenRequest {
     pub title: String,
     pub brief: String,
     pub member_names: Vec<String>,
+    /// Main-group room document IDs explicitly shared read-only with huddle peers.
+    pub room_doc_ids: Vec<i64>,
+    /// Main-group stage report / weekly rollup journal IDs explicitly shared read-only with huddle peers.
+    pub journal_ids: Vec<String>,
+    /// Inclusive main-group message ID windows `(start_msg_id, end_msg_id)` explicitly shared read-only.
+    pub message_ranges: Vec<(i64, i64)>,
 }
 
 /// Structured side-effect ledger recorded during a single turn's MCP tool calls,
