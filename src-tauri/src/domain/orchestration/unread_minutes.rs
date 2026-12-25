@@ -165,7 +165,7 @@ pub fn format_room_docs_inline(
                     format!("｜摘要：{}", take_chars(summary, 72))
                 };
                 format!(
-                    "[群文档 #{id}《{title}》v{version}（{act_label}）{sum_part}｜调用 read_room_doc([{id}]) 查全文]"
+                    "[群文档 #{id}《{title}》v{version}（{act_label}）{sum_part}｜可通过 One 平台 MCP 查全文]"
                 )
             }
             (PromptLocale::ZhCn, false) => {
@@ -191,7 +191,7 @@ pub fn format_room_docs_inline(
                     format!(" | summary: {}", take_chars(summary, 72))
                 };
                 format!(
-                    "[Room Doc #{id} \"{title}\" v{version} ({act_label}){sum_part} | call read_room_doc([{id}]) for full text]"
+                    "[Room Doc #{id} \"{title}\" v{version} ({act_label}){sum_part} | readable via One Platform MCP]"
                 )
             }
             (PromptLocale::EnUs, false) => {
@@ -735,25 +735,25 @@ pub fn build_unread_context_plan(
     } else {
         let header = match (locale, is_resume, has_platform_mcp) {
             (PromptLocale::ZhCn, true, true) => {
-                "【你上次离开后的群聊会议纪要（背景参考，无需逐条回复；如需某条完整原文可调用 `fetch_message_range` 或 `search_room_history`）】"
+                "【你上次离开后的群聊会议纪要（背景参考，无需逐条回复；如需某条完整原文可通过 One 平台 MCP 检索或调阅历史消息）】"
             }
             (PromptLocale::ZhCn, true, false) => {
                 "【你上次离开后的群聊会议纪要（背景参考，无需逐条回复）】"
             }
             (PromptLocale::ZhCn, false, true) => {
-                "【本群近期会议纪要（入群前情参考；如需某条完整原文可调用 `fetch_message_range` 或 `search_room_history`）】"
+                "【本群近期会议纪要（入群前情参考；如需某条完整原文可通过 One 平台 MCP 检索或调阅历史消息）】"
             }
             (PromptLocale::ZhCn, false, false) => {
                 "【本群近期会议纪要（入群前情参考）】"
             }
             (PromptLocale::EnUs, true, true) => {
-                "[Prior Unread Group Minutes (context only; call `fetch_message_range` or `search_room_history` if you need verbatim quotes)]"
+                "[Prior Unread Group Minutes (context only; use One Platform MCP history tools if you need verbatim quotes)]"
             }
             (PromptLocale::EnUs, true, false) => {
                 "[Prior Unread Group Minutes (context only)]"
             }
             (PromptLocale::EnUs, false, true) => {
-                "[Recent Group Minutes (onboarding context; call `fetch_message_range` or `search_room_history` for verbatim history)]"
+                "[Recent Group Minutes (onboarding context; use One Platform MCP history tools for verbatim history)]"
             }
             (PromptLocale::EnUs, false, false) => "[Recent Group Minutes (onboarding context)]",
         };

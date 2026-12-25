@@ -599,6 +599,10 @@ impl OrchestratorService {
             } else {
                 None
             };
+            let mcp_tool_catalog = mcp_lease
+                .as_ref()
+                .map(|lease| lease.tool_catalog())
+                .unwrap_or(&[]);
             build_turn_prompt_with_memory(
                 &agent,
                 &room,
@@ -621,6 +625,7 @@ impl OrchestratorService {
                 Some(&unread_plan),
                 delta_flags,
                 goal_policy,
+                mcp_tool_catalog,
             )
         };
         if let Some((_, ref work_ctx_block)) = active_room_work {

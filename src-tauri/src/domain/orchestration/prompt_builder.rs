@@ -501,7 +501,7 @@ pub fn build_incoming_handoff_section(
             if *was_truncated {
                 let tail_hint = match (locale, has_platform_mcp) {
                     (PromptLocale::ZhCn, true) => format!(
-                        "…（正文较长已截断，如需剩余部分请调用 `read_room_doc([{}])`）",
+                        "…（正文较长已截断，如需剩余部分请通过 One 平台 MCP 查阅群文档 #{}）",
                         doc.id
                     ),
                     (PromptLocale::ZhCn, false) => format!(
@@ -509,7 +509,7 @@ pub fn build_incoming_handoff_section(
                         doc.id
                     ),
                     (PromptLocale::EnUs, true) => format!(
-                        "...(truncated due to budget; call `read_room_doc([{}])` for full text)",
+                        "...(truncated due to budget; fetch room doc #{} via One Platform MCP for full text)",
                         doc.id
                     ),
                     (PromptLocale::EnUs, false) => format!(
@@ -531,16 +531,16 @@ pub fn build_incoming_handoff_section(
         for d in extra_doc_refs {
             let hint = match (locale, has_platform_mcp) {
                 (PromptLocale::ZhCn, true) => format!(
-                    "  · 群文档 #{}《{}》v{}（调用 `read_room_doc([{}])`）",
-                    d.id, d.title, d.version, d.id
+                    "  · 群文档 #{}《{}》v{}（可通过 One 平台 MCP 查阅全文）",
+                    d.id, d.title, d.version
                 ),
                 (PromptLocale::ZhCn, false) => format!(
                     "  · 群文档 #{}《{}》v{}（输出 `[READ_ROOM_DOC: #{}]`）",
                     d.id, d.title, d.version, d.id
                 ),
                 (PromptLocale::EnUs, true) => format!(
-                    "  · Room Doc #{} \"{}\" v{} (call `read_room_doc([{}])`)",
-                    d.id, d.title, d.version, d.id
+                    "  · Room Doc #{} \"{}\" v{} (readable via One Platform MCP)",
+                    d.id, d.title, d.version
                 ),
                 (PromptLocale::EnUs, false) => format!(
                     "  · Room Doc #{} \"{}\" v{} (output `[READ_ROOM_DOC: #{}]`)",
@@ -559,6 +559,58 @@ pub fn build_incoming_handoff_section(
 pub struct GoalTurnPolicy {
     pub allow_goal_shift: bool,
     pub suppress_goal_shift: bool,
+}
+
+/// Format the turn-scoped One Platform MCP tool manifest dynamically from `McpTurnLease::tool_catalog()`.
+///
+/// Keeping the MCP tool list auto-generated from the live per-turn tool registry gives every CLI
+/// (including lazy-loading MCP clients like `qodercli` using `mcp_get` / `mcp_call`) exact visibility
+/// into what is enabled for this specific turn while eliminating hardcoded tool names from prompts.
+pub fn format_platform_mcp_tool_manifest(
+    server_name: &str,
+    tools: &[(String, String)],
+    is_resume: bool,
+    locale: PromptLocale,
+) -> Option<String> {
+    if tools.is_empty() {
+        return None;
+    }
+    let srv = server_name.trim();
+    let srv = if srv.is_empty() { "one" } else { srv };
+    if is_resume {
+        let names = tools
+            .iter()
+            .map(|(name, _)| format!("`{name}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let line = match locale {
+            PromptLocale::ZhCn => format!("【One 平台 MCP（server: {srv}）本回合可用工具】{names}"),
+            PromptLocale::EnUs => {
+                format!("[One Platform MCP (server: {srv}) Tools This Turn] {names}")
+            }
+        };
+        return Some(line);
+    }
+
+    let header = match locale {
+        PromptLocale::ZhCn => format!(
+            "【One 平台 MCP 工具清单（server: {srv}｜本回合实际开放的平台能力，由系统自动同步，按需调用）】"
+        ),
+        PromptLocale::EnUs => format!(
+            "[One Platform MCP Tools (server: {srv} | exact tools enabled for this turn, auto-synced—call as needed)]"
+        ),
+    };
+    let mut lines = Vec::with_capacity(tools.len() + 1);
+    lines.push(header);
+    for (name, summary) in tools {
+        let sum = summary.trim();
+        if sum.is_empty() {
+            lines.push(format!("- `{name}`"));
+        } else {
+            lines.push(format!("- `{name}`: {sum}"));
+        }
+    }
+    Some(lines.join("\n"))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -600,6 +652,7 @@ pub fn build_turn_prompt(
         None,
         ContextDeltaFlags::include_all(),
         GoalTurnPolicy::default(),
+        &[],
     )
 }
 
@@ -626,6 +679,7 @@ pub fn build_turn_prompt_with_memory(
     unread_plan: Option<&UnreadContextPlan>,
     delta: ContextDeltaFlags,
     goal_policy: GoalTurnPolicy,
+    mcp_tool_catalog: &[(String, String)],
 ) -> String {
     let my_name = room
         .members
@@ -747,8 +801,8 @@ pub fn build_turn_prompt_with_memory(
 
         let room_doc_rule = if room.kind == "group" && !room.is_huddle() {
             match (locale, has_platform_mcp) {
-                (PromptLocale::ZhCn, true) => "- **群内文档（防刷屏）**：交付完整结构化方案/设计/契约/评审报告，或用户明确要求沉淀/修订文档时，用 `write_room_doc` 写入群内文档（修订已有文档传 `doc_id` 原位升版本；基于已有群文档延伸/评审出新文档时传 `parent_doc_id` 与 `relation`），群内只回 3~5 行核心结论或变更要点，不重复粘贴全文；普通问答、追问前提或简短确认直接回复，不要建文档。\n".to_string(),
-                (PromptLocale::EnUs, true) => "- **Room Documents (Keep Chat Concise)**: when delivering a complete structured design, plan, contract, or review report—or when asked to write/update a doc—save the full Markdown via `write_room_doc` (pass `doc_id` to revise in place; pass `parent_doc_id` and `relation` when deriving or reviewing an existing room doc) and post only a 3–5 line summary of key conclusions/changes in chat; do NOT create docs for normal Q&A, clarifying questions, or brief acknowledgments.\n".to_string(),
+                (PromptLocale::ZhCn, true) => "- **群内文档（防刷屏）**：交付完整结构化方案/设计/契约/评审报告，或用户明确要求沉淀/修订文档时，通过 One 平台 MCP 的群文档写入工具保存完整正文（修订已有文档时传原文档编号原位升版本；基于已有群文档延伸/评审出新文档时标明来源文档编号与关系），群内只回 3~5 行核心结论或变更要点，不重复粘贴全文；普通问答、追问前提或简短确认直接回复，不要建文档。\n".to_string(),
+                (PromptLocale::EnUs, true) => "- **Room Documents (Keep Chat Concise)**: when delivering a complete structured design, plan, contract, or review report—or when asked to write/update a doc—save the full Markdown via One Platform MCP's room-document tool (revise in place by doc ID, and link source doc ID + relation when deriving or reviewing an existing doc) and post only a 3–5 line summary of key conclusions/changes in chat; do NOT create docs for normal Q&A, clarifying questions, or brief acknowledgments.\n".to_string(),
                 (PromptLocale::ZhCn, false) => "- **群内文档（防刷屏）**：交付完整结构化方案/设计/契约/评审报告，或用户明确要求沉淀/修订文档时，群内只回 3~5 行核心结论或变更要点，完整 Markdown 正文用独立块 `[ROOM_DOC: 标题=简短标题|分类=design|摘要=一句话摘要]` 换行写正文并以 `[/ROOM_DOC]` 结尾（修订已有群文档加 `id=编号` 原位升版本，平台会自动隐藏块并生成文档卡片）；普通问答、追问前提或简短确认直接回复，不要建文档。\n".to_string(),
                 (PromptLocale::EnUs, false) => "- **Room Documents (Keep Chat Concise)**: when delivering a complete structured design, plan, contract, or review report—or when asked to write/update a doc—keep chat prose to a 3–5 line summary and place the full Markdown in a standalone `[ROOM_DOC: title=Short Title|category=design|summary=One-line summary]` ... `[/ROOM_DOC]` block (add `id=N` to revise an existing room doc in place; auto-converted into a card); do NOT create docs for normal Q&A or clarifying questions.\n".to_string(),
             }
@@ -759,10 +813,10 @@ pub fn build_turn_prompt_with_memory(
         let handoff_rule = if room.kind == "group" && !room.is_huddle() {
             match (locale, has_platform_mcp) {
                 (PromptLocale::ZhCn, true) => format!(
-                    "  - 正文普通 `@key` 不唤醒对方；点名或写 `[NEXT:]` 时一律用成员 key（如 `@ag_1`，严禁翻译成员名，界面自动显示真实名称）。仅在当前方案/产物已成型且不缺「{user_label}」关键前提时，调用 `handoff_to_member`（`to_members` 优先传成员 key 如 `\"ag_1\"`）生成轻量交接任务卡（只写要干什么 + 提供了什么，本轮写入的群文档会自动联动附带；勿再手写 `交接: @成员`）。"
+                    "  - 正文普通 `@key` 不唤醒对方；点名或写 `[NEXT:]` 时一律用成员 key（如 `@ag_1`，严禁翻译成员名，界面自动显示真实名称）。仅在当前方案/产物已成型且不缺「{user_label}」关键前提时，通过 One 平台 MCP 的正式交接工具指定目标成员 key（如 `\"ag_1\"`）生成轻量交接任务卡（只写要干什么 + 提供了什么，本轮写入的群文档会自动联动附带；勿再手写 `交接: @成员`）。"
                 ),
                 (PromptLocale::EnUs, true) => format!(
-                    "  - Inline `@key` does not wake members; ALWAYS reference teammates by their ASCII member key (e.g. `@ag_1`, never translate names—UI renders display names automatically). ONLY when your deliverable is ready and no blocking \"{user_label}\" inputs are missing, call `handoff_to_member` (pass member key(s) like `\"ag_1\"` in `to_members`) to emit a lightweight Handoff Card (what to do + what you provided; room docs written this turn are auto-linked—do not emit a redundant `交接: @Member` line)."
+                    "  - Inline `@key` does not wake members; ALWAYS reference teammates by their ASCII member key (e.g. `@ag_1`, never translate names—UI renders display names automatically). ONLY when your deliverable is ready and no blocking \"{user_label}\" inputs are missing, use One Platform MCP's handoff tool with target member key(s) (e.g. `\"ag_1\"`) to emit a lightweight Handoff Card (what to do + what you provided; room docs written this turn are auto-linked—do not emit a redundant `交接: @Member` line)."
                 ),
                 (PromptLocale::ZhCn, false) => format!(
                     "  - 正文普通 `@key` 不唤醒对方；点名或写 `[NEXT:]` 时一律用成员 key（如 `@ag_1`，严禁翻译成员名，界面自动显示真实名称）。仅在当前方案/产物已成型且不缺「{user_label}」关键前提时，文末单独一行写 `[HANDOFF: 给=@ag_x|任务=一句话说明要干什么|提供=分号分隔已提供项|文档=#编号(可选)]` 正式交接（本轮写入的群文档会自动联动并渲染为交接任务卡）。"
@@ -837,13 +891,20 @@ pub fn build_turn_prompt_with_memory(
                 ("self_tools_rule", &self_tools_rule),
             ],
         ));
+        if has_platform_mcp {
+            if let Some(manifest) =
+                format_platform_mcp_tool_manifest("one", mcp_tool_catalog, false, locale)
+            {
+                sections.push(manifest);
+            }
+        }
         if !lead_huddle_peer_list.is_empty() {
             let lead_open_note = match locale {
                 PromptLocale::ZhCn => format!(
-                    "【主骨干自治小群能力】你是本职责主骨干，同职责队友有：{lead_huddle_peer_list}。遇到高风险、架构权衡、多路线取舍或用户要求内部先讨论的复杂议题时，可调用 MCP 工具 `open_role_huddle(title, brief)` 拉同职责队友开临时内部小群并行讨论（发一句简短提示告知主群已开启内部碰撞，勿自己提前下最终定论），待收敛后再把统一结论汇回主群；简单明确的问题直接作答，不必开小群。"
+                    "【主骨干自治小群能力】你是本职责主骨干，同职责队友有：{lead_huddle_peer_list}。遇到高风险、架构权衡、多路线取舍或用户要求内部先讨论的复杂议题时，可通过 One 平台 MCP 的内部小群发起工具拉同职责队友开临时内部小群并行讨论（发一句简短提示告知主群已开启内部碰撞，勿自己提前下最终定论），待收敛后再把统一结论汇回主群；简单明确的问题直接作答，不必开小群。"
                 ),
                 PromptLocale::EnUs => format!(
-                    "[Role Lead Huddle Capability] You are this role's lead with same-role teammate(s): {lead_huddle_peer_list}. For complex, high-risk, or multi-perspective trade-offs (or when asked to discuss internally first), call MCP tool `open_role_huddle(title, brief)` to convene a temporary parallel same-role huddle (post only a brief notice in the main group; do not pre-emptively conclude), then report one unified conclusion back; answer simple questions directly without opening a huddle."
+                    "[Role Lead Huddle Capability] You are this role's lead with same-role teammate(s): {lead_huddle_peer_list}. For complex, high-risk, or multi-perspective trade-offs (or when asked to discuss internally first), use One Platform MCP's role-huddle tool to convene a temporary parallel same-role huddle (post only a brief notice in the main group; do not pre-emptively conclude), then report one unified conclusion back; answer simple questions directly without opening a huddle."
                 ),
             };
             sections.push(lead_open_note);
@@ -932,8 +993,8 @@ pub fn build_turn_prompt_with_memory(
         };
         let room_doc_rule = if room.kind == "group" && !room.is_huddle() {
             match (locale, has_platform_mcp) {
-                (PromptLocale::ZhCn, true) => " 交付完整方案/设计/契约/报告或被要求整理文档时，正文写入 `write_room_doc`（修订传 `doc_id` 升版本），群内仅回 3~5 行核心要点，勿贴全文。".to_string(),
-                (PromptLocale::EnUs, true) => " For complete designs/plans/contracts/reports (or doc requests), write the full Markdown via `write_room_doc` (pass `doc_id` to revise) and keep chat to 3–5 lines.".to_string(),
+                (PromptLocale::ZhCn, true) => " 交付完整方案/设计/契约/报告或被要求整理文档时，正文通过 One 平台 MCP 写入群文档（修订传原编号升版本），群内仅回 3~5 行核心要点，勿贴全文。".to_string(),
+                (PromptLocale::EnUs, true) => " For complete designs/plans/contracts/reports (or doc requests), save the full Markdown via One Platform MCP's room-doc tool (revise by doc ID) and keep chat to 3–5 lines.".to_string(),
                 (PromptLocale::ZhCn, false) => " 交付完整方案/设计/契约/报告或被要求整理文档时，群内仅回 3~5 行核心要点，正文放 `[ROOM_DOC: 标题=...|分类=design|摘要=...]` ... `[/ROOM_DOC]` 块内（修订加 `id=编号`），勿把长文直接贴进群聊。".to_string(),
                 (PromptLocale::EnUs, false) => " For complete designs/plans/contracts/reports (or doc requests), keep chat to 3–5 lines and put full Markdown in `[ROOM_DOC: title=...|category=design|summary=...]` ... `[/ROOM_DOC]` (add `id=N` to revise).".to_string(),
             }
@@ -942,8 +1003,8 @@ pub fn build_turn_prompt_with_memory(
         };
         let handoff_rule = if room.kind == "group" && !room.is_huddle() && room.auto_relay {
             match (locale, has_platform_mcp) {
-                (PromptLocale::ZhCn, true) => " 提及队友一律用成员 key（如 `@ag_1`，勿翻译名字）；需正式交接下一棒且不缺用户前提时，调用 `handoff_to_member`（`to_members` 传 key，本轮群文档自动联动）。".to_string(),
-                (PromptLocale::EnUs, true) => " Always mention teammates by member key (e.g. `@ag_1`, never translate names); to hand off when no user blockers remain, call `handoff_to_member` with member key(s) (room docs auto-linked).".to_string(),
+                (PromptLocale::ZhCn, true) => " 提及队友一律用成员 key（如 `@ag_1`，勿翻译名字）；需正式交接下一棒且不缺用户前提时，通过 One 平台 MCP 交接工具指定成员 key（本轮群文档自动联动）。".to_string(),
+                (PromptLocale::EnUs, true) => " Always mention teammates by member key (e.g. `@ag_1`, never translate names); to hand off when no user blockers remain, use One Platform MCP's handoff tool with member key(s) (room docs auto-linked).".to_string(),
                 (PromptLocale::ZhCn, false) => " 提及队友一律用成员 key（如 `@ag_1`，勿翻译名字）；需正式交接下一棒且不缺用户前提时，文末附 `[HANDOFF: 给=@ag_x|任务=...|提供=...|文档=#编号]`（本轮群文档自动联动）。".to_string(),
                 (PromptLocale::EnUs, false) => " Always mention teammates by member key (e.g. `@ag_1`, never translate names); to hand off when no user blockers remain, end with `[HANDOFF: to=@ag_x|task=...|provided=...|docs=#id]` (room docs auto-linked).".to_string(),
             }
@@ -961,6 +1022,13 @@ pub fn build_turn_prompt_with_memory(
                 ("handoff_rule", &handoff_rule),
             ],
         ));
+        if has_platform_mcp {
+            if let Some(manifest) =
+                format_platform_mcp_tool_manifest("one", mcp_tool_catalog, true, locale)
+            {
+                sections.push(manifest);
+            }
+        }
         let my_is_role_lead = room
             .members
             .iter()
@@ -978,10 +1046,10 @@ pub fn build_turn_prompt_with_memory(
                     });
                 let resume_huddle_note = match locale {
                     PromptLocale::ZhCn => format!(
-                        "【主骨干小群】同职责队友：{peer_list}；遇复杂权衡或用户要求内部先碰时，可调用 `open_role_huddle(title, brief)` 开临时内部小群并行讨论后再汇总回主群。"
+                        "【主骨干小群】同职责队友：{peer_list}；遇复杂权衡或用户要求内部先碰时，可通过 One 平台 MCP 发起临时内部小群并行讨论后再汇总回主群。"
                     ),
                     PromptLocale::EnUs => format!(
-                        "[Role Huddle] Same-role peer(s): {peer_list}; for complex trade-offs or internal discussion requests, call `open_role_huddle(title, brief)` to discuss in parallel and report back."
+                        "[Role Huddle] Same-role peer(s): {peer_list}; for complex trade-offs or internal discussion requests, use One Platform MCP to open a temporary internal huddle and report back."
                     ),
                 };
                 sections.push(resume_huddle_note);
@@ -1092,12 +1160,12 @@ pub fn build_turn_prompt_with_memory(
         match (locale, has_platform_mcp) {
             (PromptLocale::ZhCn, true) => sections.push(format!(
                 "【本项目空间文档目录（根项目：{proj_label}{upd_zh}）】\n{}\n\
-                如需文档正文请直接调用 `read_project_doc` 工具；若正式回复依据了其中文档，末尾另起行附 `[CITE_DOC: #文档编号]`。",
+                如需文档正文请通过 One 平台 MCP 按编号调阅项目文档；若正式回复依据了其中文档，末尾另起行附 `[CITE_DOC: #文档编号]`。",
                 doc_lines.join("\n")
             )),
             (PromptLocale::EnUs, true) => sections.push(format!(
                 "[Project Space Document Index (Root Project: {proj_label}{upd_en})]\n{}\n\
-                Call `read_project_doc` for full text when needed; append `[CITE_DOC: #ID]` on a final line if your reply relies on any listed doc.",
+                Fetch full text by doc ID via One Platform MCP when needed; append `[CITE_DOC: #ID]` on a final line if your reply relies on any listed doc.",
                 doc_lines.join("\n")
             )),
             (PromptLocale::ZhCn, false) => sections.push(format!(
@@ -1128,12 +1196,12 @@ pub fn build_turn_prompt_with_memory(
         match (locale, has_platform_mcp) {
             (PromptLocale::ZhCn, true) => sections.push(format!(
                 "【本群内文档目录（仅本群可见｜按需调阅{upd_zh}）】\n{}\n\
-                如需全文请调用 `read_room_doc`；修订已有文档请调用 `write_room_doc` 并传 `doc_id` 原位更新版本。",
+                如需全文或原位修订已有群文档，请通过 One 平台 MCP 对应的群文档工具按编号操作。",
                 room_doc_lines.join("\n")
             )),
             (PromptLocale::EnUs, true) => sections.push(format!(
                 "[Room Document Index (Room-Scoped | On-Demand{upd_en})]\n{}\n\
-                Call `read_room_doc` for full text; pass `doc_id` to `write_room_doc` to revise an existing room doc in place.",
+                Read full text or revise an existing room doc in place by ID via One Platform MCP.",
                 room_doc_lines.join("\n")
             )),
             (PromptLocale::ZhCn, false) => sections.push(format!(
@@ -1188,12 +1256,12 @@ pub fn build_turn_prompt_with_memory(
         match (locale, has_platform_mcp) {
             (PromptLocale::ZhCn, true) => sections.push(format!(
                 "【本群过往话题清单{upd_zh}】\n{}\n\
-                如需某个历史话题完整记录，请直接调用 `fetch_room_topic` 工具。",
+                如需某个历史话题完整记录，请通过 One 平台 MCP 按话题编号调阅。",
                 idx_lines.join("\n")
             )),
             (PromptLocale::EnUs, true) => sections.push(format!(
                 "[Prior Group Topic Index{upd_en}]\n{}\n\
-                Call `fetch_room_topic` if you need the full transcript of a listed topic.",
+                Fetch the full transcript of a listed topic by ID via One Platform MCP when needed.",
                 idx_lines.join("\n")
             )),
             (PromptLocale::ZhCn, false) => sections.push(format!(
@@ -1753,7 +1821,8 @@ mod tests {
         assert!(zh.contains("要干什么：核查 SM4-GCM 密钥轮换与 nonce 防重放窗口"));
         assert!(zh.contains("【随交接卡自动联动的群内文档正文"));
         assert!(zh.contains("## 一、算法选型"));
-        assert!(zh.contains("read_room_doc([3])"));
+        assert!(zh.contains("群文档 #3《错误码映射表》v1（可通过 One 平台 MCP 查阅全文）"));
+        assert!(!zh.contains("read_room_doc"));
 
         let en = build_incoming_handoff_section(
             "Architect",
@@ -1767,5 +1836,38 @@ mod tests {
         assert!(en.contains("[Auto-Linked Room Document Content"));
         assert!(en.contains("[READ_ROOM_DOC: #1]"));
         assert!(en.contains("[READ_ROOM_DOC: #3]"));
+    }
+
+    #[test]
+    fn platform_mcp_tool_manifest_renders_fresh_and_resume_cleanly() {
+        assert_eq!(
+            format_platform_mcp_tool_manifest("one", &[], false, PromptLocale::ZhCn),
+            None
+        );
+        let tools = vec![
+            (
+                "launch_work_order".to_string(),
+                "Submit an isolated Workbench task.".to_string(),
+            ),
+            (
+                "future_tool".to_string(),
+                "Newly registered MCP tool.".to_string(),
+            ),
+        ];
+
+        let fresh_zh =
+            format_platform_mcp_tool_manifest("one", &tools, false, PromptLocale::ZhCn)
+                .expect("fresh zh manifest");
+        assert!(fresh_zh.contains("server: one"));
+        assert!(fresh_zh.contains("- `launch_work_order`: Submit an isolated Workbench task."));
+        assert!(fresh_zh.contains("- `future_tool`: Newly registered MCP tool."));
+
+        let resume_en =
+            format_platform_mcp_tool_manifest("one", &tools, true, PromptLocale::EnUs)
+                .expect("resume en manifest");
+        assert_eq!(
+            resume_en,
+            "[One Platform MCP (server: one) Tools This Turn] `launch_work_order`, `future_tool`"
+        );
     }
 }

@@ -36,12 +36,19 @@ pub struct McpTurnLease {
     turns: Arc<StdMutex<HashMap<String, Arc<StdMutex<RegisteredTurn>>>>>,
     turn_key: String,
     mount: PlatformMcpMount,
+    tool_catalog: Vec<(String, String)>,
     consumed: bool,
 }
 
 impl McpTurnLease {
     pub fn mount(&self) -> &PlatformMcpMount {
         &self.mount
+    }
+
+    /// Compact `(tool_name, one_line_summary)` list auto-derived from the exact `McpToolSpec`s
+    /// registered for this turn (Single Source of Truth for dynamic prompt manifests).
+    pub fn tool_catalog(&self) -> &[(String, String)] {
+        &self.tool_catalog
     }
 
     pub fn has_tool(&self, name: &str) -> bool {
@@ -178,9 +185,14 @@ impl OnePlatformMcpServer {
     /// Register a single turn's server-side capability scope and return an RAII lease
     /// containing its scoped loopback URL and exact exposed tool allowlist.
     pub fn register_turn(&self, scope: McpTurnScope) -> McpTurnLease {
-        let allowed_tool_names: Vec<String> = collect_scoped_tools(&self.groups, &scope)
-            .into_iter()
+        let scoped_specs = collect_scoped_tools(&self.groups, &scope);
+        let allowed_tool_names: Vec<String> = scoped_specs
+            .iter()
             .map(|spec| spec.name.to_string())
+            .collect();
+        let tool_catalog: Vec<(String, String)> = scoped_specs
+            .iter()
+            .map(|spec| (spec.name.to_string(), spec.one_line_summary()))
             .collect();
         let turn_key = scope.turn_key.clone();
         let url = format!(
@@ -206,6 +218,7 @@ impl OnePlatformMcpServer {
                 url,
                 allowed_tools: allowed_tool_names,
             },
+            tool_catalog,
             consumed: false,
         }
     }
@@ -814,19 +827,22 @@ mod tests {
                 effects: McpTurnEffects::default(),
             })),
         );
+        let scoped = collect_scoped_tools(&groups, &scope);
         let lease = McpTurnLease {
             turns: turns.clone(),
             turn_key: scope.turn_key.clone(),
             mount: PlatformMcpMount {
                 server_name: ONE_MCP_SERVER_NAME.to_string(),
                 url: url.clone(),
-                allowed_tools: collect_scoped_tools(&groups, &scope)
-                    .into_iter()
-                    .map(|s| s.name.to_string())
-                    .collect(),
+                allowed_tools: scoped.iter().map(|s| s.name.to_string()).collect(),
             },
+            tool_catalog: scoped
+                .iter()
+                .map(|s| (s.name.to_string(), s.one_line_summary()))
+                .collect(),
             consumed: false,
         };
+        assert_eq!(lease.tool_catalog().len(), 5);
 
         let (s1, _) = post_mcp_in_memory(token, &groups, &turns, &url, &rpc_call_tool(1, "test_write_doc"));
         assert_eq!(s1, 200);

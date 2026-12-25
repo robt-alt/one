@@ -46,6 +46,27 @@ pub struct McpToolSpec {
 }
 
 impl McpToolSpec {
+    /// Extract a compact 1-line summary from `self.description` so the runtime can auto-generate
+    /// a turn-scoped MCP tool manifest straight from registered `PlatformToolGroup` specs without
+    /// duplicating tool names or usage rules in static prompt templates.
+    pub fn one_line_summary(&self) -> String {
+        let trimmed = self.description.trim();
+        let first_sentence = trimmed
+            .split_once(". ")
+            .map(|(head, _)| head)
+            .or_else(|| trimmed.split_once('。').map(|(head, _)| head))
+            .unwrap_or(trimmed)
+            .trim()
+            .trim_end_matches('.');
+        let max_chars = 260;
+        if first_sentence.chars().count() <= max_chars {
+            first_sentence.to_string()
+        } else {
+            let cut: String = first_sentence.chars().take(max_chars.saturating_sub(1)).collect();
+            format!("{cut}…")
+        }
+    }
+
     pub fn to_json(&self) -> Value {
         serde_json::json!({
             "name": self.name,
