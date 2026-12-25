@@ -173,7 +173,7 @@ impl HuddleToolGroup {
             message_ranges,
         });
         Ok(format!(
-            "Accepted role huddle request «{title}». Once your turn finishes, One will open the internal same-role huddle with your authorized read-only context scope and fan out your brief to your teammates in parallel. Keep your main-room message brief (let the main room know you opened an internal discussion; do not pre-emptively conclude)."
+            "Accepted role huddle request «{title}». IMPORTANT: STOP calling any further tools (including sub-agents or web searches) and end your turn IMMEDIATELY with a 1-2 line notice to the main group—One cannot launch the huddle and dispatch your teammates until your current turn finishes. Do not pre-emptively conclude."
         ))
     }
 
