@@ -18,8 +18,8 @@ pub use room_doc_directives::{
     strip_room_doc_blocks, RoomDocDirective,
 };
 pub use text_cleanup::{
-    extract_mentions, sanitize_stream_preview, sanitize_work_brief, strip_leading_speaker_prefix,
-    strip_self_directives, strip_self_directives_allow_empty,
+    extract_mentions, render_member_key_mentions, sanitize_stream_preview, sanitize_work_brief,
+    strip_leading_speaker_prefix, strip_self_directives, strip_self_directives_allow_empty,
 };
 pub use work_directives::{
     extract_ready_work, extract_work_order, extract_work_rework, ReadyWorkDirective,
@@ -73,12 +73,15 @@ static WAIT_USER_RE: LazyLock<Regex> = LazyLock::new(|| {
 static HEX_COLOR_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^#[0-9a-fA-F]{6}$").unwrap());
 pub(super) static STATUS_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?m)^\s*(?:[#>*\-\s]*)(?:【\s*结论\s*[:：]\s*|结论\s*[:：]\s*|STATUS\s*[:：]\s*)?(APPROVED|BLOCK|NEED_HUMAN)(?:\s*】)?(?:\s*$|[:：。！])",
+        r"(?im)^\s*(?:[#>*\-\s]*)(?:【\s*(?:结论|verdict|conclusion|status)\s*[:：]\s*|(?:结论|verdict|conclusion|status)\s*[:：]\s*)?(APPROVED|BLOCK|NEED_HUMAN)(?:\s*】)?(?:\s*$|[:：。！(（])",
     )
     .unwrap()
 });
 pub(super) static EXPLICIT_TAG_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?:【\s*结论\s*[:：]\s*|\[STATUS:\s*)(APPROVED|BLOCK|NEED_HUMAN)\s*[】\]]").unwrap()
+    Regex::new(
+        r"(?i)(?:【\s*(?:结论|verdict|conclusion|status)\s*[:：]\s*|\[(?:STATUS|VERDICT)\s*[:：]\s*)(APPROVED|BLOCK|NEED_HUMAN)\s*[】\]]",
+    )
+    .unwrap()
 });
 pub(super) static ASK_USER_TAG_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?im)^\s*\[(?:ASK_USER|NEED_HUMAN)\]\s*$").unwrap()
@@ -138,14 +141,14 @@ pub fn extract_handoff_status(text: &str) -> String {
     }
     let explicit: Vec<String> = EXPLICIT_TAG_RE
         .captures_iter(&cleaned)
-        .filter_map(|c| c.get(1).map(|m| m.as_str().to_string()))
+        .filter_map(|c| c.get(1).map(|m| m.as_str().to_ascii_uppercase()))
         .collect();
     let matches = if !explicit.is_empty() {
         explicit
     } else {
         STATUS_LINE_RE
             .captures_iter(&cleaned)
-            .filter_map(|c| c.get(1).map(|m| m.as_str().to_string()))
+            .filter_map(|c| c.get(1).map(|m| m.as_str().to_ascii_uppercase()))
             .collect()
     };
     if matches.is_empty() {

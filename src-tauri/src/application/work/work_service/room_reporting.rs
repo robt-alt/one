@@ -1,7 +1,8 @@
 use serde_json::{json, Map};
 
 use crate::domain::orchestration::directives::{
-    extract_handoff_status, extract_reply_summary, strip_self_directives,
+    extract_handoff_status, extract_reply_summary, render_member_key_mentions,
+    strip_self_directives,
 };
 use crate::domain::orchestration::prompt_templates::PromptLocale;
 use crate::domain::room_doc::{CreateRoomDocInput, RoomDoc, UpdateRoomDocInput};
@@ -323,12 +324,20 @@ impl WorkService {
         // (extracted from `[SUMMARY: ...]` or auto-derived) so topic index & small-model Group Admin
         // always read the compact 1-line summary instead of raw long prose.
         let extracted_summary = extract_reply_summary(raw_body);
-        let clean_body = strip_self_directives(raw_body);
+        let stripped_body = strip_self_directives(raw_body);
+        let clean_body = match source_room.as_ref() {
+            Some(r) => render_member_key_mentions(&stripped_body, &r.members),
+            None => stripped_body,
+        };
         let handoff_status = extract_handoff_status(&clean_body);
-        let final_summary = if !extracted_summary.is_empty() {
+        let raw_summary = if !extracted_summary.is_empty() {
             extracted_summary
         } else {
             extract_auto_title(&clean_body, &order.title)
+        };
+        let final_summary = match source_room.as_ref() {
+            Some(r) => render_member_key_mentions(&raw_summary, &r.members),
+            None => raw_summary,
         };
 
         let mut meta = Map::new();

@@ -29,7 +29,8 @@ use crate::domain::orchestration::context_delta::{
 use crate::domain::orchestration::directives::{
     extract_cite_doc_ids, extract_fetch_topic_ids, extract_goal_shift_directive,
     extract_read_doc_ids, extract_read_room_doc_ids, extract_room_doc_directives,
-    has_streaming_room_doc_block, sanitize_stream_preview, strip_self_directives_allow_empty,
+    has_streaming_room_doc_block, render_member_key_mentions, sanitize_stream_preview,
+    strip_self_directives_allow_empty,
 };
 use crate::domain::orchestration::loop_detector::{extract_trace_nodes, TurnTraceNode};
 use crate::domain::orchestration::prompt_builder::{
@@ -581,6 +582,7 @@ impl OrchestratorService {
             let disp = display_name.clone();
             let raw_name = agent.name.clone();
             let role_zh = role_label_zh(&agent.title).to_string();
+            let stream_members = room.members.clone();
             let throttle = StdMutex::new((
                 Option::<Instant>::None,
                 String::new(),
@@ -619,8 +621,9 @@ impl OrchestratorService {
                         );
                     }
                 }
-                let clean =
+                let raw_clean =
                     sanitize_stream_preview(&prog.text, &[disp.as_str(), raw_name.as_str()], &role_zh);
+                let clean = render_member_key_mentions(&raw_clean, &stream_members);
                 let th = prog.thinking.trim().to_string();
                 let mut act = prog.activity.trim().to_string();
                 if act.is_empty() && has_streaming_room_doc_block(&prog.text) {

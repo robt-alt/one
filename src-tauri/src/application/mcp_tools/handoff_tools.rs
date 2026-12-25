@@ -69,7 +69,7 @@ impl HandoffToolGroup {
         let (to_agent_ids, to_names) =
             resolve_room_handoff_targets(&raw_targets, &room.members, &scope.agent_id, &room.admin_agent_id);
         if to_agent_ids.is_empty() {
-            let valid_names: Vec<&str> = room
+            let valid_names: Vec<String> = room
                 .members
                 .iter()
                 .filter(|m| {
@@ -77,7 +77,7 @@ impl HandoffToolGroup {
                         && (room.admin_agent_id.trim().is_empty()
                             || m.agent.id != room.admin_agent_id)
                 })
-                .map(|m| m.effective_name())
+                .map(|m| format!("{} ({})", m.agent.id, m.effective_name()))
                 .collect();
             return Err(format!(
                 "None of `to_members` ({}) matched a teammate in this group. Valid teammates: {}",
@@ -168,7 +168,7 @@ impl PlatformToolGroup for HandoffToolGroup {
                     "to_members": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "Display name(s) of 1-3 teammates in this group to hand off to."
+                        "description": "Member key(s) (e.g. \"ag_1\", preferred so non-Chinese replies never lose target matching) or display name(s) of 1-3 teammates in this group to hand off to."
                     },
                     "task": {
                         "type": "string",
@@ -205,7 +205,8 @@ impl PlatformToolGroup for HandoffToolGroup {
     }
 }
 
-/// Resolve raw teammate names against current room members (exact match first, then unique contains),
+/// Resolve raw teammate keys (`ag_1`, `@ag_1`, `<@ag_1>`) or display names against current room
+/// members (exact key match first, then exact display/raw/nickname match, then unique contains),
 /// strictly excluding the sender (`exclude_agent_id`) and Group Admin.
 pub fn resolve_room_handoff_targets(
     raw_names: &[String],
@@ -225,17 +226,36 @@ pub fn resolve_room_handoff_targets(
     let mut names = Vec::new();
 
     for raw in raw_names {
-        let q = raw.trim().trim_start_matches('@').trim();
+        let q = raw
+            .trim()
+            .trim_start_matches('<')
+            .trim_end_matches('>')
+            .trim()
+            .trim_start_matches('@')
+            .trim();
         if q.is_empty() {
             continue;
         }
+        let leading_key = q
+            .split(|c: char| c.is_whitespace() || matches!(c, '(' | '（' | ')' | '）' | ':' | '：'))
+            .next()
+            .unwrap_or("")
+            .trim();
         let q_low = q.to_ascii_lowercase();
-        let exact = eligible.iter().find(|m| {
-            m.effective_name().eq_ignore_ascii_case(q)
-                || m.agent.name.eq_ignore_ascii_case(q)
-                || (!m.room_nickname.trim().is_empty()
-                    && m.room_nickname.trim().eq_ignore_ascii_case(q))
-        });
+        let exact = eligible
+            .iter()
+            .find(|m| {
+                m.agent.id.eq_ignore_ascii_case(q)
+                    || (!leading_key.is_empty() && m.agent.id.eq_ignore_ascii_case(leading_key))
+            })
+            .or_else(|| {
+                eligible.iter().find(|m| {
+                    m.effective_name().eq_ignore_ascii_case(q)
+                        || m.agent.name.eq_ignore_ascii_case(q)
+                        || (!m.room_nickname.trim().is_empty()
+                            && m.room_nickname.trim().eq_ignore_ascii_case(q))
+                })
+            });
         let matched = exact.copied().or_else(|| {
             let partial: Vec<&RoomMember> = eligible
                 .iter()
@@ -450,12 +470,26 @@ mod tests {
         assert!(res.contains("@审核专家"));
 
         let card = effects.handoff_card.expect("handoff card recorded");
-        assert_eq!(card.to_agent_ids, vec![rev.id]);
+        assert_eq!(card.to_agent_ids, vec![rev.id.clone()]);
         assert_eq!(card.to_names, vec!["审核专家"]);
         assert_eq!(card.task, "评审协议边界与 nonce 防重放设计");
         assert_eq!(card.provided.len(), 2);
         assert_eq!(card.room_docs.len(), 1);
         assert_eq!(card.room_docs[0].id, 42);
+
+        // Key-based handoff (`@ag_x` / `ag_x`) resolves identically regardless of language.
+        let mut key_effects = McpTurnEffects::default();
+        let mut key_args = Map::new();
+        key_args.insert("to_members".to_string(), json!([format!("@{}", rev.id)]));
+        key_args.insert("task".to_string(), json!("Review plan"));
+        let key_res = group
+            .call_tool("handoff_to_member", &key_args, &scope, &mut key_effects)
+            .unwrap()
+            .expect("key-based handoff succeeds");
+        assert!(key_res.contains("@审核专家"));
+        let key_card = key_effects.handoff_card.expect("key handoff card recorded");
+        assert_eq!(key_card.to_agent_ids, vec![rev.id]);
+        assert_eq!(key_card.to_names, vec!["审核专家"]);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

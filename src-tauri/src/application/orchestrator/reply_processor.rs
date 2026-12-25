@@ -10,9 +10,9 @@ use crate::domain::orchestration::directives::{
     extract_learnings, extract_legacy_handoff_note, extract_mentions, extract_next_hint,
     extract_read_doc_ids, extract_read_room_doc_ids, extract_ready_work, extract_reply_summary,
     extract_reroute, extract_self_updates, extract_work_order, extract_work_rework,
-    strip_handoff_lines, strip_leading_speaker_prefix, strip_self_directives,
-    strip_self_directives_allow_empty, GoalShiftDirective, ReadyWorkDirective, RerouteDirective,
-    WorkOrderDirective, WorkReworkDirective,
+    render_member_key_mentions, strip_handoff_lines, strip_leading_speaker_prefix,
+    strip_self_directives, strip_self_directives_allow_empty, GoalShiftDirective,
+    ReadyWorkDirective, RerouteDirective, WorkOrderDirective, WorkReworkDirective,
 };
 use crate::domain::room::Room;
 use crate::domain::room_doc::RoomDoc;
@@ -499,6 +499,12 @@ pub(crate) fn process_agent_reply_with_goal_policy(
             }
 
             if let Some(mut card) = candidate.filter(|c| c.is_valid()) {
+                card.task = render_member_key_mentions(&card.task, &fresh_room.members);
+                card.provided = card
+                    .provided
+                    .into_iter()
+                    .map(|item| render_member_key_mentions(&item, &fresh_room.members))
+                    .collect();
                 auto_link_handoff_room_docs(&mut card, mcp_effects);
                 mentioned_ids = card.to_agent_ids.clone();
                 handoff_targets = card
@@ -598,8 +604,10 @@ pub(crate) fn process_agent_reply_with_goal_policy(
                 )
             };
         }
-        stripped
+        render_member_key_mentions(&stripped, &fresh_room.members)
     };
+    let next_hint = render_member_key_mentions(&next_hint, &fresh_room.members);
+    let reply_summary = render_member_key_mentions(&reply_summary, &fresh_room.members);
 
     let mut meta = Map::new();
     meta.insert("provider".to_string(), json!(agent.provider));

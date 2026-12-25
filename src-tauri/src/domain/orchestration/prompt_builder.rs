@@ -48,9 +48,22 @@ pub fn format_member_roster_desc(room: &Room, locale: PromptLocale) -> String {
             .iter()
             .map(|m| {
                 let role = role_label(&m.agent.title, locale);
+                let aid = m.agent.id.trim();
                 match locale {
-                    PromptLocale::ZhCn => format!("@{}（{}）", m.effective_name(), role),
-                    PromptLocale::EnUs => format!("@{} ({})", m.effective_name(), role),
+                    PromptLocale::ZhCn => {
+                        if aid.is_empty() {
+                            format!("@{}（{}）", m.effective_name(), role)
+                        } else {
+                            format!("@{} {}（{}）", aid, m.effective_name(), role)
+                        }
+                    }
+                    PromptLocale::EnUs => {
+                        if aid.is_empty() {
+                            format!("@{} ({})", m.effective_name(), role)
+                        } else {
+                            format!("@{} {} ({})", aid, m.effective_name(), role)
+                        }
+                    }
                 }
             })
             .collect::<Vec<_>>()
@@ -720,16 +733,16 @@ pub fn build_turn_prompt_with_memory(
         let handoff_rule = if room.kind == "group" {
             match (locale, has_platform_mcp) {
                 (PromptLocale::ZhCn, true) => format!(
-                    "  - 正文普通 `@某人` 不唤醒对方；仅在当前方案/产物已成型且不缺「{user_label}」关键前提时，调用 `handoff_to_member` 生成轻量交接任务卡（只写要干什么 + 提供了什么，本轮写入的群文档会自动联动附带；勿再手写 `交接: @成员`）。"
+                    "  - 正文普通 `@key` 不唤醒对方；点名或写 `[NEXT:]` 时一律用成员 key（如 `@ag_1`，严禁翻译成员名，界面自动显示真实名称）。仅在当前方案/产物已成型且不缺「{user_label}」关键前提时，调用 `handoff_to_member`（`to_members` 优先传成员 key 如 `\"ag_1\"`）生成轻量交接任务卡（只写要干什么 + 提供了什么，本轮写入的群文档会自动联动附带；勿再手写 `交接: @成员`）。"
                 ),
                 (PromptLocale::EnUs, true) => format!(
-                    "  - Inline `@Name` does not wake members; ONLY when your deliverable is ready and no blocking \"{user_label}\" inputs are missing, call `handoff_to_member` to emit a lightweight Handoff Card (what to do + what you provided; room docs written this turn are auto-linked—do not emit a redundant `交接: @Member` line)."
+                    "  - Inline `@key` does not wake members; ALWAYS reference teammates by their ASCII member key (e.g. `@ag_1`, never translate names—UI renders display names automatically). ONLY when your deliverable is ready and no blocking \"{user_label}\" inputs are missing, call `handoff_to_member` (pass member key(s) like `\"ag_1\"` in `to_members`) to emit a lightweight Handoff Card (what to do + what you provided; room docs written this turn are auto-linked—do not emit a redundant `交接: @Member` line)."
                 ),
                 (PromptLocale::ZhCn, false) => format!(
-                    "  - 正文普通 `@某人` 不唤醒对方；仅在当前方案/产物已成型且不缺「{user_label}」关键前提时，文末单独一行写 `[HANDOFF: 给=@成员名|任务=一句话说明要干什么|提供=分号分隔已提供项|文档=#编号(可选)]` 正式交接（本轮写入的群文档会自动联动并渲染为交接任务卡）。"
+                    "  - 正文普通 `@key` 不唤醒对方；点名或写 `[NEXT:]` 时一律用成员 key（如 `@ag_1`，严禁翻译成员名，界面自动显示真实名称）。仅在当前方案/产物已成型且不缺「{user_label}」关键前提时，文末单独一行写 `[HANDOFF: 给=@ag_x|任务=一句话说明要干什么|提供=分号分隔已提供项|文档=#编号(可选)]` 正式交接（本轮写入的群文档会自动联动并渲染为交接任务卡）。"
                 ),
                 (PromptLocale::EnUs, false) => format!(
-                    "  - Inline `@Name` does not wake members; ONLY when your deliverable is ready and no blocking \"{user_label}\" inputs are missing, emit a standalone `[HANDOFF: to=@Member|task=concise next step|provided=item1;item2|docs=#1(optional)]` line (room docs written this turn are auto-linked as a Handoff Card)."
+                    "  - Inline `@key` does not wake members; ALWAYS reference teammates by their ASCII member key (e.g. `@ag_1`, never translate names—UI renders display names automatically). ONLY when your deliverable is ready and no blocking \"{user_label}\" inputs are missing, emit a standalone `[HANDOFF: to=@ag_x|task=concise next step|provided=item1;item2|docs=#1(optional)]` line (room docs written this turn are auto-linked as a Handoff Card)."
                 ),
             }
         } else {
@@ -789,15 +802,15 @@ pub fn build_turn_prompt_with_memory(
                 PromptLocale::ZhCn => {
                     let tag = if delta.updated_roster { "已更新" } else { "上下文" };
                     format!(
-                        "【群成员/资料{tag}｜群：《{}》｜用户：{}｜你是 @{}{}｜成员：{}】\n",
-                        room.name, user_label, my_name, persona_note, members_desc
+                        "【群成员/资料{tag}｜群：《{}》｜用户：{}｜你是 @{} {}{}｜成员：{}】\n",
+                        room.name, user_label, agent.id, my_name, persona_note, members_desc
                     )
                 }
                 PromptLocale::EnUs => {
                     let tag = if delta.updated_roster { " Updated" } else { "" };
                     format!(
-                        "[Group Roster{tag} | Group: {} | User: {} | You are @{}{} | Members: {}]\n",
-                        room.name, user_label, my_name, persona_note, members_desc
+                        "[Group Roster{tag} | Group: {} | User: {} | You are @{} {}{} | Members: {}]\n",
+                        room.name, user_label, agent.id, my_name, persona_note, members_desc
                     )
                 }
             }
@@ -861,10 +874,10 @@ pub fn build_turn_prompt_with_memory(
         };
         let handoff_rule = if room.kind == "group" && room.auto_relay {
             match (locale, has_platform_mcp) {
-                (PromptLocale::ZhCn, true) => " 需正式交接下一棒且不缺用户前提时，调用 `handoff_to_member` 生成轻量交接任务卡（要干什么+已提供，本轮群文档自动联动）。".to_string(),
-                (PromptLocale::EnUs, true) => " To hand off to the next teammate (when no user blockers remain), call `handoff_to_member` (task + provided; room docs auto-linked).".to_string(),
-                (PromptLocale::ZhCn, false) => " 需正式交接下一棒且不缺用户前提时，文末附 `[HANDOFF: 给=@成员|任务=...|提供=...|文档=#编号]`（本轮群文档自动联动）。".to_string(),
-                (PromptLocale::EnUs, false) => " To hand off (when no user blockers remain), end with `[HANDOFF: to=@Member|task=...|provided=...|docs=#id]` (room docs auto-linked).".to_string(),
+                (PromptLocale::ZhCn, true) => " 提及队友一律用成员 key（如 `@ag_1`，勿翻译名字）；需正式交接下一棒且不缺用户前提时，调用 `handoff_to_member`（`to_members` 传 key，本轮群文档自动联动）。".to_string(),
+                (PromptLocale::EnUs, true) => " Always mention teammates by member key (e.g. `@ag_1`, never translate names); to hand off when no user blockers remain, call `handoff_to_member` with member key(s) (room docs auto-linked).".to_string(),
+                (PromptLocale::ZhCn, false) => " 提及队友一律用成员 key（如 `@ag_1`，勿翻译名字）；需正式交接下一棒且不缺用户前提时，文末附 `[HANDOFF: 给=@ag_x|任务=...|提供=...|文档=#编号]`（本轮群文档自动联动）。".to_string(),
+                (PromptLocale::EnUs, false) => " Always mention teammates by member key (e.g. `@ag_1`, never translate names); to hand off when no user blockers remain, end with `[HANDOFF: to=@ag_x|task=...|provided=...|docs=#id]` (room docs auto-linked).".to_string(),
             }
         } else {
             String::new()
