@@ -1,6 +1,7 @@
 import { memo, useEffect, useState } from "react";
 import type React from "react";
 import { useTranslation } from "react-i18next";
+import { useAppStore } from "@/app/store";
 import { ThinkingBlock } from "@/features/chat/ThinkingBlock";
 import type {
   LiveAdminRoutingEntry,
@@ -16,6 +17,7 @@ export interface LiveThinkingItem extends LiveThinkingEntry {
 }
 
 export interface LiveThinkingRowProps {
+  roomId: string;
   th: LiveThinkingItem;
   member: RoomMember | undefined;
   effectiveRoomCwd: string;
@@ -28,8 +30,9 @@ export interface LiveThinkingRowProps {
  * Reused both in the bottom live footer and inline when regenerating a failed message in place.
  */
 export const LiveThinkingRow: React.FC<LiveThinkingRowProps> = memo(
-  ({ th, member, effectiveRoomCwd, onSelectFile, dataMsgId }) => {
+  ({ roomId, th, member, effectiveRoomCwd, onSelectFile, dataMsgId }) => {
     const { t } = useTranslation(["chat", "common", "work"]);
+    const openModal = useAppStore((s) => s.openModal);
     const liveSteps = th.steps || [];
     const hasLiveSteps = liveSteps.length > 0;
     const [liveNowMs, setLiveNowMs] = useState(() => Date.now());
@@ -64,7 +67,18 @@ export const LiveThinkingRow: React.FC<LiveThinkingRowProps> = memo(
 
     return (
       <div className="msg-row" data-msg-id={dataMsgId}>
-        <AgentAvatar emoji={th.avatar_emoji} color={th.avatar_color} size="sm" />
+        <button
+          type="button"
+          className="msg-avatar-btn"
+          onClick={() => {
+            const targetAgentId = member?.id || th.agent_id;
+            if (targetAgentId) {
+              openModal({ type: "memberDetail", roomId, agentId: targetAgentId });
+            }
+          }}
+        >
+          <AgentAvatar emoji={th.avatar_emoji} color={th.avatar_color} size="sm" />
+        </button>
         <div className="msg-col">
           <div className="msg-meta">
             <span className="msg-sender">{th.agent_name}</span>
@@ -139,6 +153,8 @@ export const LiveThinkingRow: React.FC<LiveThinkingRowProps> = memo(
 LiveThinkingRow.displayName = "LiveThinkingRow";
 
 export interface LiveThinkingSectionProps {
+  roomId: string;
+  adminAgentId?: string;
   activeAdminRouting: LiveAdminRoutingEntry[];
   thinkingForRoom: LiveThinkingItem[];
   memberById: Map<string, RoomMember>;
@@ -150,33 +166,57 @@ export interface LiveThinkingSectionProps {
  * Live-streaming footer rendering active Group Admin routing indicators and new agent turns.
  */
 export const LiveThinkingSection: React.FC<LiveThinkingSectionProps> = memo(
-  ({ activeAdminRouting, thinkingForRoom, memberById, effectiveRoomCwd, onSelectFile }) => {
+  ({
+    roomId,
+    adminAgentId,
+    activeAdminRouting,
+    thinkingForRoom,
+    memberById,
+    effectiveRoomCwd,
+    onSelectFile,
+  }) => {
     const { t } = useTranslation(["chat", "common", "work"]);
+    const openModal = useAppStore((s) => s.openModal);
 
     return (
       <>
-        {activeAdminRouting.map((ar) => (
-          <div key={`admin-${ar.trace_id}-${ar.hop}`} className="msg-row">
-            <AgentAvatar emoji={ar.avatar_emoji} color={ar.avatar_color} size="sm" />
-            <div className="msg-col">
-              <div className="msg-meta">
-                <span className="msg-sender">{ar.agent_name}</span>
-              </div>
-              <div className="msg-bubble is-thinking">
-                <span className="typing-dots">
-                  <span />
-                  <span />
-                  <span />
-                </span>
-                <span>{t("chat:trace.adminRouting")}</span>
+        {activeAdminRouting.map((ar) => {
+          const adminMember = adminAgentId ? memberById.get(adminAgentId) : undefined;
+          const targetAdminId = adminMember?.id || adminAgentId;
+          return (
+            <div key={`admin-${ar.trace_id}-${ar.hop}`} className="msg-row">
+              <button
+                type="button"
+                className="msg-avatar-btn"
+                onClick={() => {
+                  if (targetAdminId) {
+                    openModal({ type: "memberDetail", roomId, agentId: targetAdminId });
+                  }
+                }}
+              >
+                <AgentAvatar emoji={ar.avatar_emoji} color={ar.avatar_color} size="sm" />
+              </button>
+              <div className="msg-col">
+                <div className="msg-meta">
+                  <span className="msg-sender">{ar.agent_name}</span>
+                </div>
+                <div className="msg-bubble is-thinking">
+                  <span className="typing-dots">
+                    <span />
+                    <span />
+                    <span />
+                  </span>
+                  <span>{t("chat:trace.adminRouting")}</span>
+                </div>
               </div>
             </div>
-          </div>
-        ))}
+          );
+        })}
 
         {thinkingForRoom.map((th) => (
           <LiveThinkingRow
             key={`think-${th.traceId}-${th.agent_id}`}
+            roomId={roomId}
             th={th}
             member={memberById.get(th.agent_id)}
             effectiveRoomCwd={effectiveRoomCwd}

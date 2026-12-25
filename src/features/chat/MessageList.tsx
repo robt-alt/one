@@ -307,6 +307,7 @@ export const MessageList: React.FC<MessageListProps> = memo(({ room }) => {
             return (
               <LiveThinkingRow
                 key={m.id}
+                roomId={room.id}
                 dataMsgId={m.id}
                 th={inlineThinking}
                 member={memberById.get(inlineThinking.agent_id)}
@@ -349,6 +350,8 @@ export const MessageList: React.FC<MessageListProps> = memo(({ room }) => {
         })}
 
         <LiveThinkingSection
+          roomId={room.id}
+          adminAgentId={room.admin_agent_id}
           activeAdminRouting={activeAdminRouting}
           thinkingForRoom={footerThinking}
           memberById={memberById}
