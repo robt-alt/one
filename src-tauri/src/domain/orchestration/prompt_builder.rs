@@ -1107,6 +1107,16 @@ pub fn build_turn_prompt_with_memory(
         } else {
             String::new()
         };
+        let workbench_rule = if room.kind == "group" && !room.is_huddle() {
+            match (locale, has_platform_mcp) {
+                (PromptLocale::ZhCn, true) => " 群聊刻意只读（勿要求用户放开本地写盘或终端工具）；需写代码、装依赖、跑测试或实测验证时，直接通过 One 平台 MCP 的沙箱工单工具提交工作台隔离执行。".to_string(),
+                (PromptLocale::EnUs, true) => " Group chat is intentionally read-only (never ask the user to unlock local write/shell tools here); for coding, installing deps, running tests, or empirical verification, submit an isolated Workbench task via One Platform MCP's work-order tool.".to_string(),
+                (PromptLocale::ZhCn, false) => " 群聊刻意只读；需写代码或跑命令验证时，文末输出 `[WORK_ORDER: {...}]` 转入工作台沙箱执行。".to_string(),
+                (PromptLocale::EnUs, false) => " Group chat is intentionally read-only; to edit code or run commands/tests, append `[WORK_ORDER: {...}]` to execute in an isolated Workbench sandbox.".to_string(),
+            }
+        } else {
+            String::new()
+        };
         if room.is_huddle() {
             let huddle_resume_line = match (locale, room.huddle_lead_agent_id == agent.id) {
                 (PromptLocale::ZhCn, true) => format!(
@@ -1140,6 +1150,7 @@ pub fn build_turn_prompt_with_memory(
                     ("goal_rule", &goal_rule),
                     ("room_doc_rule", &room_doc_rule),
                     ("handoff_rule", &handoff_rule),
+                    ("workbench_rule", &workbench_rule),
                 ],
             ));
             if has_platform_mcp {
@@ -2182,5 +2193,31 @@ mod tests {
         let conc_note =
             format_role_huddle_status_section(Some(&concluded), PromptLocale::EnUs).unwrap();
         assert!(conc_note.contains("No active huddle"));
+
+        // Main-group resume prompt reinforces the read-only -> sandbox Workbench boundary
+        // without hardcoding CLI/MCP tool names, while huddles remain exempt.
+        let mut main_group = huddle.clone();
+        main_group.parent_room_id.clear();
+        main_group.huddle_status.clear();
+        let main_resume = build_turn_prompt(
+            &lead,
+            &main_group,
+            &[],
+            &[],
+            "Proj",
+            &[],
+            &[],
+            &[],
+            &[],
+            true,
+            1,
+            0,
+            true,
+            PromptLocale::ZhCn,
+        );
+        assert!(main_resume.contains("群聊刻意只读"));
+        assert!(main_resume.contains("沙箱工单工具"));
+        assert!(!main_resume.contains("Bash/Write/Edit"));
+        assert!(!main_resume.contains("launch_work_order"));
     }
 }
