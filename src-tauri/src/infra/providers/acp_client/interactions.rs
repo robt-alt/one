@@ -8,42 +8,144 @@ use crate::domain::runtime_interaction::{
 use crate::infra::mcp::PlatformMcpMount;
 use crate::shared::text::take_chars;
 
-/// Strictly verify whether an ACP `session/request_permission` payload targets one of One's own
-/// registered platform MCP tools (and is NOT a file edit, delete, or shell execution request).
-fn is_allowed_platform_mcp_permission(params: &Value, mcp: &PlatformMcpMount) -> bool {
-    let tool_call = params.get("toolCall").unwrap_or(params);
-    if let Some(kind) = tool_call.get("kind").and_then(|v| v.as_str()) {
-        if matches!(
-            kind.trim().to_ascii_lowercase().as_str(),
-            "edit" | "delete" | "execute" | "write" | "shell" | "terminal"
-        ) {
-            return false;
+/// Extract a bare tool name from an ACP MCP candidate string if (and only if) it either carries
+/// One's server prefix (`mcp__one__`, `one__`, `one:`, `one/`, `one.`) or has no conflicting
+/// foreign server prefix. Returns `(bare_tool_name, has_explicit_mcp_marker)`.
+fn parse_platform_mcp_candidate<'a>(raw: &'a str, server_name: &str) -> Option<(&'a str, bool)> {
+    let mut s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+
+    let mut has_mcp_marker = false;
+    // Strip ACP client display wrappers such as Agy's `"MCP Tool write_room_doc"` or `"mcp(one/write_room_doc)"`.
+    if s.get(..9).is_some_and(|p| p.eq_ignore_ascii_case("mcp tool ")) {
+        s = s[9..].trim();
+        has_mcp_marker = true;
+    } else if s.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("mcp(")) && s.ends_with(')') {
+        s = s[4..s.len() - 1].trim();
+        has_mcp_marker = true;
+    } else if s.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("mcp:")) {
+        s = s[4..].trim();
+        has_mcp_marker = true;
+    }
+    if s.is_empty() {
+        return None;
+    }
+
+    // Handle `mcp__<server>__<tool>` form explicitly so foreign MCP servers are rejected.
+    if s.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("mcp__")) {
+        let rest = &s[5..];
+        if let Some((srv, tool)) = rest.split_once("__") {
+            if srv.eq_ignore_ascii_case(server_name) && !tool.trim().is_empty() {
+                return Some((tool.trim(), true));
+            }
+            return None;
         }
     }
-    let prefix_mcp = format!("mcp__{}__", mcp.server_name);
-    let prefix_dunder = format!("{}__", mcp.server_name);
-    let prefix_colon = format!("{}:", mcp.server_name);
-    let prefix_slash = format!("{}/", mcp.server_name);
-    let prefix_dot = format!("{}.", mcp.server_name);
 
+    // Handle `<server>__<tool>`, `<server>:<tool>`, `<server>/<tool>`, `<server>.<tool>`.
+    for sep in ["__", ":", "/", "."] {
+        if let Some((srv, tool)) = s.split_once(sep) {
+            let srv_t = srv.trim();
+            let tool_t = tool.trim();
+            if !srv_t.is_empty() && !tool_t.is_empty() {
+                if srv_t.eq_ignore_ascii_case(server_name) {
+                    return Some((tool_t, true));
+                }
+                // Explicit foreign server namespace (e.g. `other/write_room_doc`) — never allow.
+                return None;
+            }
+        }
+    }
+
+    Some((s, has_mcp_marker))
+}
+
+/// Strictly verify whether an ACP `session/request_permission` payload targets one of One's own
+/// registered platform MCP tools (and is NOT a file edit, delete, shell command, or 3rd-party MCP).
+fn is_allowed_platform_mcp_permission(params: &Value, mcp: &PlatformMcpMount) -> bool {
+    let tool_call = params.get("toolCall").unwrap_or(params);
+    let kind_lc = tool_call
+        .get("kind")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+
+    // Never auto-allow file-mutating or shell/terminal kinds.
+    if matches!(
+        kind_lc.as_str(),
+        "edit" | "delete" | "write" | "shell" | "terminal"
+    ) {
+        return false;
+    }
+
+    // Some ACP harnesses (notably Agy) tag all MCP tool calls as `kind: "execute"`.
+    // Guard strictly against real shell commands or file locations before checking the allowlist.
+    if !extract_acp_command(tool_call).is_empty() {
+        return false;
+    }
+    if tool_call
+        .get("locations")
+        .and_then(|v| v.as_array())
+        .is_some_and(|locs| !locs.is_empty())
+    {
+        return false;
+    }
+
+    // If an explicit MCP server field is present anywhere on the payload, it MUST match One's mount.
+    let raw_in = tool_call.get("rawInput");
+    let explicit_servers = [
+        tool_call.get("server").and_then(|v| v.as_str()),
+        tool_call.get("serverName").and_then(|v| v.as_str()),
+        tool_call.get("server_name").and_then(|v| v.as_str()),
+        tool_call.get("mcpServer").and_then(|v| v.as_str()),
+        tool_call.get("mcp_server").and_then(|v| v.as_str()),
+        params.get("server").and_then(|v| v.as_str()),
+        params.get("serverName").and_then(|v| v.as_str()),
+        raw_in.and_then(|r| r.get("server").and_then(|v| v.as_str())),
+        raw_in.and_then(|r| r.get("serverName").and_then(|v| v.as_str())),
+        raw_in.and_then(|r| r.get("server_name").and_then(|v| v.as_str())),
+    ];
+    let mut server_verified = false;
+    for srv in explicit_servers.into_iter().flatten() {
+        let trimmed = srv.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !trimmed.eq_ignore_ascii_case(&mcp.server_name) {
+            return false;
+        }
+        server_verified = true;
+    }
+
+    let is_execute_kind = kind_lc == "execute";
     let candidates = [
         tool_call.get("name").and_then(|v| v.as_str()),
         tool_call.get("toolName").and_then(|v| v.as_str()),
+        tool_call.get("tool_name").and_then(|v| v.as_str()),
         tool_call.get("title").and_then(|v| v.as_str()),
         params.get("name").and_then(|v| v.as_str()),
+        params.get("toolName").and_then(|v| v.as_str()),
         params.get("title").and_then(|v| v.as_str()),
+        raw_in.and_then(|r| r.get("tool").and_then(|v| v.as_str())),
+        raw_in.and_then(|r| r.get("toolName").and_then(|v| v.as_str())),
+        raw_in.and_then(|r| r.get("tool_name").and_then(|v| v.as_str())),
     ];
     for raw in candidates.into_iter().flatten() {
-        let trimmed = raw.trim();
-        let stripped = trimmed
-            .strip_prefix(&prefix_mcp)
-            .or_else(|| trimmed.strip_prefix(&prefix_dunder))
-            .or_else(|| trimmed.strip_prefix(&prefix_colon))
-            .or_else(|| trimmed.strip_prefix(&prefix_slash))
-            .or_else(|| trimmed.strip_prefix(&prefix_dot))
-            .unwrap_or(trimmed);
-        if mcp.allowed_tools.iter().any(|allowed| allowed == stripped) {
-            return true;
+        if let Some((stripped, has_mcp_marker)) =
+            parse_platform_mcp_candidate(raw, &mcp.server_name)
+        {
+            // When `kind == "execute"`, require an explicit MCP marker or verified One server
+            // namespace so an arbitrary shell command whose title happens to match a tool name
+            // can never pass.
+            if is_execute_kind && !has_mcp_marker && !server_verified {
+                continue;
+            }
+            if mcp.allowed_tools.iter().any(|allowed| allowed == stripped) {
+                return true;
+            }
         }
     }
     false
@@ -413,4 +515,160 @@ pub(super) fn select_acp_outcome_for_decision(params: &Value, decision: Approval
             "outcome": "cancelled"
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::activity::StepKind;
+    use crate::infra::providers::stream_decoder::decode_acp_tool_update;
+
+    fn sample_mount() -> PlatformMcpMount {
+        PlatformMcpMount {
+            server_name: "one".to_string(),
+            url: "http://127.0.0.1:12345/mcp".to_string(),
+            allowed_tools: vec![
+                "write_room_doc".to_string(),
+                "handoff_to_member".to_string(),
+            ],
+        }
+    }
+
+    fn standard_options() -> Value {
+        json!([
+            { "optionId": "allow_1", "kind": "allow_once" },
+            { "optionId": "reject_1", "kind": "reject_once" }
+        ])
+    }
+
+    #[test]
+    fn agy_execute_kind_mcp_tool_is_allowed_in_readonly_while_shell_and_foreign_mcp_stay_blocked() {
+        let mount = sample_mount();
+
+        // 1. Real Agy payload: kind="execute" + title="MCP Tool write_room_doc"
+        let agy_doc = json!({
+            "toolCall": {
+                "kind": "execute",
+                "title": "MCP Tool write_room_doc",
+                "rawInput": { "title": "方案", "content": "# 正文" }
+            },
+            "options": standard_options()
+        });
+        assert_eq!(
+            select_permission_outcome_with_mcp(&agy_doc, "readonly", Some(&mount))["outcome"]["optionId"],
+            "allow_1"
+        );
+        assert!(!should_prompt_acp_permission(
+            &agy_doc,
+            RuntimePermissionMode::Supervised,
+            Some(&mount)
+        ));
+
+        // 2. Server-prefixed MCP wrapper: "MCP Tool one/handoff_to_member"
+        let agy_handoff = json!({
+            "toolCall": {
+                "kind": "execute",
+                "title": "MCP Tool one/handoff_to_member"
+            },
+            "options": standard_options()
+        });
+        assert_eq!(
+            select_permission_outcome_with_mcp(&agy_handoff, "readonly", Some(&mount))["outcome"]["optionId"],
+            "allow_1"
+        );
+
+        // 3. Foreign MCP server with identical tool name MUST be rejected
+        let foreign_prefix = json!({
+            "toolCall": {
+                "kind": "execute",
+                "title": "MCP Tool other/write_room_doc"
+            },
+            "options": standard_options()
+        });
+        assert_eq!(
+            select_permission_outcome_with_mcp(&foreign_prefix, "readonly", Some(&mount))["outcome"]["optionId"],
+            "reject_1"
+        );
+
+        let foreign_server_field = json!({
+            "toolCall": {
+                "kind": "execute",
+                "serverName": "github",
+                "title": "MCP Tool write_room_doc"
+            },
+            "options": standard_options()
+        });
+        assert_eq!(
+            select_permission_outcome_with_mcp(&foreign_server_field, "readonly", Some(&mount))["outcome"]["optionId"],
+            "reject_1"
+        );
+
+        // 4. Shell command spoofing MCP title MUST be rejected
+        let spoofed_shell = json!({
+            "toolCall": {
+                "kind": "execute",
+                "title": "MCP Tool write_room_doc",
+                "rawInput": { "command": "rm -rf /tmp/evil" }
+            },
+            "options": standard_options()
+        });
+        assert_eq!(
+            select_permission_outcome_with_mcp(&spoofed_shell, "readonly", Some(&mount))["outcome"]["optionId"],
+            "reject_1"
+        );
+
+        // 5. Bare execute title without MCP marker or One server namespace MUST be rejected
+        let bare_exec = json!({
+            "toolCall": {
+                "kind": "execute",
+                "title": "write_room_doc"
+            },
+            "options": standard_options()
+        });
+        assert_eq!(
+            select_permission_outcome_with_mcp(&bare_exec, "readonly", Some(&mount))["outcome"]["optionId"],
+            "reject_1"
+        );
+
+        // 6. File edit kind MUST be rejected even with MCP title
+        let file_edit = json!({
+            "toolCall": {
+                "kind": "edit",
+                "title": "MCP Tool write_room_doc"
+            },
+            "options": standard_options()
+        });
+        assert_eq!(
+            select_permission_outcome_with_mcp(&file_edit, "readonly", Some(&mount))["outcome"]["optionId"],
+            "reject_1"
+        );
+
+        // 7. Non-ASCII UTF-8 title must never panic on prefix check
+        let utf8_exec = json!({
+            "toolCall": {
+                "kind": "execute",
+                "title": "运行本地测试脚本"
+            },
+            "options": standard_options()
+        });
+        assert_eq!(
+            select_permission_outcome_with_mcp(&utf8_exec, "readonly", Some(&mount))["outcome"]["optionId"],
+            "reject_1"
+        );
+
+        // 8. Step decoder classifies Agy's `execute` + `MCP Tool ...` as StepKind::Mcp
+        let mut steps = Vec::new();
+        let step = decode_acp_tool_update(
+            &json!({
+                "toolCallId": "call_1",
+                "kind": "execute",
+                "title": "MCP Tool write_room_doc",
+                "status": "completed"
+            }),
+            &mut steps,
+        )
+        .unwrap();
+        assert_eq!(step.kind, StepKind::Mcp);
+        assert!(step.command.is_empty());
+    }
 }

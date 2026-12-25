@@ -86,10 +86,17 @@ pub fn decode_acp_tool_update(
         .map(str::trim)
         .unwrap_or("");
 
+    let is_mcp_title = raw_title
+        .get(..9)
+        .is_some_and(|p| p.eq_ignore_ascii_case("mcp tool "))
+        || raw_title
+            .get(..5)
+            .is_some_and(|p| p.eq_ignore_ascii_case("mcp__"));
     let kind = match raw_kind.to_ascii_lowercase().as_str() {
         "read" => StepKind::Read,
         "search" => StepKind::Search,
         "edit" | "delete" | "move" => StepKind::Edit,
+        "execute" if is_mcp_title => StepKind::Mcp,
         "execute" => StepKind::Command,
         "fetch" => StepKind::Web,
         "think" => StepKind::Thinking,
