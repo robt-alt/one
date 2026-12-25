@@ -1,6 +1,6 @@
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -27,13 +27,13 @@ pub struct OnePlatformMcpServer {
     token: String,
     shutdown_flag: Arc<AtomicBool>,
     groups: Arc<Vec<Arc<dyn PlatformToolGroup>>>,
-    turns: Arc<StdMutex<HashMap<String, RegisteredTurn>>>,
+    turns: Arc<StdMutex<HashMap<String, Arc<StdMutex<RegisteredTurn>>>>>,
 }
 
 /// RAII lease for one active agent turn. Automatically unregisters the turn scope when dropped
 /// so aborted turns never leak state and expired turn URLs immediately return `401 Unauthorized`.
 pub struct McpTurnLease {
-    turns: Arc<StdMutex<HashMap<String, RegisteredTurn>>>,
+    turns: Arc<StdMutex<HashMap<String, Arc<StdMutex<RegisteredTurn>>>>>,
     turn_key: String,
     mount: PlatformMcpMount,
     consumed: bool,
@@ -51,19 +51,26 @@ impl McpTurnLease {
     /// Peek at whether a Workbench WorkOrder or write-permission request has already been recorded
     /// during this turn without releasing the lease (used before read-only recovery retries).
     pub fn launched_work_order_id(&self) -> Option<String> {
-        let map = self.turns.lock().ok()?;
-        map.get(&self.turn_key)
-            .and_then(|entry| entry.effects.launched_work_order_id.clone())
+        let entry = self.turns.lock().ok()?.get(&self.turn_key).cloned()?;
+        let guard = entry.lock().ok()?;
+        guard.effects.launched_work_order_id.clone()
     }
 
     pub fn has_workbench_action(&self) -> bool {
-        let Ok(map) = self.turns.lock() else {
+        let Some(entry) = self
+            .turns
+            .lock()
+            .ok()
+            .and_then(|map| map.get(&self.turn_key).cloned())
+        else {
             return false;
         };
-        map.get(&self.turn_key)
-            .map(|entry| {
-                entry.effects.launched_work_order_id.is_some()
-                    || entry.effects.write_permission_request.is_some()
+        entry
+            .lock()
+            .ok()
+            .map(|guard| {
+                guard.effects.launched_work_order_id.is_some()
+                    || guard.effects.write_permission_request.is_some()
             })
             .unwrap_or(false)
     }
@@ -71,11 +78,18 @@ impl McpTurnLease {
     /// Consume and unregister this turn, returning all structured side effects recorded via MCP.
     pub fn finish(mut self) -> McpTurnEffects {
         self.consumed = true;
-        self.turns
+        let Some(entry) = self
+            .turns
             .lock()
             .ok()
             .and_then(|mut map| map.remove(&self.turn_key))
-            .map(|entry| entry.effects)
+        else {
+            return McpTurnEffects::default();
+        };
+        entry
+            .lock()
+            .ok()
+            .map(|mut guard| std::mem::take(&mut guard.effects))
             .unwrap_or_default()
     }
 }
@@ -99,7 +113,7 @@ impl OnePlatformMcpServer {
         let token = uuid::Uuid::new_v4().simple().to_string();
         let shutdown_flag = Arc::new(AtomicBool::new(false));
         let groups = Arc::new(groups);
-        let turns: Arc<StdMutex<HashMap<String, RegisteredTurn>>> =
+        let turns: Arc<StdMutex<HashMap<String, Arc<StdMutex<RegisteredTurn>>>>> =
             Arc::new(StdMutex::new(HashMap::new()));
 
         let flag_clone = shutdown_flag.clone();
@@ -156,10 +170,10 @@ impl OnePlatformMcpServer {
         if let Ok(mut map) = self.turns.lock() {
             map.insert(
                 turn_key.clone(),
-                RegisteredTurn {
+                Arc::new(StdMutex::new(RegisteredTurn {
                     scope,
                     effects: McpTurnEffects::default(),
-                },
+                })),
             );
         }
         McpTurnLease {
@@ -272,8 +286,8 @@ fn read_chunked_body<R: BufRead>(reader: &mut R) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn write_http_response(
-    stream: &mut TcpStream,
+fn write_http_response<W: Write>(
+    writer: &mut W,
     status: &str,
     extra_headers: &[(&str, &str)],
     body: &[u8],
@@ -286,18 +300,18 @@ fn write_http_response(
         "Content-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     ));
-    let _ = stream.write_all(head.as_bytes());
+    let _ = writer.write_all(head.as_bytes());
     if !body.is_empty() {
-        let _ = stream.write_all(body);
+        let _ = writer.write_all(body);
     }
-    let _ = stream.flush();
+    let _ = writer.flush();
 }
 
 fn handle_http_connection(
     mut stream: TcpStream,
     expected_token: &str,
     groups: &[Arc<dyn PlatformToolGroup>],
-    turns: &StdMutex<HashMap<String, RegisteredTurn>>,
+    turns: &StdMutex<HashMap<String, Arc<StdMutex<RegisteredTurn>>>>,
 ) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
@@ -306,7 +320,16 @@ fn handle_http_connection(
         Ok(s) => s,
         Err(_) => return,
     });
+    handle_http_exchange(&mut reader, &mut stream, expected_token, groups, turns);
+}
 
+fn handle_http_exchange<R: BufRead, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    expected_token: &str,
+    groups: &[Arc<dyn PlatformToolGroup>],
+    turns: &StdMutex<HashMap<String, Arc<StdMutex<RegisteredTurn>>>>,
+) {
     let mut request_line = String::new();
     if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
         return;
@@ -339,29 +362,29 @@ fn handle_http_connection(
 
     let (path, params) = parse_query_params(target);
     if path != "/mcp" {
-        write_http_response(&mut stream, "404 Not Found", &[], b"not found");
+        write_http_response(writer, "404 Not Found", &[], b"not found");
         return;
     }
     let provided_token = params.get("token").map(String::as_str).unwrap_or("");
     let turn_key = params.get("turn").map(String::as_str).unwrap_or("");
     if provided_token.is_empty() || provided_token != expected_token || turn_key.is_empty() {
-        write_http_response(&mut stream, "401 Unauthorized", &[], b"unauthorized");
+        write_http_response(writer, "401 Unauthorized", &[], b"unauthorized");
         return;
     }
 
-    let scope_opt = turns
+    let turn_entry_opt = turns
         .lock()
         .ok()
-        .and_then(|map| map.get(turn_key).map(|entry| entry.scope.clone()));
-    let Some(scope) = scope_opt else {
-        write_http_response(&mut stream, "401 Unauthorized", &[], b"turn expired");
+        .and_then(|map| map.get(turn_key).cloned());
+    let Some(turn_entry) = turn_entry_opt else {
+        write_http_response(writer, "401 Unauthorized", &[], b"turn expired");
         return;
     };
 
     match method {
         "GET" => {
             write_http_response(
-                &mut stream,
+                writer,
                 "405 Method Not Allowed",
                 &[("Allow", "POST, DELETE")],
                 b"",
@@ -369,13 +392,13 @@ fn handle_http_connection(
             return;
         }
         "DELETE" => {
-            write_http_response(&mut stream, "200 OK", &[], b"");
+            write_http_response(writer, "200 OK", &[], b"");
             return;
         }
         "POST" => {}
         _ => {
             write_http_response(
-                &mut stream,
+                writer,
                 "405 Method Not Allowed",
                 &[("Allow", "POST, DELETE")],
                 b"",
@@ -385,20 +408,20 @@ fn handle_http_connection(
     }
 
     let body_bytes = if is_chunked {
-        match read_chunked_body(&mut reader) {
+        match read_chunked_body(reader) {
             Some(b) => b,
             None => {
-                write_http_response(&mut stream, "400 Bad Request", &[], b"bad chunked body");
+                write_http_response(writer, "400 Bad Request", &[], b"bad chunked body");
                 return;
             }
         }
     } else if content_length > MAX_BODY_BYTES {
-        write_http_response(&mut stream, "413 Payload Too Large", &[], b"too large");
+        write_http_response(writer, "413 Payload Too Large", &[], b"too large");
         return;
     } else {
         let mut buf = vec![0u8; content_length];
         if content_length > 0 && reader.read_exact(&mut buf).is_err() {
-            write_http_response(&mut stream, "400 Bad Request", &[], b"incomplete body");
+            write_http_response(writer, "400 Bad Request", &[], b"incomplete body");
             return;
         }
         buf
@@ -411,7 +434,7 @@ fn handle_http_connection(
             "error": { "code": -32700, "message": "Parse error" }
         });
         write_http_response(
-            &mut stream,
+            writer,
             "400 Bad Request",
             &[("Content-Type", "application/json")],
             err.to_string().as_bytes(),
@@ -419,14 +442,31 @@ fn handle_http_connection(
         return;
     };
 
-    let mut delta_effects = McpTurnEffects::default();
-    let resp_opt = handle_mcp_rpc_request(&payload, &scope, groups, &mut delta_effects);
-    merge_turn_effects(turns, turn_key, delta_effects);
+    // Mutate the registered turn's live `McpTurnEffects` directly under its per-turn lock so:
+    // 1. No manual field-by-field merge can ever silently drop newly added `McpTurnEffects` fields;
+    // 2. Sequential tool calls in the same turn immediately observe prior effects (e.g.
+    //    `handoff_to_member` auto-linking docs created by `write_room_doc`, or duplicate-huddle guards).
+    let resp_opt = {
+        let mut guard = match turn_entry.lock() {
+            Ok(g) => g,
+            Err(_) => {
+                write_http_response(
+                    writer,
+                    "500 Internal Server Error",
+                    &[],
+                    b"turn lock poisoned",
+                );
+                return;
+            }
+        };
+        let RegisteredTurn { scope, effects } = &mut *guard;
+        handle_mcp_rpc_request(&payload, scope, groups, effects)
+    };
 
     match resp_opt {
         None => {
             write_http_response(
-                &mut stream,
+                writer,
                 "202 Accepted",
                 &[("Mcp-Session-Id", turn_key)],
                 b"",
@@ -435,7 +475,7 @@ fn handle_http_connection(
         Some(resp) => {
             let body = resp.to_string();
             write_http_response(
-                &mut stream,
+                writer,
                 "200 OK",
                 &[
                     ("Content-Type", "application/json"),
@@ -444,43 +484,6 @@ fn handle_http_connection(
                 body.as_bytes(),
             );
         }
-    }
-}
-
-fn merge_turn_effects(
-    turns: &StdMutex<HashMap<String, RegisteredTurn>>,
-    turn_key: &str,
-    delta: McpTurnEffects,
-) {
-    let Ok(mut map) = turns.lock() else {
-        return;
-    };
-    let Some(entry) = map.get_mut(turn_key) else {
-        return;
-    };
-    if let Some(oid) = delta.launched_work_order_id {
-        entry.effects.launched_work_order_id = Some(oid);
-    }
-    if let Some(req) = delta.write_permission_request {
-        entry.effects.write_permission_request = Some(req);
-    }
-    if delta.profile_changed {
-        entry.effects.profile_changed = true;
-    }
-    if delta.room_nick_changed {
-        entry.effects.room_nick_changed = true;
-    }
-    for label in delta.self_updates {
-        entry.effects.push_self_update(label);
-    }
-    for sug in delta.suggested_learnings {
-        entry.effects.push_learning(sug.title, sug.content);
-    }
-    for (id, title, ver) in delta.fetched_docs {
-        entry.effects.push_fetched_doc(id, title, ver);
-    }
-    for tid in delta.fetched_topics {
-        entry.effects.push_fetched_topic(tid);
     }
 }
 
@@ -600,4 +603,262 @@ fn dispatch_tool_call(
         "isError": true,
         "content": [{ "type": "text", "text": format!("Unknown tool: {tool_name}") }]
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::handoff::{HandoffCard, HandoffDocRef};
+    use crate::infra::mcp::types::{
+        McpHuddleOpenRequest, McpReviewVerdict, McpToolAnnotations, McpWrittenRoomDoc,
+    };
+
+    struct SideEffectTestGroup;
+
+    impl PlatformToolGroup for SideEffectTestGroup {
+        fn list_tools(&self, _scope: &McpTurnScope) -> Vec<McpToolSpec> {
+            vec![
+                McpToolSpec {
+                    name: "test_write_doc",
+                    description: "write room doc",
+                    input_schema: json!({ "type": "object" }),
+                    annotations: McpToolAnnotations::PLATFORM_ACTION,
+                },
+                McpToolSpec {
+                    name: "test_read_doc",
+                    description: "read room doc",
+                    input_schema: json!({ "type": "object" }),
+                    annotations: McpToolAnnotations::READ_ONLY,
+                },
+                McpToolSpec {
+                    name: "test_handoff",
+                    description: "handoff with auto-link",
+                    input_schema: json!({ "type": "object" }),
+                    annotations: McpToolAnnotations::PLATFORM_ACTION,
+                },
+                McpToolSpec {
+                    name: "test_open_huddle",
+                    description: "open huddle once per turn",
+                    input_schema: json!({ "type": "object" }),
+                    annotations: McpToolAnnotations::PLATFORM_ACTION,
+                },
+                McpToolSpec {
+                    name: "test_conclude_and_verdict",
+                    description: "conclude huddle and submit review verdict",
+                    input_schema: json!({ "type": "object" }),
+                    annotations: McpToolAnnotations::PLATFORM_ACTION,
+                },
+            ]
+        }
+
+        fn call_tool(
+            &self,
+            tool_name: &str,
+            _args: &Map<String, Value>,
+            _scope: &McpTurnScope,
+            effects: &mut McpTurnEffects,
+        ) -> Option<Result<String, String>> {
+            match tool_name {
+                "test_write_doc" => {
+                    effects.push_written_room_doc(McpWrittenRoomDoc {
+                        id: 3,
+                        title: "PDF 转 Word 实施方案".to_string(),
+                        category: "design".to_string(),
+                        summary: "CLI 一期方案".to_string(),
+                        version: 1,
+                        action: "created".to_string(),
+                    });
+                    Some(Ok("wrote doc #3".to_string()))
+                }
+                "test_read_doc" => {
+                    effects.push_fetched_room_doc(3, "PDF 转 Word 实施方案".to_string(), 1);
+                    Some(Ok("read doc #3".to_string()))
+                }
+                "test_handoff" => {
+                    let docs: Vec<HandoffDocRef> = effects
+                        .written_room_docs
+                        .iter()
+                        .map(|d| HandoffDocRef {
+                            id: d.id,
+                            title: d.title.clone(),
+                            version: d.version,
+                        })
+                        .collect();
+                    let linked_count = docs.len();
+                    effects.handoff_card = Some(HandoffCard {
+                        to_agent_ids: vec!["ag_rev".to_string()],
+                        to_names: vec!["审核专家".to_string()],
+                        task: "评审群文档 #3".to_string(),
+                        provided: vec!["实施方案 v1".to_string()],
+                        room_docs: docs,
+                    });
+                    Some(Ok(format!("handoff linked={linked_count}")))
+                }
+                "test_open_huddle" => {
+                    if effects.opened_huddle.is_some() {
+                        return Some(Err("already opened".to_string()));
+                    }
+                    effects.opened_huddle = Some(McpHuddleOpenRequest {
+                        title: "PDF 解析选型讨论".to_string(),
+                        brief: "对比 pdf2docx 与 PyMuPDF".to_string(),
+                        member_names: vec!["ag_6".to_string()],
+                    });
+                    Some(Ok("huddle requested".to_string()))
+                }
+                "test_conclude_and_verdict" => {
+                    effects.concluded_huddle = Some("达成统一方案".to_string());
+                    effects.review_verdict = Some(McpReviewVerdict {
+                        verdict: "approved".to_string(),
+                        summary: "单测全绿".to_string(),
+                        target_unit_ids: vec![],
+                        checks_run: vec!["cargo test".to_string()],
+                    });
+                    Some(Ok("recorded".to_string()))
+                }
+                _ => None,
+            }
+        }
+    }
+
+    fn post_mcp_in_memory(
+        token: &str,
+        groups: &[Arc<dyn PlatformToolGroup>],
+        turns: &StdMutex<HashMap<String, Arc<StdMutex<RegisteredTurn>>>>,
+        url: &str,
+        body: &Value,
+    ) -> (u16, String) {
+        let rest = url.strip_prefix("http://").expect("http url");
+        let (addr, path_and_query) = rest.split_once('/').expect("url path");
+        let payload = body.to_string();
+        let req = format!(
+            "POST /{path_and_query} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            payload.len(),
+            payload
+        );
+        let mut reader = std::io::Cursor::new(req.into_bytes());
+        let mut out = Vec::new();
+        handle_http_exchange(&mut reader, &mut out, token, groups, turns);
+        let raw = String::from_utf8(out).expect("utf8 http response");
+        let (head, resp_body) = raw.split_once("\r\n\r\n").expect("http separator");
+        let status = head
+            .lines()
+            .next()
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|s| s.parse::<u16>().ok())
+            .expect("http status code");
+        (status, resp_body.to_string())
+    }
+
+    fn rpc_call_tool(id: i64, name: &str) -> Value {
+        json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": {
+                "name": name,
+                "arguments": {}
+            }
+        })
+    }
+
+    #[test]
+    fn http_mcp_turn_persists_all_effects_and_shares_state_across_calls() {
+        let groups: Vec<Arc<dyn PlatformToolGroup>> = vec![Arc::new(SideEffectTestGroup)];
+        let turns: Arc<StdMutex<HashMap<String, Arc<StdMutex<RegisteredTurn>>>>> =
+            Arc::new(StdMutex::new(HashMap::new()));
+        let token = "test_secret_token";
+        let scope = McpTurnScope {
+            turn_key: "turn_e2e_1".to_string(),
+            room_id: "rm_test".to_string(),
+            agent_id: "ag_arch".to_string(),
+            agent_name: "方案专家".to_string(),
+            is_group_chat: true,
+            allow_room_docs: true,
+            allow_handoff: true,
+            allow_open_huddle: true,
+            allow_conclude_huddle: true,
+            allow_review_verdict: true,
+            ..Default::default()
+        };
+        let url = format!(
+            "http://127.0.0.1:0/mcp?token={}&turn={}",
+            percent_encode(token),
+            percent_encode(&scope.turn_key)
+        );
+        turns.lock().unwrap().insert(
+            scope.turn_key.clone(),
+            Arc::new(StdMutex::new(RegisteredTurn {
+                scope: scope.clone(),
+                effects: McpTurnEffects::default(),
+            })),
+        );
+        let lease = McpTurnLease {
+            turns: turns.clone(),
+            turn_key: scope.turn_key.clone(),
+            mount: PlatformMcpMount {
+                server_name: ONE_MCP_SERVER_NAME.to_string(),
+                url: url.clone(),
+                allowed_tools: collect_scoped_tools(&groups, &scope)
+                    .into_iter()
+                    .map(|s| s.name.to_string())
+                    .collect(),
+            },
+            consumed: false,
+        };
+
+        let (s1, _) = post_mcp_in_memory(token, &groups, &turns, &url, &rpc_call_tool(1, "test_write_doc"));
+        assert_eq!(s1, 200);
+
+        let (s2, b2) = post_mcp_in_memory(token, &groups, &turns, &url, &rpc_call_tool(2, "test_handoff"));
+        assert_eq!(s2, 200);
+        // Proves call #2 saw `written_room_docs` populated by call #1 on the same turn lease.
+        assert!(b2.contains("handoff linked=1"), "response was: {b2}");
+
+        let (s3, _) = post_mcp_in_memory(token, &groups, &turns, &url, &rpc_call_tool(3, "test_read_doc"));
+        assert_eq!(s3, 200);
+
+        let (s4, b4) = post_mcp_in_memory(token, &groups, &turns, &url, &rpc_call_tool(4, "test_open_huddle"));
+        assert_eq!(s4, 200);
+        assert!(b4.contains("huddle requested"), "response was: {b4}");
+
+        // Second `open_role_huddle` in the same turn must observe `opened_huddle.is_some()`.
+        let (s5, b5) = post_mcp_in_memory(token, &groups, &turns, &url, &rpc_call_tool(5, "test_open_huddle"));
+        assert_eq!(s5, 200);
+        assert!(b5.contains("already opened"), "response was: {b5}");
+
+        let (s6, _) = post_mcp_in_memory(
+            token,
+            &groups,
+            &turns,
+            &url,
+            &rpc_call_tool(6, "test_conclude_and_verdict"),
+        );
+        assert_eq!(s6, 200);
+
+        let effects = lease.finish();
+        assert_eq!(effects.written_room_docs.len(), 1);
+        assert_eq!(effects.written_room_docs[0].id, 3);
+        assert_eq!(effects.fetched_room_docs.len(), 1);
+        assert_eq!(effects.fetched_room_docs[0].0, 3);
+
+        let card = effects.handoff_card.expect("handoff_card must survive finish");
+        assert_eq!(card.to_agent_ids, vec!["ag_rev"]);
+        assert_eq!(card.room_docs.len(), 1);
+        assert_eq!(card.room_docs[0].id, 3);
+
+        let huddle = effects
+            .opened_huddle
+            .expect("opened_huddle must survive finish");
+        assert_eq!(huddle.title, "PDF 解析选型讨论");
+        assert_eq!(effects.concluded_huddle.as_deref(), Some("达成统一方案"));
+
+        let verdict = effects
+            .review_verdict
+            .expect("review_verdict must survive finish");
+        assert_eq!(verdict.verdict, "approved");
+
+        // Expired turn must immediately reject subsequent calls.
+        let (s7, _) = post_mcp_in_memory(token, &groups, &turns, &url, &rpc_call_tool(7, "test_write_doc"));
+        assert_eq!(s7, 401);
+    }
 }

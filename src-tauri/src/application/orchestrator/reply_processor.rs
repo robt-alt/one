@@ -399,8 +399,14 @@ pub(crate) fn process_agent_reply_with_goal_policy(
             || mcp_effects.write_permission_request.is_some()
             || work_order_dir.is_some()
             || work_rework_dir.is_some();
+        let has_huddle_transition =
+            mcp_effects.opened_huddle.is_some() || mcp_effects.concluded_huddle.is_some();
 
-        if !has_work_launch && fresh_room.kind == "group" && handoff_status == "NEED_HUMAN" {
+        if has_huddle_transition && fresh_room.kind == "group" {
+            handoff_card = None;
+            mentioned_ids.clear();
+            handoff_targets.clear();
+        } else if !has_work_launch && fresh_room.kind == "group" && handoff_status == "NEED_HUMAN" {
             // Hard Priority #1: Explicit `NEED_HUMAN` / `[ASK_USER]` strictly overrides any
             // conflicting internal handoff card or `交接: @Member` wake in the same message.
             reply_done = false;
