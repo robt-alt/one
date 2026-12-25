@@ -546,14 +546,14 @@ const OTHERS_GROUNDING_TOKENS: &[&str] = &["其他", "别人", "其余", "别的
 
 /// Structural grounding check for `"others"` subjects:
 /// - Never overrides `route == "none"` (`work_type == "stop"`).
-/// - Under non-specialist routes, promotes cleanly.
-/// - Under specialist worker roles (e.g. `companion`, `review`), requires an actual `"others"`
-///   cue in `root_text` so a hallucinated `subject="其他人"` never hijacks a specialist turn.
+/// - Under non-specialist / non-continuation routes (`chat`, `others`, `""`), promotes cleanly.
+/// - Under specialist worker roles and 1-on-1 `"follow_up"` continuations, requires an actual
+///   `"others"` cue in `root_text` so a hallucinated `subject="其他人"` never hijacks the turn.
 pub(super) fn should_promote_others_subject(subj: &str, route: &str, root_text: &str) -> bool {
     if !is_others_subject_token(subj) || route == "none" {
         return false;
     }
-    if !is_canonical_worker_role(route) {
+    if !is_canonical_worker_role(route) && route != "follow_up" {
         return true;
     }
     let lower_root = root_text.to_lowercase();
@@ -576,8 +576,13 @@ const COLLECTIVE_ALL_GROUNDING_TOKENS: &[&str] = &[
 
 /// Structural grounding check for collective `"all"` subjects:
 /// - Never resurrects an explicit `route == "none"` (`work_type == "stop"`).
-/// - Under non-specialist routes (`follow_up`, `chat`, `all`, `""`), promotes cleanly to whole-group
+/// - Under pure social/broadcast routes (`chat`, `all`, `""`), promotes cleanly to whole-group
 ///   broadcast (e.g. greetings/check-ins without needing keywords).
+/// - Under `"follow_up"` (1-on-1 continuation with `prev_convo_partner`), promotes ONLY when:
+///   (a) `root_text` literally contains a collective addressing token, OR
+///   (b) `picked_ids.len() != 1` (not contradicting a single-member pick) AND either there is no
+///       active `prev_convo_partner` or the utterance is a brief social check-in (`<= 20` chars,
+///       e.g. `"早安，今天都开工了吗"`).
 /// - Under a concrete specialist worker role (`planning`, `execution`, `review`, etc.), ONLY
 ///   promote `"all"` if the message literally contains a collective addressing token OR (on a
 ///   fresh room with no active 1-on-1 `prev_convo_partner`, e.g. `"先各自介绍一下"`) the model's
@@ -593,7 +598,7 @@ pub(super) fn should_promote_all_subject(
     if !is_all_subject_token(subj) || route == "none" {
         return false;
     }
-    if !is_canonical_worker_role(route) {
+    if !is_canonical_worker_role(route) && route != "follow_up" {
         return true;
     }
     let lower_root = root_text.to_lowercase();
@@ -602,6 +607,18 @@ pub(super) fn should_promote_all_subject(
         .any(|tok| lower_root.contains(tok))
     {
         return true;
+    }
+    if route == "follow_up" {
+        // If the model itself picked a single concrete member, that directly contradicts `"全体"`
+        // on an ungrounded follow-up; keep 1-on-1 continuation with `prev_convo_partner`.
+        if picked_ids.len() == 1 {
+            return false;
+        }
+        if !prev_convo_partner.trim().is_empty() {
+            // Only brief ungrounded check-in greetings (e.g. "早安，今天都开工了吗") broadcast
+            // over an active 1-on-1 partner; substantive multi-clause follow-ups stay 1-on-1.
+            return root_text.trim().chars().count() <= 20;
+        }
     }
     if prev_convo_partner.trim().is_empty() {
         if picked_ids.is_empty() {
@@ -1801,6 +1818,69 @@ mod tests {
             &mut trace5,
         );
         assert_eq!(dec_false_stop.next_ids, vec!["ag_3".to_string()]);
+
+        // Real regression (#274 on Qwen 3B): ungrounded subject="全体" + work_type="follow_up"
+        // with active prev_convo_partner must NOT broadcast to all 4 — keeps 1-on-1 continuation
+        // with prev_convo_partner (whether 3B picked 1 agent or autoregressively spilled all 4).
+        for raw_json in [
+            r#"{"subject":"全体","work_type":"follow_up","agents":["ag_4"]}"#,
+            r#"{"subject":"全体","work_type":"follow_up","agents":["ag_2","ag_3","ag_4","ag_5"]}"#,
+        ] {
+            let p_fu_all = extract_json_object(raw_json).unwrap();
+            let mut dec_fu_all = parse_admin_decision(&p_fu_all, &members, String::new(), false);
+            let mut trace_fu = RoutingTrace::default();
+            run_admin_post_pipeline(
+                &AdminPostInput {
+                    room: &room,
+                    round_root_text: "我后面可能还要加一个观测层，这样我知道我本次给管家说下去了，管家是怎么派活的，哪些问题干活的智能体不知道打回了，管家帮我解决了哪些问题",
+                    last_speakers: &[],
+                    prev_convo_partner: "方案专家",
+                    wave_hints: &[],
+                    reroute_hints: &[],
+                    required_ids: &[],
+                    all_eligible: &members,
+                    hop: 1,
+                    last_handoff_status: "",
+                    trace_nodes: &[],
+                    locale: PromptLocale::ZhCn,
+                },
+                &mut dec_fu_all,
+                &mut trace_fu,
+            );
+            assert_eq!(
+                dec_fu_all.next_ids,
+                vec!["ag_2".to_string()],
+                "ungrounded all-subject follow_up must stay 1-on-1 with prev_convo_partner (raw={raw_json})"
+            );
+        }
+
+        // Legitimate explicit collective follow-up ("大家觉得这个观测层怎么样") still broadcasts.
+        let p_fu_explicit = extract_json_object(
+            r#"{"subject":"全体","work_type":"follow_up","agents":["ag_2"]}"#,
+        )
+        .unwrap();
+        let mut dec_fu_explicit =
+            parse_admin_decision(&p_fu_explicit, &members, String::new(), false);
+        let mut trace_fu_exp = RoutingTrace::default();
+        run_admin_post_pipeline(
+            &AdminPostInput {
+                room: &room,
+                round_root_text: "大家觉得这个观测层怎么样",
+                last_speakers: &[],
+                prev_convo_partner: "方案专家",
+                wave_hints: &[],
+                reroute_hints: &[],
+                required_ids: &[],
+                all_eligible: &members,
+                hop: 1,
+                last_handoff_status: "",
+                trace_nodes: &[],
+                locale: PromptLocale::ZhCn,
+            },
+            &mut dec_fu_explicit,
+            &mut trace_fu_exp,
+        );
+        assert_eq!(dec_fu_explicit.next_ids.len(), 4);
     }
 }
 
