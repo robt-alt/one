@@ -370,10 +370,12 @@ async fn negotiate_acp_session_options(
         .or_else(|| session_meta.get("config_options"))
         .and_then(|v| v.as_array());
 
-    // 1. Mode alignment (ReadOnly -> plan, Supervised -> default/ask, Safe -> accept_edits/default, FullAuto -> auto/yolo)
+    // 1. Mode alignment (ReadOnly -> plan/readonly without forcing `dont_ask` which hard-errors
+    //    on web/MCP tools before ACP permission callbacks, Supervised -> default/ask,
+    //    Safe -> accept_edits/default, FullAuto -> auto/yolo)
     let mode_candidates: &[&str] = match RuntimePermissionMode::from_str_lossy(cfg.sandbox_mode) {
         RuntimePermissionMode::ReadOnly => {
-            &["plan", "read_only", "readonly", "read-only", "dont_ask"]
+            &["plan", "read_only", "readonly", "read-only"]
         }
         RuntimePermissionMode::Supervised => &["default", "ask", "supervised", "standard"],
         RuntimePermissionMode::SandboxAskEscalation => {

@@ -36,9 +36,13 @@ pub fn build_qoder_acp_args(
 
     match RuntimePermissionMode::from_str_lossy(sandbox_mode) {
         RuntimePermissionMode::ReadOnly => {
+            // Keep local repo writes & shell strictly disabled via `--disallowed-tools`, while
+            // running ACP in `default` mode + pre-allowing read/web/MCP tools so `WebSearch`,
+            // `WebFetch`, and user-configured MCP tools never fail with `"Don't ask"` errors
+            // and instead flow through One's non-prompting ACP readonly guard.
             args.push("--permission-mode".to_string());
-            args.push("dont_ask".to_string());
-            for tool in ["Read", "Glob", "Grep"] {
+            args.push("default".to_string());
+            for tool in ["Read", "Glob", "Grep", "WebSearch", "WebFetch"] {
                 args.push("--allowed-tools".to_string());
                 args.push(tool.to_string());
             }
@@ -263,12 +267,12 @@ impl ProviderAdapter for QoderAdapter {
             }
             match sandbox_mode {
                 "readonly" => {
-                    // Use non-interactive `dont_ask` paired with explicit read-only built-in
-                    // allowlist + write/shell denylist so `qoder -p` never stalls or cancels
-                    // One Platform MCP tools due to unavailable interactive prompts.
+                    // Use non-interactive `dont_ask` paired with explicit read-only + web lookup
+                    // allowlist and write/shell denylist so `qoder -p` never stalls or cancels
+                    // read/web/One Platform MCP tools due to unavailable interactive prompts.
                     args.push("--permission-mode".to_string());
                     args.push("dont_ask".to_string());
-                    for tool in ["Read", "Glob", "Grep"] {
+                    for tool in ["Read", "Glob", "Grep", "WebSearch", "WebFetch"] {
                         args.push("--allowed-tools".to_string());
                         args.push(tool.to_string());
                     }

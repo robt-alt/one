@@ -358,12 +358,12 @@ impl ProviderAdapter for ClaudeCodeAdapter {
             let mut allowed_tools: Vec<String> = Vec::new();
             match sandbox_mode {
                 "readonly" => {
-                    // Use non-interactive `dontAsk` paired with an explicit read-only built-in
-                    // allowlist + write/shell denylist so `claude -p` never injects conflicting
-                    // Plan Mode (`ExitPlanMode`) prompts or blocks One Platform MCP tools.
+                    // Use non-interactive `dontAsk` paired with an explicit read-only + web lookup
+                    // allowlist and write/shell denylist so `claude -p` never injects conflicting
+                    // Plan Mode (`ExitPlanMode`) prompts or blocks web/One Platform MCP tools.
                     args.push("--permission-mode".to_string());
                     args.push("dontAsk".to_string());
-                    for tool in ["Read", "Glob", "Grep"] {
+                    for tool in ["Read", "Glob", "Grep", "WebSearch", "WebFetch"] {
                         allowed_tools.push(tool.to_string());
                     }
                     args.push("--disallowed-tools".to_string());

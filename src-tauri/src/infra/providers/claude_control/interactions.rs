@@ -20,6 +20,23 @@ pub(super) fn is_one_platform_mcp_tool(tool_name: &str, platform_mcp: Option<&Pl
     mcp.allowed_tools.iter().any(|allowed| allowed == stripped)
 }
 
+/// Returns true for local file-mutating or shell execution tools that must stay blocked in
+/// `readonly` group-chat turns (so code edits / command execution always route through Workbench
+/// isolated sandboxes), while non-mutating inspection, web lookup, and external MCP tools pass.
+pub(super) fn is_claude_mutating_or_shell_tool(tool_name: &str) -> bool {
+    matches!(
+        tool_name.trim().to_ascii_lowercase().as_str(),
+        "edit"
+            | "write"
+            | "multiedit"
+            | "notebookedit"
+            | "bash"
+            | "killshell"
+            | "file_edit"
+            | "file_write"
+    )
+}
+
 fn build_edit_diff_preview(tool_name: &str, input: &Value) -> String {
     if tool_name == "Edit" {
         let old_s = input.get("old_string").and_then(|v| v.as_str()).unwrap_or("");

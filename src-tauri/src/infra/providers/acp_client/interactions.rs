@@ -151,8 +151,115 @@ fn is_allowed_platform_mcp_permission(params: &Value, mcp: &PlatformMcpMount) ->
     false
 }
 
+/// Detect whether an ACP `session/request_permission` payload explicitly represents an MCP tool
+/// call (including user-configured external MCP servers) rather than a local shell/file action.
+fn has_explicit_acp_mcp_marker(params: &Value) -> bool {
+    let tool_call = params.get("toolCall").unwrap_or(params);
+    let kind_lc = tool_call
+        .get("kind")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if kind_lc == "mcp" {
+        return true;
+    }
+
+    let raw_in = tool_call.get("rawInput");
+    let explicit_servers = [
+        tool_call.get("server").and_then(|v| v.as_str()),
+        tool_call.get("serverName").and_then(|v| v.as_str()),
+        tool_call.get("server_name").and_then(|v| v.as_str()),
+        tool_call.get("mcpServer").and_then(|v| v.as_str()),
+        tool_call.get("mcp_server").and_then(|v| v.as_str()),
+        params.get("server").and_then(|v| v.as_str()),
+        params.get("serverName").and_then(|v| v.as_str()),
+        raw_in.and_then(|r| r.get("server").and_then(|v| v.as_str())),
+        raw_in.and_then(|r| r.get("serverName").and_then(|v| v.as_str())),
+        raw_in.and_then(|r| r.get("server_name").and_then(|v| v.as_str())),
+    ];
+    if explicit_servers
+        .into_iter()
+        .flatten()
+        .any(|s| !s.trim().is_empty())
+    {
+        return true;
+    }
+
+    let candidates = [
+        tool_call.get("name").and_then(|v| v.as_str()),
+        tool_call.get("toolName").and_then(|v| v.as_str()),
+        tool_call.get("tool_name").and_then(|v| v.as_str()),
+        tool_call.get("title").and_then(|v| v.as_str()),
+        params.get("name").and_then(|v| v.as_str()),
+        params.get("toolName").and_then(|v| v.as_str()),
+        params.get("title").and_then(|v| v.as_str()),
+        raw_in.and_then(|r| r.get("tool").and_then(|v| v.as_str())),
+        raw_in.and_then(|r| r.get("toolName").and_then(|v| v.as_str())),
+        raw_in.and_then(|r| r.get("tool_name").and_then(|v| v.as_str())),
+    ];
+    candidates.into_iter().flatten().any(|raw| {
+        let s = raw.trim();
+        s.get(..9).is_some_and(|p| p.eq_ignore_ascii_case("mcp tool "))
+            || (s.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("mcp(")) && s.ends_with(')'))
+            || s.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("mcp:"))
+            || s.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("mcp__"))
+    })
+}
+
+/// Group-chat `readonly` auto-allow policy:
+/// - Strictly blocks local file writes/deletes and local shell/terminal execution (which belong in
+///   the isolated Workbench sandbox);
+/// - Auto-allows read-only inspection, web search/fetch, One Platform MCP, and user-configured
+///   external MCP tools silently with zero interactive popups.
+fn is_acp_readonly_allowed(params: &Value, platform_mcp: Option<&PlatformMcpMount>) -> bool {
+    if platform_mcp.is_some_and(|mcp| is_allowed_platform_mcp_permission(params, mcp)) {
+        return true;
+    }
+
+    let tool_call = params.get("toolCall").unwrap_or(params);
+    let kind_lc = tool_call
+        .get("kind")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+
+    if matches!(
+        kind_lc.as_str(),
+        "edit" | "write" | "delete" | "move" | "shell" | "terminal"
+    ) {
+        return false;
+    }
+    if !extract_acp_command(tool_call).is_empty() {
+        return false;
+    }
+    let (_, diff_preview) = extract_acp_files_and_diff(tool_call);
+    if !diff_preview.is_empty() {
+        return false;
+    }
+
+    if matches!(
+        kind_lc.as_str(),
+        "read" | "search" | "fetch" | "think" | "network"
+    ) {
+        return true;
+    }
+
+    let has_locations = tool_call
+        .get("locations")
+        .and_then(|v| v.as_array())
+        .is_some_and(|locs| !locs.is_empty());
+    if !has_locations && has_explicit_acp_mcp_marker(params) {
+        return true;
+    }
+
+    false
+}
+
 /// Select an ACP permission response outcome matching One's agent `sandbox_mode`,
-/// while allowing One's own turn-scoped platform MCP tools even in `readonly` chat turns.
+/// while allowing read-only inspection, web lookup, One Platform MCP, and external MCP tools
+/// without prompting in `readonly` group-chat turns (blocking only local file writes & shell).
 pub fn select_permission_outcome_with_mcp(
     params: &Value,
     sandbox_mode: &str,
@@ -182,21 +289,12 @@ pub fn select_permission_outcome_with_mcp(
         None
     };
 
-    let tool_kind_lc = params
-        .get("toolCall")
-        .unwrap_or(params)
-        .get("kind")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-    let allow_readonly_inspection = sandbox_mode == "readonly"
-        && matches!(tool_kind_lc.as_str(), "read" | "search" | "think");
     let allow_platform_tool = platform_mcp
         .map(|mcp| is_allowed_platform_mcp_permission(params, mcp))
         .unwrap_or(false);
+    let allow_readonly = sandbox_mode == "readonly" && is_acp_readonly_allowed(params, platform_mcp);
 
-    let chosen = if allow_platform_tool || allow_readonly_inspection {
+    let chosen = if allow_platform_tool || allow_readonly {
         find_by_kind(&["allow_once", "allow_always"])
     } else {
         match sandbox_mode {
@@ -577,31 +675,54 @@ mod tests {
             "allow_1"
         );
 
-        // 3. Foreign MCP server with identical tool name MUST be rejected
-        let foreign_prefix = json!({
+        // 3. User-configured external MCP tools and web fetch/search are auto-allowed in readonly
+        //    group chat (no popup), while Supervised mode still prompts for non-One MCP tools.
+        let external_prefix = json!({
             "toolCall": {
                 "kind": "execute",
-                "title": "MCP Tool other/write_room_doc"
+                "title": "MCP Tool other/search_docs"
             },
             "options": standard_options()
         });
         assert_eq!(
-            select_permission_outcome_with_mcp(&foreign_prefix, "readonly", Some(&mount))["outcome"]["optionId"],
-            "reject_1"
+            select_permission_outcome_with_mcp(&external_prefix, "readonly", Some(&mount))["outcome"]["optionId"],
+            "allow_1"
         );
+        assert!(should_prompt_acp_permission(
+            &external_prefix,
+            RuntimePermissionMode::Supervised,
+            Some(&mount)
+        ));
 
-        let foreign_server_field = json!({
+        let external_server_field = json!({
             "toolCall": {
                 "kind": "execute",
                 "serverName": "github",
-                "title": "MCP Tool write_room_doc"
+                "title": "MCP Tool list_issues"
             },
             "options": standard_options()
         });
         assert_eq!(
-            select_permission_outcome_with_mcp(&foreign_server_field, "readonly", Some(&mount))["outcome"]["optionId"],
-            "reject_1"
+            select_permission_outcome_with_mcp(&external_server_field, "readonly", Some(&mount))["outcome"]["optionId"],
+            "allow_1"
         );
+
+        let web_fetch = json!({
+            "toolCall": {
+                "kind": "fetch",
+                "title": "Fetch https://raw.githubusercontent.com/ArtifexSoftware/pdf2docx/master/README.md"
+            },
+            "options": standard_options()
+        });
+        assert_eq!(
+            select_permission_outcome_with_mcp(&web_fetch, "readonly", Some(&mount))["outcome"]["optionId"],
+            "allow_1"
+        );
+        assert!(!should_prompt_acp_permission(
+            &web_fetch,
+            RuntimePermissionMode::ReadOnly,
+            Some(&mount)
+        ));
 
         // 4. Shell command spoofing MCP title MUST be rejected
         let spoofed_shell = json!({

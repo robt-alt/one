@@ -28,7 +28,8 @@ use crate::shared::text::take_chars;
 
 use interactions::{
     build_ask_user_question_request, build_claude_approval_request, build_control_error_reply,
-    build_control_success_reply, is_one_platform_mcp_tool, translate_claude_interaction_response,
+    build_control_success_reply, is_claude_mutating_or_shell_tool, is_one_platform_mcp_tool,
+    translate_claude_interaction_response,
 };
 
 /// Configuration for one bidirectional `claude -p --input-format stream-json --output-format stream-json --permission-prompt-tool stdio` turn.
@@ -216,9 +217,13 @@ pub fn build_claude_control_args(cfg: &ClaudeControlTurnConfig<'_>) -> Vec<Strin
     let mut allowed_tools: Vec<String> = Vec::new();
     match mode {
         RuntimePermissionMode::ReadOnly => {
+            // Keep local repo writes & shell strictly disabled via `--disallowed-tools`, while
+            // running live `stream-json` control in `default` mode + pre-allowing read/web tools so
+            // `WebSearch`, `WebFetch`, and user-configured MCP tools auto-pass via `can_use_tool`
+            // instead of failing under `dontAsk`.
             args.push("--permission-mode".to_string());
-            args.push("dontAsk".to_string());
-            for tool in ["Read", "Glob", "Grep"] {
+            args.push("default".to_string());
+            for tool in ["Read", "Glob", "Grep", "WebSearch", "WebFetch"] {
                 allowed_tools.push(tool.to_string());
             }
             args.push("--disallowed-tools".to_string());
@@ -513,17 +518,27 @@ pub async fn run_claude_control_turn(cfg: ClaudeControlTurnConfig<'_>) -> Provid
                                 }),
                             )),
                             RuntimePermissionMode::ReadOnly => {
-                                let denied_tag = format!("claude_readonly_denied: {tool_name}");
-                                if !denied_actions.contains(&denied_tag) {
-                                    denied_actions.push(denied_tag);
+                                if is_claude_mutating_or_shell_tool(tool_name) {
+                                    let denied_tag = format!("claude_readonly_denied: {tool_name}");
+                                    if !denied_actions.contains(&denied_tag) {
+                                        denied_actions.push(denied_tag);
+                                    }
+                                    Some(build_control_success_reply(
+                                        &req_id,
+                                        json!({
+                                            "behavior": "deny",
+                                            "message": "Read-only session cannot execute modifying or shell tools"
+                                        }),
+                                    ))
+                                } else {
+                                    Some(build_control_success_reply(
+                                        &req_id,
+                                        json!({
+                                            "behavior": "allow",
+                                            "updatedInput": tool_input
+                                        }),
+                                    ))
                                 }
-                                Some(build_control_success_reply(
-                                    &req_id,
-                                    json!({
-                                        "behavior": "deny",
-                                        "message": "Read-only session cannot execute modifying or shell tools"
-                                    }),
-                                ))
                             }
                             RuntimePermissionMode::Supervised
                             | RuntimePermissionMode::SandboxAskEscalation => {
