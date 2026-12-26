@@ -208,6 +208,8 @@ pub async fn decide_next_speakers(
     let allow_stop = hop > 1 && reroute_hints.is_empty();
     let must_pick = !reroute_hints.is_empty();
     let has_prior_speaker = hop == 1 && !must_pick && prior_ctx.has_prior_speaker();
+    let has_prior_turn_steps =
+        hop == 1 && !must_pick && !has_prior_speaker && prior_ctx.has_prior_turn_steps();
     let has_pending_handoff = hop == 1 && !must_pick && prior_ctx.has_pending_handoff();
 
     // Stage 2A: Large-group two-stage coarse role narrowing (> 8 candidates & >= 2 roles).
@@ -252,6 +254,7 @@ pub async fn decide_next_speakers(
                     allow_stop,
                     must_pick,
                     has_prior_speaker,
+                    has_prior_turn_steps,
                     has_pending_handoff,
                 ))
             } else {
@@ -369,6 +372,7 @@ pub async fn decide_next_speakers(
                 allow_stop,
                 must_pick,
                 has_prior_speaker,
+                has_prior_turn_steps,
                 has_pending_handoff,
             ))
         } else {

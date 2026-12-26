@@ -137,6 +137,34 @@ pub fn format_hop1_prior_block(prior_ctx: &Hop1PriorContext, locale: PromptLocal
                 }
             }
         }
+    } else if prior_ctx.has_prior_turn_steps() {
+        let header = match locale {
+            PromptLocale::ZhCn => "【上轮协作进展】",
+            PromptLocale::EnUs => "[Prior Collaboration Progress]",
+        };
+        let mut lines = vec![header.to_string()];
+        for step in &prior_ctx.prior_turn_steps {
+            let id = step.agent_id.trim();
+            let name = step.agent_name.trim();
+            let summary = step.summary.trim();
+            match locale {
+                PromptLocale::ZhCn => {
+                    if summary.is_empty() {
+                        lines.push(format!("- {id}({name})"));
+                    } else {
+                        lines.push(format!("- {id}({name})：{summary}"));
+                    }
+                }
+                PromptLocale::EnUs => {
+                    if summary.is_empty() {
+                        lines.push(format!("- {id}({name})"));
+                    } else {
+                        lines.push(format!("- {id}({name}): {summary}"));
+                    }
+                }
+            }
+        }
+        parts.push(lines.join("\n"));
     }
     if prior_ctx.has_pending_handoff() {
         let sep = match locale {
@@ -291,6 +319,22 @@ pub fn build_admin_prompt(
         extra_blocks.push_str(&format!(
             "【上轮发言者（追问/质疑默认承接对象）】{}\n",
             prior_ctx.prior_speaker_name
+        ));
+    } else if prior_ctx.has_prior_turn_steps() {
+        let steps_desc: Vec<String> = prior_ctx
+            .prior_turn_steps
+            .iter()
+            .map(|s| {
+                if s.summary.trim().is_empty() {
+                    s.agent_name.clone()
+                } else {
+                    format!("{}（{}）", s.agent_name, s.summary.trim())
+                }
+            })
+            .collect();
+        extra_blocks.push_str(&format!(
+            "【上轮协作进展（若用户在延续推进，请选择对应的直接负责成员）】{}\n",
+            steps_desc.join(" → ")
         ));
     }
     if prior_ctx.has_pending_handoff() {
@@ -451,6 +495,7 @@ pub fn build_hop1_intent_rules(
     active_roles: &[&'static str],
     include_non_task: bool,
     has_prior_speaker: bool,
+    has_prior_turn_steps: bool,
     has_pending_handoff: bool,
     locale: PromptLocale,
 ) -> String {
@@ -467,6 +512,12 @@ pub fn build_hop1_intent_rules(
                 lines.push(format!("   - \"{rk}\"：{}", hop1_role_routing_hint(rk, locale)));
             }
             if include_non_task {
+                if !has_prior_speaker && has_prior_turn_steps {
+                    lines.push(
+                        "   - \"follow_up\"：延续【上轮协作进展】中的在办事项继续推进、补充条件、追问或修改（agents 选对应负责成员）"
+                            .to_string(),
+                    );
+                }
                 if has_pending_handoff {
                     lines.push(
                         "   - \"confirm_handoff\"：用户给出了上轮所问的决定/选择（如选定方案/语言/方向或同意推进），转交【待确认交接建议】；若用户在反问或质疑则选 follow_up"
@@ -499,6 +550,12 @@ pub fn build_hop1_intent_rules(
                 lines.push(format!("   - \"{rk}\": {}", hop1_role_routing_hint(rk, locale)));
             }
             if include_non_task {
+                if !has_prior_speaker && has_prior_turn_steps {
+                    lines.push(
+                        "   - \"follow_up\": continuing, clarifying, or revising work from [Prior Collaboration Progress] (pick the responsible member in agents)"
+                            .to_string(),
+                    );
+                }
                 if has_pending_handoff {
                     lines.push(
                         "   - \"confirm_handoff\": user gave the requested decision/choice (e.g. picked an option/language or approved proceeding) to hand off to [Pending Handoff]; use follow_up if questioning/asking"
@@ -562,6 +619,8 @@ pub fn build_compact_local_admin_prompts(
 
     let include_non_task = reroute_hints.is_empty();
     let has_prior_speaker = hop == 1 && include_non_task && prior_ctx.has_prior_speaker();
+    let has_prior_turn_steps =
+        hop == 1 && include_non_task && !has_prior_speaker && prior_ctx.has_prior_turn_steps();
     let has_pending_handoff = hop == 1 && include_non_task && prior_ctx.has_pending_handoff();
 
     let system_prompt = if !allow_stop {
@@ -569,6 +628,7 @@ pub fn build_compact_local_admin_prompts(
             &active_roles,
             include_non_task,
             has_prior_speaker,
+            has_prior_turn_steps,
             has_pending_handoff,
             locale,
         );
@@ -811,6 +871,8 @@ pub fn build_coarse_role_admin_prompts(
 
     let include_non_task = reroute_hints.is_empty();
     let has_prior_speaker = hop == 1 && include_non_task && prior_ctx.has_prior_speaker();
+    let has_prior_turn_steps =
+        hop == 1 && include_non_task && !has_prior_speaker && prior_ctx.has_prior_turn_steps();
     let has_pending_handoff = hop == 1 && include_non_task && prior_ctx.has_pending_handoff();
 
     let system_prompt = if !allow_stop {
@@ -818,6 +880,7 @@ pub fn build_coarse_role_admin_prompts(
             &active_roles,
             include_non_task,
             has_prior_speaker,
+            has_prior_turn_steps,
             has_pending_handoff,
             locale,
         );
@@ -934,16 +997,26 @@ mod tests {
     fn hop1_intent_rules_expose_orthogonal_axes_only_when_context_present() {
         let roles = ["planning", "review", "execution", "creative"];
 
-        // Prior speaker + pending handoff (zh-CN): includes follow_up, confirm_handoff, others, broadcast, no_reply (strictly last)
-        let rules_zh_handoff = build_hop1_intent_rules(&roles, true, true, true, PromptLocale::ZhCn);
+        // Prior speaker + pending handoff (zh-CN): includes follow_up first, confirm_handoff, others, broadcast, no_reply (strictly last)
+        let rules_zh_handoff =
+            build_hop1_intent_rules(&roles, true, true, false, true, PromptLocale::ZhCn);
         assert!(rules_zh_handoff.starts_with("   - \"follow_up\""));
         assert!(rules_zh_handoff.contains("\"confirm_handoff\""));
         assert!(rules_zh_handoff.contains("\"broadcast\""));
         assert!(rules_zh_handoff.contains("\"others\""));
         assert!(rules_zh_handoff.lines().last().unwrap().contains("\"no_reply\""));
 
+        // Multi-step sequential turn (zh-CN): worker roles first, then follow_up, broadcast, no_reply (no `others`)
+        let rules_zh_steps =
+            build_hop1_intent_rules(&roles, true, false, true, false, PromptLocale::ZhCn);
+        assert!(rules_zh_steps.starts_with("   - \"planning\""));
+        assert!(rules_zh_steps.contains("\"follow_up\""));
+        assert!(!rules_zh_steps.contains("\"others\""));
+        assert!(rules_zh_steps.lines().last().unwrap().contains("\"no_reply\""));
+
         // Fresh room (zh-CN): omits follow_up, confirm_handoff, others
-        let rules_zh_fresh = build_hop1_intent_rules(&roles, true, false, false, PromptLocale::ZhCn);
+        let rules_zh_fresh =
+            build_hop1_intent_rules(&roles, true, false, false, false, PromptLocale::ZhCn);
         assert!(!rules_zh_fresh.contains("\"follow_up\""));
         assert!(!rules_zh_fresh.contains("\"confirm_handoff\""));
         assert!(!rules_zh_fresh.contains("\"others\""));
@@ -951,11 +1024,18 @@ mod tests {
         assert!(rules_zh_fresh.lines().last().unwrap().contains("\"no_reply\""));
 
         // English parity (en-US)
-        let rules_en_handoff = build_hop1_intent_rules(&roles, true, true, true, PromptLocale::EnUs);
+        let rules_en_handoff =
+            build_hop1_intent_rules(&roles, true, true, false, true, PromptLocale::EnUs);
         assert!(rules_en_handoff.starts_with("   - \"follow_up\""));
         assert!(rules_en_handoff.contains("\"confirm_handoff\""));
         assert!(rules_en_handoff.contains("\"broadcast\""));
         assert!(rules_en_handoff.contains("\"others\""));
         assert!(rules_en_handoff.lines().last().unwrap().contains("\"no_reply\""));
+
+        let rules_en_steps =
+            build_hop1_intent_rules(&roles, true, false, true, false, PromptLocale::EnUs);
+        assert!(rules_en_steps.starts_with("   - \"planning\""));
+        assert!(rules_en_steps.contains("\"follow_up\""));
+        assert!(!rules_en_steps.contains("\"others\""));
     }
 }

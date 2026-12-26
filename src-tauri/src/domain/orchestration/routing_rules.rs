@@ -21,8 +21,21 @@ pub struct RerouteHint {
     pub reason: String,
 }
 
-/// Structured Hop-1 prior-turn context strictly separating who actually spoke last
-/// from any conditional pending handoff suggested while awaiting user confirmation.
+/// One chronological participant step from a sequential multi-agent prior turn
+/// (e.g., multi-hop relay or Produce -> Review work-order pipeline).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PriorTurnStep {
+    pub agent_id: String,
+    pub agent_name: String,
+    pub summary: String,
+    pub is_work_review: bool,
+}
+
+/// Structured Hop-1 prior-turn context strictly separating:
+/// - a unique `prior_speaker` (1-on-1 or paused awaiting user),
+/// - any conditional `pending_handoff` suggested while awaiting user confirmation, and
+/// - `prior_turn_steps` (chronological steps of a sequential multi-agent relay / work-order
+///   pipeline that finished without pausing for user; empty after open parallel Hop-1 waves).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Hop1PriorContext {
     pub prior_speaker_id: String,
@@ -31,6 +44,7 @@ pub struct Hop1PriorContext {
     pub pending_handoff_ids: Vec<String>,
     pub pending_handoff_names: Vec<String>,
     pub pending_handoff_hint: String,
+    pub prior_turn_steps: Vec<PriorTurnStep>,
 }
 
 impl Hop1PriorContext {
@@ -40,6 +54,22 @@ impl Hop1PriorContext {
 
     pub fn has_pending_handoff(&self) -> bool {
         !self.pending_handoff_ids.is_empty()
+    }
+
+    pub fn has_prior_turn_steps(&self) -> bool {
+        !self.prior_turn_steps.is_empty()
+    }
+
+    /// Canonical fallback owner for `intent == "follow_up"` in a multi-step sequential turn
+    /// (prefers the latest non-review producer over an approving review tail).
+    pub fn primary_step_agent_id(&self) -> Option<&str> {
+        self.prior_turn_steps
+            .iter()
+            .rev()
+            .find(|s| !s.is_work_review)
+            .or_else(|| self.prior_turn_steps.last())
+            .map(|s| s.agent_id.as_str())
+            .filter(|id| !id.trim().is_empty())
     }
 }
 
@@ -173,6 +203,8 @@ pub fn detect_hop1_prior_context(
     let admin_id = room.admin_agent_id.trim();
     let mut saw_admin_pause = false;
     let mut latest_agent_msg: Option<&Message> = None;
+    let mut prev_user_id: Option<i64> = None;
+    let mut rev_agent_msgs: Vec<&Message> = Vec::new();
     let mut prev_agent_keys: Vec<String> = Vec::new();
 
     for m in recent_messages[..last_non_sys_idx].iter().rev() {
@@ -189,6 +221,7 @@ pub fn detect_hop1_prior_context(
             continue;
         }
         if m.sender_type == "user" {
+            prev_user_id = Some(m.id);
             break;
         }
         if m.sender_type == "agent" {
@@ -218,6 +251,7 @@ pub fn detect_hop1_prior_context(
             if latest_agent_msg.is_none() {
                 latest_agent_msg = Some(m);
             }
+            rev_agent_msgs.push(m);
             let key = if !m.sender_id.trim().is_empty() {
                 m.sender_id.trim().to_string()
             } else {
@@ -250,24 +284,94 @@ pub fn detect_hop1_prior_context(
         || handoff_status == "NEED_HUMAN"
         || is_waiting_for_user_hint_for(next_hint, user_label);
 
-    // Do not stick to one agent after an open multi-agent parallel wave unless paused awaiting user.
+    let find_eligible_member = |msg: &Message| -> Option<&RoomMember> {
+        eligible_candidates
+            .iter()
+            .find(|m| !msg.sender_id.trim().is_empty() && m.agent.id == msg.sender_id.trim())
+            .or_else(|| {
+                let name = msg.sender_name.trim();
+                if name.is_empty() {
+                    None
+                } else {
+                    eligible_candidates
+                        .iter()
+                        .find(|m| m.effective_name() == name || m.agent.name == name)
+                }
+            })
+    };
+
+    // Distinguish open multi-agent Hop-1 parallel broadcast waves from sequential multi-hop relays
+    // or Produce->Review work-order pipelines using pure message topology metadata (zero wordlists).
     if prev_agent_keys.len() > 1 && !awaiting_user {
+        let is_sequential_pipeline = rev_agent_msgs.iter().any(|m| {
+            let is_work = m
+                .meta
+                .get("is_work_conclusion")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+                || m.meta
+                    .get("is_work_review")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+            let hop_num = m.meta.get("hop").and_then(|v| v.as_i64()).unwrap_or(1);
+            let different_parent = match (
+                prev_user_id,
+                m.meta.get("parent_msg_id").and_then(|v| v.as_i64()),
+            ) {
+                (Some(uid), Some(pid)) => pid != uid,
+                _ => false,
+            };
+            is_work || hop_num >= 2 || different_parent
+        });
+        if !is_sequential_pipeline {
+            return Hop1PriorContext::default();
+        }
+
+        // Keep each distinct eligible participant's latest substantive message in chronological order.
+        let mut seen_ids: HashSet<String> = HashSet::new();
+        let mut steps_rev: Vec<PriorTurnStep> = Vec::new();
+        for m in &rev_agent_msgs {
+            let Some(pm) = find_eligible_member(m) else {
+                continue;
+            };
+            if !seen_ids.insert(pm.agent.id.clone()) {
+                continue;
+            }
+            let is_work_review = m
+                .meta
+                .get("is_work_review")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            steps_rev.push(PriorTurnStep {
+                agent_id: pm.agent.id.clone(),
+                agent_name: pm.effective_name().to_string(),
+                summary: summarize_agent_for_admin(m, 60),
+                is_work_review,
+            });
+            if steps_rev.len() >= 3 {
+                break;
+            }
+        }
+        steps_rev.reverse();
+
+        if steps_rev.len() >= 2 {
+            return Hop1PriorContext {
+                prior_turn_steps: steps_rev,
+                ..Default::default()
+            };
+        }
+        if let Some(only) = steps_rev.into_iter().next() {
+            return Hop1PriorContext {
+                prior_speaker_id: only.agent_id,
+                prior_speaker_name: only.agent_name,
+                prior_summary: only.summary,
+                ..Default::default()
+            };
+        }
         return Hop1PriorContext::default();
     }
 
-    let prior_member = eligible_candidates
-        .iter()
-        .find(|m| !last_ag.sender_id.trim().is_empty() && m.agent.id == last_ag.sender_id.trim())
-        .or_else(|| {
-            let name = last_ag.sender_name.trim();
-            if name.is_empty() {
-                None
-            } else {
-                eligible_candidates
-                    .iter()
-                    .find(|m| m.effective_name() == name || m.agent.name == name)
-            }
-        });
+    let prior_member = find_eligible_member(last_ag);
 
     let mut ctx = Hop1PriorContext::default();
     if let Some(pm) = prior_member {

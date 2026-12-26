@@ -722,39 +722,65 @@ impl AdminPostRule for IntentResolutionGuardRule {
                 apply_targets(decision, &targets, "intent=confirm_handoff")
             }
             "follow_up" => {
-                if !input.prior_ctx.has_prior_speaker() {
-                    return None;
+                if input.prior_ctx.has_prior_speaker() {
+                    // Honor pending handoff if the model pointed `agents` directly at the pending
+                    // handoff target set; otherwise deterministically continue 1-on-1 with prior speaker.
+                    if input.prior_ctx.has_pending_handoff() && !decision.next_ids.is_empty() {
+                        let handoff_targets: Vec<&RoomMember> = input
+                            .prior_ctx
+                            .pending_handoff_ids
+                            .iter()
+                            .filter_map(|id| by_id.get(id.as_str()).copied())
+                            .collect();
+                        let handoff_set: HashSet<&str> =
+                            handoff_targets.iter().map(|m| m.agent.id.as_str()).collect();
+                        let matches_handoff = !handoff_targets.is_empty()
+                            && decision.next_ids.len() == handoff_set.len()
+                            && decision
+                                .next_ids
+                                .iter()
+                                .all(|id| handoff_set.contains(id.as_str()));
+                        if matches_handoff {
+                            return apply_targets(
+                                decision,
+                                &handoff_targets,
+                                "intent=follow_up(pending_handoff)",
+                            );
+                        }
+                    }
+                    let Some(prior) = by_id.get(input.prior_ctx.prior_speaker_id.as_str()).copied()
+                    else {
+                        return None;
+                    };
+                    return apply_targets(decision, &[prior], "intent=follow_up");
                 }
-                // Honor pending handoff if the model pointed `agents` directly at the pending
-                // handoff target set; otherwise deterministically continue 1-on-1 with prior speaker.
-                if input.prior_ctx.has_pending_handoff() && !decision.next_ids.is_empty() {
-                    let handoff_targets: Vec<&RoomMember> = input
+                if input.prior_ctx.has_prior_turn_steps() {
+                    let step_ids: HashSet<&str> = input
                         .prior_ctx
-                        .pending_handoff_ids
+                        .prior_turn_steps
+                        .iter()
+                        .map(|s| s.agent_id.as_str())
+                        .collect();
+                    let in_steps: Vec<&RoomMember> = decision
+                        .next_ids
                         .iter()
                         .filter_map(|id| by_id.get(id.as_str()).copied())
+                        .filter(|m| step_ids.contains(m.agent.id.as_str()))
                         .collect();
-                    let handoff_set: HashSet<&str> =
-                        handoff_targets.iter().map(|m| m.agent.id.as_str()).collect();
-                    let matches_handoff = !handoff_targets.is_empty()
-                        && decision.next_ids.len() == handoff_set.len()
-                        && decision
-                            .next_ids
-                            .iter()
-                            .all(|id| handoff_set.contains(id.as_str()));
-                    if matches_handoff {
-                        return apply_targets(
-                            decision,
-                            &handoff_targets,
-                            "intent=follow_up(pending_handoff)",
-                        );
+                    if !in_steps.is_empty() {
+                        return apply_targets(decision, &in_steps, "intent=follow_up(prior_steps)");
+                    }
+                    if let Some(primary_id) = input.prior_ctx.primary_step_agent_id() {
+                        if let Some(primary) = by_id.get(primary_id).copied() {
+                            return apply_targets(
+                                decision,
+                                &[primary],
+                                "intent=follow_up(prior_primary)",
+                            );
+                        }
                     }
                 }
-                let Some(prior) = by_id.get(input.prior_ctx.prior_speaker_id.as_str()).copied()
-                else {
-                    return None;
-                };
-                apply_targets(decision, &[prior], "intent=follow_up")
+                None
             }
             rk if is_canonical_worker_role(rk) => {
                 let role_matches: Vec<&RoomMember> = input
@@ -1025,6 +1051,7 @@ mod tests {
             pending_handoff_ids: vec!["ag_7".into()],
             pending_handoff_names: vec!["设计小芳".into()],
             pending_handoff_hint: "待用户选定路线后交@设计小芳细化".into(),
+            ..Default::default()
         };
 
         // 1. #281 regression: questioning Route B -> `follow_up` stays strictly on prior speaker `ag_2` (NOT `ag_7`)

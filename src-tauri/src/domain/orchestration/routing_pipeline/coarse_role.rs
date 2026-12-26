@@ -297,6 +297,39 @@ pub fn apply_coarse_role_decision(
                         format!("intent=follow_up -> direct_pick={}", prior.agent.id),
                     );
                 }
+            } else if prior_ctx.has_prior_turn_steps() {
+                let step_ids: HashSet<&str> = prior_ctx
+                    .prior_turn_steps
+                    .iter()
+                    .map(|s| s.agent_id.as_str())
+                    .collect();
+                let matched: Vec<RoomMember> = candidates
+                    .iter()
+                    .filter(|m| step_ids.contains(m.agent.id.as_str()))
+                    .cloned()
+                    .collect();
+                if matched.len() == 1 {
+                    let refs = vec![&matched[0]];
+                    return CoarseRoleOutcome::Handled(
+                        make_direct_pick_decision(
+                            &refs,
+                            format!("延续上轮与「{}」的协作进展", matched[0].effective_name()),
+                            session_id,
+                        ),
+                        format!("intent=follow_up -> direct_pick={}", matched[0].agent.id),
+                    );
+                }
+                if matched.len() > 1 && matched.len() < candidates.len() {
+                    let detail = format!(
+                        "intent=follow_up(prior_steps), {} -> {}",
+                        candidates.len(),
+                        matched.len()
+                    );
+                    return CoarseRoleOutcome::Narrowed {
+                        candidates: matched,
+                        detail,
+                    };
+                }
             }
             CoarseRoleOutcome::Pass("intent=follow_up_no_prior".to_string())
         }

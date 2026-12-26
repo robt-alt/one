@@ -10,17 +10,20 @@ use crate::infra::providers::{StreamCallback, StreamProgress};
 
 /// Build the ordered `intent` enum for Hop-1 local small-model routing:
 /// - Normal Hop 1 (`!must_pick`):
-///   1. `"follow_up"` (when there is an active prior speaker)
+///   1. `"follow_up"` first when there is a single active `prior_speaker` (1-on-1 or paused)
 ///   2. active canonical worker roles present in candidates
-///   3. `"confirm_handoff"` (only when awaiting user decision with a distinct pending handoff target)
-///   4. `"broadcast"` (whole-group greetings, introductions, or asking everyone)
-///   5. `"others"` (when there is an active prior speaker)
-///   6. `"no_reply"` strictly LAST so 1.5B–3B models never collapse ordinary queries into silence.
+///   3. `"follow_up"` after worker roles when there are multi-step `prior_turn_steps`
+///      (so explicit role switches stay sharp while elliptical continuations still route cleanly)
+///   4. `"confirm_handoff"` (only when awaiting user decision with a distinct pending handoff target)
+///   5. `"broadcast"` (whole-group greetings, introductions, or asking everyone)
+///   6. `"others"` (only when there is a single active `prior_speaker`)
+///   7. `"no_reply"` strictly LAST so 1.5B–3B models never collapse ordinary queries into silence.
 /// - Reroute (`must_pick`): active canonical worker roles only.
 fn build_hop1_intent_values(
     candidate_roles: &[String],
     must_pick: bool,
     has_prior_speaker: bool,
+    has_prior_turn_steps: bool,
     has_pending_handoff: bool,
 ) -> Vec<String> {
     let mut intents: Vec<String> = Vec::new();
@@ -34,6 +37,9 @@ fn build_hop1_intent_values(
         }
     }
     if !must_pick {
+        if !has_prior_speaker && has_prior_turn_steps {
+            intents.push("follow_up".to_string());
+        }
         if has_pending_handoff {
             intents.push("confirm_handoff".to_string());
         }
@@ -61,6 +67,7 @@ pub fn admin_decision_json_schema_str(
     allow_stop: bool,
     must_pick: bool,
     has_prior_speaker: bool,
+    has_prior_turn_steps: bool,
     has_pending_handoff: bool,
 ) -> String {
     let items_json = if candidate_keys.is_empty() {
@@ -75,6 +82,7 @@ pub fn admin_decision_json_schema_str(
             candidate_roles,
             must_pick,
             has_prior_speaker,
+            has_prior_turn_steps,
             has_pending_handoff,
         );
         let intent_enum_json = serde_json::to_string(&intent_values)
@@ -101,6 +109,7 @@ pub fn admin_decision_json_schema(
     allow_stop: bool,
     must_pick: bool,
     has_prior_speaker: bool,
+    has_prior_turn_steps: bool,
     has_pending_handoff: bool,
 ) -> Value {
     serde_json::from_str(&admin_decision_json_schema_str(
@@ -109,6 +118,7 @@ pub fn admin_decision_json_schema(
         allow_stop,
         must_pick,
         has_prior_speaker,
+        has_prior_turn_steps,
         has_pending_handoff,
     ))
     .unwrap_or(Value::Null)
@@ -121,6 +131,7 @@ pub fn admin_coarse_role_json_schema_str(
     allow_stop: bool,
     must_pick: bool,
     has_prior_speaker: bool,
+    has_prior_turn_steps: bool,
     has_pending_handoff: bool,
 ) -> String {
     let mut role_values: Vec<String> = Vec::new();
@@ -135,6 +146,7 @@ pub fn admin_coarse_role_json_schema_str(
             &role_values,
             must_pick,
             has_prior_speaker,
+            has_prior_turn_steps,
             has_pending_handoff,
         );
         let intent_enum_json = serde_json::to_string(&intent_values)
@@ -163,6 +175,7 @@ pub fn admin_coarse_role_json_schema(
     allow_stop: bool,
     must_pick: bool,
     has_prior_speaker: bool,
+    has_prior_turn_steps: bool,
     has_pending_handoff: bool,
 ) -> Value {
     serde_json::from_str(&admin_coarse_role_json_schema_str(
@@ -170,6 +183,7 @@ pub fn admin_coarse_role_json_schema(
         allow_stop,
         must_pick,
         has_prior_speaker,
+        has_prior_turn_steps,
         has_pending_handoff,
     ))
     .unwrap_or(Value::Null)
