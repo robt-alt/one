@@ -527,4 +527,5 @@ pub fn strip_handoff_lines(text: &str) -> String {
 }
 
 #[cfg(test)]
+#[path = "directives_tests.rs"]
 mod tests;
