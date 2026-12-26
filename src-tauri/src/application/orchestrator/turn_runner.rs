@@ -762,6 +762,7 @@ impl OrchestratorService {
             let db_for_sid = self.state.db.clone();
             let live_sid_ref = live_session_id.clone();
             let has_fork = !fork_from_session_id.is_empty();
+            let fork_guard_sid = fork_from_session_id.clone();
             let rid = room_id.clone();
             let aid = agent_id.clone();
             let disp = display_name.clone();
@@ -779,7 +780,7 @@ impl OrchestratorService {
                     .session_id
                     .as_deref()
                     .map(str::trim)
-                    .filter(|s| !s.is_empty())
+                    .filter(|s| !s.is_empty() && (fork_guard_sid.is_empty() || *s != fork_guard_sid))
                 {
                     let should_persist = {
                         let mut sid_guard = live_sid_ref.lock().unwrap_or_else(|e| e.into_inner());
@@ -1933,12 +1934,23 @@ impl OrchestratorService {
             out_msg.id.max(read_through_msg_id).max(last_seen)
         };
 
+        let safe_final_sid = if !fork_from_session_id.is_empty()
+            && final_sid.trim() == fork_from_session_id.trim()
+        {
+            String::new()
+        } else {
+            final_sid.clone()
+        };
         let _ = room_repo.update_session(
             &room_id,
             &agent_id,
             &SessionPatch {
-                provider_session_id: Some(final_sid.clone()),
-                fork_from_session_id: if !final_sid.is_empty() && !fork_from_session_id.is_empty() {
+                provider_session_id: if safe_final_sid.is_empty() && !fork_from_session_id.is_empty() {
+                    None
+                } else {
+                    Some(safe_final_sid.clone())
+                },
+                fork_from_session_id: if !safe_final_sid.is_empty() && !fork_from_session_id.is_empty() {
                     Some(String::new())
                 } else {
                     None

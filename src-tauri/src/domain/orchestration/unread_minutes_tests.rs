@@ -256,3 +256,70 @@ fn self_work_conclusion_renders_first_person_memory_digest_for_executor_and_conc
     assert!(!peer_minutes.contains("你刚在工作台完成的任务记忆"));
     assert!(peer_minutes.contains("已完成 9 张画板绘制"));
 }
+
+#[test]
+fn self_huddle_conclusion_renders_first_person_memory_for_lead_and_participants_only() {
+    let now = 1_766_500_000.0;
+    let mut huddle_msg = make_msg(
+        510,
+        "agent",
+        "方案专家",
+        &"小群详细讨论结论。".repeat(60),
+        now - 90.0,
+    );
+    huddle_msg.sender_id = "ag_2".to_string();
+    huddle_msg
+        .meta
+        .insert("is_huddle_conclusion".to_string(), json!(true));
+    huddle_msg
+        .meta
+        .insert("huddle_title".to_string(), json!("产品心智跨角色对齐"));
+    huddle_msg
+        .meta
+        .insert("summary".to_string(), json!("先做极简三栏+非粘滞浮层"));
+    huddle_msg.meta.insert(
+        "huddle_self_digest".to_string(),
+        json!("与设计小芳对齐：去掉过度堆叠的审批表单感，保留呼吸感三栏与轻量待确认浮层"),
+    );
+    huddle_msg
+        .meta
+        .insert("huddle_participant_ids".to_string(), json!(["ag_2", "ag_7"]));
+
+    let followup = make_msg(511, "user", "我", "按刚对齐的直接画第二版", now);
+
+    // Both the Lead (`ag_2`) and participating teammate (`ag_7`) receive first-person huddle memory
+    for participant in ["ag_2", "ag_7"] {
+        let plan = build_unread_context_plan(
+            &[huddle_msg.clone(), followup.clone()],
+            &[],
+            Some(511),
+            Some(511),
+            Some(participant),
+            true,
+            true,
+            &HashMap::new(),
+            now,
+            PromptLocale::ZhCn,
+        );
+        let minutes = plan.minutes_section.expect("huddle memory must appear");
+        assert!(minutes.contains("你刚在小群对齐的讨论记忆"));
+        assert!(minutes.contains("去掉过度堆叠的审批表单感"));
+    }
+
+    // Non-participant (`ag_4`) sees normal concise group minute
+    let outsider = build_unread_context_plan(
+        &[huddle_msg, followup],
+        &[],
+        Some(511),
+        Some(511),
+        Some("ag_4"),
+        true,
+        true,
+        &HashMap::new(),
+        now,
+        PromptLocale::ZhCn,
+    );
+    let out_minutes = outsider.minutes_section.expect("outsider minute must appear");
+    assert!(!out_minutes.contains("你刚在小群对齐的讨论记忆"));
+    assert!(out_minutes.contains("先做极简三栏+非粘滞浮层"));
+}

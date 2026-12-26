@@ -75,7 +75,8 @@ fn fts5_trigram_bm25_and_short_query_and_range_and_concurrency_work() {
     assert!(!repo.has_intervening_visible_messages(&room_id, m1.id, m3.id, "arch").unwrap());
 
     // 5. Unread catch-up excluding self-authored normal chat message `m3` still sees `m2`,
-    //    while self-attributed `is_work_conclusion` messages from ephemeral work sessions MUST remain visible.
+    //    while self-attributed `is_work_conclusion` and `is_huddle_conclusion` messages from
+    //    ephemeral sessions MUST remain visible.
     let mut work_meta = Map::new();
     work_meta.insert("is_work_conclusion".to_string(), Value::from(true));
     work_meta.insert("work_order_id".to_string(), Value::from("wo_test_1"));
@@ -92,14 +93,30 @@ fn fts5_trigram_bm25_and_short_query_and_range_and_concurrency_work() {
             None,
         )
         .unwrap();
+    let mut huddle_meta = Map::new();
+    huddle_meta.insert("is_huddle_conclusion".to_string(), Value::from(true));
+    huddle_meta.insert("huddle_room_id".to_string(), Value::from("rm_huddle_1"));
+    let m_huddle = repo
+        .add(
+            &room_id,
+            "agent",
+            "rev",
+            "审查官",
+            "跨角色小群已对齐：先打通单管家闭环",
+            &[],
+            &[],
+            &huddle_meta,
+            None,
+        )
+        .unwrap();
     let unread_for_rev = repo
         .list_unread_visible_for_member(&room_id, m1.id, Some("rev"), 20)
         .unwrap();
     let unread_ids: Vec<i64> = unread_for_rev.iter().map(|m| m.id).collect();
     assert_eq!(
         unread_ids,
-        vec![m2.id, m_work.id],
-        "normal self message m3 stays skipped while self work conclusion m_work must surface"
+        vec![m2.id, m_work.id, m_huddle.id],
+        "normal self message m3 stays skipped while self work & huddle conclusions must surface"
     );
 
     // 6. In-place message update (failed-turn retry) refreshes content, meta, and FTS5 index cleanly

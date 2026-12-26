@@ -17,17 +17,20 @@ use crate::domain::room::{
 use crate::domain::room_doc::{CreateRoomDocInput, RoomDoc};
 use crate::infra::mcp::McpHuddleOpenRequest;
 use crate::infra::providers::process_runner::run_provider_turn;
+use crate::infra::providers::session_cleanup::cleanup_ephemeral_provider_session;
 use crate::infra::sqlite::{
     agent_repo::AgentRepo,
     journal_repo::JournalRepo,
     message_repo::MessageRepo,
     room_doc_repo::RoomDocRepo,
     room_repo::{NewRoomRecord, RoomRepo, SessionPatch},
+    settings_repo::SettingsRepo,
     Database,
 };
 use crate::shared::error::{AppError, AppResult};
 use crate::shared::events::DomainEvent;
-use crate::shared::text::{strip_code, take_chars};
+use crate::shared::paths::default_workspace_dir;
+use crate::shared::text::{clean_short, strip_code, take_chars};
 
 /// Default hop ceiling for internal Role Huddles so discussions converge crisply.
 const HUDDLE_DEFAULT_MAX_HOPS: i32 = 6;
@@ -548,7 +551,7 @@ impl OrchestratorService {
             kind: "group".to_string(),
             cwd: parent.cwd.clone(),
             workspace_id: parent.workspace_id.clone(),
-            member_ids,
+            member_ids: member_ids.clone(),
             auto_relay: true,
             max_hops: HUDDLE_DEFAULT_MAX_HOPS,
             pinned: false,
@@ -576,6 +579,29 @@ impl OrchestratorService {
             huddle_context_scope: context_scope.clone(),
             ..Default::default()
         })?;
+
+        // Depart with memory (all CLIs): for any huddle participant that already has an active
+        // live session in the parent room (e.g. Role Leads & cross-role teammates), seed
+        // `fork_from_session_id` so their ephemeral huddle session forks directly from parent-room
+        // alignment while staying isolated from the parent session and getting reaped on dissolve.
+        for mid in &member_ids {
+            if let Some(parent_sid) = parent
+                .members
+                .iter()
+                .find(|m| m.agent.id == *mid)
+                .map(|m| m.session.provider_session_id.trim())
+                .filter(|s| !s.is_empty())
+            {
+                let _ = room_repo.update_session(
+                    &huddle.id,
+                    mid,
+                    &SessionPatch {
+                        fork_from_session_id: Some(parent_sid.to_string()),
+                        ..Default::default()
+                    },
+                );
+            }
+        }
 
         let mut participants_json = Vec::new();
         participants_json.push(json!({
@@ -1100,6 +1126,27 @@ impl OrchestratorService {
                     &stripped_pass,
                     &parent.members,
                 ));
+                let mut participant_ids: Vec<String> = Vec::new();
+                if !sender_id.trim().is_empty() {
+                    participant_ids.push(sender_id.trim().to_string());
+                }
+                for m in &huddle.members {
+                    let aid = m.agent.id.trim();
+                    if !aid.is_empty() && !participant_ids.iter().any(|x| x == aid) {
+                        participant_ids.push(aid.to_string());
+                    }
+                }
+                let code_marker = match locale {
+                    PromptLocale::ZhCn => " [代码] ",
+                    PromptLocale::EnUs => " [code] ",
+                };
+                let huddle_self_digest = clean_short(&rendered_conclusion, 640, code_marker);
+                if !huddle_self_digest.is_empty() {
+                    cmeta.insert("huddle_self_digest".to_string(), json!(huddle_self_digest));
+                }
+                if !participant_ids.is_empty() {
+                    cmeta.insert("huddle_participant_ids".to_string(), json!(participant_ids));
+                }
                 if let Ok(posted) = msg_repo.add(
                     &parent.id,
                     "agent",
@@ -1111,16 +1158,9 @@ impl OrchestratorService {
                     &cmeta,
                     None,
                 ) {
-                    if !sender_id.is_empty() {
-                        let _ = room_repo.update_session(
-                            &parent.id,
-                            sender_id,
-                            &SessionPatch {
-                                last_seen_msg_id: Some(posted.id),
-                                ..Default::default()
-                            },
-                        );
-                    }
+                    // Do NOT advance `sender_id`'s parent `last_seen_msg_id` past `posted.id`:
+                    // this conclusion was produced in the ephemeral huddle session, so the Lead's
+                    // main room session MUST receive it once on its next unread catch-up.
                     self.state
                         .events
                         .emit(DomainEvent::MessageCreated { message: posted.clone() });
@@ -1154,9 +1194,12 @@ impl OrchestratorService {
         }
 
         // 3. Mark `huddle_status = "concluded"` and dissolve huddle (single clean archive notice +
-        //    One-managed orphan external CLI session cleanup).
+        //    pool eviction + One-managed orphan external CLI session cleanup).
         let _ = room_repo.update_huddle_state(huddle_room_id, "concluded", None);
-        let room_svc = RoomService::new(self.state.db.clone(), self.state.events.clone());
+        let mut room_svc = RoomService::new(self.state.db.clone(), self.state.events.clone());
+        if let Some(pool) = self.state.runtime_pool.get().cloned() {
+            room_svc = room_svc.with_runtime_pool(pool);
+        }
         let dissolved_room = match room_svc.dissolve(
             huddle_room_id,
             Some(self.state.sidecar.runtime_dir()),
@@ -1321,6 +1364,17 @@ impl OrchestratorService {
 
                 let mut readonly_lead = lead.clone();
                 readonly_lead.sandbox_mode = "readonly".to_string();
+                let room_repo = RoomRepo::new(self.state.db.clone());
+                let synth_fork_sid = if !huddle.parent_room_id.trim().is_empty() {
+                    room_repo
+                        .get_session(&huddle.parent_room_id, &lead.id)
+                        .ok()
+                        .map(|s| s.provider_session_id.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_default()
+                } else {
+                    String::new()
+                };
                 let synth_prompt =
                     build_huddle_synthesize_prompt(&huddle.name, lead_name, &synth_input, locale);
                 emit_parent_status("thinking");
@@ -1330,7 +1384,7 @@ impl OrchestratorService {
                     huddle,
                     &synth_prompt,
                     "",
-                    "",
+                    &synth_fork_sid,
                     &[],
                     HUDDLE_SYNTHESIS_TIMEOUT_SECS,
                     Some(&local_ctx),
@@ -1338,6 +1392,36 @@ impl OrchestratorService {
                 )
                 .await;
                 emit_parent_status("idle");
+
+                // Immediately reap the disposable 1-shot huddle synthesis session across all CLIs,
+                // strictly protecting live parent-room and active room sessions.
+                let synth_sid = turn.session_id.trim().to_string();
+                if !synth_sid.is_empty() {
+                    let mut protected = room_repo
+                        .list_known_provider_session_ids()
+                        .unwrap_or_default();
+                    if !synth_fork_sid.is_empty() {
+                        protected.insert(synth_fork_sid);
+                    }
+                    let fallback_ws = default_workspace_dir();
+                    let settings = SettingsRepo::new(self.state.db.clone())
+                        .get(&fallback_ws)
+                        .unwrap_or_else(|_| {
+                            crate::domain::settings::AppSettings::with_defaults(&fallback_ws)
+                        });
+                    let runtime_dir = self.state.sidecar.runtime_dir().to_path_buf();
+                    let provider_name = readonly_lead.provider.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        cleanup_ephemeral_provider_session(
+                            &provider_name,
+                            &synth_sid,
+                            &protected,
+                            &settings,
+                            Some(runtime_dir.as_path()),
+                        );
+                    })
+                    .await;
+                }
 
                 if turn.error.is_empty() && !turn.text.trim().is_empty() {
                     return turn.text.trim().to_string();

@@ -372,10 +372,11 @@ impl MessageRepo {
     /// excluding internal admin-routing traces and optionally skipping normal chat messages already
     /// authored by `exclude_sender_id`.
     ///
-    /// IMPORTANT: Messages flagged `meta.is_work_conclusion = true` were produced by an ephemeral
-    /// background Workbench session (not the agent's live room session), so they MUST remain
+    /// IMPORTANT: Messages flagged `meta.is_work_conclusion = true` or
+    /// `meta.is_huddle_conclusion = true` were produced by an ephemeral background session
+    /// (Workbench WorkUnit or Role Huddle, not the agent's live room session), so they MUST remain
     /// visible even when posted under `exclude_sender_id`'s identity so the returning room session
-    /// absorbs its own distilled execution memory.
+    /// absorbs its own distilled execution/discussion memory.
     pub fn list_unread_visible_for_member(
         &self,
         room_id: &str,
@@ -395,6 +396,7 @@ impl MessageRepo {
                       ?3 = ''
                       OR sender_id != ?3
                       OR COALESCE(json_extract(meta_json, '$.is_work_conclusion'), 0) = 1
+                      OR COALESCE(json_extract(meta_json, '$.is_huddle_conclusion'), 0) = 1
                   )
                 ORDER BY id DESC LIMIT ?4
             ) ORDER BY id ASC

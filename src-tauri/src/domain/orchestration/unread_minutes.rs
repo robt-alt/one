@@ -414,6 +414,11 @@ fn classify_message_signal(msg: &Message) -> MemorySignalKind {
         .get("work_order_delivery")
         .and_then(|v| v.as_bool())
         .unwrap_or(false)
+        || msg
+            .meta
+            .get("is_huddle_conclusion")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
         || msg.meta.get("work_order_id").is_some()
         || msg.meta.get("mcp_work_order_id").is_some();
 
@@ -460,33 +465,55 @@ fn classify_message_signal(msg: &Message) -> MemorySignalKind {
     MemorySignalKind::Normal
 }
 
-fn is_self_work_memory(msg: &Message, viewer_agent_id: Option<&str>) -> bool {
-    let Some(viewer) = viewer_agent_id.map(str::trim).filter(|s| !s.is_empty()) else {
-        return false;
-    };
-    let is_conclusion = msg
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SelfEphemeralMemoryKind {
+    Workbench,
+    Huddle,
+}
+
+fn detect_self_ephemeral_memory(
+    msg: &Message,
+    viewer_agent_id: Option<&str>,
+) -> Option<SelfEphemeralMemoryKind> {
+    let viewer = viewer_agent_id.map(str::trim).filter(|s| !s.is_empty())?;
+    let is_work = msg
         .meta
         .get("is_work_conclusion")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
-    if !is_conclusion {
-        return false;
+    if is_work {
+        let matched = msg.sender_id.trim() == viewer
+            || msg
+                .meta
+                .get("work_executor_ids")
+                .and_then(|v| v.as_array())
+                .is_some_and(|arr| arr.iter().filter_map(|v| v.as_str()).any(|id| id.trim() == viewer));
+        if matched {
+            return Some(SelfEphemeralMemoryKind::Workbench);
+        }
     }
-    if msg.sender_id.trim() == viewer {
-        return true;
+    let is_huddle = msg
+        .meta
+        .get("is_huddle_conclusion")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if is_huddle {
+        let matched = msg.sender_id.trim() == viewer
+            || msg
+                .meta
+                .get("huddle_participant_ids")
+                .and_then(|v| v.as_array())
+                .is_some_and(|arr| arr.iter().filter_map(|v| v.as_str()).any(|id| id.trim() == viewer));
+        if matched {
+            return Some(SelfEphemeralMemoryKind::Huddle);
+        }
     }
-    msg.meta
-        .get("work_executor_ids")
-        .and_then(|v| v.as_array())
-        .is_some_and(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str())
-                .any(|id| id.trim() == viewer)
-        })
+    None
 }
 
-fn format_self_work_memory_line(
+fn format_self_ephemeral_memory_line(
     msg: &Message,
+    kind: SelfEphemeralMemoryKind,
     max_digest_chars: usize,
     locale: PromptLocale,
 ) -> String {
@@ -496,9 +523,13 @@ fn format_self_work_memory_line(
     } else {
         format!("[{ts} #{}]", msg.id)
     };
+    let (title_key, digest_key) = match kind {
+        SelfEphemeralMemoryKind::Workbench => ("work_order_title", "work_self_digest"),
+        SelfEphemeralMemoryKind::Huddle => ("huddle_title", "huddle_self_digest"),
+    };
     let title = msg
         .meta
-        .get("work_order_title")
+        .get(title_key)
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -510,7 +541,7 @@ fn format_self_work_memory_line(
     };
     let digest = msg
         .meta
-        .get("work_self_digest")
+        .get(digest_key)
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -520,11 +551,31 @@ fn format_self_work_memory_line(
         .into_iter()
         .filter(|t| t.starts_with("群文档") || t.starts_with("Room Doc"))
         .collect();
-    let label = match (locale, title.is_empty()) {
-        (PromptLocale::ZhCn, false) => format!("【你刚在工作台完成的任务记忆 · 「{title}」】"),
-        (PromptLocale::ZhCn, true) => "【你刚在工作台完成的任务记忆】".to_string(),
-        (PromptLocale::EnUs, false) => format!("[Your Completed Workbench Memory · \"{title}\"] "),
-        (PromptLocale::EnUs, true) => "[Your Completed Workbench Memory] ".to_string(),
+    let label = match (kind, locale, title.is_empty()) {
+        (SelfEphemeralMemoryKind::Workbench, PromptLocale::ZhCn, false) => {
+            format!("【你刚在工作台完成的任务记忆 · 「{title}」】")
+        }
+        (SelfEphemeralMemoryKind::Workbench, PromptLocale::ZhCn, true) => {
+            "【你刚在工作台完成的任务记忆】".to_string()
+        }
+        (SelfEphemeralMemoryKind::Workbench, PromptLocale::EnUs, false) => {
+            format!("[Your Completed Workbench Memory · \"{title}\"] ")
+        }
+        (SelfEphemeralMemoryKind::Workbench, PromptLocale::EnUs, true) => {
+            "[Your Completed Workbench Memory] ".to_string()
+        }
+        (SelfEphemeralMemoryKind::Huddle, PromptLocale::ZhCn, false) => {
+            format!("【你刚在小群对齐的讨论记忆 · 「{title}」】")
+        }
+        (SelfEphemeralMemoryKind::Huddle, PromptLocale::ZhCn, true) => {
+            "【你刚在小群对齐的讨论记忆】".to_string()
+        }
+        (SelfEphemeralMemoryKind::Huddle, PromptLocale::EnUs, false) => {
+            format!("[Your Completed Huddle Memory · \"{title}\"] ")
+        }
+        (SelfEphemeralMemoryKind::Huddle, PromptLocale::EnUs, true) => {
+            "[Your Completed Huddle Memory] ".to_string()
+        }
     };
     if rdoc_trail.is_empty() {
         format!("- {id_tag} {label}{digest}")
@@ -543,8 +594,8 @@ fn format_detailed_minute(
     viewer_agent_id: Option<&str>,
     locale: PromptLocale,
 ) -> String {
-    if is_self_work_memory(msg, viewer_agent_id) {
-        return format_self_work_memory_line(msg, 680, locale);
+    if let Some(kind) = detect_self_ephemeral_memory(msg, viewer_agent_id) {
+        return format_self_ephemeral_memory_line(msg, kind, 680, locale);
     }
     let header = format_message_header(msg, true, locale);
     let body_trimmed = msg.content.trim();
@@ -592,8 +643,8 @@ fn format_compact_line(
     viewer_agent_id: Option<&str>,
     locale: PromptLocale,
 ) -> String {
-    if is_self_work_memory(msg, viewer_agent_id) {
-        return format_self_work_memory_line(msg, 220, locale);
+    if let Some(kind) = detect_self_ephemeral_memory(msg, viewer_agent_id) {
+        return format_self_ephemeral_memory_line(msg, kind, 220, locale);
     }
     let header = format_message_header(msg, true, locale);
     let (code_marker, colon, open_p, close_p) = match locale {
