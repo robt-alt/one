@@ -125,10 +125,12 @@ impl RelayRule for ExplicitHandoffFastPathRule {
             .mentioned_ids
             .iter()
             .filter(|mid| {
-                ctx.member_names
-                    .get(mid.as_str())
-                    .map(|nm| !siblings.contains(nm.as_str()))
-                    .unwrap_or(true)
+                !ctx.room.is_shadowed_non_lead_in_main_group(mid)
+                    && ctx
+                        .member_names
+                        .get(mid.as_str())
+                        .map(|nm| !siblings.contains(nm.as_str()))
+                        .unwrap_or(true)
             })
             .cloned()
             .collect();

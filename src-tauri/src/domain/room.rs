@@ -199,6 +199,31 @@ impl Room {
         })
     }
 
+    /// True when `agent_id` is a non-lead member in a top-level main group whose normalized role
+    /// already has a designated Role Lead. Shadowed non-leads stay silent in the main group
+    /// unless explicitly `@`-mentioned by the human user or invited into a Role Huddle.
+    pub fn is_shadowed_non_lead_in_main_group(&self, agent_id: &str) -> bool {
+        if self.is_huddle() {
+            return false;
+        }
+        let admin_id = self.admin_agent_id.trim();
+        if !admin_id.is_empty() && agent_id == admin_id {
+            return false;
+        }
+        let Some(target) = self.members.iter().find(|m| m.agent.id == agent_id) else {
+            return false;
+        };
+        if target.is_role_lead {
+            return false;
+        }
+        let role_key = normalize_role_key(&target.agent.title);
+        self.members.iter().any(|m| {
+            (admin_id.is_empty() || m.agent.id != admin_id)
+                && m.is_role_lead
+                && normalize_role_key(&m.agent.title) == role_key
+        })
+    }
+
     /// Return all non-admin members sharing the same normalized role key as `agent_id` (excluding self).
     pub fn same_role_peers_for(&self, agent_id: &str) -> Vec<&RoomMember> {
         let Some(me) = self.members.iter().find(|m| m.agent.id == agent_id) else {

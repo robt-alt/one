@@ -1,5 +1,6 @@
 use serde_json::{json, Map, Value};
 
+use crate::domain::agent::normalize_role_key;
 use crate::domain::handoff::{HandoffCard, HandoffDocRef};
 use crate::domain::room::RoomMember;
 use crate::infra::mcp::{
@@ -76,14 +77,67 @@ impl HandoffToolGroup {
                     m.agent.id != scope.agent_id
                         && (room.admin_agent_id.trim().is_empty()
                             || m.agent.id != room.admin_agent_id)
+                        && !room.is_shadowed_non_lead_in_main_group(&m.agent.id)
                 })
                 .map(|m| format!("{} ({})", m.agent.id, m.effective_name()))
                 .collect();
             return Err(format!(
-                "None of `to_members` ({}) matched a teammate in this group. Valid teammates: {}",
+                "None of `to_members` ({}) matched an eligible main-group teammate. Eligible handoff targets: {}",
                 raw_targets.join(", "),
                 valid_names.join(", ")
             ));
+        }
+
+        // Main-group Role Lead guardrail: agents may NOT wake shadowed non-lead members via
+        // main-group handoffs (only the human user's explicit `@` or a Role Huddle may wake them).
+        if !room.is_huddle() {
+            let caller = room.members.iter().find(|m| m.agent.id == scope.agent_id);
+            let caller_role = caller.map(|m| normalize_role_key(&m.agent.title));
+            let caller_is_lead = caller.map(|m| m.is_role_lead).unwrap_or(false);
+            let mut blocked_reasons: Vec<String> = Vec::new();
+            for tid in &to_agent_ids {
+                if !room.is_shadowed_non_lead_in_main_group(tid) {
+                    continue;
+                }
+                let Some(target) = room.members.iter().find(|m| m.agent.id == *tid) else {
+                    continue;
+                };
+                let target_role = normalize_role_key(&target.agent.title);
+                let target_label = format!("@{} ({})", target.agent.id, target.effective_name());
+                if caller_role == Some(target_role) && caller_is_lead {
+                    blocked_reasons.push(format!(
+                        "{target_label} is your same-role non-lead teammate—use `open_role_huddle` to collaborate privately instead of handing off in the main group"
+                    ));
+                } else if let Some(lead) = room.role_lead_for(target_role) {
+                    blocked_reasons.push(format!(
+                        "{target_label} is a non-lead member—hand off to Role Lead @{} ({}) instead",
+                        lead.agent.id,
+                        lead.effective_name()
+                    ));
+                } else {
+                    blocked_reasons.push(format!(
+                        "{target_label} is a non-lead member and cannot be woken via main-group handoff"
+                    ));
+                }
+            }
+            if !blocked_reasons.is_empty() {
+                let valid_leads: Vec<String> = room
+                    .members
+                    .iter()
+                    .filter(|m| {
+                        m.agent.id != scope.agent_id
+                            && (room.admin_agent_id.trim().is_empty()
+                                || m.agent.id != room.admin_agent_id)
+                            && !room.is_shadowed_non_lead_in_main_group(&m.agent.id)
+                    })
+                    .map(|m| format!("{} ({})", m.agent.id, m.effective_name()))
+                    .collect();
+                return Err(format!(
+                    "Only Role Leads speak proactively in the main group. Blocked target(s): {}. Eligible main-group handoff targets: {}.",
+                    blocked_reasons.join("; "),
+                    valid_leads.join(", ")
+                ));
+            }
         }
 
         let explicit_doc_ids =
@@ -161,14 +215,14 @@ impl PlatformToolGroup for HandoffToolGroup {
         }
         vec![McpToolSpec {
             name: "handoff_to_member",
-            description: "Formally hand off the next step to 1-3 teammates in this group chat with a lightweight Task Card (what to do + what you provided + auto-linked room docs). ONLY call when your deliverable/proposal is ready and NO blocking user confirmation is missing (never combine with NEED_HUMAN).",
+            description: "Formally hand off the next step to 1-3 Role Leads in this main group chat with a lightweight Task Card (what to do + what you provided + auto-linked room docs). Main-group handoffs may target Role Leads only—never hand off to non-lead teammates (use `open_role_huddle` for same-role collaboration or hand off to another role's Lead). ONLY call when your deliverable/proposal is ready and NO blocking user confirmation is missing (never combine with NEED_HUMAN).",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "to_members": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "Member key(s) (e.g. \"ag_1\", preferred so non-Chinese replies never lose target matching) or display name(s) of 1-3 teammates in this group to hand off to."
+                        "description": "Member key(s) (e.g. \"ag_1\", preferred so non-Chinese replies never lose target matching) or display name(s) of 1-3 eligible Role Leads in this group to hand off to (non-lead teammates are huddle-only and rejected here)."
                     },
                     "task": {
                         "type": "string",

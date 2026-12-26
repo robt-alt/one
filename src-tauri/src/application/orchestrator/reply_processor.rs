@@ -378,16 +378,22 @@ pub(crate) fn process_agent_reply_with_goal_policy(
             let mut candidate: Option<HandoffCard> = mcp_effects
                 .handoff_card
                 .clone()
+                .map(|mut c| {
+                    filter_handoff_card_for_main_group(&mut c, &fresh_room);
+                    c
+                })
                 .filter(|c| c.is_valid());
 
             if candidate.is_none() {
                 if let Some(ref dir) = handoff_card_dir {
-                    let (to_ids, to_names) = resolve_room_handoff_targets(
+                    let (raw_ids, raw_names) = resolve_room_handoff_targets(
                         &dir.to_raw,
                         &fresh_room.members,
                         agent_id,
                         &fresh_room.admin_agent_id,
                     );
+                    let (to_ids, to_names) =
+                        filter_target_pairs_for_main_group(raw_ids, raw_names, &fresh_room);
                     let task = take_chars(dir.task.trim(), 160);
                     if !to_ids.is_empty() && !task.is_empty() {
                         let mut linked_docs: Vec<HandoffDocRef> = Vec::new();
@@ -418,7 +424,11 @@ pub(crate) fn process_agent_reply_with_goal_policy(
             }
 
             if candidate.is_none() {
-                let legacy_ids = extract_mentions(&stripped, &fresh_room.members, agent_id, true);
+                let legacy_ids: Vec<String> =
+                    extract_mentions(&stripped, &fresh_room.members, agent_id, true)
+                        .into_iter()
+                        .filter(|mid| !fresh_room.is_shadowed_non_lead_in_main_group(mid))
+                        .collect();
                 if !legacy_ids.is_empty() {
                     let legacy_names: Vec<String> = legacy_ids
                         .iter()
@@ -507,7 +517,10 @@ pub(crate) fn process_agent_reply_with_goal_policy(
                 }
                 handoff_card = Some(card);
             } else {
-                mentioned_ids = extract_mentions(&stripped, &fresh_room.members, agent_id, true);
+                mentioned_ids = extract_mentions(&stripped, &fresh_room.members, agent_id, true)
+                    .into_iter()
+                    .filter(|mid| !fresh_room.is_shadowed_non_lead_in_main_group(mid))
+                    .collect();
                 handoff_targets = mentioned_ids
                     .iter()
                     .filter_map(|mid| {
@@ -518,7 +531,10 @@ pub(crate) fn process_agent_reply_with_goal_policy(
                     .collect();
             }
         } else {
-            mentioned_ids = extract_mentions(&stripped, &fresh_room.members, agent_id, true);
+            mentioned_ids = extract_mentions(&stripped, &fresh_room.members, agent_id, true)
+                .into_iter()
+                .filter(|mid| !fresh_room.is_shadowed_non_lead_in_main_group(mid))
+                .collect();
             handoff_targets = mentioned_ids
                 .iter()
                 .filter_map(|mid| {
@@ -800,6 +816,34 @@ fn clean_next_hint_for_task(next_hint: &str) -> String {
     } else {
         cleaned.to_string()
     }
+}
+
+fn filter_target_pairs_for_main_group(
+    ids: Vec<String>,
+    names: Vec<String>,
+    room: &Room,
+) -> (Vec<String>, Vec<String>) {
+    let mut kept_ids = Vec::with_capacity(ids.len());
+    let mut kept_names = Vec::with_capacity(names.len());
+    for (idx, id) in ids.into_iter().enumerate() {
+        if !room.is_shadowed_non_lead_in_main_group(&id) {
+            kept_ids.push(id);
+            if let Some(name) = names.get(idx) {
+                kept_names.push(name.clone());
+            }
+        }
+    }
+    (kept_ids, kept_names)
+}
+
+fn filter_handoff_card_for_main_group(card: &mut HandoffCard, room: &Room) {
+    let (ids, names) = filter_target_pairs_for_main_group(
+        std::mem::take(&mut card.to_agent_ids),
+        std::mem::take(&mut card.to_names),
+        room,
+    );
+    card.to_agent_ids = ids;
+    card.to_names = names;
 }
 
 #[cfg(test)]

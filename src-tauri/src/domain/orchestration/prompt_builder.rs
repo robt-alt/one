@@ -64,10 +64,13 @@ pub fn format_member_roster_desc(room: &Room, locale: PromptLocale) -> String {
                 };
                 let is_multi_lead =
                     !room.is_huddle() && m.is_role_lead && role_counts.get(rk).copied().unwrap_or(0) > 1;
+                let is_huddle_only = room.is_shadowed_non_lead_in_main_group(&m.agent.id);
                 match locale {
                     PromptLocale::ZhCn => {
                         if is_multi_lead {
                             format!("{ident}（{role}·主骨干）")
+                        } else if is_huddle_only {
+                            format!("{ident}（{role}·仅小群）")
                         } else {
                             format!("{ident}（{role}）")
                         }
@@ -75,6 +78,8 @@ pub fn format_member_roster_desc(room: &Room, locale: PromptLocale) -> String {
                     PromptLocale::EnUs => {
                         if is_multi_lead {
                             format!("{ident} ({role}, Lead)")
+                        } else if is_huddle_only {
+                            format!("{ident} ({role}, huddle-only)")
                         } else {
                             format!("{ident} ({role})")
                         }
@@ -1019,16 +1024,16 @@ pub fn build_turn_prompt_with_memory(
         let handoff_rule = if room.kind == "group" && !room.is_huddle() {
             match (locale, has_platform_mcp) {
                 (PromptLocale::ZhCn, true) => format!(
-                    "  - 正文普通 `@key` 不唤醒对方；点名或写 `[NEXT:]` 时一律用成员 key（如 `@ag_1`，严禁翻译成员名，界面自动显示真实名称）。仅在当前方案/产物已成型且不缺「{user_label}」关键前提时，通过 One 平台 MCP 的正式交接工具指定目标成员 key（如 `\"ag_1\"`）生成轻量交接任务卡（只写要干什么 + 提供了什么，本轮写入的群文档会自动联动附带；勿再手写 `交接: @成员`）。"
+                    "  - 正文普通 `@key` 不唤醒对方；点名或写 `[NEXT:]` 时一律用成员 key（如 `@ag_1`，严禁翻译成员名，界面自动显示真实名称）。仅在当前方案/产物已成型且不缺「{user_label}」关键前提时，通过 One 平台 MCP 的正式交接工具指定目标成员 key（如 `\"ag_1\"`）生成轻量交接任务卡（只写要干什么 + 提供了什么，本轮写入的群文档会自动联动附带；勿再手写 `交接: @成员`）。大群交接仅限各职责主骨干（标注“仅小群”的非主骨干队友请走内部小群协作，勿在大群直接交接）。"
                 ),
                 (PromptLocale::EnUs, true) => format!(
-                    "  - Inline `@key` does not wake members; ALWAYS reference teammates by their ASCII member key (e.g. `@ag_1`, never translate names—UI renders display names automatically). ONLY when your deliverable is ready and no blocking \"{user_label}\" inputs are missing, use One Platform MCP's handoff tool with target member key(s) (e.g. `\"ag_1\"`) to emit a lightweight Handoff Card (what to do + what you provided; room docs written this turn are auto-linked—do not emit a redundant `交接: @Member` line)."
+                    "  - Inline `@key` does not wake members; ALWAYS reference teammates by their ASCII member key (e.g. `@ag_1`, never translate names—UI renders display names automatically). ONLY when your deliverable is ready and no blocking \"{user_label}\" inputs are missing, use One Platform MCP's handoff tool with target member key(s) (e.g. `\"ag_1\"`) to emit a lightweight Handoff Card (what to do + what you provided; room docs written this turn are auto-linked—do not emit a redundant `交接: @Member` line). Main-group handoffs may target Role Leads only (collaborate with \"huddle-only\" non-lead teammates inside a Role Huddle, never hand off to them in the main group)."
                 ),
                 (PromptLocale::ZhCn, false) => format!(
-                    "  - 正文普通 `@key` 不唤醒对方；点名或写 `[NEXT:]` 时一律用成员 key（如 `@ag_1`，严禁翻译成员名，界面自动显示真实名称）。仅在当前方案/产物已成型且不缺「{user_label}」关键前提时，文末单独一行写 `[HANDOFF: to=@ag_x|task=一句话说明要干什么|provided=分号分隔已提供项|docs=#编号(可选)]` 正式交接（本轮写入的群文档会自动联动并渲染为交接任务卡）。"
+                    "  - 正文普通 `@key` 不唤醒对方；点名或写 `[NEXT:]` 时一律用成员 key（如 `@ag_1`，严禁翻译成员名，界面自动显示真实名称）。仅在当前方案/产物已成型且不缺「{user_label}」关键前提时，文末单独一行写 `[HANDOFF: to=@ag_x|task=一句话说明要干什么|provided=分号分隔已提供项|docs=#编号(可选)]` 正式交接（本轮写入的群文档会自动联动并渲染为交接任务卡；大群交接仅限各职责主骨干，标注“仅小群”的队友勿在大群直接交接）。"
                 ),
                 (PromptLocale::EnUs, false) => format!(
-                    "  - Inline `@key` does not wake members; ALWAYS reference teammates by their ASCII member key (e.g. `@ag_1`, never translate names—UI renders display names automatically). ONLY when your deliverable is ready and no blocking \"{user_label}\" inputs are missing, emit a standalone `[HANDOFF: to=@ag_x|task=concise next step|provided=item1;item2|docs=#1(optional)]` line (room docs written this turn are auto-linked as a Handoff Card)."
+                    "  - Inline `@key` does not wake members; ALWAYS reference teammates by their ASCII member key (e.g. `@ag_1`, never translate names—UI renders display names automatically). ONLY when your deliverable is ready and no blocking \"{user_label}\" inputs are missing, emit a standalone `[HANDOFF: to=@ag_x|task=concise next step|provided=item1;item2|docs=#1(optional)]` line (room docs written this turn are auto-linked as a Handoff Card; main-group handoffs may target Role Leads only, never \"huddle-only\" non-leads)."
                 ),
             }
         } else {
@@ -1225,10 +1230,10 @@ pub fn build_turn_prompt_with_memory(
         };
         let handoff_rule = if room.kind == "group" && !room.is_huddle() && room.auto_relay {
             match (locale, has_platform_mcp) {
-                (PromptLocale::ZhCn, true) => " 提及队友一律用成员 key（如 `@ag_1`，勿翻译名字）；需正式交接下一棒且不缺用户前提时，通过 One 平台 MCP 交接工具指定成员 key（本轮群文档自动联动）。".to_string(),
-                (PromptLocale::EnUs, true) => " Always mention teammates by member key (e.g. `@ag_1`, never translate names); to hand off when no user blockers remain, use One Platform MCP's handoff tool with member key(s) (room docs auto-linked).".to_string(),
-                (PromptLocale::ZhCn, false) => " 提及队友一律用成员 key（如 `@ag_1`，勿翻译名字）；需正式交接下一棒且不缺用户前提时，文末附 `[HANDOFF: to=@ag_x|task=...|provided=...|docs=#编号]`（本轮群文档自动联动）。".to_string(),
-                (PromptLocale::EnUs, false) => " Always mention teammates by member key (e.g. `@ag_1`, never translate names); to hand off when no user blockers remain, end with `[HANDOFF: to=@ag_x|task=...|provided=...|docs=#id]` (room docs auto-linked).".to_string(),
+                (PromptLocale::ZhCn, true) => " 提及队友一律用成员 key（如 `@ag_1`，勿翻译名字）；需正式交接下一棒且不缺用户前提时，通过 One 平台 MCP 交接工具指定目标主骨干 key（本轮群文档自动联动；标注“仅小群”的非主骨干队友请走内部小群协作，勿在大群直接交接）。".to_string(),
+                (PromptLocale::EnUs, true) => " Always mention teammates by member key (e.g. `@ag_1`, never translate names); to hand off when no user blockers remain, use One Platform MCP's handoff tool targeting Role Leads only (room docs auto-linked; collaborate with \"huddle-only\" non-leads inside a Role Huddle).".to_string(),
+                (PromptLocale::ZhCn, false) => " 提及队友一律用成员 key（如 `@ag_1`，勿翻译名字）；需正式交接下一棒且不缺用户前提时，文末附 `[HANDOFF: to=@ag_x|task=...|provided=...|docs=#编号]`（仅限各职责主骨干，本轮群文档自动联动）。".to_string(),
+                (PromptLocale::EnUs, false) => " Always mention teammates by member key (e.g. `@ag_1`, never translate names); to hand off when no user blockers remain, end with `[HANDOFF: to=@ag_x|task=...|provided=...|docs=#id]` (Role Leads only; room docs auto-linked).".to_string(),
             }
         } else {
             String::new()

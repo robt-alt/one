@@ -277,3 +277,96 @@ fn sequential_commentary_section_renders_bilingual_anti_repetition_directive() {
     assert!(en.contains("Designer, Planner"));
     assert!(en.contains("Do NOT repeat"));
 }
+
+#[test]
+fn main_group_roster_marks_shadowed_non_leads_as_huddle_only_bilingually() {
+    let mk_member = |id: &str, name: &str, title: &str, is_role_lead: bool| -> crate::domain::room::RoomMember {
+        crate::domain::room::RoomMember {
+            agent: Agent {
+                id: id.into(),
+                name: name.into(),
+                title: title.into(),
+                personality: String::new(),
+                avatar_emoji: "🤖".into(),
+                avatar_color: "#2563eb".into(),
+                provider: "codex".into(),
+                model: String::new(),
+                reasoning_effort: String::new(),
+                role_prompt: String::new(),
+                default_cwd: String::new(),
+                sandbox_mode: "readonly".into(),
+                enabled_skills: vec![],
+                node_id: String::new(),
+                created_at: 0.0,
+                updated_at: 0.0,
+            },
+            room_nickname: String::new(),
+            display_name: name.into(),
+            is_role_lead,
+            last_seen_msg_id: 0,
+            session: crate::domain::room::RoomSession {
+                provider_session_id: String::new(),
+                fork_from_session_id: String::new(),
+                turn_count: 0,
+                status: "idle".into(),
+                last_error: String::new(),
+            },
+        }
+    };
+
+    let mut room: Room = serde_json::from_value(serde_json::json!({
+        "id": "rm_main",
+        "name": "Main",
+        "kind": "group",
+        "cwd": "",
+        "workspace_id": "ws_1",
+        "auto_relay": true,
+        "max_hops": 6,
+        "pinned": false,
+        "blackboard": "",
+        "active_goal": "",
+        "active_goal_since_msg_id": 0,
+        "user_nickname": "",
+        "avatar_emoji": "",
+        "avatar_color": "",
+        "avatar_url": "",
+        "admin_enabled": true,
+        "admin_agent_id": "ag_1",
+        "admin_provider": "",
+        "admin_model": "",
+        "admin_effort": "",
+        "source_kind": "",
+        "source_session_id": "",
+        "last_read_msg_id": 0,
+        "unread_count": 0,
+        "dissolved_at": null,
+        "parent_room_id": "",
+        "parent_msg_id": null,
+        "huddle_role_key": "",
+        "huddle_lead_agent_id": "",
+        "huddle_status": "",
+        "huddle_context_scope": {},
+        "paused": false,
+        "message_count": 0,
+        "created_at": 0.0,
+        "updated_at": 0.0,
+        "members": [],
+        "admin_agent": null,
+        "last_message": null
+    }))
+    .unwrap();
+    room.members = vec![
+        mk_member("ag_2", "方案专家", "planning", true),
+        mk_member("ag_6", "方案老李", "planning", false),
+        mk_member("ag_4", "开发专家", "execution", true),
+    ];
+
+    let zh = format_member_roster_desc(&room, PromptLocale::ZhCn);
+    assert!(zh.contains("@ag_2 方案专家（规划与方案·主骨干）"), "zh={zh}");
+    assert!(zh.contains("@ag_6 方案老李（规划与方案·仅小群）"), "zh={zh}");
+    assert!(zh.contains("@ag_4 开发专家（执行与实现）"), "zh={zh}");
+
+    let en = format_member_roster_desc(&room, PromptLocale::EnUs);
+    assert!(en.contains("@ag_2 方案专家 (Planning & Strategy, Lead)"), "en={en}");
+    assert!(en.contains("@ag_6 方案老李 (Planning & Strategy, huddle-only)"), "en={en}");
+}

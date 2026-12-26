@@ -250,3 +250,136 @@ fn handoff_card_auto_links_written_and_fetched_docs_and_respects_need_human() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn main_group_reply_processing_filters_shadowed_non_leads_from_handoffs_and_mentions() {
+    let dir = std::env::temp_dir().join(format!(
+        "one-reply-lead-guard-test-{}",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = Database::open(&dir.join("test.sqlite3")).unwrap();
+    let agent_repo = AgentRepo::new(db.clone());
+    let room_repo = RoomRepo::new(db.clone());
+    let mk = |name: &str, title: &str| {
+        agent_repo
+            .create(&CreateAgentInput {
+                name: name.to_string(),
+                provider: "codex".to_string(),
+                title: title.to_string(),
+                personality: String::new(),
+                avatar_emoji: "🤖".to_string(),
+                avatar_color: "#2563eb".to_string(),
+                model: String::new(),
+                reasoning_effort: String::new(),
+                role_prompt: String::new(),
+                default_cwd: String::new(),
+                sandbox_mode: "readonly".to_string(),
+                enabled_skills: vec![],
+                node_id: String::new(),
+            })
+            .unwrap()
+    };
+    let plan_lead = mk("方案专家", "planning");
+    let plan_peer = mk("方案老李", "planning");
+    let dev_lead = mk("开发专家", "execution");
+    let mut room = room_repo
+        .create(&NewRoomRecord {
+            name: "主群".to_string(),
+            kind: "group".to_string(),
+            workspace_id: "ws_default".to_string(),
+            member_ids: vec![plan_lead.id.clone(), plan_peer.id.clone(), dev_lead.id.clone()],
+            ..Default::default()
+        })
+        .unwrap();
+    room_repo.set_role_lead(&room.id, &plan_lead.id).unwrap();
+    room_repo.set_role_lead(&room.id, &dev_lead.id).unwrap();
+    room = room_repo.get(&room.id).unwrap().unwrap();
+
+    // Case 1: Text `[HANDOFF:]` containing both a non-lead and a Role Lead keeps ONLY the Role Lead
+    let p_dir = process_agent_reply_with_goal_policy(
+        &room.id,
+        &plan_lead.id,
+        plan_lead.clone(),
+        room.clone(),
+        "方案专家".to_string(),
+        "[HANDOFF: to=@方案老李,@开发专家|task=细化存储与IPC契约|provided=总纲定稿]",
+        "",
+        &[],
+        &[],
+        &[],
+        500,
+        1,
+        Some(20),
+        Some(20),
+        "我",
+        &McpTurnEffects::default(),
+        &[],
+        &agent_repo,
+        &room_repo,
+        false,
+    );
+    assert_eq!(p_dir.mentioned_ids, vec![dev_lead.id.clone()]);
+    let card = p_dir.handoff_card.expect("lead target preserved");
+    assert_eq!(card.to_agent_ids, vec![dev_lead.id.clone()]);
+    assert_eq!(card.to_names, vec!["开发专家"]);
+
+    // Case 2: Legacy `交接: @方案老李` targeting ONLY a shadowed non-lead drops the wake completely
+    let p_legacy = process_agent_reply_with_goal_policy(
+        &room.id,
+        &plan_lead.id,
+        plan_lead.clone(),
+        room.clone(),
+        "方案专家".to_string(),
+        "已整理完初稿。\n交接: @方案老李 补齐字段表",
+        "",
+        &[],
+        &[],
+        &[],
+        500,
+        1,
+        Some(21),
+        Some(21),
+        "我",
+        &McpTurnEffects::default(),
+        &[],
+        &agent_repo,
+        &room_repo,
+        false,
+    );
+    assert!(p_legacy.mentioned_ids.is_empty());
+    assert!(p_legacy.handoff_card.is_none());
+
+    // Case 3: Inside a child Role Huddle, non-lead peers are NOT shadowed and CAN be woken
+    let mut huddle = room.clone();
+    huddle.id = "rm_huddle_child".to_string();
+    huddle.parent_room_id = room.id.clone();
+    huddle.huddle_role_key = "planning".to_string();
+    huddle.huddle_lead_agent_id = plan_lead.id.clone();
+    huddle.huddle_status = "active".to_string();
+    let p_huddle = process_agent_reply_with_goal_policy(
+        &huddle.id,
+        &plan_lead.id,
+        plan_lead.clone(),
+        huddle.clone(),
+        "方案专家".to_string(),
+        "请校验边界。\nNEXT: @方案老李",
+        "",
+        &[],
+        &[],
+        &[],
+        300,
+        1,
+        Some(22),
+        Some(22),
+        "我",
+        &McpTurnEffects::default(),
+        &[],
+        &agent_repo,
+        &room_repo,
+        false,
+    );
+    assert_eq!(p_huddle.mentioned_ids, vec![plan_peer.id]);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

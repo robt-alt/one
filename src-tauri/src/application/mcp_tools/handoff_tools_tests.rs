@@ -143,3 +143,140 @@ fn handoff_mcp_tool_validates_teammates_auto_links_written_docs_and_isolates_roo
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn handoff_mcp_tool_blocks_shadowed_non_leads_in_main_group_and_guides_caller() {
+    let dir =
+        std::env::temp_dir().join(format!("one-mcp-handoff-lead-test-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = Database::open(&dir.join("test.sqlite3")).unwrap();
+    let agent_repo = AgentRepo::new(db.clone());
+    let room_repo = RoomRepo::new(db.clone());
+
+    let mk_ag = |name: &str, title: &str| {
+        agent_repo
+            .create(&CreateAgentInput {
+                name: name.to_string(),
+                provider: "codex".to_string(),
+                title: title.to_string(),
+                personality: String::new(),
+                avatar_emoji: "🤖".to_string(),
+                avatar_color: "#2563eb".to_string(),
+                model: String::new(),
+                reasoning_effort: String::new(),
+                role_prompt: String::new(),
+                default_cwd: String::new(),
+                sandbox_mode: "readonly".to_string(),
+                enabled_skills: vec![],
+                node_id: String::new(),
+            })
+            .unwrap()
+    };
+    let plan_lead = mk_ag("方案专家", "planning");
+    let plan_peer = mk_ag("方案老李", "planning");
+    let design_lead = mk_ag("设计小芳", "creative");
+    let design_peer = mk_ag("设计师cc", "creative");
+
+    let room = room_repo
+        .create(&NewRoomRecord {
+            name: "核心产品群".to_string(),
+            kind: "group".to_string(),
+            workspace_id: "ws_default".to_string(),
+            member_ids: vec![
+                plan_lead.id.clone(),
+                plan_peer.id.clone(),
+                design_lead.id.clone(),
+                design_peer.id.clone(),
+            ],
+            ..Default::default()
+        })
+        .unwrap();
+    room_repo
+        .set_role_lead(&room.id, &plan_lead.id)
+        .unwrap();
+    room_repo
+        .set_role_lead(&room.id, &design_lead.id)
+        .unwrap();
+
+    let group = HandoffToolGroup::new(db.clone());
+    let lead_scope = McpTurnScope {
+        room_id: room.id.clone(),
+        agent_id: plan_lead.id.clone(),
+        agent_name: "方案专家".to_string(),
+        is_group_chat: true,
+        allow_handoff: true,
+        ..Default::default()
+    };
+
+    // 1. Handing off to same-role non-lead teammate must be rejected with huddle guidance
+    let mut same_role_effects = McpTurnEffects::default();
+    let mut same_role_args = Map::new();
+    same_role_args.insert("to_members".to_string(), json!(["方案老李"]));
+    same_role_args.insert("task".to_string(), json!("细化 QuestionCard 契约"));
+    let err = group
+        .call_tool("handoff_to_member", &same_role_args, &lead_scope, &mut same_role_effects)
+        .unwrap()
+        .unwrap_err();
+    assert!(err.contains("open_role_huddle"), "got: {err}");
+    assert!(same_role_effects.handoff_card.is_none());
+
+    // 2. Handing off to mixed [Role Lead, non-lead] must reject and name the blocked non-lead
+    let mut mixed_effects = McpTurnEffects::default();
+    let mut mixed_args = Map::new();
+    mixed_args.insert("to_members".to_string(), json!(["设计小芳", "方案老李"]));
+    mixed_args.insert("task".to_string(), json!("并行推进原型与契约"));
+    let err_mixed = group
+        .call_tool("handoff_to_member", &mixed_args, &lead_scope, &mut mixed_effects)
+        .unwrap()
+        .unwrap_err();
+    assert!(err_mixed.contains("方案老李"), "got: {err_mixed}");
+    assert!(mixed_effects.handoff_card.is_none());
+
+    // 3. Handing off to other-role non-lead must be rejected and redirect to that role's Lead
+    let mut other_non_lead_effects = McpTurnEffects::default();
+    let mut other_args = Map::new();
+    other_args.insert("to_members".to_string(), json!(["设计师cc"]));
+    other_args.insert("task".to_string(), json!("绘制原型"));
+    let err_other = group
+        .call_tool(
+            "handoff_to_member",
+            &other_args,
+            &lead_scope,
+            &mut other_non_lead_effects,
+        )
+        .unwrap()
+        .unwrap_err();
+    assert!(err_other.contains("设计小芳"), "got: {err_other}");
+    assert!(other_non_lead_effects.handoff_card.is_none());
+
+    // 4. Handing off to another Role Lead succeeds cleanly
+    let mut ok_effects = McpTurnEffects::default();
+    let mut ok_args = Map::new();
+    ok_args.insert("to_members".to_string(), json!(["设计小芳"]));
+    ok_args.insert("task".to_string(), json!("绘制三幕问题卡原型"));
+    let ok = group
+        .call_tool("handoff_to_member", &ok_args, &lead_scope, &mut ok_effects)
+        .unwrap()
+        .expect("lead-to-lead handoff succeeds");
+    assert!(ok.contains("@设计小芳"));
+    assert_eq!(ok_effects.handoff_card.unwrap().to_agent_ids, vec![design_lead.id.clone()]);
+
+    // 5. A non-lead explicitly woken by user `@` may still hand off to a Role Lead
+    let peer_scope = McpTurnScope {
+        room_id: room.id.clone(),
+        agent_id: plan_peer.id.clone(),
+        agent_name: "方案老李".to_string(),
+        is_group_chat: true,
+        allow_handoff: true,
+        ..Default::default()
+    };
+    let mut peer_ok_effects = McpTurnEffects::default();
+    let peer_ok = group
+        .call_tool("handoff_to_member", &ok_args, &peer_scope, &mut peer_ok_effects)
+        .unwrap()
+        .expect("non-lead to Role Lead handoff succeeds");
+    assert!(peer_ok.contains("@设计小芳"));
+    assert_eq!(peer_ok_effects.handoff_card.unwrap().to_agent_ids, vec![design_lead.id]);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
