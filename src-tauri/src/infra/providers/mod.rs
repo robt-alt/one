@@ -31,7 +31,7 @@ use crate::infra::local_runtime::sidecar::BuiltinSidecarManager;
 use crate::infra::mcp::PlatformMcpMount;
 
 /// Incremental progress snapshot pushed while a provider turn is streaming.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct StreamProgress {
     pub text: String,
     pub thinking: String,

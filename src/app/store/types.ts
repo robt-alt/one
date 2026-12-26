@@ -5,6 +5,7 @@ import type {
   Agent,
   AppSettings,
   AppUpdateState,
+  ConnectionStatus,
   DomainEventPayload,
   DownloadTaskState,
   LiveAdminRoutingEntry,
@@ -18,12 +19,16 @@ import type {
   Message,
   MessageReference,
   MilestonePrefill,
+  MobilePaneView,
   NavTab,
   ProjectDoc,
   ProjectDocCategory,
   ProjectDocNodeType,
   ProviderInfo,
   ProviderInstallState,
+  RemoteEdgeWorkerStatus,
+  RemoteNodeInfo,
+  RemoteTunnelStatus,
   Room,
   RoomDoc,
   RoomDocDockTarget,
@@ -31,6 +36,7 @@ import type {
   RuntimeInteractionRequest,
   RuntimeInteractionResponse,
   Skill,
+  TransportMode,
   VaultSelection,
   VaultSubTab,
   WorkOrder,
@@ -112,6 +118,15 @@ export type BootstrapStage = "connecting" | "loading_data" | "loading_room";
 
 export interface UiSlice {
   tab: NavTab;
+  mobileView: MobilePaneView;
+  transportMode: TransportMode;
+  connectionStatus: ConnectionStatus;
+  remoteServerUrl: string;
+  remoteConnectionError: string;
+  remoteSetupOpen: boolean;
+  remoteTunnelStatus: RemoteTunnelStatus | null;
+  remoteNodes: RemoteNodeInfo[];
+  remoteEdgeStatus: RemoteEdgeWorkerStatus | null;
   vaultSubTab: VaultSubTab;
   vaultSelection: VaultSelection;
   searchQuery: string;
@@ -130,6 +145,18 @@ export interface UiSlice {
   syncDocumentTitle: () => void;
   updateUserProfile: (patch: Partial<UserProfile>) => void;
   setTab: (tab: NavTab) => void;
+  setMobileView: (view: MobilePaneView) => void;
+  syncConnectionState: (patch: {
+    transportMode: TransportMode;
+    connectionStatus: ConnectionStatus;
+    remoteServerUrl: string;
+    remoteConnectionError: string;
+  }) => void;
+  openRemoteSetup: () => void;
+  closeRemoteSetup: () => void;
+  setRemoteTunnelStatus: (status: RemoteTunnelStatus | null) => void;
+  setRemoteNodes: (nodes: RemoteNodeInfo[]) => void;
+  setRemoteEdgeStatus: (status: RemoteEdgeWorkerStatus | null) => void;
   setVaultSubTab: (sub: VaultSubTab) => void;
   setVaultSelection: (sel: VaultSelection) => void;
   openProjectVault: (rootWorkspaceId?: string | null) => void;

@@ -18,7 +18,10 @@ export type PlatformDomainEvent = Extract<
       | "local_runtime_progress"
       | "provider_install_progress"
       | "maintenance_progress"
-      | "app_update_progress";
+      | "app_update_progress"
+      | "remote_tunnel_status"
+      | "remote_nodes_changed"
+      | "remote_edge_status";
   }
 >;
 
@@ -169,6 +172,18 @@ export async function handlePlatformDomainEvent(
           get().toast(msg);
         }
       }
+      break;
+    }
+    case "remote_tunnel_status": {
+      set({ remoteTunnelStatus: payload.data.status });
+      break;
+    }
+    case "remote_nodes_changed": {
+      set({ remoteNodes: payload.data.nodes });
+      break;
+    }
+    case "remote_edge_status": {
+      set({ remoteEdgeStatus: payload.data.status });
       break;
     }
   }

@@ -40,12 +40,21 @@ function getTreeIndentPx(depth: number): number {
   return 28 + (depth - 3) * 8;
 }
 
+interface WorkHubViewProps {
+  /** Optional mobile single-pane selector ("list" | "detail"). Desktop omits this to keep split view. */
+  mobilePane?: "list" | "detail";
+  onSelectOrderMobile?: () => void;
+}
+
 /**
  * Top-level cross-project Collaboration Workbench (`工作台`) Tab.
  * Mirrors the arbitrary-depth Project -> Sub-project -> ... -> Source Chat hierarchy
  * from the Messages sidebar so every WorkOrder stays under its exact workspace branch.
  */
-export const WorkHubView: React.FC = () => {
+export const WorkHubView: React.FC<WorkHubViewProps> = ({
+  mobilePane,
+  onSelectOrderMobile,
+}) => {
   const { t } = useTranslation(["work", "common"]);
   const workOrders = useAppStore((s) => s.workOrders);
   const pendingInteractions = useAppStore((s) => s.pendingInteractions);
@@ -335,7 +344,10 @@ export const WorkHubView: React.FC = () => {
                             key={ord.id}
                             type="button"
                             className={`wk-hub-item ${selectedId === ord.id ? "active" : ""}`}
-                            onClick={() => selectWorkOrder(ord.id)}
+                            onClick={() => {
+                              selectWorkOrder(ord.id);
+                              onSelectOrderMobile?.();
+                            }}
                           >
                             <div className="wk-hub-item-top">
                               <span className="wk-hub-item-title">{ord.title}</span>
@@ -393,62 +405,68 @@ export const WorkHubView: React.FC = () => {
   };
 
   const visibleRootWorkspaces = sortVisibleWorkspaces(childrenByParent.get("") || []);
+  const showListCol = mobilePane !== "detail";
+  const showDetailCol = mobilePane !== "list";
 
   return (
-    <div className="wk-hub">
-      <aside className="wk-hub-list-col">
-        <div className="wk-hub-head">
-          <h2>{t("work:hub.title")}</h2>
-          <button
-            type="button"
-            className="btn btn-primary btn-sm"
-            onClick={() => openModal({ type: "createWorkOrder" })}
-          >
-            + {t("work:hub.newOrderBtn")}
-          </button>
-        </div>
-
-        <div className="wk-hub-tabs">
-          {(
-            [
-              ["all", t("work:hub.filterAll")],
-              ["pending", t("work:hub.filterPending")],
-              ["running", t("work:hub.filterRunning")],
-              ["ready", t("work:hub.filterReady")],
-              ["done", t("work:hub.filterDone")],
-            ] as Array<[HubFilter, string]>
-          ).map(([id, label]) => (
+    <div className={`wk-hub ${mobilePane ? `is-mobile-${mobilePane}` : ""}`}>
+      {showListCol && (
+        <aside className="wk-hub-list-col">
+          <div className="wk-hub-head">
+            <h2>{t("work:hub.title")}</h2>
             <button
-              key={id}
               type="button"
-              className={`wk-hub-tab ${filter === id ? "active" : ""}`}
-              onClick={() => setFilter(id)}
+              className="btn btn-primary btn-sm"
+              onClick={() => openModal({ type: "createWorkOrder" })}
             >
-              {label}
+              + {t("work:hub.newOrderBtn")}
             </button>
-          ))}
-        </div>
-
-        <div className="wk-hub-items">
-          {filteredOrders.length === 0 ? (
-            <div className="wk-hub-empty">
-              <div className="wk-hub-empty-title">{t("work:hub.emptyTitle")}</div>
-            </div>
-          ) : (
-            visibleRootWorkspaces.map((ws) => renderWorkspaceNode(ws, 0))
-          )}
-        </div>
-      </aside>
-
-      <section className="wk-hub-detail-col">
-        {selectedId ? (
-          <WorkDeliveryDock orderId={selectedId} showJumpToChat />
-        ) : (
-          <div className="wk-dock-empty">
-            <div className="wk-dock-empty-title">{t("work:hub.selectHint")}</div>
           </div>
-        )}
-      </section>
+
+          <div className="wk-hub-tabs">
+            {(
+              [
+                ["all", t("work:hub.filterAll")],
+                ["pending", t("work:hub.filterPending")],
+                ["running", t("work:hub.filterRunning")],
+                ["ready", t("work:hub.filterReady")],
+                ["done", t("work:hub.filterDone")],
+              ] as Array<[HubFilter, string]>
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                className={`wk-hub-tab ${filter === id ? "active" : ""}`}
+                onClick={() => setFilter(id)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <div className="wk-hub-items">
+            {filteredOrders.length === 0 ? (
+              <div className="wk-hub-empty">
+                <div className="wk-hub-empty-title">{t("work:hub.emptyTitle")}</div>
+              </div>
+            ) : (
+              visibleRootWorkspaces.map((ws) => renderWorkspaceNode(ws, 0))
+            )}
+          </div>
+        </aside>
+      )}
+
+      {showDetailCol && (
+        <section className="wk-hub-detail-col">
+          {selectedId ? (
+            <WorkDeliveryDock orderId={selectedId} showJumpToChat />
+          ) : (
+            <div className="wk-dock-empty">
+              <div className="wk-dock-empty-title">{t("work:hub.selectHint")}</div>
+            </div>
+          )}
+        </section>
+      )}
     </div>
   );
 };

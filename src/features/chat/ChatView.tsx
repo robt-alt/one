@@ -8,7 +8,13 @@ import { MessageList } from "@/features/chat/MessageList";
 import { RoomMemoryDrawer } from "@/features/chat/RoomMemoryDrawer";
 import { RoomSettingsDrawer } from "@/features/chat/RoomSettingsDrawer";
 import { RoomAvatar } from "@/shared/ui/Avatar";
-import { BrandWatermarkIcon, FolderIcon, MemoryLayersIcon, TargetIcon } from "@/shared/ui/Icons";
+import {
+  BrandWatermarkIcon,
+  ChevronLeftIcon,
+  FolderIcon,
+  MemoryLayersIcon,
+  TargetIcon,
+} from "@/shared/ui/Icons";
 import { RuntimeInteractionBanner } from "@/shared/ui/RuntimeInteractionBanner";
 import { getAgentRoleLabel } from "@/shared/utils/agentRoles";
 import { getHuddleStatus, isLiveHuddle } from "@/shared/utils/huddle";
@@ -17,9 +23,10 @@ import { buildWorkspacePathMap } from "@/shared/utils/workspaceTree";
 
 interface ChatViewProps {
   renderFloatingWorkBar?: (roomId: string) => React.ReactNode;
+  onMobileBack?: () => void;
 }
 
-export const ChatView: React.FC<ChatViewProps> = ({ renderFloatingWorkBar }) => {
+export const ChatView: React.FC<ChatViewProps> = ({ renderFloatingWorkBar, onMobileBack }) => {
   const { t } = useTranslation(["chat", "common"]);
   const rooms = useAppStore((s) => s.rooms);
   const pendingInteractions = useAppStore((s) => s.pendingInteractions);
@@ -97,6 +104,16 @@ export const ChatView: React.FC<ChatViewProps> = ({ renderFloatingWorkBar }) => 
     <div className="chat-view">
       <header className="chat-header">
         <div className="chat-header-left">
+          {onMobileBack && (
+            <button
+              type="button"
+              className="mobile-header-back-btn"
+              aria-label={t("common:actions.back")}
+              onClick={onMobileBack}
+            >
+              <ChevronLeftIcon size={20} />
+            </button>
+          )}
           <button
             type="button"
             className="chat-header-avatar-btn"

@@ -9,6 +9,8 @@ interface AppLaunchScreenProps {
   stage: BootstrapStage;
   error: string | null;
   onRetry: () => void;
+  secondaryActionLabel?: string;
+  onSecondaryAction?: () => void;
 }
 
 const FEATHER_DEG = 18;
@@ -44,6 +46,8 @@ export const AppLaunchScreen: React.FC<AppLaunchScreenProps> = ({
   stage,
   error,
   onRetry,
+  secondaryActionLabel,
+  onSecondaryAction,
 }) => {
   const { t } = useTranslation("common");
   const [mounted, setMounted] = useState(!ready);
@@ -170,9 +174,16 @@ export const AppLaunchScreen: React.FC<AppLaunchScreenProps> = ({
           <div className="app-launch-error">
             <div className="app-launch-error-title">{t("launch.errorTitle")}</div>
             <div className="app-launch-error-msg">{error}</div>
-            <button type="button" className="btn btn-primary" onClick={onRetry}>
-              {t("launch.retryBtn")}
-            </button>
+            <div className="app-launch-error-actions">
+              <button type="button" className="btn btn-primary" onClick={onRetry}>
+                {t("launch.retryBtn")}
+              </button>
+              {secondaryActionLabel && onSecondaryAction && (
+                <button type="button" className="btn" onClick={onSecondaryAction}>
+                  {secondaryActionLabel}
+                </button>
+              )}
+            </div>
           </div>
         )}
       </div>

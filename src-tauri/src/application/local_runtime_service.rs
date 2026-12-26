@@ -660,9 +660,5 @@ fn spawn_bg<F>(fut: F)
 where
     F: std::future::Future<Output = ()> + Send + 'static,
 {
-    if let Ok(handle) = tokio::runtime::Handle::try_current() {
-        handle.spawn(fut);
-    } else {
-        tauri::async_runtime::spawn(fut);
-    }
+    crate::shared::runtime::spawn_bg(fut);
 }

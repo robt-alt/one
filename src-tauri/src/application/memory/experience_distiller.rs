@@ -1176,6 +1176,7 @@ mod tests {
                     default_cwd: String::new(),
                     sandbox_mode: "safe".into(),
                     enabled_skills: vec![],
+                    node_id: String::new(),
                 })
                 .unwrap()
         };

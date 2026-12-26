@@ -1026,6 +1026,7 @@ mod goal_shift_tests {
                 default_cwd: String::new(),
                 sandbox_mode: "readonly".to_string(),
                 enabled_skills: Vec::new(),
+                node_id: String::new(),
             })
             .unwrap();
         let a2 = agent_repo
@@ -1042,6 +1043,7 @@ mod goal_shift_tests {
                 default_cwd: String::new(),
                 sandbox_mode: "readonly".to_string(),
                 enabled_skills: Vec::new(),
+                node_id: String::new(),
             })
             .unwrap();
 

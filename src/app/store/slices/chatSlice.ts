@@ -47,6 +47,7 @@ export const createChatSlice: AppSliceCreator<ChatSlice> = (set, get) => ({
     const room = get().rooms.find((r) => r.id === roomId);
     set({
       tab: "messages",
+      mobileView: "detail",
       activeRoomId: roomId,
       messages: cached ?? [],
       jumpTarget: null,
@@ -89,6 +90,7 @@ export const createChatSlice: AppSliceCreator<ChatSlice> = (set, get) => ({
     const cached = getCachedRoomMessages(roomId);
     set({
       tab: "messages",
+      mobileView: "detail",
       activeRoomId: roomId,
       messages: cached ?? [],
       jumpTarget: target,
@@ -129,6 +131,7 @@ export const createChatSlice: AppSliceCreator<ChatSlice> = (set, get) => ({
   clearActiveRoom: () =>
     set({
       activeRoomId: null,
+      mobileView: "list",
       messages: [],
       settingsDrawerOpen: false,
       memoryDrawerOpen: false,

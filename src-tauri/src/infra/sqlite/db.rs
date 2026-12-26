@@ -66,6 +66,7 @@ impl Database {
                 default_cwd TEXT NOT NULL DEFAULT '',
                 sandbox_mode TEXT NOT NULL DEFAULT 'safe',
                 enabled_skills_json TEXT NOT NULL DEFAULT '[]',
+                node_id TEXT NOT NULL DEFAULT '',
                 created_at REAL NOT NULL,
                 updated_at REAL NOT NULL
             );
@@ -497,6 +498,52 @@ impl Database {
             );
             CREATE INDEX IF NOT EXISTS idx_work_reviews_stage
                 ON work_reviews(stage_id, id DESC);
+
+            CREATE TABLE IF NOT EXISTS remote_devices (
+                id TEXT PRIMARY KEY,
+                device_name TEXT NOT NULL DEFAULT '',
+                token_hash TEXT NOT NULL UNIQUE,
+                user_id TEXT NOT NULL DEFAULT 'owner',
+                created_at REAL NOT NULL,
+                last_seen_at REAL NOT NULL,
+                revoked_at REAL
+            );
+            CREATE INDEX IF NOT EXISTS idx_remote_devices_active
+                ON remote_devices(revoked_at, last_seen_at DESC);
+
+            CREATE TABLE IF NOT EXISTS remote_idempotency (
+                client_msg_id TEXT PRIMARY KEY,
+                room_id TEXT NOT NULL,
+                message_id INTEGER NOT NULL,
+                created_at REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_remote_idempotency_created
+                ON remote_idempotency(created_at);
+
+            CREATE TABLE IF NOT EXISTS remote_tunnel_config (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                mode TEXT NOT NULL DEFAULT 'quick',
+                tunnel_token TEXT NOT NULL DEFAULT '',
+                fixed_public_url TEXT NOT NULL DEFAULT '',
+                auto_start INTEGER NOT NULL DEFAULT 0,
+                updated_at REAL NOT NULL DEFAULT 0
+            );
+
+            CREATE TABLE IF NOT EXISTS remote_nodes (
+                node_id TEXT PRIMARY KEY,
+                node_name TEXT NOT NULL DEFAULT '',
+                os TEXT NOT NULL DEFAULT '',
+                arch TEXT NOT NULL DEFAULT '',
+                version TEXT NOT NULL DEFAULT '',
+                providers_json TEXT NOT NULL DEFAULT '[]',
+                default_cwd TEXT NOT NULL DEFAULT '',
+                owner_user_id TEXT NOT NULL DEFAULT 'owner',
+                created_at REAL NOT NULL,
+                last_seen_at REAL NOT NULL,
+                revoked_at REAL
+            );
+            CREATE INDEX IF NOT EXISTS idx_remote_nodes_active
+                ON remote_nodes(revoked_at, last_seen_at DESC);
             "#,
         )?;
 
@@ -507,6 +554,9 @@ impl Database {
         }
         if !agent_cols.contains("personality") {
             conn.execute("ALTER TABLE agents ADD COLUMN personality TEXT NOT NULL DEFAULT ''", [])?;
+        }
+        if !agent_cols.contains("node_id") {
+            conn.execute("ALTER TABLE agents ADD COLUMN node_id TEXT NOT NULL DEFAULT ''", [])?;
         }
 
         let room_cols = Self::table_columns(&conn, "rooms")?;
@@ -1115,6 +1165,7 @@ impl Database {
             default_cwd: row.get("default_cwd")?,
             sandbox_mode: row.get("sandbox_mode")?,
             enabled_skills,
+            node_id: row.get("node_id").unwrap_or_default(),
             created_at: row.get("created_at")?,
             updated_at: row.get("updated_at")?,
         })

@@ -119,6 +119,9 @@ pub struct Agent {
     pub default_cwd: String,
     pub sandbox_mode: String,
     pub enabled_skills: Vec<String>,
+    /// Execution host node ID (`""` or `"local"` = local machine; otherwise a joined edge node ID).
+    #[serde(default)]
+    pub node_id: String,
     pub created_at: f64,
     pub updated_at: f64,
 }
@@ -147,6 +150,8 @@ pub struct CreateAgentInput {
     pub sandbox_mode: String,
     #[serde(default)]
     pub enabled_skills: Vec<String>,
+    #[serde(default)]
+    pub node_id: String,
 }
 
 fn default_emoji() -> String {
@@ -175,4 +180,5 @@ pub struct UpdateAgentInput {
     pub default_cwd: Option<String>,
     pub sandbox_mode: Option<String>,
     pub enabled_skills: Option<Vec<String>>,
+    pub node_id: Option<String>,
 }

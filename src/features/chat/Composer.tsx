@@ -12,6 +12,7 @@ import type { MentionItem } from "@/shared/mentions/types";
 import { ipc } from "@/shared/api/ipcClient";
 import { useImeInput } from "@/shared/hooks/useImeInput";
 import { useResizablePane } from "@/shared/hooks/useResizablePane";
+import { useViewportMode } from "@/shared/hooks/useViewportMode";
 import type { Attachment, Room } from "@/shared/types/domain";
 import { AtIcon, FolderIcon } from "@/shared/ui/Icons";
 import { fileBadgeInfo, formatFileSize } from "@/shared/utils/formatters";
@@ -60,6 +61,7 @@ export const Composer: React.FC<ComposerProps> = ({ room }) => {
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const { isMobile } = useViewportMode();
 
   const composerPane = useResizablePane({
     storageKey: "one_composer_height",
@@ -77,6 +79,22 @@ export const Composer: React.FC<ComposerProps> = ({ room }) => {
     setMentionQuery(null);
     setMentionSourceFilter("all");
   }, [room.id]);
+
+  // Smooth auto-growing height for the compact single-row mobile input bar.
+  useEffect(() => {
+    const ta = textareaRef.current;
+    if (!ta) return;
+    if (!isMobile) {
+      ta.style.height = "";
+      return;
+    }
+    if (!draft) {
+      ta.style.height = "36px";
+      return;
+    }
+    ta.style.height = "auto";
+    ta.style.height = `${Math.max(36, Math.min(ta.scrollHeight, 108))}px`;
+  }, [draft, isMobile]);
 
   const mentionCtx = useMemo(
     () => ({ room, workspaces, projectDocs, skills, t }),
@@ -239,13 +257,66 @@ export const Composer: React.FC<ComposerProps> = ({ room }) => {
   const extraHeight =
     (attachments.length > 0 ? 44 : 0) + (references.length > 0 ? 34 : 0);
 
+  const placeholderText =
+    room.kind === "self"
+      ? room.members.length > 0
+        ? t("chat:composer.selfMemoAssistPlaceholder")
+        : t("chat:composer.selfMemoPlaceholder")
+      : t("chat:composer.placeholder");
+
+  const canSend =
+    !sending &&
+    !uploading &&
+    Boolean(draft.trim() || attachments.length > 0 || references.length > 0);
+
+  const handleTextareaFocus = () => {
+    if (!isMobile) return;
+    // Keep the newest chat message visible right above the compact bar once the soft keyboard opens.
+    window.setTimeout(() => {
+      const list = document.querySelector(".mobile-chat-stage .message-list");
+      if (list) {
+        list.scrollTop = list.scrollHeight;
+      }
+    }, 240);
+  };
+
+  const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const files: File[] = [];
+    for (const item of Array.from(e.clipboardData.items || [])) {
+      if (item.kind === "file") {
+        const f = item.getAsFile();
+        if (f) files.push(f);
+      }
+    }
+    if (files.length > 0) {
+      e.preventDefault();
+      void uploadFiles(files);
+    }
+  };
+
+  const triggerMentionButton = () => {
+    const next = `${draft}${draft && !draft.endsWith(" ") ? " " : ""}@`;
+    setDraft(next);
+    setMentionQuery("");
+    setMentionSourceFilter("all");
+    setMentionIdx(0);
+    window.setTimeout(() => textareaRef.current?.focus(), 0);
+  };
+
   return (
     <div
-      className="composer-wrap"
+      className={`composer-wrap ${isMobile ? "is-mobile-composer" : ""}`}
       data-tour="chat-composer"
-      style={{
-        height: extraHeight > 0 ? Math.max(composerPane.size, 168 + extraHeight) : composerPane.size,
-      }}
+      style={
+        isMobile
+          ? undefined
+          : {
+              height:
+                extraHeight > 0
+                  ? Math.max(composerPane.size, 168 + extraHeight)
+                  : composerPane.size,
+            }
+      }
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
         e.preventDefault();
@@ -254,12 +325,14 @@ export const Composer: React.FC<ComposerProps> = ({ room }) => {
         }
       }}
     >
-      <div
-        className={`resize-handle-y ${composerPane.dragging ? "active" : ""}`}
-        role="separator"
-        aria-orientation="horizontal"
-        {...composerPane.handleProps}
-      />
+      {!isMobile && (
+        <div
+          className={`resize-handle-y ${composerPane.dragging ? "active" : ""}`}
+          role="separator"
+          aria-orientation="horizontal"
+          {...composerPane.handleProps}
+        />
+      )}
 
       {mentionQuery !== null && availableSources.length > 0 && (
         <MentionMenu
@@ -276,48 +349,44 @@ export const Composer: React.FC<ComposerProps> = ({ room }) => {
         />
       )}
 
-      <div className="composer-toolbar">
-        {availableSources.length > 0 && (
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files?.length) void uploadFiles(e.target.files);
+          e.target.value = "";
+        }}
+      />
+
+      {!isMobile && (
+        <div className="composer-toolbar">
+          {availableSources.length > 0 && (
+            <button
+              type="button"
+              className="tool-icon-btn"
+              title={t("chat:composer.mentionTip")}
+              onClick={triggerMentionButton}
+            >
+              <AtIcon size={17} />
+            </button>
+          )}
           <button
             type="button"
             className="tool-icon-btn"
-            title={t("chat:composer.mentionTip")}
-            onClick={() => {
-              const next = `${draft}${draft && !draft.endsWith(" ") ? " " : ""}@`;
-              setDraft(next);
-              setMentionQuery("");
-              setMentionSourceFilter("all");
-              setMentionIdx(0);
-              window.setTimeout(() => textareaRef.current?.focus(), 0);
-            }}
+            title={t("chat:composer.attachTip")}
+            onClick={() => fileInputRef.current?.click()}
           >
-            <AtIcon size={17} />
+            <FolderIcon size={17} />
           </button>
-        )}
-        <button
-          type="button"
-          className="tool-icon-btn"
-          title={t("chat:composer.attachTip")}
-          onClick={() => fileInputRef.current?.click()}
-        >
-          <FolderIcon size={17} />
-        </button>
-        <input
-          ref={fileInputRef}
-          type="file"
-          multiple
-          className="hidden"
-          onChange={(e) => {
-            if (e.target.files?.length) void uploadFiles(e.target.files);
-            e.target.value = "";
-          }}
-        />
-        {uploading && (
-          <span style={{ fontSize: 12, color: "var(--text-muted)", marginLeft: 6 }}>
-            {t("chat:composer.uploading")}
-          </span>
-        )}
-      </div>
+          {uploading && (
+            <span style={{ fontSize: 12, color: "var(--text-muted)", marginLeft: 6 }}>
+              {t("chat:composer.uploading")}
+            </span>
+          )}
+        </div>
+      )}
 
       {references.length > 0 && (
         <ReferenceChipBar
@@ -377,61 +446,100 @@ export const Composer: React.FC<ComposerProps> = ({ room }) => {
         </div>
       )}
 
-      <textarea
-        ref={textareaRef}
-        className="composer-textarea"
-        rows={3}
-        value={draft}
-        placeholder={
-          room.kind === "self"
-            ? room.members.length > 0
-              ? t("chat:composer.selfMemoAssistPlaceholder")
-              : t("chat:composer.selfMemoPlaceholder")
-            : t("chat:composer.placeholder")
-        }
-        onChange={(e) => {
-          setDraft(e.target.value);
-          detectMention(e.target.value, e.target.selectionStart || 0);
-        }}
-        onCompositionStart={ime.onCompositionStart}
-        onCompositionEnd={ime.onCompositionEnd}
-        onKeyDown={onKeyDown}
-        onPaste={(e) => {
-          const files: File[] = [];
-          for (const item of Array.from(e.clipboardData.items || [])) {
-            if (item.kind === "file") {
-              const f = item.getAsFile();
-              if (f) files.push(f);
-            }
-          }
-          if (files.length > 0) {
-            e.preventDefault();
-            void uploadFiles(files);
-          }
-        }}
-      />
+      {isMobile ? (
+        <>
+          {uploading && (
+            <div className="composer-mobile-uploading">{t("chat:composer.uploading")}</div>
+          )}
+          <div className="composer-mobile-row">
+            <div className="composer-mobile-tools">
+              {availableSources.length > 0 && (
+                <button
+                  type="button"
+                  className="composer-mobile-icon-btn"
+                  aria-label={t("chat:composer.mentionTip")}
+                  title={t("chat:composer.mentionTip")}
+                  onClick={triggerMentionButton}
+                >
+                  <AtIcon size={18} />
+                </button>
+              )}
+              <button
+                type="button"
+                className="composer-mobile-icon-btn"
+                aria-label={t("chat:composer.attachTip")}
+                title={t("chat:composer.attachTip")}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <FolderIcon size={18} />
+              </button>
+            </div>
+            <div className="composer-mobile-input-shell">
+              <textarea
+                ref={textareaRef}
+                className="composer-textarea"
+                rows={1}
+                enterKeyHint="send"
+                value={draft}
+                placeholder={placeholderText}
+                onFocus={handleTextareaFocus}
+                onChange={(e) => {
+                  setDraft(e.target.value);
+                  detectMention(e.target.value, e.target.selectionStart || 0);
+                }}
+                onCompositionStart={ime.onCompositionStart}
+                onCompositionEnd={ime.onCompositionEnd}
+                onKeyDown={onKeyDown}
+                onPaste={handlePaste}
+              />
+            </div>
+            <button
+              type="button"
+              className="btn btn-primary composer-mobile-send"
+              disabled={!canSend}
+              onClick={() => void handleSend()}
+            >
+              {t("common:actions.send")}
+            </button>
+          </div>
+        </>
+      ) : (
+        <>
+          <textarea
+            ref={textareaRef}
+            className="composer-textarea"
+            rows={3}
+            value={draft}
+            placeholder={placeholderText}
+            onChange={(e) => {
+              setDraft(e.target.value);
+              detectMention(e.target.value, e.target.selectionStart || 0);
+            }}
+            onCompositionStart={ime.onCompositionStart}
+            onCompositionEnd={ime.onCompositionEnd}
+            onKeyDown={onKeyDown}
+            onPaste={handlePaste}
+          />
 
-      <div className="composer-footer">
-        <span className="composer-hint">
-          {room.kind === "self"
-            ? room.members.length > 0
-              ? t("chat:composer.selfMemoAssistFooterHint")
-              : t("chat:composer.selfMemoFooterHint")
-            : t("chat:composer.footerHint")}
-        </span>
-        <button
-          type="button"
-          className="btn btn-primary"
-          disabled={
-            sending ||
-            uploading ||
-            (!draft.trim() && attachments.length === 0 && references.length === 0)
-          }
-          onClick={() => void handleSend()}
-        >
-          {t("common:actions.send")}
-        </button>
-      </div>
+          <div className="composer-footer">
+            <span className="composer-hint">
+              {room.kind === "self"
+                ? room.members.length > 0
+                  ? t("chat:composer.selfMemoAssistFooterHint")
+                  : t("chat:composer.selfMemoFooterHint")
+                : t("chat:composer.footerHint")}
+            </span>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={!canSend}
+              onClick={() => void handleSend()}
+            >
+              {t("common:actions.send")}
+            </button>
+          </div>
+        </>
+      )}
     </div>
   );
 };

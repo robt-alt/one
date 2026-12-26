@@ -41,6 +41,9 @@ export async function dispatchDomainEvent(
     case "provider_install_progress":
     case "maintenance_progress":
     case "app_update_progress":
+    case "remote_tunnel_status":
+    case "remote_nodes_changed":
+    case "remote_edge_status":
       await handlePlatformDomainEvent(payload, set, get);
       return;
   }

@@ -278,11 +278,7 @@ impl MaintenanceService {
             }
         };
 
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(fut);
-        } else {
-            tauri::async_runtime::spawn(fut);
-        }
+        crate::shared::runtime::spawn_bg(fut);
 
         Ok(initial)
     }
@@ -312,10 +308,6 @@ impl MaintenanceService {
             }
         };
 
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(fut);
-        } else {
-            tauri::async_runtime::spawn(fut);
-        }
+        crate::shared::runtime::spawn_bg(fut);
     }
 }

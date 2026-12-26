@@ -1,5 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
 import i18n from "@/i18n";
+import {
+  getActiveTransportMode,
+  isTauriRuntime,
+  loadRemoteConfig,
+  normalizeServerUrl,
+  setConnectionStatus,
+} from "@/shared/api/runtimeEnv";
 import type {
   Agent,
   AgentJournal,
@@ -17,6 +24,7 @@ import type {
   HarnessConversation,
   HarnessPreview,
   HarnessSourceMeta,
+  JoinHubClusterInput,
   LocalFilePreview,
   LocalRuntimeStatus,
   MaintenanceRunState,
@@ -33,6 +41,15 @@ import type {
   ProviderTestResult,
   ProviderUserConfig,
   QuickLaunchWorkOrderInput,
+  RemoteDeviceInfo,
+  RemoteEdgeWorkerStatus,
+  RemoteGatewayStatus,
+  RemoteHealthInfo,
+  RemoteNodeInfo,
+  RemotePairResponse,
+  RemotePairingOffer,
+  RemoteTunnelStatus,
+  SaveNamedTunnelConfigInput,
   ReworkWorkOrderInput,
   Room,
   RoomDoc,
@@ -83,13 +100,534 @@ export function formatAppError(err: unknown): string {
   return typeof err === "string" ? err : String(err);
 }
 
-async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+function generateClientMsgId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return `cmsg_${crypto.randomUUID()}`;
+  }
+  return `cmsg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+async function parseErrorPayload(res: Response): Promise<unknown> {
+  const text = await res.text().catch(() => "");
+  if (!text) return { message: `HTTP ${res.status} ${res.statusText}` };
   try {
-    return await invoke<T>(cmd, args);
-  } catch (err) {
-    throw new Error(formatAppError(err));
+    const parsed = JSON.parse(text) as { error?: unknown; code?: string; detail?: string; message?: string };
+    return parsed.error ?? parsed;
+  } catch {
+    return { message: text };
   }
 }
+
+function handleWebOnlyFallback<T>(cmd: string, args?: Record<string, unknown>): { handled: boolean; value?: T } {
+  if (cmd === "cmd_open_link") {
+    const href = typeof args?.href === "string" ? args.href.trim() : "";
+    if (/^https?:\/\//i.test(href)) {
+      window.open(href, "_blank", "noopener,noreferrer");
+    }
+    return { handled: true, value: undefined as unknown as T };
+  }
+  if (cmd === "cmd_pick_folder" || cmd === "cmd_pick_file") {
+    return {
+      handled: true,
+      value: { cancelled: true, path: "" } as unknown as T,
+    };
+  }
+  if (cmd === "cmd_get_app_update_state" || cmd === "cmd_check_app_update") {
+    return {
+      handled: true,
+      value: {
+        status: "unconfigured",
+        current_version: "web",
+        platform_target: "web",
+        configured: false,
+        trigger: "",
+        latest_version: "",
+        release_notes: "",
+        published_at: 0,
+        downloaded_bytes: 0,
+        total_bytes: 0,
+        percent: 0,
+        last_checked_at: 0,
+        error_code: "",
+        error_detail: "",
+      } as unknown as T,
+    };
+  }
+  return { handled: false };
+}
+
+async function callRemoteRpc<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  const fallback = handleWebOnlyFallback<T>(cmd, args);
+  if (fallback.handled) {
+    return fallback.value as T;
+  }
+
+  const cfg = loadRemoteConfig();
+  if (!cfg.serverUrl) {
+    setConnectionStatus("auth_required");
+    throw new Error(i18n.t("common:remote.errNoServer"));
+  }
+
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  };
+  if (cfg.deviceToken) {
+    headers.Authorization = `Bearer ${cfg.deviceToken}`;
+  }
+
+  let bodyPayload: Record<string, unknown> = args ? { ...args } : {};
+  if (cmd === "cmd_send_message" && bodyPayload.input && typeof bodyPayload.input === "object") {
+    const inp = bodyPayload.input as Record<string, unknown>;
+    if (!inp.client_msg_id) {
+      bodyPayload = {
+        ...bodyPayload,
+        input: { ...inp, client_msg_id: generateClientMsgId() },
+      };
+    }
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(`${cfg.serverUrl}/api/rpc/${encodeURIComponent(cmd)}`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(bodyPayload),
+    });
+  } catch (networkErr) {
+    setConnectionStatus(navigator.onLine ? "reconnecting" : "offline", String(networkErr));
+    throw new Error(i18n.t("common:remote.errNetwork"));
+  }
+
+  if (res.status === 401 || res.status === 403) {
+    const payload = await parseErrorPayload(res);
+    setConnectionStatus("auth_required", formatAppError(payload));
+    throw new Error(i18n.t("common:remote.errUnauthorized"));
+  }
+
+  if (!res.ok) {
+    const payload = await parseErrorPayload(res);
+    throw new Error(formatAppError(payload));
+  }
+
+  if (res.status === 204) {
+    return undefined as unknown as T;
+  }
+  const text = await res.text();
+  if (!text) return undefined as unknown as T;
+  return JSON.parse(text) as T;
+}
+
+async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  if (getActiveTransportMode() === "tauri" && isTauriRuntime()) {
+    try {
+      return await invoke<T>(cmd, args);
+    } catch (err) {
+      throw new Error(formatAppError(err));
+    }
+  }
+  return callRemoteRpc<T>(cmd, args);
+}
+
+/** Remote `one-daemon` connectivity, health probe, device pairing & short-lived WS ticket helpers. */
+export const remoteApi = {
+  async testHealth(serverUrl: string): Promise<RemoteHealthInfo> {
+    const base = normalizeServerUrl(serverUrl);
+    if (!base) {
+      throw new Error(i18n.t("common:remote.errNoServer"));
+    }
+    const started = performance.now();
+    const res = await fetch(`${base}/api/health`, { method: "GET" });
+    const latency_ms = Math.max(1, Math.round(performance.now() - started));
+    if (!res.ok) {
+      const payload = await parseErrorPayload(res);
+      throw new Error(formatAppError(payload));
+    }
+    const data = (await res.json().catch(() => ({}))) as Partial<RemoteHealthInfo>;
+    return {
+      ok: data.ok !== false,
+      version: data.version,
+      node_id: data.node_id,
+      node_name: data.node_name,
+      auth_required: data.auth_required,
+      latency_ms,
+    };
+  },
+
+  async pairDevice(
+    serverUrl: string,
+    pairingCode: string,
+    deviceName: string
+  ): Promise<RemotePairResponse> {
+    const base = normalizeServerUrl(serverUrl);
+    if (!base) throw new Error(i18n.t("common:remote.errNoServer"));
+    const res = await fetch(`${base}/api/auth/pair`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        pairing_code: pairingCode.trim(),
+        device_name: deviceName.trim(),
+      }),
+    });
+    if (!res.ok) {
+      const payload = await parseErrorPayload(res);
+      throw new Error(formatAppError(payload));
+    }
+    return (await res.json()) as RemotePairResponse;
+  },
+
+  async fetchWsTicket(): Promise<string> {
+    const cfg = loadRemoteConfig();
+    if (!cfg.serverUrl) throw new Error(i18n.t("common:remote.errNoServer"));
+    const headers: Record<string, string> = {};
+    if (cfg.deviceToken) {
+      headers.Authorization = `Bearer ${cfg.deviceToken}`;
+    }
+    const res = await fetch(`${cfg.serverUrl}/api/auth/ws-ticket`, {
+      method: "POST",
+      headers,
+    });
+    if (res.status === 401 || res.status === 403) {
+      throw new Error("401 Unauthorized");
+    }
+    if (!res.ok) {
+      const payload = await parseErrorPayload(res);
+      throw new Error(formatAppError(payload));
+    }
+    const data = (await res.json()) as { ticket?: string };
+    if (!data.ticket) {
+      throw new Error(i18n.t("common:remote.errInvalidTicket"));
+    }
+    return data.ticket;
+  },
+
+  async getGatewayStatus(): Promise<RemoteGatewayStatus | null> {
+    if (getActiveTransportMode() === "tauri" && isTauriRuntime()) {
+      try {
+        return await invoke<RemoteGatewayStatus>("cmd_get_remote_gateway_status");
+      } catch {
+        return null;
+      }
+    }
+    const cfg = loadRemoteConfig();
+    if (!cfg.serverUrl || !cfg.deviceToken) return null;
+    try {
+      const headers: Record<string, string> = {
+        Authorization: `Bearer ${cfg.deviceToken}`,
+      };
+      const [healthRes, devRes, tunnelRes, nodesRes, edgeRes] = await Promise.all([
+        fetch(`${cfg.serverUrl}/api/health`),
+        fetch(`${cfg.serverUrl}/api/auth/devices`, { headers }),
+        fetch(`${cfg.serverUrl}/api/tunnel/status`, { headers }).catch(() => null),
+        fetch(`${cfg.serverUrl}/api/nodes`, { headers }).catch(() => null),
+        fetch(`${cfg.serverUrl}/api/edge/status`, { headers }).catch(() => null),
+      ]);
+      const health = (await healthRes.json().catch(() => ({}))) as Partial<RemoteHealthInfo> & {
+        gateway_port?: number;
+      };
+      const devData = (await devRes.json().catch(() => ({ devices: [] }))) as {
+        devices?: RemoteDeviceInfo[];
+      };
+      const tunnel =
+        tunnelRes && tunnelRes.ok
+          ? ((await tunnelRes.json().catch(() => undefined)) as RemoteTunnelStatus | undefined)
+          : undefined;
+      const nodesData =
+        nodesRes && nodesRes.ok
+          ? ((await nodesRes.json().catch(() => ({ nodes: [] }))) as { nodes?: RemoteNodeInfo[] })
+          : { nodes: [] };
+      const edgeWorker =
+        edgeRes && edgeRes.ok
+          ? ((await edgeRes.json().catch(() => undefined)) as RemoteEdgeWorkerStatus | undefined)
+          : undefined;
+      return {
+        running: health.ok !== false,
+        host: "127.0.0.1",
+        port: health.gateway_port || 18765,
+        local_url: cfg.serverUrl,
+        node_id: health.node_id || "",
+        node_name: health.node_name || "one-daemon",
+        ws_clients: 1,
+        has_spa_dist: true,
+        paired_devices: devData.devices || [],
+        tunnel,
+        nodes: nodesData.nodes || [],
+        edge_worker: edgeWorker,
+      };
+    } catch {
+      return null;
+    }
+  },
+
+  async createPairingOffer(publicBaseUrl?: string): Promise<RemotePairingOffer> {
+    const cleanPublic = publicBaseUrl ? normalizeServerUrl(publicBaseUrl) : "";
+    if (getActiveTransportMode() === "tauri" && isTauriRuntime()) {
+      try {
+        return await invoke<RemotePairingOffer>("cmd_create_pairing_offer", {
+          publicBaseUrl: cleanPublic || null,
+        });
+      } catch (err) {
+        throw new Error(formatAppError(err));
+      }
+    }
+    const cfg = loadRemoteConfig();
+    const base = normalizeServerUrl(cfg.serverUrl);
+    if (!base) {
+      throw new Error(i18n.t("common:remote.errDaemonNotConfigured"));
+    }
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (cfg.deviceToken) {
+      headers.Authorization = `Bearer ${cfg.deviceToken}`;
+    }
+    const res = await fetch(`${base}/api/auth/pairing-offer`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ public_base_url: cleanPublic || base }),
+    });
+    if (!res.ok) {
+      const payload = await parseErrorPayload(res);
+      throw new Error(formatAppError(payload));
+    }
+    return (await res.json()) as RemotePairingOffer;
+  },
+
+  async revokeDevice(deviceId: string): Promise<boolean> {
+    if (getActiveTransportMode() === "tauri" && isTauriRuntime()) {
+      try {
+        return await invoke<boolean>("cmd_revoke_remote_device", { deviceId });
+      } catch (err) {
+        throw new Error(formatAppError(err));
+      }
+    }
+    const cfg = loadRemoteConfig();
+    if (!cfg.serverUrl) throw new Error(i18n.t("common:remote.errNoServer"));
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (cfg.deviceToken) {
+      headers.Authorization = `Bearer ${cfg.deviceToken}`;
+    }
+    const res = await fetch(`${cfg.serverUrl}/api/auth/devices/revoke`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ device_id: deviceId }),
+    });
+    if (!res.ok) {
+      const payload = await parseErrorPayload(res);
+      throw new Error(formatAppError(payload));
+    }
+    const data = (await res.json().catch(() => ({ revoked: true }))) as { revoked?: boolean };
+    return Boolean(data.revoked);
+  },
+
+  async listNodes(): Promise<RemoteNodeInfo[]> {
+    if (getActiveTransportMode() === "tauri" && isTauriRuntime()) {
+      try {
+        return await invoke<RemoteNodeInfo[]>("cmd_list_remote_nodes");
+      } catch {
+        return [];
+      }
+    }
+    const cfg = loadRemoteConfig();
+    if (!cfg.serverUrl || !cfg.deviceToken) return [];
+    try {
+      const res = await fetch(`${cfg.serverUrl}/api/nodes`, {
+        headers: { Authorization: `Bearer ${cfg.deviceToken}` },
+      });
+      if (!res.ok) return [];
+      const data = (await res.json().catch(() => ({ nodes: [] }))) as { nodes?: RemoteNodeInfo[] };
+      return data.nodes || [];
+    } catch {
+      return [];
+    }
+  },
+
+  async removeNode(nodeId: string): Promise<boolean> {
+    if (getActiveTransportMode() === "tauri" && isTauriRuntime()) {
+      try {
+        return await invoke<boolean>("cmd_remove_remote_node", { nodeId });
+      } catch (err) {
+        throw new Error(formatAppError(err));
+      }
+    }
+    const cfg = loadRemoteConfig();
+    if (!cfg.serverUrl) throw new Error(i18n.t("common:remote.errNoServer"));
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (cfg.deviceToken) headers.Authorization = `Bearer ${cfg.deviceToken}`;
+    const res = await fetch(`${cfg.serverUrl}/api/nodes/remove`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ node_id: nodeId }),
+    });
+    if (!res.ok) {
+      const payload = await parseErrorPayload(res);
+      throw new Error(formatAppError(payload));
+    }
+    const data = (await res.json().catch(() => ({ removed: true }))) as { removed?: boolean };
+    return Boolean(data.removed);
+  },
+
+  async getEdgeWorkerStatus(): Promise<RemoteEdgeWorkerStatus | null> {
+    if (getActiveTransportMode() === "tauri" && isTauriRuntime()) {
+      try {
+        return await invoke<RemoteEdgeWorkerStatus>("cmd_get_edge_worker_status");
+      } catch {
+        return null;
+      }
+    }
+    const cfg = loadRemoteConfig();
+    if (!cfg.serverUrl || !cfg.deviceToken) return null;
+    try {
+      const res = await fetch(`${cfg.serverUrl}/api/edge/status`, {
+        headers: { Authorization: `Bearer ${cfg.deviceToken}` },
+      });
+      if (!res.ok) return null;
+      return (await res.json()) as RemoteEdgeWorkerStatus;
+    } catch {
+      return null;
+    }
+  },
+
+  async joinHubCluster(input: JoinHubClusterInput): Promise<RemoteEdgeWorkerStatus> {
+    if (getActiveTransportMode() === "tauri" && isTauriRuntime()) {
+      try {
+        return await invoke<RemoteEdgeWorkerStatus>("cmd_join_hub_cluster", { input });
+      } catch (err) {
+        throw new Error(formatAppError(err));
+      }
+    }
+    const cfg = loadRemoteConfig();
+    if (!cfg.serverUrl) throw new Error(i18n.t("common:remote.errNoServer"));
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (cfg.deviceToken) headers.Authorization = `Bearer ${cfg.deviceToken}`;
+    const res = await fetch(`${cfg.serverUrl}/api/edge/join`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(input),
+    });
+    if (!res.ok) {
+      const payload = await parseErrorPayload(res);
+      throw new Error(formatAppError(payload));
+    }
+    return (await res.json()) as RemoteEdgeWorkerStatus;
+  },
+
+  async leaveHubCluster(): Promise<RemoteEdgeWorkerStatus> {
+    if (getActiveTransportMode() === "tauri" && isTauriRuntime()) {
+      try {
+        return await invoke<RemoteEdgeWorkerStatus>("cmd_leave_hub_cluster");
+      } catch (err) {
+        throw new Error(formatAppError(err));
+      }
+    }
+    const cfg = loadRemoteConfig();
+    if (!cfg.serverUrl) throw new Error(i18n.t("common:remote.errNoServer"));
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (cfg.deviceToken) headers.Authorization = `Bearer ${cfg.deviceToken}`;
+    const res = await fetch(`${cfg.serverUrl}/api/edge/leave`, {
+      method: "POST",
+      headers,
+      body: "{}",
+    });
+    if (!res.ok) {
+      const payload = await parseErrorPayload(res);
+      throw new Error(formatAppError(payload));
+    }
+    return (await res.json()) as RemoteEdgeWorkerStatus;
+  },
+
+  async getTunnelStatus(): Promise<RemoteTunnelStatus | null> {
+    if (getActiveTransportMode() === "tauri" && isTauriRuntime()) {
+      try {
+        return await invoke<RemoteTunnelStatus>("cmd_get_remote_tunnel_status");
+      } catch {
+        return null;
+      }
+    }
+    const cfg = loadRemoteConfig();
+    if (!cfg.serverUrl || !cfg.deviceToken) return null;
+    try {
+      const res = await fetch(`${cfg.serverUrl}/api/tunnel/status`, {
+        headers: { Authorization: `Bearer ${cfg.deviceToken}` },
+      });
+      if (!res.ok) return null;
+      return (await res.json()) as RemoteTunnelStatus;
+    } catch {
+      return null;
+    }
+  },
+
+  async startTunnel(mode?: "quick" | "named"): Promise<RemoteTunnelStatus> {
+    if (getActiveTransportMode() === "tauri" && isTauriRuntime()) {
+      try {
+        return await invoke<RemoteTunnelStatus>("cmd_start_remote_tunnel", {
+          mode: mode || null,
+        });
+      } catch (err) {
+        throw new Error(formatAppError(err));
+      }
+    }
+    const cfg = loadRemoteConfig();
+    if (!cfg.serverUrl) throw new Error(i18n.t("common:remote.errNoServer"));
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (cfg.deviceToken) headers.Authorization = `Bearer ${cfg.deviceToken}`;
+    const res = await fetch(`${cfg.serverUrl}/api/tunnel/start`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ mode: mode || null }),
+    });
+    if (!res.ok) {
+      const payload = await parseErrorPayload(res);
+      throw new Error(formatAppError(payload));
+    }
+    return (await res.json()) as RemoteTunnelStatus;
+  },
+
+  async stopTunnel(): Promise<RemoteTunnelStatus> {
+    if (getActiveTransportMode() === "tauri" && isTauriRuntime()) {
+      try {
+        return await invoke<RemoteTunnelStatus>("cmd_stop_remote_tunnel");
+      } catch (err) {
+        throw new Error(formatAppError(err));
+      }
+    }
+    const cfg = loadRemoteConfig();
+    if (!cfg.serverUrl) throw new Error(i18n.t("common:remote.errNoServer"));
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (cfg.deviceToken) headers.Authorization = `Bearer ${cfg.deviceToken}`;
+    const res = await fetch(`${cfg.serverUrl}/api/tunnel/stop`, {
+      method: "POST",
+      headers,
+      body: "{}",
+    });
+    if (!res.ok) {
+      const payload = await parseErrorPayload(res);
+      throw new Error(formatAppError(payload));
+    }
+    return (await res.json()) as RemoteTunnelStatus;
+  },
+
+  async saveNamedTunnelConfig(input: SaveNamedTunnelConfigInput): Promise<RemoteTunnelStatus> {
+    if (getActiveTransportMode() === "tauri" && isTauriRuntime()) {
+      try {
+        return await invoke<RemoteTunnelStatus>("cmd_save_named_tunnel_config", { input });
+      } catch (err) {
+        throw new Error(formatAppError(err));
+      }
+    }
+    const cfg = loadRemoteConfig();
+    if (!cfg.serverUrl) throw new Error(i18n.t("common:remote.errNoServer"));
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (cfg.deviceToken) headers.Authorization = `Bearer ${cfg.deviceToken}`;
+    const res = await fetch(`${cfg.serverUrl}/api/tunnel/config`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(input),
+    });
+    if (!res.ok) {
+      const payload = await parseErrorPayload(res);
+      throw new Error(formatAppError(payload));
+    }
+    return (await res.json()) as RemoteTunnelStatus;
+  },
+};
 
 export const ipc = {
   bootstrap: () => call<BootstrapPayload>("cmd_bootstrap"),

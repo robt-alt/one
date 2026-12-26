@@ -3,6 +3,7 @@ import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
 import { ipc } from "@/shared/api/ipcClient";
+import { SettingsSubpageShell } from "@/features/settings/SettingsSubpageShell";
 import { CollapsibleCard } from "@/shared/ui/CollapsibleCard";
 import { isDownloadActive, RuntimeProgressBar } from "@/shared/ui/RuntimeProgressBar";
 import { formatFileSize } from "@/shared/utils/formatters";
@@ -10,11 +11,13 @@ import { formatFileSize } from "@/shared/utils/formatters";
 interface LocalRuntimeCardProps {
   collapsed?: boolean;
   onToggle?: () => void;
+  onBack?: () => void;
 }
 
 export const LocalRuntimeCard: React.FC<LocalRuntimeCardProps> = ({
   collapsed = false,
   onToggle,
+  onBack,
 }) => {
   const { t } = useTranslation(["settings", "onboarding", "common"]);
   const settings = useAppStore((s) => s.settings);
@@ -135,23 +138,18 @@ export const LocalRuntimeCard: React.FC<LocalRuntimeCardProps> = ({
     </>
   );
 
-  return (
-    <CollapsibleCard
-      title={t("settings:localRuntime.title")}
-      dataTour="settings-local-runtime"
-      collapsed={collapsed}
-      onToggle={() => onToggle?.()}
-      summary={headerSummary}
-      actions={
-        <button
-          type="button"
-          className="btn btn-sm"
-          onClick={() => openModal({ type: "adminOnboarding" })}
-        >
-          {t("settings:localRuntime.openWizardBtn")}
-        </button>
-      }
+  const headerActions = (
+    <button
+      type="button"
+      className="btn btn-sm"
+      onClick={() => openModal({ type: "adminOnboarding" })}
     >
+      {t("settings:localRuntime.openWizardBtn")}
+    </button>
+  );
+
+  const bodyContent = (
+    <>
 
       {hw && (
         <div className="onboarding-hw-bar" style={{ marginBottom: 14 }}>
@@ -334,6 +332,34 @@ export const LocalRuntimeCard: React.FC<LocalRuntimeCardProps> = ({
           </div>
         )}
       </div>
+    </>
+  );
+
+  if (onBack) {
+    return (
+      <SettingsSubpageShell
+        title={t("settings:localRuntime.title")}
+        subtitle={t("settings:localRuntime.desc")}
+        dataTour="settings-local-runtime"
+        summary={headerSummary}
+        actions={headerActions}
+        onBack={onBack}
+      >
+        {bodyContent}
+      </SettingsSubpageShell>
+    );
+  }
+
+  return (
+    <CollapsibleCard
+      title={t("settings:localRuntime.title")}
+      dataTour="settings-local-runtime"
+      collapsed={collapsed}
+      onToggle={() => onToggle?.()}
+      summary={headerSummary}
+      actions={headerActions}
+    >
+      {bodyContent}
     </CollapsibleCard>
   );
 };

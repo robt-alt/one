@@ -10,7 +10,7 @@ import {
   type AppSliceCreator,
   type PlatformSlice,
 } from "@/app/store/types";
-import { ipc } from "@/shared/api/ipcClient";
+import { ipc, remoteApi } from "@/shared/api/ipcClient";
 import type { Message } from "@/shared/types/domain";
 import { getAncestorWorkspaceIds } from "@/shared/utils/workspaceTree";
 
@@ -182,6 +182,15 @@ export const createPlatformSlice: AppSliceCreator<PlatformSlice> = (set, get) =>
                 appUpdateStartedAt:
                   st.status === "downloading" || st.status === "installing" ? Date.now() : 0,
               });
+            }
+          })
+          .catch(() => {});
+        // Hydrate joined multi-machine cluster nodes in background without blocking first paint.
+        void remoteApi
+          .listNodes()
+          .then((nodes) => {
+            if (nodes.length > 0) {
+              set({ remoteNodes: nodes });
             }
           })
           .catch(() => {});

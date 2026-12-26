@@ -316,9 +316,5 @@ pub(crate) fn spawn_background<F>(fut: F) -> AbortHandle
 where
     F: std::future::Future<Output = ()> + Send + 'static,
 {
-    if let Ok(handle) = tokio::runtime::Handle::try_current() {
-        handle.spawn(fut).abort_handle()
-    } else {
-        tauri::async_runtime::spawn(fut).inner().abort_handle()
-    }
+    crate::shared::runtime::spawn_abortable(fut)
 }

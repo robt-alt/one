@@ -73,11 +73,7 @@ impl WorkService {
         let fut = async move {
             svc.run_auto_deliver_async(&order_id).await;
         };
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(fut);
-        } else {
-            tauri::async_runtime::spawn(fut);
-        }
+        crate::shared::runtime::spawn_bg(fut);
     }
 
     pub fn read_artifact_preview(

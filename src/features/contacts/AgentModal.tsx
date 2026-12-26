@@ -25,17 +25,85 @@ interface AgentModalProps {
 export const AgentModal: React.FC<AgentModalProps> = ({ existing, onClose }) => {
   const { t } = useTranslation(["contacts", "common"]);
   const providers = useAppStore((s) => s.providers);
+  const remoteNodes = useAppStore((s) => s.remoteNodes);
   const skills = useAppStore((s) => s.skills);
   const toast = useAppStore((s) => s.toast);
 
+  const remoteEdgeNodes = useMemo(
+    () => remoteNodes.filter((n) => !n.is_local),
+    [remoteNodes]
+  );
+
+  const [nodeId, setNodeId] = useState(() =>
+    existing?.node_id && existing.node_id !== "local" ? existing.node_id : ""
+  );
+
+  const selectedRemoteNode = useMemo(
+    () => (nodeId ? remoteEdgeNodes.find((n) => n.node_id === nodeId) || null : null),
+    [nodeId, remoteEdgeNodes]
+  );
+
   const selectableProviders = useMemo(() => {
+    if (selectedRemoteNode && selectedRemoteNode.providers.length > 0) {
+      const list = selectedRemoteNode.providers.map((pid) => {
+        const known = providers.find((p) => p.id === pid);
+        return known
+          ? { ...known, available: true }
+          : {
+              id: pid,
+              label: pid,
+              available: true,
+              description: "",
+            };
+      });
+      if (existing?.provider && !list.some((p) => p.id === existing.provider)) {
+        const current = providers.find((p) => p.id === existing.provider);
+        list.unshift(
+          current
+            ? current
+            : { id: existing.provider, label: existing.provider, available: false, description: "" }
+        );
+      }
+      return list;
+    }
     const ready = providers.filter((p) => p.available);
     if (existing?.provider && !ready.some((p) => p.id === existing.provider)) {
       const current = providers.find((p) => p.id === existing.provider);
       if (current) return [current, ...ready];
     }
     return ready;
-  }, [providers, existing?.provider]);
+  }, [providers, existing?.provider, selectedRemoteNode]);
+
+  const hostNodeOptions = useMemo(() => {
+    const opts = [
+      {
+        value: "",
+        label: t("contacts:modal.hostNodeLocal"),
+        description: t("contacts:modal.hostNodeLocalDesc"),
+      },
+      ...remoteEdgeNodes.map((n) => ({
+        value: n.node_id,
+        label: `${n.node_name} (${
+          n.online ? t("contacts:modal.hostNodeOnline") : t("contacts:modal.hostNodeOffline")
+        })`,
+        description:
+          [
+            n.os && n.arch ? `${n.os}/${n.arch}` : n.os || "",
+            n.providers.length > 0 ? n.providers.join(", ") : "",
+          ]
+            .filter(Boolean)
+            .join(" · ") || undefined,
+      })),
+    ];
+    if (nodeId && !remoteEdgeNodes.some((n) => n.node_id === nodeId)) {
+      opts.push({
+        value: nodeId,
+        label: `${nodeId} (${t("contacts:modal.hostNodeOffline")})`,
+        description: undefined,
+      });
+    }
+    return opts;
+  }, [remoteEdgeNodes, nodeId, t]);
 
   const [name, setName] = useState(existing?.name || "");
   const [title, setTitle] = useState(() => normalizeAgentRoleKey(existing?.title));
@@ -74,6 +142,25 @@ export const AgentModal: React.FC<AgentModalProps> = ({ existing, onClose }) => 
     }
   };
 
+  const handleNodeChange = (nextNodeId: string) => {
+    setNodeId(nextNodeId);
+    if (nextNodeId) {
+      const target = remoteEdgeNodes.find((n) => n.node_id === nextNodeId);
+      if (target && target.providers.length > 0 && !target.providers.includes(provider)) {
+        setProvider(target.providers[0]);
+        setModel("");
+        setEffort("");
+      }
+    } else {
+      const localReady = providers.filter((p) => p.available);
+      if (localReady.length > 0 && !localReady.some((p) => p.id === provider)) {
+        setProvider(localReady[0].id);
+        setModel("");
+        setEffort("");
+      }
+    }
+  };
+
   const presets = t("contacts:modal.personalityPresets", { returnObjects: true }) as string[];
 
   const toggleSkill = (id: string) => {
@@ -104,6 +191,7 @@ export const AgentModal: React.FC<AgentModalProps> = ({ existing, onClose }) => 
         avatar_color: color,
         role_prompt: rolePrompt.trim(),
         enabled_skills: enabledSkills,
+        node_id: nodeId,
       };
       if (existing) {
         await ipc.updateAgent(existing.id, payload);
@@ -208,6 +296,16 @@ export const AgentModal: React.FC<AgentModalProps> = ({ existing, onClose }) => 
             </button>
           ))}
         </div>
+      </div>
+
+      <div className="field" data-tour="agent-field-node">
+        <label className="field-label-text">{t("contacts:modal.hostNodeLabel")}</label>
+        <Select value={nodeId} onChange={handleNodeChange} options={hostNodeOptions} />
+        {selectedRemoteNode && (
+          <div className="remote-field-hint">
+            {t("contacts:modal.hostNodeRemoteHint", { node: selectedRemoteNode.node_name })}
+          </div>
+        )}
       </div>
 
       <div className="field-row">

@@ -10,6 +10,17 @@ use tracing_subscriber::EnvFilter;
 
 use crate::application::AppServices;
 use crate::infra::desktop::{badge::sync_unread_badge, tauri_bus::TauriEventBus};
+use crate::infra::providers::process_runner::register_remote_turn_dispatcher;
+use crate::infra::remote::{
+    auth::{resolve_node_identity, RemoteAuthManager},
+    edge_manager::ManagedEdgeWorker,
+    node_hub::NodeHub,
+    server::start_gateway_server,
+    static_files::resolve_dist_dir,
+    tunnel::ManagedTunnelManager,
+    ws_bus::{BroadcastEventBus, CompositeEventBus},
+    RemoteGatewayHandle, DEFAULT_REMOTE_GATEWAY_PORT,
+};
 use crate::infra::sqlite::{
     legacy_migration::migrate_legacy_if_needed,
     seed::{ensure_default_admin_agent, seed_defaults_if_empty},
@@ -72,18 +83,89 @@ pub fn run() {
                 .ensure_default(ws_cwd)
                 .expect("failed to ensure default workspace");
 
-            let bus = Arc::new(TauriEventBus::new(app.handle().clone(), db.clone()));
-            let services = AppServices::new(paths, db, bus);
+            let tauri_bus = Arc::new(TauriEventBus::new(app.handle().clone(), db.clone()));
+            let ws_bus = BroadcastEventBus::new();
+            let bus: Arc<dyn crate::shared::events::EventBus> = Arc::new(CompositeEventBus::new(vec![
+                tauri_bus,
+                Arc::new(ws_bus.clone()),
+            ]));
+            let (node_id, node_name) = resolve_node_identity(&paths.data_dir);
+            let remote_auth = Arc::new(RemoteAuthManager::new(
+                db.clone(),
+                node_id.clone(),
+                node_name.clone(),
+            ));
+            let tunnel_mgr =
+                ManagedTunnelManager::new(db.clone(), paths.runtime_dir.clone(), bus.clone());
+            let node_hub = NodeHub::new(db.clone(), node_id, node_name, bus.clone());
+            register_remote_turn_dispatcher(Arc::new(node_hub.clone()));
+            node_hub.start_sweeper();
+
+            let services = AppServices::new(paths, db, bus.clone());
+            let edge_worker = ManagedEdgeWorker::new(services.clone(), bus);
+            let dist_dir = resolve_dist_dir(None);
+            let gateway_handle = RemoteGatewayHandle::new(
+                remote_auth.clone(),
+                ws_bus.clone(),
+                tunnel_mgr.clone(),
+                node_hub.clone(),
+                edge_worker.clone(),
+                dist_dir.is_some(),
+            );
             let _ = services.rooms.open_or_create_self_memo();
             services.local_runtime.warmup_if_configured();
             services.maintenance.start_scheduler();
             services.journal_scheduler.start();
             services.updater.attach_app(app.handle().clone());
             services.updater.start_scheduler();
+            gateway_handle.start_edge_worker_if_joined();
             {
                 let pool = services.runtime_pool.clone();
                 tauri::async_runtime::spawn(async move {
                     pool.start_reaper();
+                });
+            }
+
+            // Start embedded local HTTP/WS Remote Gateway (`t3code`-style single port for
+            // Cloudflare Tunnel / Tailscale / LAN pairing from mobile & remote devices).
+            {
+                let gw_services = services.clone();
+                let gw_handle = gateway_handle.clone();
+                let bind_host = std::env::var("ONE_GATEWAY_HOST")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "127.0.0.1".to_string());
+                let preferred_port = std::env::var("ONE_GATEWAY_PORT")
+                    .ok()
+                    .and_then(|s| s.trim().parse::<u16>().ok())
+                    .unwrap_or(DEFAULT_REMOTE_GATEWAY_PORT);
+                tauri::async_runtime::spawn(async move {
+                    match start_gateway_server(
+                        &bind_host,
+                        preferred_port,
+                        true,
+                        gw_services,
+                        remote_auth,
+                        ws_bus,
+                        tunnel_mgr,
+                        node_hub,
+                        edge_worker,
+                        dist_dir,
+                    )
+                    .await
+                    {
+                        Ok((addr, shutdown_tx)) => {
+                            gw_handle.mark_started(addr, shutdown_tx);
+                            gw_handle.start_tunnel_if_auto_enabled();
+                            tracing::info!(
+                                "[remote:gateway] embedded gateway listening on http://{}",
+                                addr
+                            );
+                        }
+                        Err(err) => {
+                            tracing::warn!("[remote:gateway] failed to start embedded gateway: {}", err);
+                        }
+                    }
                 });
             }
 
@@ -113,6 +195,7 @@ pub fn run() {
             }
 
             app.manage(services);
+            app.manage(gateway_handle);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -237,11 +320,26 @@ pub fn run() {
             ipc::work::cmd_open_work_externally,
             ipc::interactions::cmd_list_pending_interactions,
             ipc::interactions::cmd_respond_runtime_interaction,
+            ipc::remote::cmd_get_remote_gateway_status,
+            ipc::remote::cmd_list_remote_nodes,
+            ipc::remote::cmd_remove_remote_node,
+            ipc::remote::cmd_create_pairing_offer,
+            ipc::remote::cmd_revoke_remote_device,
+            ipc::remote::cmd_get_remote_tunnel_status,
+            ipc::remote::cmd_start_remote_tunnel,
+            ipc::remote::cmd_stop_remote_tunnel,
+            ipc::remote::cmd_save_named_tunnel_config,
+            ipc::remote::cmd_get_edge_worker_status,
+            ipc::remote::cmd_join_hub_cluster,
+            ipc::remote::cmd_leave_hub_cluster,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app_handle, event| {
             if let tauri::RunEvent::Exit = event {
+                if let Some(gateway) = app_handle.try_state::<RemoteGatewayHandle>() {
+                    gateway.shutdown();
+                }
                 if let Some(services) = app_handle.try_state::<AppServices>() {
                     services.work.abort_all_running();
                     services.shutdown_runtime_pool();

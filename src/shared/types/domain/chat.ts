@@ -17,6 +17,7 @@ export interface Agent {
   default_cwd: string;
   sandbox_mode: string;
   enabled_skills: string[];
+  node_id?: string;
   created_at: number;
   updated_at: number;
 }

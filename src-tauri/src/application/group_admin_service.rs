@@ -191,6 +191,7 @@ pub async fn decide_next_speakers(
         default_cwd: room.cwd.clone(),
         sandbox_mode: "readonly".to_string(),
         enabled_skills: Vec::new(),
+        node_id: String::new(),
         created_at: 0.0,
         updated_at: 0.0,
     };

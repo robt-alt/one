@@ -113,5 +113,15 @@
   "updater.no_pending_update": "当前没有待安装的新版本，请先点击检查更新",
   "updater.check_failed": "检查更新失败：{{detail}}",
   "updater.download_failed": "下载更新包失败：{{detail}}",
-  "updater.install_failed": "安装更新失败：{{detail}}"
+  "updater.install_failed": "安装更新失败：{{detail}}",
+  "remote.node_offline": "目标宿主机节点（{{node_id}}）当前已离线，请确认对方电脑已打开 One",
+  "remote.node_disconnected": "目标宿主机节点（{{node_id}}）在执行过程中断开了连接",
+  "remote.invalid_pairing_code": "配对码已过期或已被使用，请在电脑端点击「刷新二维码」后重新扫码",
+  "remote.unauthorized": "当前设备凭证已失效或被移除，请重新扫码配对",
+  "remote.invalid_hub_url": "主控电脑地址格式不正确，请重新复制完整的邀请码",
+  "remote.gateway_not_ready": "本机远程网关尚未就绪，请稍后再试",
+  "remote.named_tunnel_incomplete": "固定域名配置不完整，请同时填写固定访问域名与 Cloudflare Tunnel Token",
+  "remote.tunnel_download_failed": "自动下载隧道组件失败，请检查网络连接后重试（{{detail}}）",
+  "remote.invalid_invite": "邀请码格式不正确，请回到主控电脑重新点「复制邀请码」再粘贴。",
+  "remote.join_failed": "加入主控电脑失败，请确认主控电脑已开机且通道已开启（{{detail}}）"
 }

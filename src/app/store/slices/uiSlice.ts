@@ -5,13 +5,25 @@ import {
 } from "@/app/store/persistence";
 import type { AppSliceCreator, AppState, UiSlice } from "@/app/store/types";
 import { ipc } from "@/shared/api/ipcClient";
+import { getConnectionSnapshot } from "@/shared/api/runtimeEnv";
 import { FEATURE_FLAGS } from "@/shared/config/features";
 import { loadUserProfile, saveUserProfile } from "@/shared/utils/userProfile";
 
 let toastSeq = 1;
 
+const initialConn = getConnectionSnapshot();
+
 export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
   tab: "messages",
+  mobileView: "list",
+  transportMode: initialConn.mode,
+  connectionStatus: initialConn.status,
+  remoteServerUrl: initialConn.serverUrl,
+  remoteConnectionError: initialConn.lastError,
+  remoteSetupOpen: false,
+  remoteTunnelStatus: null,
+  remoteNodes: [],
+  remoteEdgeStatus: null,
   vaultSubTab: "memories",
   vaultSelection: { kind: "global" },
   searchQuery: "",
@@ -51,7 +63,7 @@ export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
     }
     const prevTab = get().tab;
     set((s) => {
-      const patch: Partial<AppState> = { tab };
+      const patch: Partial<AppState> = { tab, mobileView: "list" };
       if (tab !== prevTab) {
         patch.localFileDockTarget = null;
         patch.localFileDockHistory = [];
@@ -67,7 +79,7 @@ export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
         patch.activeProjectSpaceRootId = null;
         patch.projectSpaceSelectedDocId = null;
       }
-      return s.tab === tab && tab !== "projectSpace" ? {} : patch;
+      return s.tab === tab && s.mobileView === "list" && tab !== "projectSpace" ? {} : patch;
     });
     if (tab === "messages") {
       const activeId = get().activeRoomId;
@@ -79,6 +91,27 @@ export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
       }
     }
   },
+
+  setMobileView: (mobileView) => set({ mobileView }),
+
+  syncConnectionState: (patch) =>
+    set((s) => {
+      if (
+        s.transportMode === patch.transportMode &&
+        s.connectionStatus === patch.connectionStatus &&
+        s.remoteServerUrl === patch.remoteServerUrl &&
+        s.remoteConnectionError === patch.remoteConnectionError
+      ) {
+        return {};
+      }
+      return patch;
+    }),
+
+  openRemoteSetup: () => set({ remoteSetupOpen: true }),
+  closeRemoteSetup: () => set({ remoteSetupOpen: false }),
+  setRemoteTunnelStatus: (remoteTunnelStatus) => set({ remoteTunnelStatus }),
+  setRemoteNodes: (remoteNodes) => set({ remoteNodes }),
+  setRemoteEdgeStatus: (remoteEdgeStatus) => set({ remoteEdgeStatus }),
 
   setVaultSubTab: (sub) =>
     set((s) => ({
@@ -94,12 +127,14 @@ export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
     set({
       vaultSelection: sel,
       vaultSubTab: sel.kind === "skills" ? "skills" : "memories",
+      mobileView: "detail",
     }),
   openProjectVault: (rootWorkspaceId) => {
     if (!FEATURE_FLAGS.VAULT_ENABLED) return;
     const cleanRoot = (rootWorkspaceId || "").trim();
     set({
       tab: "vault",
+      mobileView: "detail",
       vaultSubTab: "memories",
       vaultSelection: cleanRoot
         ? { kind: "project", rootWorkspaceId: cleanRoot }
@@ -147,7 +182,8 @@ export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
     }
   },
 
-  selectAgent: (agentId) => set({ activeAgentId: agentId }),
+  selectAgent: (agentId) =>
+    set({ activeAgentId: agentId, mobileView: agentId ? "detail" : "list" }),
   openProviderSetup: (providerId) => set({ tab: "settings", setupProviderId: providerId }),
   closeProviderSetup: () => set({ setupProviderId: null }),
   openModal: (modal) => {

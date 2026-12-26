@@ -189,6 +189,55 @@ export const ArrowUpRightIcon: React.FC<IconProps> = ({ size = 12, className }) 
   </svg>
 );
 
+export const LinkIcon: React.FC<IconProps> = ({ size = 15, className }) => (
+  <svg viewBox="0 0 24 24" width={size} height={size} className={className} fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+    <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+  </svg>
+);
+
+export const SmartphoneIcon: React.FC<IconProps> = ({ size = 16, className }) => (
+  <svg viewBox="0 0 24 24" width={size} height={size} className={className} fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <rect x="6" y="2.5" width="12" height="19" rx="2.5" />
+    <line x1="11" y1="18" x2="13" y2="18" />
+  </svg>
+);
+
+export const MonitorIcon: React.FC<IconProps> = ({ size = 16, className }) => (
+  <svg viewBox="0 0 24 24" width={size} height={size} className={className} fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <rect x="2.5" y="3.5" width="19" height="13" rx="2.2" />
+    <line x1="8" y1="20.5" x2="16" y2="20.5" />
+    <line x1="12" y1="16.5" x2="12" y2="20.5" />
+  </svg>
+);
+
+export const ShieldCheckIcon: React.FC<IconProps> = ({ size = 15, className }) => (
+  <svg viewBox="0 0 24 24" width={size} height={size} className={className} fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+    <polyline points="9 12 11 14 15 10" />
+  </svg>
+);
+
+export const MoreHorizontalIcon: React.FC<IconProps> = ({ size = 18, className }) => (
+  <svg viewBox="0 0 24 24" width={size} height={size} className={className} fill="currentColor" aria-hidden="true">
+    <circle cx="5" cy="12" r="1.8" />
+    <circle cx="12" cy="12" r="1.8" />
+    <circle cx="19" cy="12" r="1.8" />
+  </svg>
+);
+
+export const QrCodeIcon: React.FC<IconProps> = ({ size = 18, className }) => (
+  <svg viewBox="0 0 24 24" width={size} height={size} className={className} fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <rect x="3" y="3" width="7" height="7" rx="1.2" />
+    <rect x="14" y="3" width="7" height="7" rx="1.2" />
+    <rect x="3" y="14" width="7" height="7" rx="1.2" />
+    <path d="M14 14h3v3h-3z" />
+    <path d="M17 17h4v4h-4" />
+    <path d="M14 21h.01" />
+    <path d="M21 14h.01" />
+  </svg>
+);
+
 export const BrandWatermarkIcon: React.FC = () => (
   <img
     src={oneLogo}

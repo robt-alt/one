@@ -1,4 +1,5 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
+import { getActiveTransportMode, isTauriRuntime, loadRemoteConfig } from "@/shared/api/runtimeEnv";
 
 /** Normalize path strings across macOS & Windows without exposing trailing slashes. */
 export function normalizePath(raw?: string | null): string {
@@ -16,26 +17,45 @@ export function folderBaseName(raw?: string | null): string {
   return parts.length ? parts[parts.length - 1] : norm;
 }
 
+function buildRemoteUploadUrl(file: string): string {
+  const cfg = loadRemoteConfig();
+  const base = cfg.serverUrl || "";
+  const encoded = encodeURIComponent(file);
+  const tokenQuery = cfg.deviceToken ? `?token=${encodeURIComponent(cfg.deviceToken)}` : "";
+  return `${base}/api/uploads/${encoded}${tokenQuery}`;
+}
+
 /**
- * Resolve stored upload URLs or absolute local file paths into a Tauri WebView-loadable URL.
- * Supports newly uploaded `uploads/<file>`, legacy migrated `/api/uploads/<file>`, and raw file paths.
+ * Resolve stored upload URLs or absolute local file paths into a displayable URL.
+ * Uses Tauri `convertFileSrc` on desktop and authenticated HTTP URLs in Web/Mobile/Remote mode.
  */
 export function resolveMediaSrc(urlOrPath: string, uploadsDir: string, fallbackPath?: string): string {
   const raw = (urlOrPath || "").trim();
-  if (raw.startsWith("http://") || raw.startsWith("https://") || raw.startsWith("data:") || raw.startsWith("asset:")) {
+  if (raw.startsWith("http://") || raw.startsWith("https://") || raw.startsWith("data:") || raw.startsWith("asset:") || raw.startsWith("blob:")) {
     return raw;
   }
 
-  const sep = uploadsDir.includes("\\") ? "\\" : "/";
-  const baseUploads = normalizePath(uploadsDir);
+  const useTauriLocal = getActiveTransportMode() === "tauri" && isTauriRuntime();
 
   if (raw.startsWith("/api/uploads/")) {
     const file = raw.slice("/api/uploads/".length);
-    if (baseUploads && file) return convertFileSrc(`${baseUploads}${sep}${file}`);
+    if (!file) return "";
+    if (!useTauriLocal) return buildRemoteUploadUrl(file);
+    const sep = uploadsDir.includes("\\") ? "\\" : "/";
+    const baseUploads = normalizePath(uploadsDir);
+    if (baseUploads) return convertFileSrc(`${baseUploads}${sep}${file}`);
   }
   if (raw.startsWith("uploads/")) {
     const file = raw.slice("uploads/".length);
-    if (baseUploads && file) return convertFileSrc(`${baseUploads}${sep}${file}`);
+    if (!file) return "";
+    if (!useTauriLocal) return buildRemoteUploadUrl(file);
+    const sep = uploadsDir.includes("\\") ? "\\" : "/";
+    const baseUploads = normalizePath(uploadsDir);
+    if (baseUploads) return convertFileSrc(`${baseUploads}${sep}${file}`);
+  }
+
+  if (!useTauriLocal) {
+    return "";
   }
 
   const candidate = fallbackPath?.trim() || raw;

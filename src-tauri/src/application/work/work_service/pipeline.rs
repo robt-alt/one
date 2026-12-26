@@ -189,11 +189,7 @@ impl WorkService {
                 .remove(&oid_for_task);
         };
 
-        let abort_handle = if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(fut).abort_handle()
-        } else {
-            tauri::async_runtime::spawn(fut).inner().abort_handle()
-        };
+        let abort_handle = crate::shared::runtime::spawn_abortable(fut);
         guard.insert(
             order_id,
             RunningPipelineHandle {

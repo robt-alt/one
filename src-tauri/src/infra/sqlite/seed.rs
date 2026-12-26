@@ -49,6 +49,7 @@ pub fn ensure_default_admin_agent(db: &Database, default_workspace: &str) -> App
             default_cwd: String::new(),
             sandbox_mode: "readonly".to_string(),
             enabled_skills: Vec::new(),
+            node_id: String::new(),
         })?
     };
 

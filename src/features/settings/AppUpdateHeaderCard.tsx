@@ -10,7 +10,7 @@ import { formatFileSize, formatFullDateTime } from "@/shared/utils/formatters";
 interface AppUpdateHeaderCardProps {
   title: string;
   subtitle: string;
-  actions: React.ReactNode;
+  actions?: React.ReactNode;
 }
 
 const PLATFORM_LABELS: Record<string, string> = {

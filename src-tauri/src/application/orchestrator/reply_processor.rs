@@ -878,6 +878,7 @@ mod tests {
                     default_cwd: String::new(),
                     sandbox_mode: "readonly".to_string(),
                     enabled_skills: vec![],
+                    node_id: String::new(),
                 })
                 .unwrap()
         };

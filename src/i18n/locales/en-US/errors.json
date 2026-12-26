@@ -113,5 +113,15 @@
   "updater.no_pending_update": "No pending update is ready to install — check for updates first",
   "updater.check_failed": "Failed to check for updates: {{detail}}",
   "updater.download_failed": "Failed to download update package: {{detail}}",
-  "updater.install_failed": "Failed to install update: {{detail}}"
+  "updater.install_failed": "Failed to install update: {{detail}}",
+  "remote.node_offline": "Target host node ({{node_id}}) is currently offline — make sure One is open on that computer",
+  "remote.node_disconnected": "Target host node ({{node_id}}) disconnected while executing this turn",
+  "remote.invalid_pairing_code": "This pairing code has expired or was already used — click \"Refresh QR\" on your computer and scan again",
+  "remote.unauthorized": "Device credentials expired or were revoked — please scan a fresh QR code to reconnect",
+  "remote.invalid_hub_url": "Invalid Hub URL — copy the complete invite code from your main computer",
+  "remote.gateway_not_ready": "Local remote gateway is not ready yet — please try again in a moment",
+  "remote.named_tunnel_incomplete": "Fixed tunnel settings are incomplete — provide both the fixed domain and Cloudflare Tunnel Token",
+  "remote.tunnel_download_failed": "Failed to download the tunnel component automatically — check your network and retry ({{detail}})",
+  "remote.invalid_invite": "Invalid invite code. Copy the full invite code from your main computer and paste again.",
+  "remote.join_failed": "Failed to join the Hub computer. Verify it is online and reachable ({{detail}})"
 }

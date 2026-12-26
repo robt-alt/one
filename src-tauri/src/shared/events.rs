@@ -9,6 +9,7 @@ use crate::domain::{
     message::Message,
     project_doc::ProjectDoc,
     provider::ProviderInstallState,
+    remote::{RemoteEdgeWorkerStatus, RemoteNodeInfo, RemoteTunnelStatus},
     room::Room,
     room_doc::RoomDoc,
     runtime_interaction::RuntimeInteractionRequest,
@@ -165,6 +166,15 @@ pub enum DomainEvent {
         request_id: String,
         decision: String,
     },
+
+    #[serde(rename = "remote_tunnel_status")]
+    RemoteTunnelStatus { status: RemoteTunnelStatus },
+
+    #[serde(rename = "remote_nodes_changed")]
+    RemoteNodesChanged { nodes: Vec<RemoteNodeInfo> },
+
+    #[serde(rename = "remote_edge_status")]
+    RemoteEdgeStatusChanged { status: RemoteEdgeWorkerStatus },
 }
 
 pub trait EventBus: Send + Sync {

@@ -192,17 +192,6 @@ pub async fn run_builtin_chat(
         model_id.trim()
     };
 
-    let base_url = match sidecar.ensure_running(effective_model).await {
-        Ok(u) => u,
-        Err(e) => {
-            return ProviderTurnResult {
-                returncode: 1,
-                error: e.to_string(),
-                ..Default::default()
-            }
-        }
-    };
-
     let mut messages = Vec::new();
     if !system_prompt.trim().is_empty() {
         messages.push(json!({ "role": "system", "content": system_prompt.trim() }));
@@ -241,169 +230,260 @@ pub async fn run_builtin_chat(
         }
     };
 
-    match client
-        .post(format!("{base_url}/v1/chat/completions"))
-        .header("Content-Type", "application/json")
-        .body(body_str)
-        .send()
-        .await
-    {
-        Ok(resp) => {
-            let status_code = resp.status();
-            if !status_code.is_success() {
-                let raw = resp.text().await.unwrap_or_default();
-                return ProviderTurnResult {
-                    returncode: status_code.as_u16() as i32,
-                    raw_stdout: raw.clone(),
-                    error: format!("Built-in runtime HTTP {status_code}: {raw}"),
-                    error_code: "provider.builtin_http_error".to_string(),
-                    error_params: json!({ "status": status_code.as_u16(), "detail": raw }),
-                    ..Default::default()
-                };
-            }
-
-            if use_stream {
-                let mut stream = resp.bytes_stream();
-                let mut buf = String::new();
-                let mut raw_text = String::new();
-                let mut explicit_thinking = String::new();
-                while let Some(chunk_res) = stream.next().await {
-                    let Ok(chunk) = chunk_res else {
-                        break;
+    // Attempt once against the running sidecar; if llama-server responds with transient HTTP 503
+    // (e.g. `"server is shutting down"` / `"Loading model"`) or a dead local socket, seamlessly
+    // restart the sidecar and replay the request once so routing never flakes.
+    let resp = {
+        let mut final_resp = None;
+        for attempt in 0..2 {
+            let base_url = if attempt == 0 {
+                sidecar.ensure_running(effective_model).await
+            } else {
+                sidecar.restart(effective_model).await
+            };
+            let base_url = match base_url {
+                Ok(u) => u,
+                Err(e) => {
+                    return ProviderTurnResult {
+                        returncode: 1,
+                        error: e.to_string(),
+                        ..Default::default()
                     };
-                    buf.push_str(&String::from_utf8_lossy(&chunk));
-                    while let Some(pos) = buf.find('\n') {
-                        let line = buf[..pos].trim().to_string();
-                        buf.drain(..=pos);
-                        let Some(data) = line.strip_prefix("data:").map(str::trim) else {
-                            continue;
-                        };
-                        if data.is_empty() || data == "[DONE]" {
+                }
+            };
+
+            match client
+                .post(format!("{base_url}/v1/chat/completions"))
+                .header("Content-Type", "application/json")
+                .body(body_str.clone())
+                .send()
+                .await
+            {
+                Ok(r) => {
+                    let status_code = r.status();
+                    if !status_code.is_success() {
+                        let raw = r.text().await.unwrap_or_default();
+                        if attempt == 0 && is_retryable_sidecar_http(status_code, &raw) {
+                            tracing::warn!(
+                                "[builtin_local] llama-server returned transient HTTP {} ({}); restarting sidecar and retrying once",
+                                status_code,
+                                raw.chars().take(160).collect::<String>()
+                            );
                             continue;
                         }
-                        if let Ok(v) = serde_json::from_str::<Value>(data) {
-                            let delta_obj = v
-                                .get("choices")
-                                .and_then(|c| c.as_array())
-                                .and_then(|a| a.first())
-                                .and_then(|c0| c0.get("delta"));
-                            let mut changed = false;
-                            if let Some(th) = delta_obj
-                                .and_then(|d| {
-                                    d.get("reasoning_content")
-                                        .or_else(|| d.get("reasoning"))
-                                        .or_else(|| d.get("thinking"))
-                                })
-                                .and_then(|s| s.as_str())
-                            {
-                                if !th.is_empty() {
-                                    explicit_thinking.push_str(th);
-                                    changed = true;
-                                }
-                            }
-                            if let Some(delta) = delta_obj
-                                .and_then(|d| d.get("content"))
-                                .and_then(|s| s.as_str())
-                            {
-                                if !delta.is_empty() {
-                                    raw_text.push_str(delta);
-                                    changed = true;
-                                }
-                            }
-                            if changed {
-                                let (tag_th, visible) = split_think_tags(&raw_text);
-                                let merged_th = if !explicit_thinking.is_empty() && !tag_th.is_empty() {
-                                    format!("{explicit_thinking}\n\n{tag_th}")
-                                } else if !explicit_thinking.is_empty() {
-                                    explicit_thinking.clone()
-                                } else {
-                                    tag_th
-                                };
-                                let act = if visible.is_empty() && !merged_th.is_empty() {
-                                    "thinking".to_string()
-                                } else {
-                                    String::new()
-                                };
-                                if let Some(ref cb) = on_stream {
-                                    cb(StreamProgress {
-                                        text: visible,
-                                        thinking: merged_th,
-                                        activity: act,
-                                        step_update: None,
-                                        session_id: None,
-                                    });
-                                }
-                            }
+                        return ProviderTurnResult {
+                            returncode: status_code.as_u16() as i32,
+                            raw_stdout: raw.clone(),
+                            error: format!("Built-in runtime HTTP {status_code}: {raw}"),
+                            error_code: "provider.builtin_http_error".to_string(),
+                            error_params: json!({ "status": status_code.as_u16(), "detail": raw }),
+                            ..Default::default()
+                        };
+                    }
+                    final_resp = Some(r);
+                    break;
+                }
+                Err(e) => {
+                    if attempt == 0 && is_retryable_sidecar_transport_err(&e) {
+                        tracing::warn!(
+                            "[builtin_local] llama-server local request failed ({}); restarting sidecar and retrying once",
+                            e
+                        );
+                        continue;
+                    }
+                    return ProviderTurnResult::coded_error(
+                        "",
+                        1,
+                        "provider.builtin_request_failed",
+                        json!({ "detail": e.to_string() }),
+                        format!("Built-in local model request failed: {e}"),
+                    );
+                }
+            }
+        }
+        match final_resp {
+            Some(r) => r,
+            None => {
+                return ProviderTurnResult::coded_error(
+                    "",
+                    1,
+                    "provider.builtin_request_failed",
+                    json!({ "detail": "Sidecar retry exhausted" }),
+                    "Built-in local model request failed after sidecar restart".to_string(),
+                );
+            }
+        }
+    };
+
+    if use_stream {
+        let mut stream = resp.bytes_stream();
+        let mut buf = String::new();
+        let mut raw_text = String::new();
+        let mut explicit_thinking = String::new();
+        while let Some(chunk_res) = stream.next().await {
+            let Ok(chunk) = chunk_res else {
+                break;
+            };
+            buf.push_str(&String::from_utf8_lossy(&chunk));
+            while let Some(pos) = buf.find('\n') {
+                let line = buf[..pos].trim().to_string();
+                buf.drain(..=pos);
+                let Some(data) = line.strip_prefix("data:").map(str::trim) else {
+                    continue;
+                };
+                if data.is_empty() || data == "[DONE]" {
+                    continue;
+                }
+                if let Ok(v) = serde_json::from_str::<Value>(data) {
+                    let delta_obj = v
+                        .get("choices")
+                        .and_then(|c| c.as_array())
+                        .and_then(|a| a.first())
+                        .and_then(|c0| c0.get("delta"));
+                    let mut changed = false;
+                    if let Some(th) = delta_obj
+                        .and_then(|d| {
+                            d.get("reasoning_content")
+                                .or_else(|| d.get("reasoning"))
+                                .or_else(|| d.get("thinking"))
+                        })
+                        .and_then(|s| s.as_str())
+                    {
+                        if !th.is_empty() {
+                            explicit_thinking.push_str(th);
+                            changed = true;
+                        }
+                    }
+                    if let Some(delta) = delta_obj
+                        .and_then(|d| d.get("content"))
+                        .and_then(|s| s.as_str())
+                    {
+                        if !delta.is_empty() {
+                            raw_text.push_str(delta);
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        let (tag_th, visible) = split_think_tags(&raw_text);
+                        let merged_th = if !explicit_thinking.is_empty() && !tag_th.is_empty() {
+                            format!("{explicit_thinking}\n\n{tag_th}")
+                        } else if !explicit_thinking.is_empty() {
+                            explicit_thinking.clone()
+                        } else {
+                            tag_th
+                        };
+                        let act = if visible.is_empty() && !merged_th.is_empty() {
+                            "thinking".to_string()
+                        } else {
+                            String::new()
+                        };
+                        if let Some(ref cb) = on_stream {
+                            cb(StreamProgress {
+                                text: visible,
+                                thinking: merged_th,
+                                activity: act,
+                                step_update: None,
+                                session_id: None,
+                            });
                         }
                     }
                 }
-                let (tag_th, visible) = split_think_tags(&raw_text);
-                let final_th = if !explicit_thinking.is_empty() && !tag_th.is_empty() {
-                    format!("{}\n\n{}", explicit_thinking.trim(), tag_th.trim())
-                } else if !explicit_thinking.is_empty() {
-                    explicit_thinking.trim().to_string()
-                } else {
-                    tag_th.trim().to_string()
-                };
-                return ProviderTurnResult {
-                    text: visible.trim().to_string(),
-                    thinking: final_th,
-                    session_id: String::new(),
-                    returncode: 0,
-                    raw_stdout: String::new(),
-                    raw_stderr: String::new(),
-                    error: String::new(),
-                    ..Default::default()
-                };
-            }
-
-            let raw = resp.text().await.unwrap_or_default();
-            let parsed = serde_json::from_str::<Value>(&raw).unwrap_or(Value::Null);
-            let msg_obj = parsed
-                .get("choices")
-                .and_then(|c| c.as_array())
-                .and_then(|a| a.first())
-                .and_then(|first| first.get("message"));
-            let explicit_th = msg_obj
-                .and_then(|m| {
-                    m.get("reasoning_content")
-                        .or_else(|| m.get("reasoning"))
-                        .or_else(|| m.get("thinking"))
-                })
-                .and_then(|s| s.as_str())
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            let raw_content = msg_obj
-                .and_then(|m| m.get("content"))
-                .and_then(|c| c.as_str())
-                .unwrap_or("");
-            let (tag_th, visible) = split_think_tags(raw_content);
-            let final_th = if !explicit_th.is_empty() && !tag_th.is_empty() {
-                format!("{explicit_th}\n\n{tag_th}")
-            } else if !explicit_th.is_empty() {
-                explicit_th
-            } else {
-                tag_th
-            };
-
-            ProviderTurnResult {
-                text: visible.trim().to_string(),
-                thinking: final_th,
-                session_id: String::new(),
-                returncode: 0,
-                raw_stdout: raw,
-                raw_stderr: String::new(),
-                error: String::new(),
-                ..Default::default()
             }
         }
-        Err(e) => ProviderTurnResult::coded_error(
-            "",
-            1,
-            "provider.builtin_request_failed",
-            json!({ "detail": e.to_string() }),
-            format!("Built-in local model request failed: {e}"),
-        ),
+        let (tag_th, visible) = split_think_tags(&raw_text);
+        let final_th = if !explicit_thinking.is_empty() && !tag_th.is_empty() {
+            format!("{}\n\n{}", explicit_thinking.trim(), tag_th.trim())
+        } else if !explicit_thinking.is_empty() {
+            explicit_thinking.trim().to_string()
+        } else {
+            tag_th.trim().to_string()
+        };
+        return ProviderTurnResult {
+            text: visible.trim().to_string(),
+            thinking: final_th,
+            session_id: String::new(),
+            returncode: 0,
+            raw_stdout: String::new(),
+            raw_stderr: String::new(),
+            error: String::new(),
+            ..Default::default()
+        };
+    }
+
+    let raw = resp.text().await.unwrap_or_default();
+    let parsed = serde_json::from_str::<Value>(&raw).unwrap_or(Value::Null);
+    let msg_obj = parsed
+        .get("choices")
+        .and_then(|c| c.as_array())
+        .and_then(|a| a.first())
+        .and_then(|first| first.get("message"));
+    let explicit_th = msg_obj
+        .and_then(|m| {
+            m.get("reasoning_content")
+                .or_else(|| m.get("reasoning"))
+                .or_else(|| m.get("thinking"))
+        })
+        .and_then(|s| s.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let raw_content = msg_obj
+        .and_then(|m| m.get("content"))
+        .and_then(|c| c.as_str())
+        .unwrap_or("");
+    let (tag_th, visible) = split_think_tags(raw_content);
+    let final_th = if !explicit_th.is_empty() && !tag_th.is_empty() {
+        format!("{explicit_th}\n\n{tag_th}")
+    } else if !explicit_th.is_empty() {
+        explicit_th
+    } else {
+        tag_th
+    };
+
+    ProviderTurnResult {
+        text: visible.trim().to_string(),
+        thinking: final_th,
+        session_id: String::new(),
+        returncode: 0,
+        raw_stdout: raw,
+        raw_stderr: String::new(),
+        error: String::new(),
+        ..Default::default()
+    }
+}
+
+fn is_retryable_sidecar_http(status: reqwest::StatusCode, raw_body: &str) -> bool {
+    if status == reqwest::StatusCode::SERVICE_UNAVAILABLE {
+        return true;
+    }
+    let low = raw_body.to_ascii_lowercase();
+    low.contains("server is shutting down") || low.contains("loading model")
+}
+
+fn is_retryable_sidecar_transport_err(err: &reqwest::Error) -> bool {
+    if err.is_timeout() {
+        return false;
+    }
+    err.is_connect() || err.is_request()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retryable_sidecar_503_classifier_works() {
+        assert!(is_retryable_sidecar_http(
+            reqwest::StatusCode::SERVICE_UNAVAILABLE,
+            r#"{"error":{"code":503,"message":"server is shutting down","type":"unavailable_error"}}"#
+        ));
+        assert!(is_retryable_sidecar_http(
+            reqwest::StatusCode::SERVICE_UNAVAILABLE,
+            r#"{"error":{"code":503,"message":"Loading model"}}"#
+        ));
+        assert!(!is_retryable_sidecar_http(
+            reqwest::StatusCode::BAD_REQUEST,
+            r#"{"error":{"code":400,"message":"invalid request"}}"#
+        ));
     }
 }

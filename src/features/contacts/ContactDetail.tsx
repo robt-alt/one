@@ -15,6 +15,7 @@ export const ContactDetail: React.FC = () => {
   const memories = useAppStore((s) => s.memories);
   const skills = useAppStore((s) => s.skills);
   const providers = useAppStore((s) => s.providers);
+  const remoteNodes = useAppStore((s) => s.remoteNodes);
   const defaultAdminId = useAppStore((s) => s.settings.default_admin_agent_id);
 
   const openDmWithAgent = useAppStore((s) => s.openDmWithAgent);
@@ -33,6 +34,20 @@ export const ContactDetail: React.FC = () => {
   }
 
   const prov = providers.find((p) => p.id === agent.provider);
+  const localNode = remoteNodes.find((n) => n.is_local);
+  const rawNodeId = (agent.node_id || "").trim();
+  const isRemoteBound = Boolean(
+    rawNodeId && rawNodeId !== "local" && rawNodeId !== localNode?.node_id
+  );
+  const boundNode = isRemoteBound
+    ? remoteNodes.find((n) => n.node_id === rawNodeId && !n.is_local) || null
+    : null;
+  const isExecutionReady = isRemoteBound
+    ? Boolean(
+        boundNode?.online &&
+          (boundNode.providers.length === 0 || boundNode.providers.includes(agent.provider))
+      )
+    : Boolean(prov?.available);
   const isDefaultAdmin = agent.id === defaultAdminId;
   const myRooms = rooms.filter((r) => r.members.some((m) => m.id === agent.id));
   const myMemories = memories.filter(
@@ -58,11 +73,19 @@ export const ContactDetail: React.FC = () => {
                   {agent.title && <span className="badge">{getAgentRoleLabel(agent.title, t)}</span>}
                   {agent.personality && <span className="badge primary">{agent.personality}</span>}
                   <span className="badge provider">{prov?.label || agent.provider}</span>
+                  {isRemoteBound && (
+                    <span className={`badge ${boundNode?.online ? "ok" : "warn"}`}>
+                      🖥 {boundNode ? boundNode.node_name : rawNodeId} ·{" "}
+                      {boundNode?.online
+                        ? t("contacts:modal.hostNodeOnline")
+                        : t("contacts:modal.hostNodeOffline")}
+                    </span>
+                  )}
                   <span className="badge">
                     {t(`common:sandbox.${agent.sandbox_mode}` as never, { defaultValue: agent.sandbox_mode })}
                   </span>
-                  <span className={`badge ${prov?.available ? "ok" : "err"}`}>
-                    {prov?.available ? t("common:status.available") : t("common:status.unavailable")}
+                  <span className={`badge ${isExecutionReady ? "ok" : "err"}`}>
+                    {isExecutionReady ? t("common:status.available") : t("common:status.unavailable")}
                   </span>
                 </div>
               </div>

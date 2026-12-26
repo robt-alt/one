@@ -4,12 +4,14 @@ import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
 import { ipc } from "@/shared/api/ipcClient";
 import type { StorageReport } from "@/shared/types/domain";
+import { SettingsSubpageShell } from "@/features/settings/SettingsSubpageShell";
 import { CollapsibleCard } from "@/shared/ui/CollapsibleCard";
 import { formatFileSize, formatFullDateTime } from "@/shared/utils/formatters";
 
 interface StorageMaintenanceCardProps {
   collapsed?: boolean;
   onToggle?: () => void;
+  onBack?: () => void;
 }
 
 const CATEGORY_COLORS: Record<string, string> = {
@@ -26,6 +28,10 @@ let cachedStorageReport: StorageReport | null = null;
 let cachedStorageReportAt = 0;
 let storageReportInFlight: Promise<StorageReport> | null = null;
 
+export function getCachedStorageReport(): StorageReport | null {
+  return cachedStorageReport;
+}
+
 function displayBytes(bytes?: number): string {
   return formatFileSize(bytes) || "0 B";
 }
@@ -38,6 +44,7 @@ function displayBytes(bytes?: number): string {
 export const StorageMaintenanceCard: React.FC<StorageMaintenanceCardProps> = ({
   collapsed = false,
   onToggle,
+  onBack,
 }) => {
   const { t } = useTranslation(["settings", "common"]);
   const settings = useAppStore((s) => s.settings);
@@ -164,34 +171,29 @@ export const StorageMaintenanceCard: React.FC<StorageMaintenanceCardProps> = ({
     </>
   ) : null;
 
-  return (
-    <CollapsibleCard
-      title={t("settings:storage.title")}
-      subtitle={t("settings:storage.subtitle")}
-      collapsed={collapsed}
-      onToggle={() => onToggle?.()}
-      summary={headerSummary}
-      actions={
-        <>
-          <button
-            type="button"
-            className="btn btn-sm"
-            disabled={scanning || isRunning}
-            onClick={() => void loadReport(true)}
-          >
-            {scanning ? t("settings:storage.scanningBtn") : t("settings:storage.rescanBtn")}
-          </button>
-          <button
-            type="button"
-            className="btn btn-sm btn-primary"
-            disabled={isRunning}
-            onClick={() => void handleRunCleanup()}
-          >
-            {isRunning ? t("settings:storage.cleaningBtn") : t("settings:storage.cleanNowBtn")}
-          </button>
-        </>
-      }
-    >
+  const headerActions = (
+    <>
+      <button
+        type="button"
+        className="btn btn-sm"
+        disabled={scanning || isRunning}
+        onClick={() => void loadReport(true)}
+      >
+        {scanning ? t("settings:storage.scanningBtn") : t("settings:storage.rescanBtn")}
+      </button>
+      <button
+        type="button"
+        className="btn btn-sm btn-primary"
+        disabled={isRunning}
+        onClick={() => void handleRunCleanup()}
+      >
+        {isRunning ? t("settings:storage.cleaningBtn") : t("settings:storage.cleanNowBtn")}
+      </button>
+    </>
+  );
+
+  const bodyContent = (
+    <>
 
       {/* Live cleanup progress strip */}
       {isRunning && maintenanceState && (
@@ -360,6 +362,33 @@ export const StorageMaintenanceCard: React.FC<StorageMaintenanceCardProps> = ({
           </div>
         </div>
       </div>
+    </>
+  );
+
+  if (onBack) {
+    return (
+      <SettingsSubpageShell
+        title={t("settings:storage.title")}
+        subtitle={t("settings:storage.subtitle")}
+        summary={headerSummary}
+        actions={headerActions}
+        onBack={onBack}
+      >
+        {bodyContent}
+      </SettingsSubpageShell>
+    );
+  }
+
+  return (
+    <CollapsibleCard
+      title={t("settings:storage.title")}
+      subtitle={t("settings:storage.subtitle")}
+      collapsed={collapsed}
+      onToggle={() => onToggle?.()}
+      summary={headerSummary}
+      actions={headerActions}
+    >
+      {bodyContent}
     </CollapsibleCard>
   );
 };

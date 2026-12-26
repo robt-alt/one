@@ -224,11 +224,7 @@ impl ProviderSetupService {
             }
         };
 
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(install_fut);
-        } else {
-            tauri::async_runtime::spawn(install_fut);
-        }
+        crate::shared::runtime::spawn_bg(install_fut);
 
         Ok(initial)
     }
@@ -317,11 +313,7 @@ impl ProviderSetupService {
             }
         };
 
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(uninstall_fut);
-        } else {
-            tauri::async_runtime::spawn(uninstall_fut);
-        }
+        crate::shared::runtime::spawn_bg(uninstall_fut);
 
         Ok(initial)
     }

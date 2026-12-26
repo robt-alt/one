@@ -4,6 +4,9 @@ import type {
   AppUpdateState,
   DownloadTaskState,
   MaintenanceRunState,
+  RemoteEdgeWorkerStatus,
+  RemoteNodeInfo,
+  RemoteTunnelStatus,
 } from "@/shared/types/domain/platform";
 import type { ProviderInstallState } from "@/shared/types/domain/providers";
 import type {
@@ -81,4 +84,7 @@ export type DomainEventPayload =
   | { event: "work_order_updated"; data: { order: WorkOrder } }
   | { event: "work_unit_progress"; data: LiveWorkUnitProgress }
   | { event: "runtime_interaction_opened"; data: { interaction: RuntimeInteractionRequest } }
-  | { event: "runtime_interaction_resolved"; data: { request_id: string; decision: string } };
+  | { event: "runtime_interaction_resolved"; data: { request_id: string; decision: string } }
+  | { event: "remote_tunnel_status"; data: { status: RemoteTunnelStatus } }
+  | { event: "remote_nodes_changed"; data: { nodes: RemoteNodeInfo[] } }
+  | { event: "remote_edge_status"; data: { status: RemoteEdgeWorkerStatus } };

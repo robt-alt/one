@@ -111,6 +111,7 @@ impl ImporterService {
                         default_cwd: info.cwd.clone(),
                         sandbox_mode: "safe".to_string(),
                         enabled_skills: Vec::new(),
+                        node_id: String::new(),
                     })?;
                     self.events.emit(DomainEvent::AgentsChanged {
                         agents: self.agent_repo.list()?,

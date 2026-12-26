@@ -178,6 +178,128 @@ export interface LocalRuntimeStatus {
   download: DownloadTaskState;
 }
 
+export type TransportMode = "tauri" | "remote";
+
+export type ConnectionStatus =
+  | "idle"
+  | "connecting"
+  | "connected"
+  | "reconnecting"
+  | "auth_required"
+  | "offline";
+
+export type MobilePaneView = "list" | "detail";
+
+export interface RemoteConnectionConfig {
+  mode: TransportMode;
+  serverUrl: string;
+  deviceToken: string;
+  deviceId: string;
+  deviceName: string;
+}
+
+export interface RemoteHealthInfo {
+  ok: boolean;
+  version?: string;
+  node_id?: string;
+  node_name?: string;
+  auth_required?: boolean;
+  latency_ms: number;
+}
+
+export interface RemotePairResponse {
+  device_id: string;
+  device_token: string;
+  user_id?: string;
+  node_name?: string;
+}
+
+export interface RemotePairingOffer {
+  pairing_code: string;
+  pair_url: string;
+  expires_at: number;
+  qr_data_url?: string;
+}
+
+export interface RemoteDeviceInfo {
+  id: string;
+  device_name: string;
+  user_id: string;
+  created_at: number;
+  last_seen_at: number;
+}
+
+export type RemoteTunnelState = "stopped" | "installing" | "starting" | "running" | "error";
+
+export interface RemoteTunnelStatus {
+  state: RemoteTunnelState | string;
+  mode: "quick" | "named" | string;
+  public_url: string;
+  binary_found: boolean;
+  binary_path: string;
+  has_named_token: boolean;
+  fixed_public_url: string;
+  auto_start: boolean;
+  last_error: string;
+}
+
+export interface SaveNamedTunnelConfigInput {
+  tunnel_token?: string;
+  clear_token?: boolean;
+  fixed_public_url: string;
+  auto_start?: boolean;
+}
+
+export interface RemoteNodeInfo {
+  node_id: string;
+  node_name: string;
+  os: string;
+  arch: string;
+  version: string;
+  online: boolean;
+  is_local: boolean;
+  providers: string[];
+  default_cwd: string;
+  owner_user_id: string;
+  last_seen_at: number;
+  active_jobs: number;
+}
+
+export type RemoteEdgeWorkerState = "disconnected" | "connecting" | "connected" | "error";
+
+export interface RemoteEdgeWorkerStatus {
+  state: RemoteEdgeWorkerState | string;
+  hub_url: string;
+  hub_name: string;
+  node_id: string;
+  node_name: string;
+  providers: string[];
+  last_error: string;
+  connected_at: number;
+}
+
+export interface JoinHubClusterInput {
+  invite?: string;
+  hub_url?: string;
+  pairing_code?: string;
+  node_name?: string;
+}
+
+export interface RemoteGatewayStatus {
+  running: boolean;
+  host: string;
+  port: number;
+  local_url: string;
+  node_id: string;
+  node_name: string;
+  ws_clients: number;
+  has_spa_dist: boolean;
+  paired_devices: RemoteDeviceInfo[];
+  tunnel?: RemoteTunnelStatus;
+  nodes?: RemoteNodeInfo[];
+  edge_worker?: RemoteEdgeWorkerStatus;
+}
+
 export interface BootstrapPayload {
   providers: ProviderInfo[];
   default_workspace: string;

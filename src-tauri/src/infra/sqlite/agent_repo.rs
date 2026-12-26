@@ -154,8 +154,8 @@ impl AgentRepo {
                 INSERT INTO agents (
                     id, name, title, personality, avatar_emoji, avatar_color, provider,
                     model, reasoning_effort, role_prompt, default_cwd, sandbox_mode,
-                    enabled_skills_json, created_at, updated_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                    enabled_skills_json, node_id, created_at, updated_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
                 "#,
                 params![
                     id,
@@ -171,6 +171,7 @@ impl AgentRepo {
                     input.default_cwd.trim(),
                     sandbox,
                     skills_json,
+                    input.node_id.trim(),
                     ts,
                     ts
                 ],
@@ -241,6 +242,11 @@ impl AgentRepo {
             .as_ref()
             .unwrap_or(&existing.enabled_skills);
         let skills_json = serde_json::to_string(enabled_skills)?;
+        let node_id = patch
+            .node_id
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or(&existing.node_id);
         let ts = now_epoch();
 
         {
@@ -250,8 +256,9 @@ impl AgentRepo {
                 UPDATE agents SET
                     name = ?1, title = ?2, personality = ?3, avatar_emoji = ?4, avatar_color = ?5,
                     provider = ?6, model = ?7, reasoning_effort = ?8, role_prompt = ?9,
-                    default_cwd = ?10, sandbox_mode = ?11, enabled_skills_json = ?12, updated_at = ?13
-                WHERE id = ?14
+                    default_cwd = ?10, sandbox_mode = ?11, enabled_skills_json = ?12, node_id = ?13,
+                    updated_at = ?14
+                WHERE id = ?15
                 "#,
                 params![
                     name,
@@ -266,6 +273,7 @@ impl AgentRepo {
                     default_cwd,
                     sandbox_mode,
                     skills_json,
+                    node_id,
                     ts,
                     agent_id
                 ],

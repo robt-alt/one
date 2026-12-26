@@ -24,11 +24,7 @@ pub(crate) fn spawn_memory_task<F>(fut: F)
 where
     F: Future<Output = ()> + Send + 'static,
 {
-    if let Ok(handle) = tokio::runtime::Handle::try_current() {
-        handle.spawn(fut);
-    } else {
-        tauri::async_runtime::spawn(fut);
-    }
+    crate::shared::runtime::spawn_bg(fut);
 }
 
 /// Best-effort cleanup of a disposable external CLI session spawned by background memory jobs

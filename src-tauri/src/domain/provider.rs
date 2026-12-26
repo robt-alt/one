@@ -137,7 +137,7 @@ pub struct ProviderCatalog {
     pub fallback_efforts: Vec<String>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ProviderTurnResult {
     pub text: String,
     pub thinking: String,

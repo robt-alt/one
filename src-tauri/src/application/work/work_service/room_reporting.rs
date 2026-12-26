@@ -774,6 +774,7 @@ mod tests {
                 role_prompt: String::new(),
                 default_cwd: String::new(),
                 enabled_skills: Vec::new(),
+                node_id: String::new(),
             })
             .unwrap();
 

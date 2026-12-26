@@ -5,5 +5,6 @@ pub mod local_runtime;
 pub mod maintenance;
 pub mod mcp;
 pub mod providers;
+pub mod remote;
 pub mod sqlite;
 pub mod work;

@@ -23,6 +23,7 @@ export const createWorkSlice: AppSliceCreator<WorkSlice> = (set, get) => ({
   openWorkOrderInHub: (orderId) =>
     set({
       tab: "work",
+      mobileView: "detail",
       activeWorkOrderId: orderId,
       workDeliveryDrawerOpen: false,
       settingsDrawerOpen: false,
