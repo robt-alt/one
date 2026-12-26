@@ -1,3 +1,4 @@
+use base64::Engine as _;
 use serde::Serialize;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -6,6 +7,7 @@ use std::process::Command;
 use crate::shared::error::{AppError, AppResult};
 
 const MAX_LOCAL_PREVIEW_BYTES: usize = 512 * 1024;
+const MAX_LOCAL_IMAGE_PREVIEW_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_LOCAL_DIR_ENTRIES: usize = 200;
 
 /// One child entry returned when previewing a local directory link in the left dock.
@@ -31,6 +33,8 @@ pub struct LocalFilePreview {
     pub line_start: Option<u32>,
     pub line_end: Option<u32>,
     pub entries: Vec<LocalDirEntry>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub image_data_url: String,
 }
 
 /// Resolved target produced from a Markdown hyperlink (`http(s)` URL or local file path).
@@ -397,6 +401,7 @@ pub fn read_local_file_preview(href: &str, base_cwd: Option<&str>) -> AppResult<
             line_start: None,
             line_end: None,
             entries: Vec::new(),
+            image_data_url: String::new(),
         }),
         ResolvedLinkTarget::LocalPath { path, .. } => {
             let canonical = normalize_display_path(&std::fs::canonicalize(&path).unwrap_or(path));
@@ -451,6 +456,7 @@ pub fn read_local_file_preview(href: &str, base_cwd: Option<&str>) -> AppResult<
                     line_start: None,
                     line_end: None,
                     entries,
+                    image_data_url: String::new(),
                 });
             }
 
@@ -460,6 +466,21 @@ pub fn read_local_file_preview(href: &str, base_cwd: Option<&str>) -> AppResult<
             let (classified, ext) = classify_local_file_kind(&canonical);
 
             if classified == "image" {
+                let image_data_url = if size_bytes <= MAX_LOCAL_IMAGE_PREVIEW_BYTES {
+                    std::fs::read(&canonical)
+                        .ok()
+                        .map(|bytes| {
+                            let mime = mime_guess::from_path(&canonical)
+                                .first_or_octet_stream()
+                                .essence_str()
+                                .to_string();
+                            let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                            format!("data:{mime};base64,{b64}")
+                        })
+                        .unwrap_or_default()
+                } else {
+                    String::new()
+                };
                 return Ok(LocalFilePreview {
                     kind: "image".to_string(),
                     resolved_path: resolved_str,
@@ -472,6 +493,7 @@ pub fn read_local_file_preview(href: &str, base_cwd: Option<&str>) -> AppResult<
                     line_start: None,
                     line_end: None,
                     entries: Vec::new(),
+                    image_data_url,
                 });
             }
 
@@ -504,6 +526,7 @@ pub fn read_local_file_preview(href: &str, base_cwd: Option<&str>) -> AppResult<
                     line_start: None,
                     line_end: None,
                     entries: Vec::new(),
+                    image_data_url: String::new(),
                 });
             }
 
@@ -532,6 +555,7 @@ pub fn read_local_file_preview(href: &str, base_cwd: Option<&str>) -> AppResult<
                 line_start,
                 line_end,
                 entries: Vec::new(),
+                image_data_url: String::new(),
             })
         }
     }
@@ -664,3 +688,7 @@ pub fn open_path_externally(path: &Path, app_target: &str) -> AppResult<()> {
         return Ok(());
     }
 }
+
+#[cfg(test)]
+#[path = "opener_tests.rs"]
+mod tests;

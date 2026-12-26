@@ -105,6 +105,7 @@ export interface LocalFilePreview {
   line_start: number | null;
   line_end: number | null;
   entries: LocalDirEntry[];
+  image_data_url?: string;
 }
 
 export interface LocalFileDockTarget {

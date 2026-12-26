@@ -838,6 +838,47 @@
   background: var(--bg-side);
 }
 
+.md-body .md-inline-img {
+  display: block;
+  max-width: min(100%, 540px);
+  max-height: 360px;
+  margin: 8px 0;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-side);
+  object-fit: contain;
+  cursor: zoom-in;
+  transition: box-shadow 0.14s ease, border-color 0.14s ease;
+}
+
+.md-body .md-inline-img:hover {
+  border-color: var(--border-strong);
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.08);
+}
+
+.md-body .md-img-thumb-wrap {
+  display: block;
+  margin: 6px 0 10px;
+}
+
+.md-body .md-img-thumb {
+  display: block;
+  max-width: min(100%, 340px);
+  max-height: 210px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-side);
+  object-fit: contain;
+  cursor: zoom-in;
+  transition: transform 0.14s ease, box-shadow 0.14s ease, border-color 0.14s ease;
+}
+
+.md-body .md-img-thumb:hover {
+  border-color: var(--border-strong);
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.1);
+  transform: translateY(-1px);
+}
+
 /* Message Attachments */
 .msg-attachments {
   display: flex;

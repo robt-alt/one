@@ -329,11 +329,18 @@ export const LocalFileDock: React.FC<LocalFileDockProps> = ({
 
             {preview.kind === "image" && (
               <div className="file-dock-image-wrap">
-                <img
-                  src={resolveMediaSrc(preview.resolved_path, uploadsDir)}
-                  alt={preview.file_name}
-                  onClick={() => openLightbox(resolveMediaSrc(preview.resolved_path, uploadsDir))}
-                />
+                {(() => {
+                  const imgSrc =
+                    preview.image_data_url?.trim() ||
+                    resolveMediaSrc(preview.resolved_path, uploadsDir);
+                  return (
+                    <img
+                      src={imgSrc}
+                      alt={preview.file_name}
+                      onClick={() => openLightbox(imgSrc)}
+                    />
+                  );
+                })()}
               </div>
             )}
 
