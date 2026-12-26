@@ -966,7 +966,7 @@ impl OrchestratorService {
                         )
                         .await;
 
-                    if outcome.triggered_human_gate {
+                    if outcome.halt_remaining_wave {
                         halted = true;
                     }
                     if !outcome.is_reroute {

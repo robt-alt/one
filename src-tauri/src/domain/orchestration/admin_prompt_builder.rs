@@ -552,7 +552,7 @@ pub fn build_hop1_intent_rules(
                     );
                 } else {
                     lines.push(
-                        "   - \"follow_up\"：直接回应【上轮发言者/待拍板者】（同意/确认其提议、回答其提问、追问、质疑/反问其输出异常或不满、补充信息、要求其解释/修改/继续）"
+                        "   - \"follow_up\"：直接回应【上轮发言者/待拍板者】（拍板选定其选项/同意推进、回答提问、追问、反问质疑或补充修改）"
                             .to_string(),
                     );
                 }
@@ -597,7 +597,7 @@ pub fn build_hop1_intent_rules(
                     );
                 } else {
                     lines.push(
-                        "   - \"follow_up\": replying directly to [Prior Speaker / Awaiting Decision] (approving/confirming their proposal, answering their question, follow-up question, questioning/pushing back on their broken/incomplete reply, adding context, asking to explain/revise/continue)"
+                        "   - \"follow_up\": replying directly to [Prior Speaker / Awaiting Decision] (picking their offered option/approving to proceed, answering their question, follow-up, pushback, or revising)"
                             .to_string(),
                     );
                 }

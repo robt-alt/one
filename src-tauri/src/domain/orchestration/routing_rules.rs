@@ -194,20 +194,48 @@ pub fn extract_awaiting_user_tail(content: &str, max_chars: usize) -> String {
     };
 
     let mut tail_paras: Vec<Vec<(String, MarkdownListKind)>> = vec![last_para];
-    // Only merge preceding loose-list paragraphs when the final paragraph consists purely of
-    // list items of the same list kind (never crosses a lead-in line or a different list kind).
-    let tail_kind = tail_paras[0]
-        .first()
-        .map(|(_, k)| *k)
-        .unwrap_or(MarkdownListKind::None);
-    if tail_kind != MarkdownListKind::None
-        && tail_paras[0].iter().all(|(_, k)| *k == tail_kind)
-    {
-        while let Some(prev) = paragraphs.last() {
-            if prev.iter().all(|(_, k)| *k == tail_kind) && tail_paras.len() < 4 {
-                tail_paras.push(paragraphs.pop().unwrap());
-            } else {
-                break;
+    // If the final block is a short closing call-to-action line (e.g. "直接回个字母就行！" /
+    // "Just reply with a letter!") sitting directly below a Markdown option list, pull that
+    // option list in so the concrete choices are never dropped.
+    let is_short_closing_line = tail_paras[0].len() == 1
+        && tail_paras[0][0].1 == MarkdownListKind::None
+        && tail_paras[0][0].0.chars().count() <= 40;
+    if is_short_closing_line {
+        if let Some(prev_kind) = paragraphs
+            .last()
+            .and_then(|p| p.last().map(|(_, k)| *k))
+            .filter(|k| *k != MarkdownListKind::None)
+        {
+            if let Some(prev) = paragraphs.pop() {
+                let all_same_list = prev.iter().all(|(_, k)| *k == prev_kind);
+                tail_paras.push(prev);
+                if all_same_list {
+                    while let Some(earlier) = paragraphs.last() {
+                        if earlier.iter().all(|(_, k)| *k == prev_kind) && tail_paras.len() < 5 {
+                            tail_paras.push(paragraphs.pop().unwrap());
+                        } else {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        // Only merge preceding loose-list paragraphs when the final paragraph consists purely of
+        // list items of the same list kind (never crosses a lead-in line or a different list kind).
+        let tail_kind = tail_paras[0]
+            .first()
+            .map(|(_, k)| *k)
+            .unwrap_or(MarkdownListKind::None);
+        if tail_kind != MarkdownListKind::None
+            && tail_paras[0].iter().all(|(_, k)| *k == tail_kind)
+        {
+            while let Some(prev) = paragraphs.last() {
+                if prev.iter().all(|(_, k)| *k == tail_kind) && tail_paras.len() < 4 {
+                    tail_paras.push(paragraphs.pop().unwrap());
+                } else {
+                    break;
+                }
             }
         }
     }
@@ -516,12 +544,18 @@ pub fn detect_hop1_prior_context(
             handoff_ids = alias_hits.into_iter().map(|(_, id)| id).collect();
         }
 
-        // Ignore self-handoff pointing solely back to `prior_speaker_id` (already handled by `follow_up`).
-        let is_self_only = handoff_ids.len() == 1
-            && !ctx.prior_speaker_id.is_empty()
-            && handoff_ids[0] == ctx.prior_speaker_id;
+        // Ignore self-led hints where `prior_speaker_id` is itself the lead target (`handoff_ids[0]`):
+        // e.g. `设计小芳` asking A/B/C with "待确认后由@设计小芳联动@方案专家..." is NOT handing off away
+        // from herself—keeping it in `【上轮待用户拍板】` routes the user's choice straight back to her
+        // via `follow_up` (so she can open a huddle or hand off cleanly) instead of pulling the router
+        // toward another role prematurely.
+        let is_self_led = !ctx.prior_speaker_id.is_empty()
+            && handoff_ids
+                .first()
+                .map(|id| id == &ctx.prior_speaker_id)
+                .unwrap_or(false);
 
-        if !handoff_ids.is_empty() && !is_self_only {
+        if !handoff_ids.is_empty() && !is_self_led {
             ctx.pending_handoff_names = handoff_ids
                 .iter()
                 .filter_map(|id| id_to_name.get(id.as_str()).map(|s| (*s).to_string()))

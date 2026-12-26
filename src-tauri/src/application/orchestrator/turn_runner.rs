@@ -78,13 +78,13 @@ use crate::shared::text::take_chars;
 use crate::shared::time::now_epoch;
 
 /// Summary of one executed agent turn used by sequential multi-speaker waves to pass
-/// lead context to commentators or halt cleanly on blocking human gates.
+/// lead context to commentators or halt cleanly on blocking human gates / opened huddles.
 #[derive(Debug, Default)]
 pub(super) struct TurnOutcome {
     pub posted_msg_id: Option<i64>,
     pub speaker_name: String,
     pub is_reroute: bool,
-    pub triggered_human_gate: bool,
+    pub halt_remaining_wave: bool,
 }
 
 impl OrchestratorService {
@@ -1923,7 +1923,7 @@ impl OrchestratorService {
         turn_outcome.posted_msg_id = Some(out_msg.id);
         turn_outcome.speaker_name = processed.display_name.clone();
         turn_outcome.is_reroute = processed.reroute_dir.is_some();
-        turn_outcome.triggered_human_gate = pending_write_perm.is_some();
+        turn_outcome.halt_remaining_wave = pending_write_perm.is_some();
 
         if !mcp_effects.written_room_docs.is_empty() {
             let written_ids: Vec<i64> = mcp_effects.written_room_docs.iter().map(|d| d.id).collect();
@@ -2119,14 +2119,21 @@ impl OrchestratorService {
         // ---- Parent-Agent Scoped WorkOrder Launch / Rework / Role Huddle / Chat Review Verdict ----
         if let Some(hreq) = mcp_opened_huddle {
             self.state.discard_wave_member(trace_id, hop, &agent_id);
-            if let Err(e) = self.start_role_huddle(&room_id, &agent_id, &hreq, Some(out_msg.id)) {
-                tracing::warn!(
-                    "[huddle:open_failed] room={} lead={} err={} {}",
-                    room_id,
-                    agent_id,
-                    e.code,
-                    e.detail
-                );
+            match self.start_role_huddle(&room_id, &agent_id, &hreq, Some(out_msg.id)) {
+                Ok(_) => {
+                    // Huddle is now running in the background; halt any remaining main-group
+                    // sequential commentators so they do not talk over the active huddle.
+                    turn_outcome.halt_remaining_wave = true;
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        "[huddle:open_failed] room={} lead={} err={} {}",
+                        room_id,
+                        agent_id,
+                        e.code,
+                        e.detail
+                    );
+                }
             }
             return;
         }

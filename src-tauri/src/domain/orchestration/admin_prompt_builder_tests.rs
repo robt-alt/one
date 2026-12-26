@@ -45,17 +45,17 @@ fn hop1_intent_rules_expose_orthogonal_axes_only_when_context_present() {
     assert!(rules_en_steps.contains("\"follow_up\""));
     assert!(!rules_en_steps.contains("\"others\""));
 
-    // Without pending handoff, `follow_up` covers confirming/answering prior speaker's proposal;
+    // Without pending handoff, `follow_up` covers picking/confirming prior speaker's options;
     // with pending handoff, `follow_up` stays strictly orthogonal to `confirm_handoff`.
     let rules_zh_await =
         build_hop1_intent_rules(&roles, true, true, false, false, PromptLocale::ZhCn);
-    assert!(rules_zh_await.contains("同意/确认其提议"));
-    assert!(!rules_zh_handoff.contains("同意/确认其提议"));
+    assert!(rules_zh_await.contains("拍板选定其选项/同意推进"));
+    assert!(!rules_zh_handoff.contains("拍板选定其选项/同意推进"));
 
     let rules_en_await =
         build_hop1_intent_rules(&roles, true, true, false, false, PromptLocale::EnUs);
-    assert!(rules_en_await.contains("approving/confirming their proposal"));
-    assert!(!rules_en_handoff.contains("approving/confirming their proposal"));
+    assert!(rules_en_await.contains("picking their offered option/approving to proceed"));
+    assert!(!rules_en_handoff.contains("picking their offered option/approving to proceed"));
 }
 
 #[test]

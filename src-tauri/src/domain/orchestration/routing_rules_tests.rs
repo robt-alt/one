@@ -202,3 +202,71 @@ fn detect_hop1_prior_context_flags_awaiting_user_from_meta_or_legacy_content_tag
     assert!(!ctx3.prior_awaiting_user);
     assert!(ctx3.prior_awaiting_tail.is_empty());
 }
+
+#[test]
+fn self_led_next_hint_stays_in_awaiting_user_and_tail_pulls_preceding_option_list() {
+    let members = vec![
+        mk_member("ag_2", "方案专家", "planning"),
+        mk_member("ag_7", "设计小芳", "creative"),
+    ];
+    let room = mk_room(&members);
+
+    // Exact #488 structure: A/B/C bulleted list followed by a short closing call-to-action line,
+    // plus a self-led next_hint ("由@设计小芳联动@方案专家...").
+    let msg_488 = "\
+把填空题变选择题作为头号交互铁律。\n\
+\n\
+请选择下一步：\n\
+- **A（完整收口）**：拉跨角色小群对齐后重绘 v5 样板页；\n\
+- **B（最轻快）**：先画 1 张全新非聊天壳主界面；\n\
+- **C（继续深挖）**：再聊透一层。\n\
+\n\
+直接回个字母就行！\n\
+\n\
+【结论: NEED_HUMAN】";
+
+    let msgs = vec![
+        mk_msg(
+            488,
+            "agent",
+            "ag_7",
+            "设计小芳",
+            msg_488,
+            json!({
+                "handoff_status": "NEED_HUMAN",
+                "next_hint": "待用户选定A/B/C推进方式后，由@设计小芳联动@方案专家收口文档#9(v5)并重绘原型"
+            }),
+        ),
+        mk_msg(489, "user", "user", "我", "先做a吧", json!({})),
+    ];
+
+    let ctx = detect_hop1_prior_context(&msgs, &room, &members, 1, &[]);
+    assert_eq!(ctx.prior_speaker_id, "ag_7");
+    assert!(ctx.prior_awaiting_user);
+    // Self-led next_hint must NOT create a fake cross-member `pending_handoff`
+    assert!(!ctx.has_pending_handoff());
+    // Trailing option list above the short closing CTA line MUST be preserved
+    assert!(ctx.prior_awaiting_tail.contains("A（完整收口）"));
+    assert!(ctx.prior_awaiting_tail.contains("B（最轻快）"));
+    assert!(ctx.prior_awaiting_tail.contains("C（继续深挖）"));
+
+    // Conversely, a genuine cross-member handoff (`ag_2` handing off to `@设计小芳`) STILL populates `pending_handoff`
+    let msgs_cross = vec![
+        mk_msg(
+            280,
+            "agent",
+            "ag_2",
+            "方案专家",
+            "请选定路线 A 或 B。\n【结论: NEED_HUMAN】",
+            json!({
+                "handoff_status": "NEED_HUMAN",
+                "next_hint": "待用户选定路线后交@设计小芳细化"
+            }),
+        ),
+        mk_msg(281, "user", "user", "我", "路线B吧", json!({})),
+    ];
+    let ctx_cross = detect_hop1_prior_context(&msgs_cross, &room, &members, 1, &[]);
+    assert_eq!(ctx_cross.prior_speaker_id, "ag_2");
+    assert!(ctx_cross.has_pending_handoff());
+    assert_eq!(ctx_cross.pending_handoff_ids, vec!["ag_7".to_string()]);
+}
