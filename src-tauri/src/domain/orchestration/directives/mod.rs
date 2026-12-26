@@ -26,49 +26,43 @@ pub use work_directives::{
     WorkOrderDirective, WorkReworkDirective, WorkSubtaskSpec,
 };
 
+// Canonical fallback wire-protocol directives (single ASCII protocol token per directive;
+// MCP-capable providers call structured One Platform MCP tools directly).
 pub(super) static LEARN_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?im)^\s*\[LEARN\s*[:：]\s*([^\]]+?)\s*\]\s*(.+?)\s*$").unwrap()
 });
 pub(super) static NICK_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?im)^\s*\[(?:NICK|本群昵称|群昵称)\s*[:：]\s*([^\]]*)\]\s*$").unwrap()
+    Regex::new(r"(?im)^\s*\[NICK\s*[:：]\s*([^\]]*)\]\s*$").unwrap()
 });
 pub(super) static PROFILE_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?im)^\s*\[(?:PROFILE|资料|自我资料)\s*[:：]\s*([^\]]+?)\s*\]\s*$").unwrap()
+    Regex::new(r"(?im)^\s*\[PROFILE\s*[:：]\s*([^\]]+?)\s*\]\s*$").unwrap()
 });
 pub(super) static NEXT_HINT_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?im)^\s*\[(?:NEXT|下一步|建议下一步|推进建议)\s*[:：]\s*([^\]]+?)\s*\]\s*$")
-        .unwrap()
+    Regex::new(r"(?im)^\s*\[NEXT\s*[:：]\s*([^\]]+?)\s*\]\s*$").unwrap()
 });
 pub(super) static DONE_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?im)^\s*\[(?:DONE|END|结束|本轮结束|无需后续)\]\s*$").unwrap()
+    Regex::new(r"(?im)^\s*\[DONE\]\s*$").unwrap()
 });
 pub(super) static FETCH_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?im)^\s*\[(?:FETCH|调阅|查阅|查看话题)\s*[:：]\s*([^\]]+?)\s*\]\s*$").unwrap()
+    Regex::new(r"(?im)^\s*\[FETCH\s*[:：]\s*([^\]]+?)\s*\]\s*$").unwrap()
 });
 pub(super) static READ_DOC_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?im)^\s*\[(?:READ_DOC|FETCH_DOC|DOC|查阅文档|调阅文档|读取文档)\s*[:：]\s*([^\]]+?)\s*\]\s*$").unwrap()
+    Regex::new(r"(?im)^\s*\[READ_DOC\s*[:：]\s*([^\]]+?)\s*\]\s*$").unwrap()
 });
 pub(super) static CITE_DOC_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?im)^\s*\[(?:CITE_DOC|CITE|引用文档|参考文档)\s*[:：]\s*([^\]]+?)\s*\]\s*$").unwrap()
+    Regex::new(r"(?im)^\s*\[CITE_DOC\s*[:：]\s*([^\]]+?)\s*\]\s*$").unwrap()
 });
 pub(super) static SUMMARY_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?im)^\s*\[(?:SUMMARY|摘要|总结)\s*[:：]\s*([^\]]+?)\s*\]\s*$").unwrap()
+    Regex::new(r"(?im)^\s*\[SUMMARY\s*[:：]\s*([^\]]+?)\s*\]\s*$").unwrap()
 });
 pub(super) static REROUTE_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?im)^\s*\[(?:REROUTE|转交|退回|身份不符)\s*[:：]\s*([^\]]+?)\s*\]\s*$").unwrap()
+    Regex::new(r"(?im)^\s*\[REROUTE\s*[:：]\s*([^\]]+?)\s*\]\s*$").unwrap()
 });
 pub(super) static GOAL_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?im)^\s*\[(?:GOAL|当前目标|任务目标)\s*[:：]\s*([^\]]+?)\s*\]\s*$").unwrap()
+    Regex::new(r"(?im)^\s*\[GOAL\s*[:：]\s*([^\]]+?)\s*\]\s*$").unwrap()
 });
 pub(super) static GOAL_SHIFT_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?im)^\s*\[(?:GOAL_SHIFT|切换目标|目标偏离|目标变更)(?:\s*[:：]\s*([^\]]*))?\]\s*$")
-        .unwrap()
-});
-static WAIT_USER_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"(等[待候]?用户|需[要]?用户|由用户|请用户|待用户|待确认|需确认|等[待候]?确认|待拍板|需拍板|用户拍板|用户确认|暂停等待)",
-    )
-    .unwrap()
+    Regex::new(r"(?im)^\s*\[GOAL_SHIFT(?:\s*[:：]\s*([^\]]*))?\]\s*$").unwrap()
 });
 static HEX_COLOR_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^#[0-9a-fA-F]{6}$").unwrap());
 pub(super) static STATUS_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -84,30 +78,26 @@ pub(super) static EXPLICIT_TAG_RE: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 pub(super) static ASK_USER_TAG_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?im)^\s*\[(?:ASK_USER|NEED_HUMAN)\]\s*$").unwrap()
+    Regex::new(r"(?im)^\s*\[(?:WAIT_USER|NEED_HUMAN|ASK_USER)(?:\s*[:：][^\]]*)?\]\s*$").unwrap()
 });
 pub(super) static VERDICT_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?im)^\s*\[VERDICT\s*[:：]\s*[^\]]*\]\s*$").unwrap()
 });
 pub(super) static HANDOFF_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?im)^\s*(?:HANDOFF|NEXT|交接|转交|唤醒)\s*[:：]\s*(.+?)\s*$").unwrap()
+    Regex::new(r"(?im)^\s*(?:HANDOFF|NEXT|交接)\s*[:：]\s*(.+?)\s*$").unwrap()
 });
 static NUMBER_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d+").unwrap());
 pub(super) static CODE_SPLIT_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)```.*?```").unwrap());
 pub(super) static MULTI_NL_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\n{3,}").unwrap());
 pub(super) static STREAM_DIRECTIVE_START_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)^\s*(?:\[(?:SUMMARY|摘要|总结|DONE|END|结束|本轮结束|无需后续|NEXT|下一步|建议下一步|推进建议|FETCH|调阅|查阅|查看话题|READ_DOC|FETCH_DOC|DOC|查阅文档|调阅文档|读取文档|READ_ROOM_DOC|FETCH_ROOM_DOC|查阅群文档|调阅群文档|读取群文档|ROOM_DOC|群文档|写入群文档|HANDOFF|交接卡|任务交接|CITE_DOC|CITE|引用文档|参考文档|REROUTE|转交|退回|身份不符|GOAL_SHIFT|GOAL|当前目标|任务目标|切换目标|目标偏离|目标变更|READY_WORK|可启动执行|方案就绪|WORK_ORDER|协作工单|发起工单|WORK_REWORK|工单返工|继续修复|ASK_USER|NEED_HUMAN|NICK|本群昵称|群昵称|PROFILE|资料|自我资料|LEARN)\b|\[$|【\s*结论)",
+        r"(?i)^\s*(?:\[(?:SUMMARY|DONE|NEXT|FETCH|READ_DOC|READ_ROOM_DOC|ROOM_DOC|HANDOFF|CITE_DOC|REROUTE|GOAL_SHIFT|GOAL|READY_WORK|WORK_ORDER|WORK_REWORK|WAIT_USER|ASK_USER|NEED_HUMAN|NICK|PROFILE|LEARN)\b|\[$|【\s*结论)",
     )
     .unwrap()
 });
 
-const CLEAR_NICK_TOKENS: &[&str] = &["清除", "清空", "恢复", "恢复原名", "重置", "none", "clear", "reset"];
-const EMPTY_GOAL_TOKENS: &[&str] = &[
-    "无", "暂无", "空", "待定", "未定", "未指定", "none", "null", "n/a", "na", "tbd", "empty",
-    "-", "—", "...",
-];
-
+const CLEAR_NICK_TOKENS: &[&str] = &["none", "clear", "reset"];
+const EMPTY_GOAL_TOKENS: &[&str] = &["none", "null", "-"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LearnedItem {
@@ -132,7 +122,6 @@ pub struct GoalShiftDirective {
     pub new_goal: String,
     pub reason: String,
 }
-
 
 pub fn extract_handoff_status(text: &str) -> String {
     let cleaned = strip_code(text);
@@ -178,12 +167,12 @@ pub fn extract_learnings(text: &str) -> Vec<LearnedItem> {
 
 fn map_profile_key(raw: &str) -> Option<&'static str> {
     match raw.trim().to_ascii_lowercase().as_str() {
-        "name" | "名称" | "名字" | "原名" | "好友名" => Some("name"),
-        "title" | "职责" | "头衔" | "职位" | "role" => Some("title"),
-        "personality" | "性格" | "性格风格" | "风格" | "脾气" => Some("personality"),
-        "emoji" | "avatar" | "avatar_emoji" | "头像" | "表情" => Some("avatar_emoji"),
-        "color" | "avatar_color" | "颜色" | "底色" => Some("avatar_color"),
-        "prompt" | "role_prompt" | "bio" | "提示词" | "简介" | "设定" | "人设" => Some("role_prompt"),
+        "name" => Some("name"),
+        "title" | "role" => Some("title"),
+        "personality" => Some("personality"),
+        "emoji" | "avatar_emoji" => Some("avatar_emoji"),
+        "color" | "avatar_color" => Some("avatar_color"),
+        "prompt" | "role_prompt" => Some("role_prompt"),
         _ => None,
     }
 }
@@ -196,7 +185,7 @@ pub fn extract_self_updates(text: &str) -> SelfUpdateDirectives {
         let raw = caps.get(1).map(|m| m.as_str()).unwrap_or("");
         let val = raw.trim().trim_matches(['"', '\'', '「', '」']);
         let lower = val.to_ascii_lowercase();
-        if val.is_empty() || CLEAR_NICK_TOKENS.contains(&val) || CLEAR_NICK_TOKENS.contains(&lower.as_str()) {
+        if val.is_empty() || CLEAR_NICK_TOKENS.contains(&lower.as_str()) {
             out.room_nickname = Some(String::new());
         } else {
             out.room_nickname = Some(take_chars(val, 32));
@@ -224,11 +213,13 @@ pub fn extract_self_updates(text: &str) -> SelfUpdateDirectives {
                     out.profile.insert("title".to_string(), take_chars(val, 40));
                 }
                 "personality" => {
-                    out.profile.insert("personality".to_string(), take_chars(val, 40));
+                    out.profile
+                        .insert("personality".to_string(), take_chars(val, 40));
                 }
                 "avatar_emoji" => {
                     if !val.is_empty() && val.chars().count() <= 8 {
-                        out.profile.insert("avatar_emoji".to_string(), val.to_string());
+                        out.profile
+                            .insert("avatar_emoji".to_string(), val.to_string());
                     }
                 }
                 "avatar_color" => {
@@ -365,13 +356,12 @@ pub fn extract_reroute(text: &str) -> Option<RerouteDirective> {
                 .trim()
                 .trim_matches(['"', '\'', '「', '」', '<', '>']);
             match k.as_str() {
-                "role" | "target" | "target_role" | "suggested_role" | "职责" | "建议职责"
-                | "身份" | "建议身份" | "职责类型" => {
+                "role" | "target_role" => {
                     if let Some(canon) = parse_role_enum(v) {
                         suggested_role = canon.to_string();
                     }
                 }
-                "reason" | "原因" | "理由" | "说明" => {
+                "reason" => {
                     if !v.is_empty() {
                         reason_parts.push(take_chars(v, 100));
                     }
@@ -412,7 +402,7 @@ fn clean_goal_title(raw: &str) -> String {
         return String::new();
     }
     let lower = trimmed.to_ascii_lowercase();
-    if EMPTY_GOAL_TOKENS.contains(&trimmed) || EMPTY_GOAL_TOKENS.contains(&lower.as_str()) {
+    if EMPTY_GOAL_TOKENS.contains(&lower.as_str()) {
         return String::new();
     }
     take_chars(trimmed, 48)
@@ -430,7 +420,7 @@ pub fn extract_goal_directive(text: &str) -> Option<String> {
         .or_else(|| raw.split_once('：'))
     {
         match k.trim().to_ascii_lowercase().as_str() {
-            "goal" | "title" | "task" | "目标" | "当前目标" | "任务目标" => v,
+            "goal" | "title" => v,
             _ => raw.as_str(),
         }
     } else {
@@ -474,11 +464,11 @@ pub fn extract_goal_shift_directive(text: &str) -> Option<GoalShiftDirective> {
                 .trim_matches(['"', '\'', '「', '」', '《', '》', '<', '>'])
                 .trim();
             match k.as_str() {
-                "new_goal" | "goal" | "next_goal" | "title" | "新目标" | "目标" | "新任务" => {
+                "new_goal" | "goal" => {
                     new_goal_seen = true;
                     new_goal = clean_goal_title(v);
                 }
-                "reason" | "原因" | "理由" | "说明" => {
+                "reason" => {
                     if !v.is_empty() {
                         reason_parts.push(take_chars(v, 120));
                     }
@@ -507,46 +497,7 @@ pub fn extract_goal_shift_directive(text: &str) -> Option<GoalShiftDirective> {
     Some(GoalShiftDirective { new_goal, reason })
 }
 
-pub fn is_waiting_for_user_hint(hint: &str) -> bool {
-    if hint.is_empty() {
-        return false;
-    }
-    if WAIT_USER_RE.is_match(hint) {
-        return true;
-    }
-    let lower = hint.to_ascii_lowercase();
-    lower.contains("awaiting user")
-        || lower.contains("waiting for user")
-        || lower.contains("user confirmation")
-        || lower.contains("user decision")
-}
-
-/// Same as [`is_waiting_for_user_hint`], additionally recognizing rooms with a custom user nickname
-/// (e.g. `"待老大确认"` / `"请老大补充"` / `"awaiting Boss"`).
-pub fn is_waiting_for_user_hint_for(hint: &str, user_label: &str) -> bool {
-    if is_waiting_for_user_hint(hint) {
-        return true;
-    }
-    let label = user_label.trim();
-    if hint.is_empty() || label.is_empty() {
-        return false;
-    }
-    let lower_hint = hint.to_ascii_lowercase();
-    let lower_label = label.to_ascii_lowercase();
-    const ZH_PREFIXES: &[&str] = &["待", "请", "等", "等待", "等候", "由", "需", "需要"];
-    if ZH_PREFIXES
-        .iter()
-        .any(|pref| hint.contains(&format!("{pref}{label}")))
-    {
-        return true;
-    }
-    const EN_PREFIXES: &[&str] = &["awaiting ", "waiting for ", "ask ", "confirm with "];
-    EN_PREFIXES
-        .iter()
-        .any(|pref| lower_hint.contains(&format!("{pref}{lower_label}")))
-}
-
-/// Remove standalone internal `交接: @...` / `HANDOFF: ...` lines outside fenced code blocks
+/// Remove standalone internal `HANDOFF: @...` / `NEXT: @...` lines outside fenced code blocks
 /// when an explicit `NEED_HUMAN` status overrides conflicting internal teammate handoffs.
 pub fn strip_handoff_lines(text: &str) -> String {
     let mut out = String::new();
@@ -576,90 +527,4 @@ pub fn strip_handoff_lines(text: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn extract_goal_directive_handles_zh_en_fences_and_placeholders() {
-        let reply = "好的，我先梳理分页 XML 拉取方案。\n[GOAL: 政府书库 XML 同步与 Word 导出]";
-        assert_eq!(
-            extract_goal_directive(reply).as_deref(),
-            Some("政府书库 XML 同步与 Word 导出")
-        );
-
-        let keyed = "开始设计。\n[任务目标: 目标=登录页权限控制]";
-        assert_eq!(
-            extract_goal_directive(keyed).as_deref(),
-            Some("登录页权限控制")
-        );
-
-        let fenced = "示例：\n```\n[GOAL: 假目标不应被提取]\n```\n正文而已。";
-        assert_eq!(extract_goal_directive(fenced), None);
-
-        assert_eq!(extract_goal_directive("[GOAL: 无]"), None);
-        assert_eq!(extract_goal_directive("[GOAL: none]"), None);
-        assert_eq!(extract_goal_directive("[GOAL: 待定]"), None);
-    }
-
-    #[test]
-    fn extract_goal_shift_directive_supports_kv_positional_and_empty_new_goal() {
-        let kv_zh = "[GOAL_SHIFT: 新目标=登录页权限控制 | 原因=与当前书库同步脚本无关]";
-        assert_eq!(
-            extract_goal_shift_directive(kv_zh),
-            Some(GoalShiftDirective {
-                new_goal: "登录页权限控制".to_string(),
-                reason: "与当前书库同步脚本无关".to_string(),
-            })
-        );
-
-        let kv_en = "[GOAL_SHIFT: new_goal=Auth RBAC | reason=Unrelated to XML sync]";
-        assert_eq!(
-            extract_goal_shift_directive(kv_en),
-            Some(GoalShiftDirective {
-                new_goal: "Auth RBAC".to_string(),
-                reason: "Unrelated to XML sync".to_string(),
-            })
-        );
-
-        let positional = "[GOAL_SHIFT: 支付对账模块 | 用户切换到全新的结算需求]";
-        assert_eq!(
-            extract_goal_shift_directive(positional),
-            Some(GoalShiftDirective {
-                new_goal: "支付对账模块".to_string(),
-                reason: "用户切换到全新的结算需求".to_string(),
-            })
-        );
-
-        let abandon_unfinished = "[GOAL_SHIFT: 新目标= | 原因=用户决定暂停当前需求另起方向]";
-        assert_eq!(
-            extract_goal_shift_directive(abandon_unfinished),
-            Some(GoalShiftDirective {
-                new_goal: String::new(),
-                reason: "用户决定暂停当前需求另起方向".to_string(),
-            })
-        );
-
-        let fenced = "```\n[GOAL_SHIFT: 新目标=X | 原因=Y]\n```";
-        assert_eq!(extract_goal_shift_directive(fenced), None);
-    }
-
-    #[test]
-    fn goal_directives_are_stripped_from_final_and_streaming_text() {
-        let with_goal = "正文第一行。\n[GOAL: 书库同步脚本]\n[SUMMARY: 已定稿]";
-        assert_eq!(strip_self_directives_allow_empty(with_goal), "正文第一行。");
-
-        let only_shift = "[GOAL_SHIFT: 新目标=登录页 | 原因=独立新任务]";
-        assert_eq!(strip_self_directives_allow_empty(only_shift), "");
-        assert_eq!(sanitize_stream_preview(only_shift, &["方案专家"], "规划与方案"), "");
-
-        // Half-typed streaming tokens must not flicker raw brackets to UI
-        assert_eq!(
-            sanitize_stream_preview("[GOAL_SHIFT: 新目标=登录页", &["方案专家"], "规划与方案"),
-            ""
-        );
-        assert_eq!(
-            sanitize_stream_preview("正文内容。\n[GOAL: 书库同步", &["方案专家"], "规划与方案"),
-            "正文内容。"
-        );
-    }
-}
+mod tests;

@@ -6,8 +6,8 @@ use crate::application::room_service::RoomService;
 use crate::domain::agent::{normalize_role_key, role_label_zh};
 use crate::domain::message::{attach_sys_msg, sys_meta, Message};
 use crate::domain::orchestration::directives::{
-    extract_handoff_status, extract_next_hint, is_waiting_for_user_hint_for,
-    render_member_key_mentions, strip_self_directives,
+    extract_handoff_status, extract_next_hint, render_member_key_mentions,
+    strip_self_directives,
 };
 use crate::domain::orchestration::prompt_builder::build_huddle_synthesize_prompt;
 use crate::domain::orchestration::prompt_templates::PromptLocale;
@@ -222,18 +222,15 @@ pub fn find_ineligible_huddle_requests(
 
 /// Decide whether concluding a huddle should wake the parent main group's Group Admin.
 /// Keeps the main group clean and focused on executive reports for the user:
-/// - Never resumes Group Admin when waiting on the human (`NEED_HUMAN` or user-directed `[NEXT]`).
+/// - Never resumes Group Admin when waiting on the human (`NEED_HUMAN` / `[WAIT_USER]`).
 /// - Resumes Group Admin ONLY when the conclusion declares an explicit downstream agent `[NEXT: ...]`.
-pub(crate) fn should_resume_parent_admin_after_huddle(
-    final_conclusion: &str,
-    user_label: &str,
-) -> (bool, String) {
+pub(crate) fn should_resume_parent_admin_after_huddle(final_conclusion: &str) -> (bool, String) {
     if extract_handoff_status(final_conclusion) == "NEED_HUMAN" {
         return (false, String::new());
     }
     let next_hint = extract_next_hint(final_conclusion);
     let trimmed = next_hint.trim();
-    if trimmed.is_empty() || is_waiting_for_user_hint_for(trimmed, user_label) {
+    if trimmed.is_empty() {
         return (false, String::new());
     }
     (true, trimmed.to_string())
@@ -1220,9 +1217,8 @@ impl OrchestratorService {
                     && parent.admin_enabled
                     && parent.kind == "group"
                 {
-                    let user_label = parent.effective_user_label("用户");
                     let (should_resume, next_hint) =
-                        should_resume_parent_admin_after_huddle(&final_conclusion, user_label);
+                        should_resume_parent_admin_after_huddle(&final_conclusion);
                     if should_resume {
                         let huddle_kind = if huddle.is_cross_role_huddle() {
                             "跨角色小群"
@@ -2227,7 +2223,6 @@ mod tests {
         assert_eq!(
             should_resume_parent_admin_after_huddle(
                 "已完成方案与开发的跨角色对齐，推荐采用路线 B。",
-                "用户"
             ),
             (false, String::new())
         );
@@ -2236,16 +2231,14 @@ mod tests {
         assert_eq!(
             should_resume_parent_admin_after_huddle(
                 "请拍板路线 A 或 B。\n【结论: NEED_HUMAN】\n[NEXT: @开发专家 拍板后实施]",
-                "用户"
             ),
             (false, String::new())
         );
 
-        // User-directed [NEXT] -> NEVER wakes Group Admin.
+        // Explicit [WAIT_USER] token -> NEVER wakes Group Admin.
         assert_eq!(
             should_resume_parent_admin_after_huddle(
-                "方案已整理完毕。\n[NEXT: 等待用户确认后再推进]",
-                "用户"
+                "方案已整理完毕，请确认。\n[WAIT_USER]",
             ),
             (false, String::new())
         );
@@ -2253,7 +2246,6 @@ mod tests {
         // Explicit downstream agent [NEXT] without NEED_HUMAN -> resumes Group Admin cleanly.
         let (resume, hint) = should_resume_parent_admin_after_huddle(
             "已完成架构与接口对齐。\n[NEXT: @审查专家 评审接口安全边界]",
-            "用户",
         );
         assert!(resume);
         assert!(hint.contains("审查专家"));

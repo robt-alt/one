@@ -975,7 +975,7 @@ mod tests {
             arch.clone(),
             room.clone(),
             "方案专家".to_string(),
-            "[HANDOFF: 给=@审核专家|任务=核查 XML 信封字段校验规则|提供=四层契约已定稿|文档=#9]",
+            "[HANDOFF: to=@审核专家|task=核查 XML 信封字段校验规则|provided=四层契约已定稿|docs=#9]",
             "",
             &[],
             &[],

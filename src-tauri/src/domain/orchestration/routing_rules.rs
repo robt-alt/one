@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 
 use crate::domain::agent::normalize_role_key;
 use crate::domain::message::Message;
-use crate::domain::orchestration::directives::{extract_mentions, is_waiting_for_user_hint_for};
+use crate::domain::orchestration::directives::extract_mentions;
 use crate::domain::orchestration::routing_pipeline::RuleTraceEntry;
 use crate::domain::room::{Room, RoomMember};
 use crate::shared::text::{clean_short, take_chars, truncate_chars};
@@ -279,10 +279,7 @@ pub fn detect_hop1_prior_context(
         .and_then(|v| v.as_str())
         .map(str::trim)
         .unwrap_or("");
-    let user_label = room.effective_user_label("用户");
-    let awaiting_user = saw_admin_pause
-        || handoff_status == "NEED_HUMAN"
-        || is_waiting_for_user_hint_for(next_hint, user_label);
+    let awaiting_user = saw_admin_pause || handoff_status == "NEED_HUMAN";
 
     let find_eligible_member = |msg: &Message| -> Option<&RoomMember> {
         eligible_candidates

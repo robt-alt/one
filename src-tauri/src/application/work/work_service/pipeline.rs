@@ -972,14 +972,9 @@ impl WorkService {
                             if let Ok(done_o) = self.get_order(order_id) {
                                 self.emit_order_update(&done_o);
                                 self.emit_orders_list();
-                                let user_label = active_room
-                                    .as_ref()
-                                    .map(|r| r.effective_user_label("用户"))
-                                    .unwrap_or("用户");
                                 let handoff_plan = resolve_post_scoped_handoff(
                                     &next_role,
                                     &parent_report,
-                                    user_label,
                                     locale,
                                     false,
                                 )
@@ -1104,14 +1099,9 @@ impl WorkService {
                             if let Ok(done_o) = self.get_order(order_id) {
                                 self.emit_order_update(&done_o);
                                 self.emit_orders_list();
-                                let user_label = active_room
-                                    .as_ref()
-                                    .map(|r| r.effective_user_label("用户"))
-                                    .unwrap_or("用户");
                                 let handoff_plan = resolve_post_scoped_handoff(
                                     &next_role,
                                     &parent_report,
-                                    user_label,
                                     locale,
                                     true,
                                 )

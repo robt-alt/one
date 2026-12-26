@@ -977,7 +977,7 @@ pub fn build_turn_prompt_with_memory(
             match (locale, has_platform_mcp) {
                 (PromptLocale::ZhCn, true) => "- **群内文档（防刷屏）**：交付完整结构化方案/设计/契约/评审报告，或用户明确要求沉淀/修订文档时，通过 One 平台 MCP 的群文档写入工具保存完整正文（修订已有文档时传原文档编号原位升版本；基于已有群文档延伸/评审出新文档时标明来源文档编号与关系），群内只回 3~5 行核心结论或变更要点，不重复粘贴全文；普通问答、追问前提或简短确认直接回复，不要建文档。\n".to_string(),
                 (PromptLocale::EnUs, true) => "- **Room Documents (Keep Chat Concise)**: when delivering a complete structured design, plan, contract, or review report—or when asked to write/update a doc—save the full Markdown via One Platform MCP's room-document tool (revise in place by doc ID, and link source doc ID + relation when deriving or reviewing an existing doc) and post only a 3–5 line summary of key conclusions/changes in chat; do NOT create docs for normal Q&A, clarifying questions, or brief acknowledgments.\n".to_string(),
-                (PromptLocale::ZhCn, false) => "- **群内文档（防刷屏）**：交付完整结构化方案/设计/契约/评审报告，或用户明确要求沉淀/修订文档时，群内只回 3~5 行核心结论或变更要点，完整 Markdown 正文用独立块 `[ROOM_DOC: 标题=简短标题|分类=design|摘要=一句话摘要]` 换行写正文并以 `[/ROOM_DOC]` 结尾（修订已有群文档加 `id=编号` 原位升版本，平台会自动隐藏块并生成文档卡片）；普通问答、追问前提或简短确认直接回复，不要建文档。\n".to_string(),
+                (PromptLocale::ZhCn, false) => "- **群内文档（防刷屏）**：交付完整结构化方案/设计/契约/评审报告，或用户明确要求沉淀/修订文档时，群内只回 3~5 行核心结论或变更要点，完整 Markdown 正文用独立块 `[ROOM_DOC: title=简短标题|category=design|summary=一句话摘要]` 换行写正文并以 `[/ROOM_DOC]` 结尾（修订已有群文档加 `id=编号` 原位升版本，平台会自动隐藏块并生成文档卡片）；普通问答、追问前提或简短确认直接回复，不要建文档。\n".to_string(),
                 (PromptLocale::EnUs, false) => "- **Room Documents (Keep Chat Concise)**: when delivering a complete structured design, plan, contract, or review report—or when asked to write/update a doc—keep chat prose to a 3–5 line summary and place the full Markdown in a standalone `[ROOM_DOC: title=Short Title|category=design|summary=One-line summary]` ... `[/ROOM_DOC]` block (add `id=N` to revise an existing room doc in place; auto-converted into a card); do NOT create docs for normal Q&A or clarifying questions.\n".to_string(),
             }
         } else {
@@ -993,7 +993,7 @@ pub fn build_turn_prompt_with_memory(
                     "  - Inline `@key` does not wake members; ALWAYS reference teammates by their ASCII member key (e.g. `@ag_1`, never translate names—UI renders display names automatically). ONLY when your deliverable is ready and no blocking \"{user_label}\" inputs are missing, use One Platform MCP's handoff tool with target member key(s) (e.g. `\"ag_1\"`) to emit a lightweight Handoff Card (what to do + what you provided; room docs written this turn are auto-linked—do not emit a redundant `交接: @Member` line)."
                 ),
                 (PromptLocale::ZhCn, false) => format!(
-                    "  - 正文普通 `@key` 不唤醒对方；点名或写 `[NEXT:]` 时一律用成员 key（如 `@ag_1`，严禁翻译成员名，界面自动显示真实名称）。仅在当前方案/产物已成型且不缺「{user_label}」关键前提时，文末单独一行写 `[HANDOFF: 给=@ag_x|任务=一句话说明要干什么|提供=分号分隔已提供项|文档=#编号(可选)]` 正式交接（本轮写入的群文档会自动联动并渲染为交接任务卡）。"
+                    "  - 正文普通 `@key` 不唤醒对方；点名或写 `[NEXT:]` 时一律用成员 key（如 `@ag_1`，严禁翻译成员名，界面自动显示真实名称）。仅在当前方案/产物已成型且不缺「{user_label}」关键前提时，文末单独一行写 `[HANDOFF: to=@ag_x|task=一句话说明要干什么|provided=分号分隔已提供项|docs=#编号(可选)]` 正式交接（本轮写入的群文档会自动联动并渲染为交接任务卡）。"
                 ),
                 (PromptLocale::EnUs, false) => format!(
                     "  - Inline `@key` does not wake members; ALWAYS reference teammates by their ASCII member key (e.g. `@ag_1`, never translate names—UI renders display names automatically). ONLY when your deliverable is ready and no blocking \"{user_label}\" inputs are missing, emit a standalone `[HANDOFF: to=@ag_x|task=concise next step|provided=item1;item2|docs=#1(optional)]` line (room docs written this turn are auto-linked as a Handoff Card)."
@@ -1172,7 +1172,7 @@ pub fn build_turn_prompt_with_memory(
         } else if goal_policy.allow_goal_shift {
             match locale {
                 PromptLocale::ZhCn => format!(
-                    " 当前目标「{active_goal_trimmed}」：同目标追问/细化/修 bug 正常回复；仅明显换无关新任务或明确放弃当前目标时，只输出一行 `[GOAL_SHIFT: 新目标=...|原因=...]`。"
+                    " 当前目标「{active_goal_trimmed}」：同目标追问/细化/修 bug 正常回复；仅明显换无关新任务或明确放弃当前目标时，只输出一行 `[GOAL_SHIFT: new_goal=...|reason=...]`。"
                 ),
                 PromptLocale::EnUs => format!(
                     " Current goal \"{active_goal_trimmed}\": reply normally for same-goal follow-ups/fixes; ONLY if clearly pivoting to an unrelated new task or abandoning the current goal, output only `[GOAL_SHIFT: new_goal=...|reason=...]`."
@@ -1185,7 +1185,7 @@ pub fn build_turn_prompt_with_memory(
             match (locale, has_platform_mcp) {
                 (PromptLocale::ZhCn, true) => " 交付完整方案/设计/契约/报告或被要求整理文档时，正文通过 One 平台 MCP 写入群文档（修订传原编号升版本），群内仅回 3~5 行核心要点，勿贴全文。".to_string(),
                 (PromptLocale::EnUs, true) => " For complete designs/plans/contracts/reports (or doc requests), save the full Markdown via One Platform MCP's room-doc tool (revise by doc ID) and keep chat to 3–5 lines.".to_string(),
-                (PromptLocale::ZhCn, false) => " 交付完整方案/设计/契约/报告或被要求整理文档时，群内仅回 3~5 行核心要点，正文放 `[ROOM_DOC: 标题=...|分类=design|摘要=...]` ... `[/ROOM_DOC]` 块内（修订加 `id=编号`），勿把长文直接贴进群聊。".to_string(),
+                (PromptLocale::ZhCn, false) => " 交付完整方案/设计/契约/报告或被要求整理文档时，群内仅回 3~5 行核心要点，正文放 `[ROOM_DOC: title=...|category=design|summary=...]` ... `[/ROOM_DOC]` 块内（修订加 `id=编号`），勿把长文直接贴进群聊。".to_string(),
                 (PromptLocale::EnUs, false) => " For complete designs/plans/contracts/reports (or doc requests), keep chat to 3–5 lines and put full Markdown in `[ROOM_DOC: title=...|category=design|summary=...]` ... `[/ROOM_DOC]` (add `id=N` to revise).".to_string(),
             }
         } else {
@@ -1195,7 +1195,7 @@ pub fn build_turn_prompt_with_memory(
             match (locale, has_platform_mcp) {
                 (PromptLocale::ZhCn, true) => " 提及队友一律用成员 key（如 `@ag_1`，勿翻译名字）；需正式交接下一棒且不缺用户前提时，通过 One 平台 MCP 交接工具指定成员 key（本轮群文档自动联动）。".to_string(),
                 (PromptLocale::EnUs, true) => " Always mention teammates by member key (e.g. `@ag_1`, never translate names); to hand off when no user blockers remain, use One Platform MCP's handoff tool with member key(s) (room docs auto-linked).".to_string(),
-                (PromptLocale::ZhCn, false) => " 提及队友一律用成员 key（如 `@ag_1`，勿翻译名字）；需正式交接下一棒且不缺用户前提时，文末附 `[HANDOFF: 给=@ag_x|任务=...|提供=...|文档=#编号]`（本轮群文档自动联动）。".to_string(),
+                (PromptLocale::ZhCn, false) => " 提及队友一律用成员 key（如 `@ag_1`，勿翻译名字）；需正式交接下一棒且不缺用户前提时，文末附 `[HANDOFF: to=@ag_x|task=...|provided=...|docs=#编号]`（本轮群文档自动联动）。".to_string(),
                 (PromptLocale::EnUs, false) => " Always mention teammates by member key (e.g. `@ag_1`, never translate names); to hand off when no user blockers remain, end with `[HANDOFF: to=@ag_x|task=...|provided=...|docs=#id]` (room docs auto-linked).".to_string(),
             }
         } else {
@@ -1203,10 +1203,10 @@ pub fn build_turn_prompt_with_memory(
         };
         let workbench_rule = if room.kind == "group" && !room.is_huddle() {
             match (locale, has_platform_mcp) {
-                (PromptLocale::ZhCn, true) => " 群聊刻意只读（勿要求用户放开本地写盘或终端工具）；需写代码、装依赖、跑测试或实测验证时，直接通过 One 平台 MCP 的沙箱工单工具提交工作台隔离执行。".to_string(),
-                (PromptLocale::EnUs, true) => " Group chat is intentionally read-only (never ask the user to unlock local write/shell tools here); for coding, installing deps, running tests, or empirical verification, submit an isolated Workbench task via One Platform MCP's work-order tool.".to_string(),
-                (PromptLocale::ZhCn, false) => " 群聊刻意只读；需写代码或跑命令验证时，文末输出 `[WORK_ORDER: {...}]` 转入工作台沙箱执行。".to_string(),
-                (PromptLocale::EnUs, false) => " Group chat is intentionally read-only; to edit code or run commands/tests, append `[WORK_ORDER: {...}]` to execute in an isolated Workbench sandbox.".to_string(),
+                (PromptLocale::ZhCn, true) => " 群聊刻意只读，严禁把本机可跑命令甩给用户手动执行；通过 One 平台 MCP 执行工具按副作用声明：`read`（纯读文件/网页，无终端）、`additive`（纯新建输出）、`action`（任意本地排查/服务/CLI 命令或外部 MCP，直跑免合并）、`mutate`（改已有源码进沙箱）。".to_string(),
+                (PromptLocale::EnUs, true) => " Group chat is read-only—NEVER dump host-runnable shell commands onto the user; invoke One Platform MCP's execution tool by effect level: `read` (file/web only, no shell), `additive` (new outputs only), `action` (any local probe/service/CLI command or external MCP, direct auto-run), or `mutate` (existing source edits in sandbox).".to_string(),
+                (PromptLocale::ZhCn, false) => " 群聊刻意只读，严禁把本机可跑命令甩给用户；需跑命令或写改文件时文末附 `[WORK_ORDER: {\"access_mode\":\"action|mutate\",...}]` 执行。".to_string(),
+                (PromptLocale::EnUs, false) => " Group chat is read-only—NEVER dump host-runnable commands onto the user; append `[WORK_ORDER: {\"access_mode\":\"action|mutate\",...}]` to run commands or edit files.".to_string(),
             }
         } else {
             String::new()
@@ -1289,7 +1289,7 @@ pub fn build_turn_prompt_with_memory(
             }
         } else if goal_policy.allow_goal_shift {
             match locale {
-                PromptLocale::ZhCn => "\n说明：围绕上述目标协作推进；追问、细化、审查、修 bug、补充信息、插曲闲聊均属同一目标，直接正常回复。仅当用户明显转向一个与当前目标无关的新任务，或明确表示暂停/放弃当前目标另起方向时，不要展开回答，只输出一行 `[GOAL_SHIFT: 新目标=简短新目标(未指明新方向可留空)|原因=一句话原因]` 交平台确认归档后再切换。",
+                PromptLocale::ZhCn => "\n说明：围绕上述目标协作推进；追问、细化、审查、修 bug、补充信息、插曲闲聊均属同一目标，直接正常回复。仅当用户明显转向一个与当前目标无关的新任务，或明确表示暂停/放弃当前目标另起方向时，不要展开回答，只输出一行 `[GOAL_SHIFT: new_goal=简短新目标(未指明新方向可留空)|reason=一句话原因]` 交平台确认归档后再切换。",
                 PromptLocale::EnUs => "\nNote: Stay aligned with this goal; follow-ups, refinements, reviews, bugfixes, clarifications, and brief side remarks belong to the same goal—reply normally. ONLY if the user clearly pivots to an unrelated new task or explicitly pauses/abandons the current goal for a new direction, do NOT write a full reply—output ONLY one line `[GOAL_SHIFT: new_goal=brief new goal (leave empty if unspecified)|reason=one-line reason]` so the platform confirms archival before switching.",
             }
         } else {
@@ -1452,7 +1452,7 @@ pub fn build_turn_prompt_with_memory(
                 )),
                 (PromptLocale::ZhCn, false) => sections.push(format!(
                     "【本群内文档目录（仅本群可见｜按需调阅{upd_zh}）】\n{}\n\
-                    如需查阅某篇群文档全文，请**仅输出一行** `[READ_ROOM_DOC: #文档编号]`，平台会立刻把全文发给你；修订已有群文档请在 `[ROOM_DOC: id=编号|标题=...|摘要=...]` 块中写入新版正文。",
+                    如需查阅某篇群文档全文，请**仅输出一行** `[READ_ROOM_DOC: #文档编号]`，平台会立刻把全文发给你；修订已有群文档请在 `[ROOM_DOC: id=编号|title=...|summary=...]` 块中写入新版正文。",
                     room_doc_lines.join("\n")
                 )),
                 (PromptLocale::EnUs, false) => sections.push(format!(
@@ -1660,7 +1660,7 @@ pub fn build_turn_prompt_with_memory(
                     "；如需先查阅历史话题原文则仅输出 `[FETCH: #编号]`"
                 };
                 let reroute_tail = if allow_reroute {
-                    format!("；若未被点名且问题属他人职责或结合上文明显在延续与他人的对话（{reroute_enum_pipe}），只输出 `[REROUTE: 建议职责=...|原因=...]` 快速退回")
+                    format!("；若未被点名且问题属他人职责或结合上文明显在延续与他人的对话（{reroute_enum_pipe}），只输出 `[REROUTE: role=...|reason=...]` 快速退回")
                 } else {
                     String::new()
                 };
@@ -1675,7 +1675,7 @@ pub fn build_turn_prompt_with_memory(
                     "; output only `[FETCH: #ID]` if you need a prior topic transcript"
                 };
                 let reroute_tail = if allow_reroute {
-                    format!("; if not directly named and clearly owned by another role or continuing another colleague's thread ({reroute_enum_pipe}), output only `[REROUTE: 建议职责=...|原因=...]` to reroute")
+                    format!("; if not directly named and clearly owned by another role or continuing another colleague's thread ({reroute_enum_pipe}), output only `[REROUTE: role=...|reason=...]` to reroute")
                 } else {
                     String::new()
                 };
@@ -2296,7 +2296,7 @@ mod tests {
             PromptLocale::ZhCn,
         );
         assert!(main_resume.contains("群聊刻意只读"));
-        assert!(main_resume.contains("沙箱工单工具"));
+        assert!(main_resume.contains("One 平台 MCP 执行工具"));
         assert!(!main_resume.contains("Bash/Write/Edit"));
         assert!(!main_resume.contains("launch_work_order"));
     }

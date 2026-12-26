@@ -1,7 +1,5 @@
 use crate::domain::agent::role_label;
-use crate::domain::orchestration::directives::{
-    extract_handoff_status, extract_next_hint, is_waiting_for_user_hint_for,
-};
+use crate::domain::orchestration::directives::{extract_handoff_status, extract_next_hint};
 use crate::domain::orchestration::prompt_templates::PromptLocale;
 use crate::domain::work::models::{
     ApprovalPolicy, CreateWorkOrderInput, EffectLevel, IsolationMode, WorkOrder, WorkOrderStatus,
@@ -355,19 +353,17 @@ pub struct ScopedHandoffPlan {
 /// Pure decision for whether a completed scoped R0 / W1 / W2 WorkOrder should wake Group Admin
 /// for an automatic teammate handoff, or finish quietly for the user.
 ///
-/// Rules:
-/// 1. Explicit `NEED_HUMAN` always pauses for the user (`None`).
-/// 2. If `parent_report` emits an explicit `[NEXT: ...]` hint:
-///    - User-directed waiting hints (e.g. `等待用户...` / `awaiting user`) pause (`None`).
-///    - Agent-directed hints trigger Group Admin handoff even when `preset_next_role` was empty
-///      (enabling self-healing upstream blocker recovery, e.g. `[NEXT: @开发专家 ...]`).
+/// Rules (100% structured protocol, zero natural-language wordlists):
+/// 1. Explicit `NEED_HUMAN` / `[WAIT_USER]` always pauses for the user (`None`).
+/// 2. If `parent_report` emits an explicit non-empty `[NEXT: ...]` hint:
+///    - Triggers Group Admin handoff even when `preset_next_role` was empty
+///      (enabling self-healing upstream blocker recovery, e.g. `[NEXT: @ag_4 ...]`).
 ///    - When the dynamic hint explicitly `@`-mentions a teammate/role, clear any stale
 ///      `preset_next_role` so Group Admin routes strictly to that named recovery target.
 /// 3. Otherwise fall back to `preset_next_role` when non-empty; if empty, finish quietly (`None`).
 pub fn resolve_post_scoped_handoff(
     preset_next_role: &str,
     parent_report: &str,
-    user_label: &str,
     locale: PromptLocale,
     is_direct_action: bool,
 ) -> Option<ScopedHandoffPlan> {
@@ -379,15 +375,9 @@ pub fn resolve_post_scoped_handoff(
     let raw_dynamic = extract_next_hint(parent_report);
     let dynamic = raw_dynamic.trim();
     let dynamic_is_noop = dynamic.is_empty()
-        || matches!(
-            dynamic.to_ascii_lowercase().as_str(),
-            "无" | "暂无" | "空" | "none" | "null" | "n/a" | "na" | "-" | "—"
-        );
+        || matches!(dynamic.to_ascii_lowercase().as_str(), "none" | "null" | "-");
 
     if !dynamic_is_noop {
-        if is_waiting_for_user_hint_for(dynamic, user_label) {
-            return None;
-        }
         let target_role = if dynamic.contains('@') {
             String::new()
         } else {
@@ -456,298 +446,5 @@ pub fn can_rework(status: &WorkOrderStatus) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn paused_order_supports_resume_and_rework_but_not_direct_delivery() {
-        assert_eq!(WorkOrderStatus::Paused.as_str(), "paused");
-        assert_eq!(WorkOrderStatus::from_str_lossy("paused"), WorkOrderStatus::Paused);
-        assert!(can_approve_or_resume(&WorkOrderStatus::Paused));
-        assert!(can_rework(&WorkOrderStatus::Paused));
-        assert!(!can_deliver(&WorkOrderStatus::Paused));
-    }
-
-    #[test]
-    fn effect_level_initial_status_and_sandbox_modes_follow_r0_w1_w2_w3_contract() {
-        // R0 (ReadOnly) & W1 (Additive) launch immediately under standard GateStartAndDeliver.
-        assert_eq!(
-            initial_order_status_for_effect(
-                &ApprovalPolicy::GateStartAndDeliver,
-                &EffectLevel::ReadOnly,
-                false
-            ),
-            WorkOrderStatus::Running
-        );
-        assert_eq!(
-            initial_order_status_for_effect(
-                &ApprovalPolicy::GateStartAndDeliver,
-                &EffectLevel::Additive,
-                false
-            ),
-            WorkOrderStatus::Running
-        );
-        // W2 (Action) auto-launches under GateStartAndDeliver (protected internally by One's
-        // runtime W4 high-risk command gate), while W3 (Mutating) gates start unless explicitly
-        // approved (`explicit_launch = true`), and Supervised/PerStage still gate W2.
-        assert_eq!(
-            initial_order_status_for_effect(
-                &ApprovalPolicy::GateStartAndDeliver,
-                &EffectLevel::Action,
-                false
-            ),
-            WorkOrderStatus::Running
-        );
-        assert_eq!(
-            initial_order_status_for_effect(
-                &ApprovalPolicy::Supervised,
-                &EffectLevel::Action,
-                false
-            ),
-            WorkOrderStatus::PendingApproval
-        );
-        assert_eq!(
-            initial_order_status_for_effect(
-                &ApprovalPolicy::GateStartAndDeliver,
-                &EffectLevel::Mutating,
-                false
-            ),
-            WorkOrderStatus::PendingApproval
-        );
-        assert_eq!(
-            initial_order_status_for_effect(
-                &ApprovalPolicy::GateStartAndDeliver,
-                &EffectLevel::Mutating,
-                true
-            ),
-            WorkOrderStatus::Running
-        );
-        // `direct_action` runs in `"safe"` mode under standard policy (NOT `"supervised"` spam!)
-        // while preserving `"supervised"` under Supervised and `"auto"` under FullAuto.
-        assert_eq!(
-            effective_cli_sandbox_mode_for_unit(
-                &ApprovalPolicy::GateStartAndDeliver,
-                &IsolationMode::InPlace,
-                &WorkStageKind::Produce,
-                "direct_action",
-            ),
-            "safe"
-        );
-        assert_eq!(
-            effective_cli_sandbox_mode_for_unit(
-                &ApprovalPolicy::Supervised,
-                &IsolationMode::InPlace,
-                &WorkStageKind::Produce,
-                "direct_action",
-            ),
-            "supervised"
-        );
-        assert_eq!(
-            effective_cli_sandbox_mode_for_unit(
-                &ApprovalPolicy::FullAuto,
-                &IsolationMode::InPlace,
-                &WorkStageKind::Produce,
-                "direct_action",
-            ),
-            "auto"
-        );
-    }
-
-    #[test]
-    fn direct_action_orders_auto_deliver_and_handoff_without_sandbox_review_or_delivery_gate() {
-        let direct_order = WorkOrder {
-            id: "wo_direct".into(),
-            title: "Start local Penpot".into(),
-            brief: "Boot docker + MCP".into(),
-            root_workspace_id: "ws_1".into(),
-            source_room_id: "rm_1".into(),
-            source_msg_id: Some(10),
-            card_msg_id: None,
-            source_doc_ids: vec![],
-            isolation_mode: IsolationMode::InPlace,
-            approval_policy: ApprovalPolicy::GateStartAndDeliver,
-            effect_level: EffectLevel::Action,
-            status: WorkOrderStatus::Running,
-            current_stage_index: 0,
-            max_rework_rounds: 2,
-            rework_count: 0,
-            delivery_summary: String::new(),
-            parent_agent_id: "ag_dev".into(),
-            next_role: "creative".into(),
-            parent_summary: String::new(),
-            target_order_id: String::new(),
-            created_at: 0.0,
-            updated_at: 0.0,
-            stages: vec![WorkStage {
-                id: "ws_1".into(),
-                order_id: "wo_direct".into(),
-                stage_index: 0,
-                title: "执行".into(),
-                role_key: "execution".into(),
-                stage_kind: WorkStageKind::Produce,
-                status: crate::domain::work::WorkStageStatus::Completed,
-                join_summary: String::new(),
-                created_at: 0.0,
-                updated_at: 0.0,
-                units: vec![crate::domain::work::WorkUnit {
-                    id: "wu_1".into(),
-                    order_id: "wo_direct".into(),
-                    stage_id: "ws_1".into(),
-                    title: "Penpot".into(),
-                    brief_override: String::new(),
-                    workspace_id: "ws_1".into(),
-                    target_cwd: "/tmp".into(),
-                    driver_id: "direct_action".into(),
-                    agent_id: "ag_dev".into(),
-                    provider_session_id: String::new(),
-                    sandbox_path: "/tmp".into(),
-                    sandbox_meta: serde_json::Map::new(),
-                    status: crate::domain::work::WorkUnitStatus::Completed,
-                    current_round: 1,
-                    retry_count: 0,
-                    summary: String::new(),
-                    error: String::new(),
-                    created_at: 0.0,
-                    updated_at: 0.0,
-                    checkpoints: vec![],
-                    latest_artifacts: vec![],
-                    latest_verification: None,
-                    activity_steps: vec![],
-                }],
-                reviews: vec![],
-            }],
-        };
-        assert!(direct_order.is_direct_action_only());
-        assert!(!direct_order.is_knowledge_only());
-        assert!(!direct_order.has_mutating_produce_stage());
-        assert_eq!(
-            decide_scoped_order_completion(&direct_order, true),
-            ScopedOrderCompletion::DeliverDirectAndHandoff {
-                next_role: "creative".into()
-            }
-        );
-        assert_eq!(
-            decide_after_stage_complete(&direct_order, 0),
-            StageAdvanceDecision::AutoDeliver
-        );
-        // `blocked_upstream` returns `BlockedUpstream` even if rework budget is already exhausted.
-        let mut maxed_order = direct_order.clone();
-        maxed_order.rework_count = maxed_order.max_rework_rounds;
-        assert_eq!(
-            decide_after_review_with_blocker(
-                &maxed_order,
-                0,
-                Some("blocked_upstream"),
-                &[],
-                "execution",
-            ),
-            ReviewAdvanceDecision::BlockedUpstream {
-                blocker_role: "execution".into(),
-            }
-        );
-    }
-
-    #[test]
-    fn resolve_post_scoped_handoff_supports_self_healing_dynamic_next_and_human_pause() {
-        // 1. Quiet completion when no preset role and no [NEXT] hint.
-        assert_eq!(
-            resolve_post_scoped_handoff("", "Penpot 已就绪。\n[SUMMARY: 完成]", "用户", PromptLocale::ZhCn, true),
-            None
-        );
-
-        // 2. Preset next_role uses localized default hint when no dynamic [NEXT] is present.
-        let preset_plan = resolve_post_scoped_handoff(
-            "creative",
-            "服务已启动并通过验证。\n[SUMMARY: 服务就绪]",
-            "用户",
-            PromptLocale::ZhCn,
-            true,
-        )
-        .expect("preset role should produce handoff plan");
-        assert_eq!(preset_plan.next_role, "creative");
-        assert!(preset_plan.next_hint.contains("内容与创意"));
-
-        // 3. Self-healing dynamic [NEXT: @开发专家 ...] wakes Group Admin even when preset is empty.
-        let self_heal = resolve_post_scoped_handoff(
-            "",
-            "预检发现 localhost:4401/mcp 返回 ECONNREFUSED。\n[NEXT: @开发专家 修复 4401 Penpot MCP 常驻服务并验证存活]",
-            "用户",
-            PromptLocale::ZhCn,
-            true,
-        )
-        .expect("dynamic agent-directed [NEXT] should trigger self-healing handoff");
-        assert_eq!(self_heal.next_role, "");
-        assert_eq!(
-            self_heal.next_hint,
-            "@开发专家 修复 4401 Penpot MCP 常驻服务并验证存活"
-        );
-
-        // 4. Explicit @-mention in dynamic [NEXT] overrides stale preset_next_role.
-        let override_stale = resolve_post_scoped_handoff(
-            "review",
-            "MCP 服务未监听，无法开始绘图。\n[NEXT: @开发专家 拉起 4401 常驻进程]",
-            "用户",
-            PromptLocale::ZhCn,
-            true,
-        )
-        .expect("explicit recovery mention should override stale preset");
-        assert_eq!(override_stale.next_role, "");
-        assert_eq!(override_stale.next_hint, "@开发专家 拉起 4401 常驻进程");
-
-        // 5. Non-@ dynamic [NEXT] keeps preset_next_role while upgrading the hint.
-        let enriched = resolve_post_scoped_handoff(
-            "creative",
-            "Penpot 与 MCP 4401 均已就绪。\n[NEXT: 请开始绘制首页与工作台原型]",
-            "用户",
-            PromptLocale::ZhCn,
-            true,
-        )
-        .expect("non-@ dynamic hint should enrich preset handoff");
-        assert_eq!(enriched.next_role, "creative");
-        assert_eq!(enriched.next_hint, "请开始绘制首页与工作台原型");
-
-        // 6. Explicit NEED_HUMAN always pauses (even with preset role and [NEXT]).
-        assert_eq!(
-            resolve_post_scoped_handoff(
-                "creative",
-                "需要你在浏览器点击 Penpot 插件连接。\n【结论: NEED_HUMAN】\n[NEXT: @设计专家 继续绘图]",
-                "用户",
-                PromptLocale::ZhCn,
-                true,
-            ),
-            None
-        );
-
-        // 7. User-waiting [NEXT] pauses (standard & custom user nickname).
-        assert_eq!(
-            resolve_post_scoped_handoff(
-                "creative",
-                "等待浏览器授权。\n[NEXT: 等待用户登录 Penpot 并启用插件]",
-                "用户",
-                PromptLocale::ZhCn,
-                true,
-            ),
-            None
-        );
-        assert_eq!(
-            resolve_post_scoped_handoff(
-                "",
-                "等待授权。\n[NEXT: 请老大先登录账号]",
-                "老大",
-                PromptLocale::ZhCn,
-                false,
-            ),
-            None
-        );
-
-        // 8. No-op [NEXT: 无] / [NEXT: none] treated as quiet completion when preset is empty.
-        assert_eq!(
-            resolve_post_scoped_handoff("", "完成。\n[NEXT: 无]", "用户", PromptLocale::ZhCn, false),
-            None
-        );
-        assert_eq!(
-            resolve_post_scoped_handoff("", "Done.\n[NEXT: none]", "User", PromptLocale::EnUs, true),
-            None
-        );
-    }
-}
+#[path = "decider_tests.rs"]
+mod tests;

@@ -2,7 +2,7 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
 use crate::domain::agent::{normalize_role_key, role_label, role_label_zh};
-use crate::domain::orchestration::directives::{extract_mentions, is_waiting_for_user_hint_for};
+use crate::domain::orchestration::directives::extract_mentions;
 use crate::domain::orchestration::loop_detector::{assess_relay_loop, TurnTraceNode};
 use crate::domain::orchestration::prompt_templates::PromptLocale;
 use crate::domain::orchestration::routing_rules::{
@@ -497,10 +497,6 @@ impl AdminPostRule for ExplicitRelayGuardRule {
             .map(|(_, h)| h.as_str())
             .collect::<Vec<_>>()
             .join("；");
-        let user_label = input.room.effective_user_label("用户");
-        if is_waiting_for_user_hint_for(&hints_joined, user_label) {
-            return None;
-        }
 
         let hop2_candidates = hop2_eligible_candidates(input.all_eligible, input.last_speakers);
         let at_ids = extract_mentions(&hints_joined, &hop2_candidates, "", false);

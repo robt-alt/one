@@ -5,20 +5,19 @@ use crate::domain::agent::parse_role_enum;
 use crate::shared::text::{strip_code, take_chars};
 
 pub(super) static READY_WORK_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?im)^\s*\[(?:READY_WORK|可启动执行|方案就绪)\s*(?:[:：]\s*([^\]]*))?\]\s*$").unwrap()
+    Regex::new(r"(?im)^\s*\[READY_WORK\s*(?:[:：]\s*([^\]]*))?\]\s*$").unwrap()
 });
 pub(super) static WORK_ORDER_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?im)^\s*\[(?:WORK_ORDER|协作工单|发起工单)\s*[:：]\s*(\{.*\})\s*\]\s*$").unwrap()
+    Regex::new(r"(?im)^\s*\[WORK_ORDER\s*[:：]\s*(\{.*\})\s*\]\s*$").unwrap()
 });
 pub(super) static WORK_ORDER_START_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?im)^[ \t]*\[(?:WORK_ORDER|协作工单|发起工单)\s*[:：]\s*\{").unwrap()
+    Regex::new(r"(?im)^[ \t]*\[WORK_ORDER\s*[:：]\s*\{").unwrap()
 });
 pub(super) static WORK_REWORK_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?im)^\s*\[(?:WORK_REWORK|工单返工|继续修复)\s*[:：]\s*(\{.*\}|[^\]]+)\s*\]\s*$")
-        .unwrap()
+    Regex::new(r"(?im)^\s*\[WORK_REWORK\s*[:：]\s*(\{.*\}|[^\]]+)\s*\]\s*$").unwrap()
 });
 pub(super) static WORK_REWORK_START_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?im)^[ \t]*\[(?:WORK_REWORK|工单返工|继续修复)\s*[:：]\s*\{").unwrap()
+    Regex::new(r"(?im)^[ \t]*\[WORK_REWORK\s*[:：]\s*\{").unwrap()
 });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,20 +65,9 @@ pub fn extract_ready_work(text: &str) -> Option<ReadyWorkDirective> {
         if let Some(rest) = s
             .strip_prefix("ROLES:")
             .or_else(|| s.strip_prefix("roles:"))
-            .or_else(|| s.strip_prefix("角色:"))
-            .or_else(|| s.strip_prefix("角色："))
         {
             for token in rest.split([',', '，', ' ']) {
-                let t = token.trim();
-                let parsed = parse_role_enum(t).or(match t {
-                    "调研" | "研究" | "分析" => Some("research"),
-                    "规划" | "方案" | "架构" => Some("planning"),
-                    "设计" | "创作" | "创意" => Some("creative"),
-                    "开发" | "执行" | "实现" => Some("execution"),
-                    "审查" | "审核" | "评审" | "把关" => Some("review"),
-                    _ => None,
-                });
-                if let Some(rk) = parsed {
+                if let Some(rk) = parse_role_enum(token.trim()) {
                     if !roles.iter().any(|x| x == rk) {
                         roles.push(rk.to_string());
                     }
@@ -93,19 +81,7 @@ pub fn extract_ready_work(text: &str) -> Option<ReadyWorkDirective> {
 }
 
 fn parse_work_role_token(raw: &str) -> String {
-    let t = raw.trim();
-    if t.is_empty() {
-        return String::new();
-    }
-    let parsed = parse_role_enum(t).or(match t {
-        "调研" | "研究" | "分析" => Some("research"),
-        "规划" | "方案" | "架构" => Some("planning"),
-        "设计" | "创作" | "创意" => Some("creative"),
-        "开发" | "执行" | "实现" => Some("execution"),
-        "审查" | "审核" | "评审" | "把关" => Some("review"),
-        _ => None,
-    });
-    match parsed {
+    match parse_role_enum(raw.trim()) {
         Some(rk) if !matches!(rk, "coordination" | "companion") => rk.to_string(),
         _ => String::new(),
     }
