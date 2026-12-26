@@ -7,15 +7,17 @@ use tokio::task::JoinSet;
 use crate::application::work::unit_runner::{
     execute_work_unit, run_parent_synthesis, sandbox_handle_from_unit,
 };
-use crate::domain::agent::{normalize_role_key, role_label};
-use crate::domain::orchestration::directives::{extract_handoff_status, strip_self_directives};
+use crate::domain::agent::normalize_role_key;
+use crate::domain::orchestration::directives::{
+    extract_handoff_status, render_member_key_mentions, strip_self_directives,
+};
 use crate::domain::orchestration::prompt_templates::PromptLocale;
 use crate::domain::project_doc::ProjectDoc;
 use crate::domain::room::{Room, RoomMember};
 use crate::domain::work::decider::{
     decide_after_review, decide_after_stage_complete, decide_scoped_order_completion,
-    find_preceding_produce_stage_index, ReviewAdvanceDecision, ScopedOrderCompletion,
-    StageAdvanceDecision,
+    find_preceding_produce_stage_index, resolve_post_scoped_handoff, ReviewAdvanceDecision,
+    ScopedOrderCompletion, StageAdvanceDecision,
 };
 use crate::domain::work::launch_planner::find_room_review_members;
 use crate::domain::work::verdict_parser::{
@@ -906,23 +908,34 @@ impl WorkService {
                             if let Ok(done_o) = self.get_order(order_id) {
                                 self.emit_order_update(&done_o);
                                 self.emit_orders_list();
-                                let handoff_hint = if !next_role.is_empty() {
-                                    let rl = role_label(&next_role, locale);
-                                    match locale {
-                                        PromptLocale::ZhCn => {
-                                            format!("本步协作已完成，请交由「{rl}」职责承接下一步")
-                                        }
-                                        PromptLocale::EnUs => {
-                                            format!("Step completed; hand off next step to \"{rl}\" role")
-                                        }
+                                let user_label = active_room
+                                    .as_ref()
+                                    .map(|r| r.effective_user_label("用户"))
+                                    .unwrap_or("用户");
+                                let handoff_plan = resolve_post_scoped_handoff(
+                                    &next_role,
+                                    &parent_report,
+                                    user_label,
+                                    locale,
+                                    false,
+                                )
+                                .map(|mut plan| {
+                                    if let Some(ref room) = active_room {
+                                        plan.next_hint = render_member_key_mentions(
+                                            &plan.next_hint,
+                                            &room.members,
+                                        );
                                     }
-                                } else {
-                                    String::new()
-                                };
+                                    plan
+                                });
+                                let handoff_hint = handoff_plan
+                                    .as_ref()
+                                    .map(|p| p.next_hint.as_str())
+                                    .unwrap_or("");
                                 let posted = self.post_scoped_parent_conclusion(
                                     &done_o,
                                     &parent_report,
-                                    &handoff_hint,
+                                    handoff_hint,
                                     false,
                                 );
 
@@ -989,7 +1002,7 @@ impl WorkService {
                                     }
                                 }
 
-                                if !next_role.is_empty() {
+                                if let Some(plan) = handoff_plan {
                                     if let (Some((mid, sname)), Some(sink)) =
                                         (posted, self.handoff_sink.get())
                                     {
@@ -997,8 +1010,8 @@ impl WorkService {
                                             done_o.source_room_id.clone(),
                                             mid,
                                             sname,
-                                            next_role,
-                                            handoff_hint,
+                                            plan.next_role,
+                                            plan.next_hint,
                                         );
                                     }
                                 }
@@ -1027,28 +1040,37 @@ impl WorkService {
                             if let Ok(done_o) = self.get_order(order_id) {
                                 self.emit_order_update(&done_o);
                                 self.emit_orders_list();
-                                let needs_human =
-                                    extract_handoff_status(&parent_report) == "NEED_HUMAN";
-                                let handoff_hint = if !next_role.is_empty() && !needs_human {
-                                    let rl = role_label(&next_role, locale);
-                                    match locale {
-                                        PromptLocale::ZhCn => {
-                                            format!("本步执行已完成，请交由「{rl}」职责承接下一步")
-                                        }
-                                        PromptLocale::EnUs => {
-                                            format!("Action completed; hand off next step to \"{rl}\" role")
-                                        }
+                                let user_label = active_room
+                                    .as_ref()
+                                    .map(|r| r.effective_user_label("用户"))
+                                    .unwrap_or("用户");
+                                let handoff_plan = resolve_post_scoped_handoff(
+                                    &next_role,
+                                    &parent_report,
+                                    user_label,
+                                    locale,
+                                    true,
+                                )
+                                .map(|mut plan| {
+                                    if let Some(ref room) = active_room {
+                                        plan.next_hint = render_member_key_mentions(
+                                            &plan.next_hint,
+                                            &room.members,
+                                        );
                                     }
-                                } else {
-                                    String::new()
-                                };
+                                    plan
+                                });
+                                let handoff_hint = handoff_plan
+                                    .as_ref()
+                                    .map(|p| p.next_hint.as_str())
+                                    .unwrap_or("");
                                 let posted = self.post_scoped_parent_conclusion(
                                     &done_o,
                                     &parent_report,
-                                    &handoff_hint,
+                                    handoff_hint,
                                     false,
                                 );
-                                if !next_role.is_empty() && !needs_human {
+                                if let Some(plan) = handoff_plan {
                                     if let (Some((mid, sname)), Some(sink)) =
                                         (posted, self.handoff_sink.get())
                                     {
@@ -1056,8 +1078,8 @@ impl WorkService {
                                             done_o.source_room_id.clone(),
                                             mid,
                                             sname,
-                                            next_role,
-                                            handoff_hint,
+                                            plan.next_role,
+                                            plan.next_hint,
                                         );
                                     }
                                 }

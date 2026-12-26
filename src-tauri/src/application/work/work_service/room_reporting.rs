@@ -372,7 +372,11 @@ impl WorkService {
             meta.insert("summary".to_string(), json!(final_summary));
         }
         if !next_hint.trim().is_empty() {
-            meta.insert("next_hint".to_string(), json!(next_hint.trim()));
+            let rendered_hint = match source_room.as_ref() {
+                Some(r) => render_member_key_mentions(next_hint.trim(), &r.members),
+                None => next_hint.trim().to_string(),
+            };
+            meta.insert("next_hint".to_string(), json!(rendered_hint));
         }
         if !order.next_role.trim().is_empty() {
             meta.insert("work_next_role".to_string(), json!(order.next_role.trim()));
@@ -632,7 +636,11 @@ impl WorkService {
             meta.insert("summary".to_string(), json!(final_summary));
         }
         if !next_hint.trim().is_empty() {
-            meta.insert("next_hint".to_string(), json!(next_hint.trim()));
+            let rendered_hint = match source_room.as_ref() {
+                Some(r) => render_member_key_mentions(next_hint.trim(), &r.members),
+                None => next_hint.trim().to_string(),
+            };
+            meta.insert("next_hint".to_string(), json!(rendered_hint));
         }
         if let Some((ref doc, action)) = archived_doc {
             meta.insert(

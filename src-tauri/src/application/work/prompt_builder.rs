@@ -101,10 +101,10 @@ pub fn build_produce_prompt(
     } else if is_direct_action {
         match locale {
             PromptLocale::ZhCn => {
-                "轻量直执模式（W2 · 直接执行本地服务/环境命令或外部 MCP 工具动作，无 worktree 隔离与合并步骤；严禁修改已有业务源码；完成后直接汇报结果与可访问地址/产物）"
+                "轻量直执模式（W2 · 直接执行本地服务/环境命令或外部 MCP 工具动作，无 worktree 隔离与合并步骤；严禁修改已有业务源码。若需启动跨回合常驻服务，严禁仅靠临时 shell 后台 `&`（本轮命令退出时子进程会被回收），必须用 Docker 容器或完全脱离会话的守护进程启动并在独立子 shell 验证端口存活。若遇上游环境/服务阻塞且队友可修，严禁把终端命令甩给用户执行，应如实汇报故障并在末尾另起一行输出 `[NEXT: @角色或成员 具体修复事项]` 交由系统自动转交修复；仅当确需人类亲自操作如登录、浏览器界面点击或业务拍板时才输出 `【结论: NEED_HUMAN】`）"
             }
             PromptLocale::EnUs => {
-                "Direct action mode (W2 · execute local service/environment commands or external MCP tool calls directly with no git worktree or merge step; do NOT edit existing project source files; report concrete outcomes directly upon completion)"
+                "Direct action mode (W2 · execute local service/environment commands or external MCP tool calls directly with no git worktree or merge step; do NOT edit existing project source files. For background services that must survive across turns, NEVER rely on bare shell `&` (ephemeral turn child processes are reaped on exit) — use Docker containers or a fully session-detached daemon verified from a fresh subshell. If blocked by an upstream environment/service issue a teammate can fix, NEVER dump terminal commands onto the user — report the concrete failure and append a standalone `[NEXT: @role/member concrete fix]` line for automatic handoff; reserve `【结论: NEED_HUMAN】` strictly for genuinely human-only actions such as logins, browser UI clicks, or product decisions)"
             }
         }
     } else if is_blank_sandbox {
@@ -419,6 +419,11 @@ pub fn build_parent_synthesize_prompt(
         match locale {
             PromptLocale::ZhCn => "\n5. 你正在汇总对沙箱工单的并行审查结论：若整体通过请单独一行输出 `【结论: APPROVED】`，若存在必须修复的问题请单独一行输出 `【结论: BLOCK】` 并逐条列出需修改点。".to_string(),
             PromptLocale::EnUs => "\n5. You are synthesizing a parallel review of a sandbox work order: end with standalone `【结论: APPROVED】` if ready to merge, or `【结论: BLOCK】` with concrete required fixes.".to_string(),
+        }
+    } else if order.is_direct_action_only() {
+        match locale {
+            PromptLocale::ZhCn => "\n5. 若汇总发现上游工程或环境阻塞且队友可修复（如本地服务/MCP 端口未就绪），请勿把终端命令甩给用户，直接写清故障并在末尾另起一行输出 `[NEXT: @角色或成员 具体修复事项]` 以便系统自动拉队友修复；仅当确需人类亲自操作（如登录、浏览器界面点击或业务拍板）时再单独一行输出 `【结论: NEED_HUMAN】`。".to_string(),
+            PromptLocale::EnUs => "\n5. If synthesis uncovers an upstream engineering/environment blocker a teammate can fix (e.g., local service or MCP port down), do NOT ask the user to run shell commands — state the failure clearly and append a standalone `[NEXT: @role/member concrete fix]` line for automatic handoff; reserve standalone `【结论: NEED_HUMAN】` strictly for human-only actions (logins, browser clicks, product decisions).".to_string(),
         }
     } else {
         String::new()

@@ -1,3 +1,8 @@
+use crate::domain::agent::role_label;
+use crate::domain::orchestration::directives::{
+    extract_handoff_status, extract_next_hint, is_waiting_for_user_hint_for,
+};
+use crate::domain::orchestration::prompt_templates::PromptLocale;
 use crate::domain::work::models::{
     ApprovalPolicy, CreateWorkOrderInput, EffectLevel, IsolationMode, WorkOrder, WorkOrderStatus,
     WorkStage, WorkStageKind,
@@ -313,6 +318,87 @@ pub fn decide_scoped_order_completion(
     }
 }
 
+/// Resolved post-completion chat handoff for a scoped single-step WorkOrder (R0 / W1 / W2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScopedHandoffPlan {
+    /// Target role key for Group Admin (`""` when routing dynamically from `next_hint`).
+    pub next_role: String,
+    /// Human- and Group-Admin-readable handoff hint shown in chat and passed to Admin routing.
+    pub next_hint: String,
+}
+
+/// Pure decision for whether a completed scoped R0 / W1 / W2 WorkOrder should wake Group Admin
+/// for an automatic teammate handoff, or finish quietly for the user.
+///
+/// Rules:
+/// 1. Explicit `NEED_HUMAN` always pauses for the user (`None`).
+/// 2. If `parent_report` emits an explicit `[NEXT: ...]` hint:
+///    - User-directed waiting hints (e.g. `等待用户...` / `awaiting user`) pause (`None`).
+///    - Agent-directed hints trigger Group Admin handoff even when `preset_next_role` was empty
+///      (enabling self-healing upstream blocker recovery, e.g. `[NEXT: @开发专家 ...]`).
+///    - When the dynamic hint explicitly `@`-mentions a teammate/role, clear any stale
+///      `preset_next_role` so Group Admin routes strictly to that named recovery target.
+/// 3. Otherwise fall back to `preset_next_role` when non-empty; if empty, finish quietly (`None`).
+pub fn resolve_post_scoped_handoff(
+    preset_next_role: &str,
+    parent_report: &str,
+    user_label: &str,
+    locale: PromptLocale,
+    is_direct_action: bool,
+) -> Option<ScopedHandoffPlan> {
+    if extract_handoff_status(parent_report) == "NEED_HUMAN" {
+        return None;
+    }
+
+    let preset = preset_next_role.trim();
+    let raw_dynamic = extract_next_hint(parent_report);
+    let dynamic = raw_dynamic.trim();
+    let dynamic_is_noop = dynamic.is_empty()
+        || matches!(
+            dynamic.to_ascii_lowercase().as_str(),
+            "无" | "暂无" | "空" | "none" | "null" | "n/a" | "na" | "-" | "—"
+        );
+
+    if !dynamic_is_noop {
+        if is_waiting_for_user_hint_for(dynamic, user_label) {
+            return None;
+        }
+        let target_role = if dynamic.contains('@') {
+            String::new()
+        } else {
+            preset.to_string()
+        };
+        return Some(ScopedHandoffPlan {
+            next_role: target_role,
+            next_hint: dynamic.to_string(),
+        });
+    }
+
+    if !preset.is_empty() {
+        let rl = role_label(preset, locale);
+        let default_hint = match (is_direct_action, locale) {
+            (true, PromptLocale::ZhCn) => {
+                format!("本步执行已完成，请交由「{rl}」职责承接下一步")
+            }
+            (true, PromptLocale::EnUs) => {
+                format!("Action completed; hand off next step to \"{rl}\" role")
+            }
+            (false, PromptLocale::ZhCn) => {
+                format!("本步协作已完成，请交由「{rl}」职责承接下一步")
+            }
+            (false, PromptLocale::EnUs) => {
+                format!("Step completed; hand off next step to \"{rl}\" role")
+            }
+        };
+        return Some(ScopedHandoffPlan {
+            next_role: preset.to_string(),
+            next_hint: default_hint,
+        });
+    }
+
+    None
+}
+
 pub fn can_approve_or_resume(status: &WorkOrderStatus) -> bool {
     matches!(
         status,
@@ -501,6 +587,110 @@ mod tests {
         assert_eq!(
             decide_after_stage_complete(&direct_order, 0),
             StageAdvanceDecision::AutoDeliver
+        );
+    }
+
+    #[test]
+    fn resolve_post_scoped_handoff_supports_self_healing_dynamic_next_and_human_pause() {
+        // 1. Quiet completion when no preset role and no [NEXT] hint.
+        assert_eq!(
+            resolve_post_scoped_handoff("", "Penpot 已就绪。\n[SUMMARY: 完成]", "用户", PromptLocale::ZhCn, true),
+            None
+        );
+
+        // 2. Preset next_role uses localized default hint when no dynamic [NEXT] is present.
+        let preset_plan = resolve_post_scoped_handoff(
+            "creative",
+            "服务已启动并通过验证。\n[SUMMARY: 服务就绪]",
+            "用户",
+            PromptLocale::ZhCn,
+            true,
+        )
+        .expect("preset role should produce handoff plan");
+        assert_eq!(preset_plan.next_role, "creative");
+        assert!(preset_plan.next_hint.contains("内容与创意"));
+
+        // 3. Self-healing dynamic [NEXT: @开发专家 ...] wakes Group Admin even when preset is empty.
+        let self_heal = resolve_post_scoped_handoff(
+            "",
+            "预检发现 localhost:4401/mcp 返回 ECONNREFUSED。\n[NEXT: @开发专家 修复 4401 Penpot MCP 常驻服务并验证存活]",
+            "用户",
+            PromptLocale::ZhCn,
+            true,
+        )
+        .expect("dynamic agent-directed [NEXT] should trigger self-healing handoff");
+        assert_eq!(self_heal.next_role, "");
+        assert_eq!(
+            self_heal.next_hint,
+            "@开发专家 修复 4401 Penpot MCP 常驻服务并验证存活"
+        );
+
+        // 4. Explicit @-mention in dynamic [NEXT] overrides stale preset_next_role.
+        let override_stale = resolve_post_scoped_handoff(
+            "review",
+            "MCP 服务未监听，无法开始绘图。\n[NEXT: @开发专家 拉起 4401 常驻进程]",
+            "用户",
+            PromptLocale::ZhCn,
+            true,
+        )
+        .expect("explicit recovery mention should override stale preset");
+        assert_eq!(override_stale.next_role, "");
+        assert_eq!(override_stale.next_hint, "@开发专家 拉起 4401 常驻进程");
+
+        // 5. Non-@ dynamic [NEXT] keeps preset_next_role while upgrading the hint.
+        let enriched = resolve_post_scoped_handoff(
+            "creative",
+            "Penpot 与 MCP 4401 均已就绪。\n[NEXT: 请开始绘制首页与工作台原型]",
+            "用户",
+            PromptLocale::ZhCn,
+            true,
+        )
+        .expect("non-@ dynamic hint should enrich preset handoff");
+        assert_eq!(enriched.next_role, "creative");
+        assert_eq!(enriched.next_hint, "请开始绘制首页与工作台原型");
+
+        // 6. Explicit NEED_HUMAN always pauses (even with preset role and [NEXT]).
+        assert_eq!(
+            resolve_post_scoped_handoff(
+                "creative",
+                "需要你在浏览器点击 Penpot 插件连接。\n【结论: NEED_HUMAN】\n[NEXT: @设计专家 继续绘图]",
+                "用户",
+                PromptLocale::ZhCn,
+                true,
+            ),
+            None
+        );
+
+        // 7. User-waiting [NEXT] pauses (standard & custom user nickname).
+        assert_eq!(
+            resolve_post_scoped_handoff(
+                "creative",
+                "等待浏览器授权。\n[NEXT: 等待用户登录 Penpot 并启用插件]",
+                "用户",
+                PromptLocale::ZhCn,
+                true,
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_post_scoped_handoff(
+                "",
+                "等待授权。\n[NEXT: 请老大先登录账号]",
+                "老大",
+                PromptLocale::ZhCn,
+                false,
+            ),
+            None
+        );
+
+        // 8. No-op [NEXT: 无] / [NEXT: none] treated as quiet completion when preset is empty.
+        assert_eq!(
+            resolve_post_scoped_handoff("", "完成。\n[NEXT: 无]", "用户", PromptLocale::ZhCn, false),
+            None
+        );
+        assert_eq!(
+            resolve_post_scoped_handoff("", "Done.\n[NEXT: none]", "User", PromptLocale::EnUs, true),
+            None
         );
     }
 }
