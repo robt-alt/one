@@ -606,6 +606,64 @@ impl RoomRepo {
         Ok(room)
     }
 
+    /// Return the currently live (`active` or `awaiting_human`) child huddle chaired by
+    /// `lead_agent_id` under `parent_room_id`, covering both same-role and cross-role huddles.
+    pub fn find_active_huddle_for_lead(
+        &self,
+        parent_room_id: &str,
+        lead_agent_id: &str,
+    ) -> AppResult<Option<Room>> {
+        let lead = lead_agent_id.trim();
+        if lead.is_empty() {
+            return Ok(None);
+        }
+        let conn = self.db.lock();
+        let room = conn
+            .query_row(
+                r#"
+                SELECT * FROM rooms
+                WHERE parent_room_id = ?1
+                  AND huddle_lead_agent_id = ?2
+                  AND dissolved_at IS NULL
+                  AND huddle_status IN ('active', 'awaiting_human')
+                ORDER BY created_at DESC
+                LIMIT 1
+                "#,
+                params![parent_room_id, lead],
+                |row| Self::enrich_room(&conn, row),
+            )
+            .optional()?;
+        Ok(room)
+    }
+
+    /// Return the most recent child huddle chaired by `lead_agent_id` under `parent_room_id`
+    /// regardless of lifecycle status, so the Role Lead always has accurate status context.
+    pub fn find_latest_huddle_for_lead(
+        &self,
+        parent_room_id: &str,
+        lead_agent_id: &str,
+    ) -> AppResult<Option<Room>> {
+        let lead = lead_agent_id.trim();
+        if lead.is_empty() {
+            return Ok(None);
+        }
+        let conn = self.db.lock();
+        let room = conn
+            .query_row(
+                r#"
+                SELECT * FROM rooms
+                WHERE parent_room_id = ?1
+                  AND huddle_lead_agent_id = ?2
+                ORDER BY created_at DESC
+                LIMIT 1
+                "#,
+                params![parent_room_id, lead],
+                |row| Self::enrich_room(&conn, row),
+            )
+            .optional()?;
+        Ok(room)
+    }
+
     pub fn update(&self, room_id: &str, patch: &UpdateRoomInput) -> AppResult<Option<Room>> {
         let Some(existing) = self.get(room_id)? else {
             return Ok(None);

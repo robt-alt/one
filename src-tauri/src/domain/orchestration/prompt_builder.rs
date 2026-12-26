@@ -622,6 +622,16 @@ pub fn format_role_huddle_status_section(
 ) -> Option<String> {
     let huddle = latest_huddle?;
     let title = huddle.name.trim();
+    let kind_zh = if huddle.is_cross_role_huddle() {
+        "跨角色小群"
+    } else {
+        "角色小群"
+    };
+    let kind_en = if huddle.is_cross_role_huddle() {
+        "cross-role huddle"
+    } else {
+        "role huddle"
+    };
     let status = if !huddle.is_dissolved() && huddle.huddle_status == "awaiting_human" {
         "awaiting_human"
     } else if huddle.is_active_huddle() {
@@ -633,31 +643,112 @@ pub fn format_role_huddle_status_section(
     };
     let line = match (locale, status) {
         (PromptLocale::ZhCn, "active") => format!(
-            "【本职责小群实时状态】进行中：「{title}」（讨论中），请勿重复发起新小群。"
+            "【主骨干小群实时状态】进行中：{kind_zh}「{title}」（讨论中），请勿重复发起新小群。"
         ),
         (PromptLocale::ZhCn, "awaiting_human") => format!(
-            "【本职责小群实时状态】进行中：「{title}」（等待用户拍板），请勿重复发起新小群。"
+            "【主骨干小群实时状态】进行中：{kind_zh}「{title}」（等待用户拍板），请勿重复发起新小群。"
         ),
         (PromptLocale::ZhCn, "terminated") => format!(
-            "【本职责小群实时状态】当前无进行中小群；上一个小群「{title}」已由用户手动终止归档（未向主群汇回结论），无需查旧记录或等待旧结论——若本轮需内部讨论，可直接发起新的角色小群。"
+            "【主骨干小群实时状态】当前无进行中小群；上一个{kind_zh}「{title}」已由用户手动终止归档（未向主群汇回结论），无需查旧记录或等待旧结论——若本轮需内部讨论或跨角色对齐，可直接发起新小群。"
         ),
         (PromptLocale::ZhCn, _) => format!(
-            "【本职责小群实时状态】当前无进行中小群；上一个小群「{title}」已归档。若本轮需重新或就新议题展开内部讨论，可直接发起新的角色小群。"
+            "【主骨干小群实时状态】当前无进行中小群；上一个{kind_zh}「{title}」已归档。若本轮需内部讨论或跨角色对齐，可直接发起新小群。"
         ),
         (PromptLocale::EnUs, "active") => format!(
-            "[Role Huddle Live Status] Active: \"{title}\" (discussing). Do NOT open a duplicate huddle."
+            "[Role Lead Huddle Live Status] Active {kind_en}: \"{title}\" (discussing). Do NOT open a duplicate huddle."
         ),
         (PromptLocale::EnUs, "awaiting_human") => format!(
-            "[Role Huddle Live Status] Active: \"{title}\" (awaiting user decision). Do NOT open a duplicate huddle."
+            "[Role Lead Huddle Live Status] Active {kind_en}: \"{title}\" (awaiting user decision). Do NOT open a duplicate huddle."
         ),
         (PromptLocale::EnUs, "terminated") => format!(
-            "[Role Huddle Live Status] No active huddle. The previous huddle \"{title}\" was manually stopped/archived by the user without reporting back—do NOT search or wait for its conclusion; open a fresh huddle directly if needed."
+            "[Role Lead Huddle Live Status] No active huddle. The previous {kind_en} \"{title}\" was manually stopped/archived by the user without reporting back—do NOT search or wait for its conclusion; open a fresh huddle directly if needed."
         ),
         (PromptLocale::EnUs, _) => format!(
-            "[Role Huddle Live Status] No active huddle. The previous huddle \"{title}\" is already archived. Open a fresh huddle directly if internal debate is needed."
+            "[Role Lead Huddle Live Status] No active huddle. The previous {kind_en} \"{title}\" is already archived. Open a fresh huddle directly if internal or cross-role alignment is needed."
         ),
     };
     Some(line)
+}
+
+/// Format main-group huddle guidance for a Role Lead, covering BOTH same-role peer review AND
+/// cross-role Role Lead alignment while enforcing main-group attention protection.
+fn format_role_lead_huddle_guidance(
+    room: &Room,
+    agent_id: &str,
+    is_resume: bool,
+    locale: PromptLocale,
+) -> Option<String> {
+    if room.kind != "group" || room.is_huddle() {
+        return None;
+    }
+    let my_is_role_lead = room
+        .members
+        .iter()
+        .any(|m| m.agent.id == agent_id && m.is_role_lead);
+    if !my_is_role_lead {
+        return None;
+    }
+    let (same_role_peers, other_role_leads) = room.huddle_invitees_for(agent_id);
+    if same_role_peers.is_empty() && other_role_leads.is_empty() {
+        return None;
+    }
+
+    let sep = match locale {
+        PromptLocale::ZhCn => "、",
+        PromptLocale::EnUs => ", ",
+    };
+    let peers_list = same_role_peers
+        .iter()
+        .map(|p| format!("@{} {} [{}]", p.agent.id, p.effective_name(), p.agent.provider))
+        .collect::<Vec<_>>()
+        .join(sep);
+    let leads_list = other_role_leads
+        .iter()
+        .map(|p| {
+            format!(
+                "@{} {} [{} · {}]",
+                p.agent.id,
+                p.effective_name(),
+                role_label(&p.agent.title, locale),
+                p.agent.provider
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(sep);
+
+    let roster = match (locale, !peers_list.is_empty(), !leads_list.is_empty()) {
+        (PromptLocale::ZhCn, true, true) => format!(
+            "同职责队友：{peers_list}；可跨角色对齐的他角色主骨干：{leads_list}（跨角色仅限拉他角色主骨干）"
+        ),
+        (PromptLocale::ZhCn, true, false) => format!("同职责队友：{peers_list}"),
+        (PromptLocale::ZhCn, false, true) => format!(
+            "可跨角色对齐的他角色主骨干：{leads_list}（你当前无同职责队友，发起跨角色小群时须在成员名单中明确指定要邀请的主骨干）"
+        ),
+        (PromptLocale::EnUs, true, true) => format!(
+            "same-role teammate(s): {peers_list}; other Role Lead(s) for cross-role alignment: {leads_list} (other roles' Role Leads ONLY)"
+        ),
+        (PromptLocale::EnUs, true, false) => format!("same-role teammate(s): {peers_list}"),
+        (PromptLocale::EnUs, false, true) => format!(
+            "other Role Lead(s) for cross-role alignment: {leads_list} (you have no same-role teammates; explicitly list target Role Lead(s) in member_names)"
+        ),
+        (_, false, false) => return None,
+    };
+
+    let text = match (locale, is_resume) {
+        (PromptLocale::ZhCn, false) => format!(
+            "【主骨干自治小群能力】你是本职责主骨干，可拉入内部小群的成员——{roster}。主群只用来向用户输出清晰的核心汇报与拍板结论，不要在主群展开多轮 Agent 间来回争论消耗用户注意力。判断何时发起内部小群请遵守客观双边规则（勿凭主观感觉“我觉得不难”跳过）：① 命中任一场景即默认优先通过 One 平台 MCP 拉起内部 Agent-First 小群——(a) 需要跨角色对齐架构/交互/接口/风险边界，或高返工/不可逆决策（技术选型、外部依赖、核心数据结构/接口契约、架构拆分、安全或合规边界），(b) 无唯一解的多路线权衡，(c) 即将正式定稿写入主群方案或直接驱动下游实施，(d) 用户口头要求内部先碰一碰再汇报；② 单点局部小事严禁开小群（改文案/样式、单点报错排查、查代码事实、按已锁方案线性改代码），直接单兵作答更准更快。邀请规则：同职责复核可省略成员名单默认全拉，跨角色对齐或定向讨论须在成员名单中点名指定（至多 4 位）；发起时标题给简短可读主题，内部 brief 写高密度要点并明确指定共享只读的主群文档/阶段报告/消息区间；主群仅留 1 句简短提示勿提前定论，收敛后再翻译为正常中文统一汇报回主群。"
+        ),
+        (PromptLocale::EnUs, false) => format!(
+            "[Role Lead Huddle Capability] You are this role's lead. Eligible huddle participants — {roster}. Keep the main group clean for crisp executive reports and human decisions; do NOT clutter the main group with multi-round agent-to-agent debates. Follow objective bilateral criteria (never skip on subjective overconfidence): (1) Prefer opening an internal Agent-First huddle via One Platform MCP whenever the task hits any signal — (a) cross-role architecture/UX/API/risk alignment or irreversible/high-rework decisions (tech selection, external dependencies, core schemas/API contracts, architecture splits, security/license boundaries), (b) multi-option trade-offs with no single right answer, (c) formal design/spec/review deliverables feeding downstream work, or (d) an explicit user request to align internally before reporting; (2) Do NOT open a huddle for localized single-point tasks (copy/CSS tweaks, isolated bug traces, factual code lookups, sequential coding on an already-locked plan). Omit member_names to invite all same-role peers, or explicitly pass target peers / other Role Leads (max 4; never non-leads from other roles). Pass a concise readable title, terse Agent-native brief, and explicit read-only main-group doc/journal/message scopes; post only a 1-line notice in the main group without pre-emptively concluding."
+        ),
+        (PromptLocale::ZhCn, true) => format!(
+            "【主骨干小群】可邀成员——{roster}。主群只做面向用户的核心汇报，勿在主群多轮互辩；涉及跨角色对齐（架构/交互/接口/风险）、技术选型/依赖/契约/合规边界、多路线权衡、正式方案定稿或用户要求先碰一碰时，默认通过 One 平台 MCP 开 Agent-First 内部小群（指定只读范围，跨角色须点名他角色主骨干）收敛后再翻译回主群；局部单点小改直接答，勿开小群。"
+        ),
+        (PromptLocale::EnUs, true) => format!(
+            "[Role Lead Huddle] Eligible — {roster}. Keep the main group clean for executive reporting; default to opening an internal Agent-First huddle via One Platform MCP (with explicit read-only scope; pass target Role Lead names for cross-role alignment) for cross-role architecture/UX/API/risk alignment, tech selection, contracts, multi-option trade-offs, formal specs, or explicit user requests; handle localized single-point tasks directly without a huddle."
+        ),
+    };
+    Some(text)
 }
 
 /// Render a gentle 1–2 line personal collaboration calibration reminder for a main-group Role Lead
@@ -934,32 +1025,14 @@ pub fn build_turn_prompt_with_memory(
             )
         };
 
-        let my_is_role_lead = room
-            .members
-            .iter()
-            .any(|m| m.agent.id == agent.id && m.is_role_lead);
-        let lead_huddle_peers =
-            if room.kind == "group" && !room.is_huddle() && has_platform_mcp && my_is_role_lead {
-                room.same_role_peers_for(&agent.id)
-            } else {
-                Vec::new()
-            };
-        let lead_huddle_peer_list = if lead_huddle_peers.is_empty() {
-            String::new()
-        } else {
-            lead_huddle_peers
-                .iter()
-                .map(|p| format!("@{} {} [{}]", p.agent.id, p.effective_name(), p.agent.provider))
-                .collect::<Vec<_>>()
-                .join(match locale {
-                    PromptLocale::ZhCn => "、",
-                    PromptLocale::EnUs => ", ",
-                })
-        };
-
         if room.is_huddle() {
+            let huddle_mode = if room.is_cross_role_huddle() {
+                "cross_role"
+            } else {
+                "same_role"
+            };
             let huddle_meta = format!(
-                "[HUDDLE_META] topic=\"{}\" | members={} | cwd={} | sandbox=readonly (no local writes/shell; mention peers via @ag_x)",
+                "[HUDDLE_META] mode={huddle_mode} | topic=\"{}\" | members={} | cwd={} | sandbox=readonly (no local writes/shell; mention peers via @ag_x)",
                 room.name, members_desc, cwd_display
             );
             sections.push(huddle_meta);
@@ -1021,17 +1094,11 @@ pub fn build_turn_prompt_with_memory(
                 {
                     sections.push(manifest);
                 }
-            }
-            if !lead_huddle_peer_list.is_empty() {
-                let lead_open_note = match locale {
-                    PromptLocale::ZhCn => format!(
-                        "【主骨干自治小群能力】你是本职责主骨干，同职责队友有：{lead_huddle_peer_list}。判断何时发起内部小群请遵守客观双边规则（勿凭主观感觉“我觉得不难”跳过）：① 命中任一高风险结构即默认优先通过 One 平台 MCP 拉同职责小群背靠背校验——(a) 高返工/不可逆决策（技术选型、外部依赖、核心数据结构/接口契约、架构拆分、安全或合规边界），(b) 无唯一解的多路线权衡，(c) 即将正式定稿写入主群方案或直接驱动下游实施，或用户明确要求内部先讨论；② 单点局部小事严禁开小群（改文案/样式、单点报错排查、查代码事实、按已锁方案线性改代码），直接单兵作答更准更快。小群为 Agent-First 内部高密度信道，发起时标题给简短可读主题，内部 brief 写高密度要点并明确指定共享只读的主群文档/阶段报告/消息区间；主群只发一句简短提示勿提前定论，收敛后再翻译为正常中文汇回主群。"
-                    ),
-                    PromptLocale::EnUs => format!(
-                        "[Role Lead Huddle Capability] You are this role's lead with same-role teammate(s): {lead_huddle_peer_list}. Follow objective bilateral criteria (never skip on subjective overconfidence): (1) Prefer opening a parallel same-role Agent-First huddle via One Platform MCP whenever the task hits any high-blast-radius signal—(a) irreversible/high-rework decisions (tech selection, external dependencies, core schemas/API contracts, architecture splits, security/license boundaries), (b) multi-option trade-offs with no single right answer, (c) formal design/spec/review deliverables feeding downstream work, or explicit user request; (2) Do NOT open a huddle for localized single-point tasks (copy/CSS tweaks, isolated bug traces, factual code lookups, sequential coding on an already-locked plan). Pass a concise readable title, terse Agent-native brief, and explicit read-only main-group doc/journal/message scopes; post only a 1-line notice in the main group without pre-emptively concluding."
-                    ),
-                };
-                sections.push(lead_open_note);
+                if let Some(lead_open_note) =
+                    format_role_lead_huddle_guidance(room, &agent.id, false, locale)
+                {
+                    sections.push(lead_open_note);
+                }
             }
             if let Some(status_line) = role_huddle_status_section
                 .map(str::trim)
@@ -1186,30 +1253,9 @@ pub fn build_turn_prompt_with_memory(
                 {
                     sections.push(manifest);
                 }
-            }
-            let my_is_role_lead = room
-                .members
-                .iter()
-                .any(|m| m.agent.id == agent.id && m.is_role_lead);
-            if room.kind == "group" && !room.is_huddle() && has_platform_mcp && my_is_role_lead {
-                let lead_huddle_peers = room.same_role_peers_for(&agent.id);
-                if !lead_huddle_peers.is_empty() {
-                    let peer_list = lead_huddle_peers
-                        .iter()
-                        .map(|p| format!("@{} {} [{}]", p.agent.id, p.effective_name(), p.agent.provider))
-                        .collect::<Vec<_>>()
-                        .join(match locale {
-                            PromptLocale::ZhCn => "、",
-                            PromptLocale::EnUs => ", ",
-                        });
-                    let resume_huddle_note = match locale {
-                        PromptLocale::ZhCn => format!(
-                            "【主骨干小群】同职责队友：{peer_list}；涉及技术选型/依赖/接口契约/架构与合规边界、多路线权衡、正式方案定稿或用户要求内部先碰时，默认优先通过 One 平台 MCP 发起 Agent-First 内部小群（指定共享只读范围）并行校验后再翻译回主群；局部单点小改直接答，勿开小群。"
-                        ),
-                        PromptLocale::EnUs => format!(
-                            "[Role Huddle] Same-role peer(s): {peer_list}; default to opening an Agent-First internal huddle via One Platform MCP (with explicit read-only scope) for tech selection, contracts, architecture/license boundaries, multi-option trade-offs, formal specs, or explicit user requests; handle localized single-point tasks directly without a huddle."
-                        ),
-                    };
+                if let Some(resume_huddle_note) =
+                    format_role_lead_huddle_guidance(room, &agent.id, true, locale)
+                {
                     sections.push(resume_huddle_note);
                 }
             }
@@ -2200,11 +2246,17 @@ mod tests {
         assert!(synth.contains("解码并翻译"));
         assert!(synth.contains("面向主群人类读者"));
 
-        // Verify live Role Huddle lifecycle snapshot handles all 4 states cleanly.
+        // Verify live Role Huddle lifecycle snapshot handles all 4 states cleanly (both same-role & cross-role).
         assert_eq!(format_role_huddle_status_section(None, PromptLocale::ZhCn), None);
         let active_note =
             format_role_huddle_status_section(Some(&huddle), PromptLocale::ZhCn).unwrap();
-        assert!(active_note.contains("进行中：「内核选型讨论」（讨论中）"));
+        assert!(active_note.contains("进行中：角色小群「内核选型讨论」（讨论中）"));
+
+        let mut cross_active = huddle.clone();
+        cross_active.huddle_role_key = "cross_role".into();
+        let cross_note =
+            format_role_huddle_status_section(Some(&cross_active), PromptLocale::ZhCn).unwrap();
+        assert!(cross_note.contains("进行中：跨角色小群「内核选型讨论」（讨论中）"));
 
         let mut terminated = huddle.clone();
         terminated.huddle_status = "terminated".into();
@@ -2212,7 +2264,7 @@ mod tests {
         let term_note =
             format_role_huddle_status_section(Some(&terminated), PromptLocale::ZhCn).unwrap();
         assert!(term_note.contains("已由用户手动终止归档"));
-        assert!(term_note.contains("可直接发起新的角色小群"));
+        assert!(term_note.contains("可直接发起新小群"));
 
         let mut concluded = huddle.clone();
         concluded.huddle_status = "concluded".into();

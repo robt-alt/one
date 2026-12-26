@@ -1,5 +1,8 @@
 use serde_json::{json, Map, Value};
 
+use crate::application::orchestrator::huddle_runner::{
+    find_ineligible_huddle_requests, select_huddle_invitees,
+};
 use crate::domain::agent::normalize_role_key;
 use crate::infra::mcp::{
     McpHuddleOpenRequest, McpToolAnnotations, McpToolSpec, McpTurnEffects, McpTurnScope,
@@ -7,10 +10,11 @@ use crate::infra::mcp::{
 };
 use crate::infra::sqlite::{room_repo::RoomRepo, Database};
 
-/// Upper-layer One platform tools for autonomous same-role Huddle coordination:
-/// - `open_role_huddle`: exposed ONLY to a main-group Role Lead who has >=1 same-role teammate
-///   and no active huddle for that role in this main group.
-/// - `conclude_role_huddle`: exposed ONLY to the Role Lead inside an active Role Huddle.
+/// Upper-layer One platform tools for autonomous Role Huddle coordination (same-role peer review
+/// and cross-role Role Lead alignment):
+/// - `open_role_huddle`: exposed ONLY to a main-group Role Lead who has >=1 eligible same-role
+///   teammate or other Role Lead and no active huddle chaired by this Lead in this main group.
+/// - `conclude_role_huddle`: exposed ONLY to the chairing Role Lead inside an active huddle.
 pub struct HuddleToolGroup {
     db: Database,
 }
@@ -65,14 +69,17 @@ impl HuddleToolGroup {
         if !me.is_role_lead {
             return Err("Only the designated Role Lead can open a role huddle.".to_string());
         }
-        let peers = room.same_role_peers_for(&scope.agent_id);
-        if peers.is_empty() {
-            return Err("No other same-role teammates exist in this room.".to_string());
+        let (same_role_peers, other_role_leads) = room.huddle_invitees_for(&scope.agent_id);
+        if same_role_peers.is_empty() && other_role_leads.is_empty() {
+            return Err(
+                "No eligible same-role teammates or other Role Leads exist in this room."
+                    .to_string(),
+            );
         }
-        let role_key = normalize_role_key(&me.agent.title);
-        if let Ok(Some(existing)) = room_repo.find_active_huddle_for_role(&room.id, role_key) {
+        if let Ok(Some(existing)) = room_repo.find_active_huddle_for_lead(&room.id, &scope.agent_id)
+        {
             return Err(format!(
-                "An active huddle for this role already exists («{}»). Please conclude or wait for it first.",
+                "You already have an active huddle («{}»). Please conclude or wait for it first.",
                 existing.name
             ));
         }
@@ -88,6 +95,65 @@ impl HuddleToolGroup {
                     .collect()
             })
             .unwrap_or_default();
+
+        let format_eligible_pool = || {
+            let mut parts = Vec::new();
+            if !same_role_peers.is_empty() {
+                let peers_s = same_role_peers
+                    .iter()
+                    .map(|p| format!("{} ({})", p.agent.id, p.effective_name()))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                parts.push(format!("same-role teammates: {peers_s}"));
+            }
+            if !other_role_leads.is_empty() {
+                let leads_s = other_role_leads
+                    .iter()
+                    .map(|p| {
+                        format!(
+                            "{} ({}) [{}]",
+                            p.agent.id,
+                            p.effective_name(),
+                            normalize_role_key(&p.agent.title)
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                parts.push(format!("other Role Leads: {leads_s}"));
+            }
+            parts.join(" | ")
+        };
+
+        if member_names.is_empty() && same_role_peers.is_empty() {
+            return Err(format!(
+                "You have no same-role teammates. To open a cross-role huddle with other Role Leads, explicitly specify `member_names` ({}).",
+                format_eligible_pool()
+            ));
+        }
+        if !member_names.is_empty() {
+            let ineligible = find_ineligible_huddle_requests(
+                &room,
+                me,
+                &same_role_peers,
+                &other_role_leads,
+                &member_names,
+            );
+            if !ineligible.is_empty() {
+                return Err(format!(
+                    "Only your same-role teammates or other roles' Role Leads may be invited into a huddle. Ineligible `member_names`: {}. Eligible: {}.",
+                    ineligible.join("; "),
+                    format_eligible_pool()
+                ));
+            }
+            if let Err(_) =
+                select_huddle_invitees(me, &same_role_peers, &other_role_leads, &member_names)
+            {
+                return Err(format!(
+                    "At least one eligible participant (other than yourself) must match `member_names`. Eligible: {}.",
+                    format_eligible_pool()
+                ));
+            }
+        }
 
         let room_doc_ids: Vec<i64> = args
             .get("room_doc_ids")
@@ -216,19 +282,30 @@ impl PlatformToolGroup for HuddleToolGroup {
     fn list_tools(&self, scope: &McpTurnScope) -> Vec<McpToolSpec> {
         let mut specs = Vec::new();
         if scope.allow_open_huddle {
-            let members_desc = if scope.huddle_peer_summary.trim().is_empty() {
-                "Optional subset of same-role teammates (member key like \"ag_6\" or display name) to invite. Omit to invite all same-role peers."
-                    .to_string()
-            } else {
-                format!(
-                    "Optional subset of same-role teammates (member key or display name; available: {}). Omit to invite all.",
+            let has_peers = !scope.huddle_peer_summary.trim().is_empty();
+            let has_other_leads = !scope.huddle_cross_role_leads_summary.trim().is_empty();
+            let members_desc = match (has_peers, has_other_leads) {
+                (true, true) => format!(
+                    "Participants to invite (member key like \"ag_6\" or display name; max 4). Same-role teammates: {}. Other Role Leads (for cross-role alignment): {}. Omit to invite all same-role teammates; explicitly pass names to invite specific teammates and/or other Role Leads (never non-lead teammates from other roles).",
+                    scope.huddle_peer_summary, scope.huddle_cross_role_leads_summary
+                ),
+                (true, false) => format!(
+                    "Optional subset of same-role teammates (member key like \"ag_6\" or display name; max 4; available: {}). Omit to invite all same-role teammates.",
                     scope.huddle_peer_summary
-                )
+                ),
+                (false, true) => format!(
+                    "REQUIRED list of other Role Leads to invite into a cross-role huddle (member key like \"ag_6\" or display name; max 4; available Role Leads: {}). Only Role Leads of other roles are eligible.",
+                    scope.huddle_cross_role_leads_summary
+                ),
+                (false, false) => {
+                    "Participants (member key like \"ag_6\" or display name; max 4) to invite."
+                        .to_string()
+                }
             };
             let items_schema = json!({ "type": "string" });
             specs.push(McpToolSpec {
                 name: "open_role_huddle",
-                description: "Open a temporary Agent-First internal role huddle with your same-role teammates (potentially on different CLI models). Prefer opening one for irreversible/high-rework decisions (tech selection, dependencies, core schemas/API contracts, architecture/license boundaries), multi-option trade-offs, formal design/spec deliverables, or explicit user requests; skip for localized single-point edits or factual lookups. Explicitly specify which main-group room_doc_ids, journal_ids, or message_ranges to share read-only so peers stay focused.",
+                description: "Open a temporary Agent-First internal huddle to keep the main group clean for executive reporting and human decisions. Supports BOTH: (1) same-role peer review with your same-role teammates, and (2) cross-role alignment with OTHER roles' Role Leads ONLY (pass their keys/names in `member_names`). Prefer opening one for cross-role architecture/UX/API/risk alignment, irreversible/high-rework decisions, multi-option trade-offs, formal specs, or explicit user requests; skip for localized single-point edits or factual lookups. Explicitly specify read-only `room_doc_ids`, `journal_ids`, or `message_ranges` to share.",
                 input_schema: json!({
                     "type": "object",
                     "properties": {
@@ -276,13 +353,13 @@ impl PlatformToolGroup for HuddleToolGroup {
         if scope.allow_conclude_huddle {
             specs.push(McpToolSpec {
                 name: "conclude_role_huddle",
-                description: "Conclude this Agent-First internal role huddle and publish the decoded, human-readable final conclusion back to the main group as the Role Lead (archiving this huddle read-only). Only call this when teammates have converged and no unresolved human decision is required.",
+                description: "Conclude this Agent-First internal huddle and publish the decoded, human-readable executive conclusion back to the main group as the chairing Role Lead (archiving this huddle read-only). Only call this when participants have converged and no unresolved human decision is required.",
                 input_schema: json!({
                     "type": "object",
                     "properties": {
                         "conclusion": {
                             "type": "string",
-                            "description": "Clear, natural, self-contained human-readable final report in the main group's language (natural Chinese if the main group is Chinese), fully decoded from the huddle discussion and all referenced huddle-local working docs. Strictly NEVER leak raw internal shorthand, telegraphic English, peer banter, or huddle-local REF:#N doc IDs (the main group cannot see huddle docs)."
+                            "description": "Clear, natural, self-contained human-readable executive report in the main group's language (natural Chinese if the main group is Chinese), fully decoded from the huddle discussion and all referenced huddle-local working docs. Strictly NEVER leak raw internal shorthand, telegraphic English, peer banter, or huddle-local REF:#N doc IDs (the main group cannot see huddle docs). Only append `[NEXT: @role ...]` if another main-group role outside this huddle still needs to take over next."
                         }
                     },
                     "required": ["conclusion"]

@@ -148,7 +148,8 @@ export const MessageRow: React.FC<MessageRowProps> = memo(
           !r.dissolved_at &&
           r.huddle_status !== "concluded" &&
           r.huddle_status !== "terminated" &&
-          normalizeAgentRoleKey(r.huddle_role_key) === roleKey
+          (r.huddle_lead_agent_id === senderMember.id ||
+            normalizeAgentRoleKey(r.huddle_role_key) === roleKey)
       );
       return !hasLiveHuddleForRole;
     });

@@ -110,6 +110,7 @@ pub struct McpTurnScope {
     pub allow_open_huddle: bool,
     pub huddle_peer_names: Vec<String>,
     pub huddle_peer_summary: String,
+    pub huddle_cross_role_leads_summary: String,
     pub allow_conclude_huddle: bool,
     /// Parent main group ID when the current turn runs inside a child Role Huddle (`""` otherwise).
     pub parent_room_id: String,

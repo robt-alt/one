@@ -1,13 +1,8 @@
 import type React from "react";
 import { useTranslation } from "react-i18next";
 import type { Room } from "@/shared/types/domain";
-import {
-  getAgentRoleLabel,
-  getAgentRoleShortLabel,
-  normalizeAgentRoleKey,
-} from "@/shared/utils/agentRoles";
 import { formatUnreadBadge } from "@/shared/utils/formatters";
-import { getHuddleStatus } from "@/shared/utils/huddle";
+import { getHuddleRoleTag, getHuddleStatus } from "@/shared/utils/huddle";
 
 export interface WorkspaceHuddleTogglePillProps {
   totalCount: number;
@@ -70,16 +65,13 @@ export const WorkspaceHuddleChildren: React.FC<WorkspaceHuddleChildrenProps> = (
         const hStatus = getHuddleStatus(h);
         const hBusy = !h.dissolved_at && activeRoomIds.has(h.id);
         const hUnread = h.dissolved_at ? 0 : Math.max(0, Number(h.unread_count || 0));
-        const hasRoleKey = Boolean(h.huddle_role_key && h.huddle_role_key.trim());
-        const roleKey = hasRoleKey ? normalizeAgentRoleKey(h.huddle_role_key) : null;
-        const roleShort = roleKey ? getAgentRoleShortLabel(roleKey, t) : "";
-        const roleFull = roleKey ? getAgentRoleLabel(roleKey, t) : "";
+        const roleTag = getHuddleRoleTag(h.huddle_role_key, t);
         return (
           <button
             key={h.id}
             type="button"
             className={`ws-huddle-row is-${hStatus} ${h.id === activeRoomId ? "active" : ""}`}
-            title={roleFull ? `[${roleFull}] ${h.name}` : h.name}
+            title={roleTag ? `[${roleTag.fullLabel}] ${h.name}` : h.name}
             onClick={() => onSelectRoom(h.id)}
           >
             <svg
@@ -98,8 +90,8 @@ export const WorkspaceHuddleChildren: React.FC<WorkspaceHuddleChildrenProps> = (
               />
             </svg>
             <span className={`huddle-status-dot is-${hStatus}`} aria-hidden="true" />
-            {roleShort && roleKey && (
-              <span className={`ws-huddle-role is-role-${roleKey}`}>{roleShort}</span>
+            {roleTag && (
+              <span className={`ws-huddle-role is-role-${roleTag.key}`}>{roleTag.shortLabel}</span>
             )}
             <span className="ws-huddle-name">{h.name}</span>
             {hStatus === "awaiting_human" ? (

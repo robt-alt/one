@@ -328,15 +328,16 @@ impl OrchestratorService {
             .find(|m| m.agent.id == agent_id)
             .map(|m| m.is_role_lead)
             .unwrap_or(false);
-        let same_role_peers = if is_group_chat && !room.is_huddle() && !room.is_dissolved() && my_is_role_lead {
-            room.same_role_peers_for(&agent_id)
-        } else {
-            Vec::new()
-        };
-        let active_role_huddle = if !same_role_peers.is_empty() {
-            let my_role = normalize_role_key(&agent.title);
+        let (same_role_peers, other_role_leads) =
+            if is_group_chat && !room.is_huddle() && !room.is_dissolved() && my_is_role_lead {
+                room.huddle_invitees_for(&agent_id)
+            } else {
+                (Vec::new(), Vec::new())
+            };
+        let can_chair_huddle = !same_role_peers.is_empty() || !other_role_leads.is_empty();
+        let active_role_huddle = if can_chair_huddle {
             room_repo
-                .find_active_huddle_for_role(&room_id, my_role)
+                .find_active_huddle_for_lead(&room_id, &agent_id)
                 .ok()
                 .flatten()
         } else {
@@ -345,10 +346,9 @@ impl OrchestratorService {
         let has_active_role_huddle = active_role_huddle.is_some();
         let latest_role_huddle = if active_role_huddle.is_some() {
             active_role_huddle
-        } else if !same_role_peers.is_empty() {
-            let my_role = normalize_role_key(&agent.title);
+        } else if can_chair_huddle {
             room_repo
-                .find_latest_huddle_for_role(&room_id, my_role)
+                .find_latest_huddle_for_lead(&room_id, &agent_id)
                 .ok()
                 .flatten()
         } else {
@@ -358,7 +358,7 @@ impl OrchestratorService {
             && !room.is_dissolved()
             && !room.is_huddle()
             && my_is_role_lead
-            && !same_role_peers.is_empty()
+            && can_chair_huddle
             && !has_active_role_huddle;
         let huddle_peer_names: Vec<String> = same_role_peers
             .iter()
@@ -367,6 +367,19 @@ impl OrchestratorService {
         let huddle_peer_summary = same_role_peers
             .iter()
             .map(|p| format!("{} ({}) [{}]", p.agent.id, p.effective_name(), p.agent.provider))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let huddle_cross_role_leads_summary = other_role_leads
+            .iter()
+            .map(|p| {
+                format!(
+                    "{} ({}) [{} · {}]",
+                    p.agent.id,
+                    p.effective_name(),
+                    crate::domain::agent::role_label(&p.agent.title, prompt_locale),
+                    p.agent.provider
+                )
+            })
             .collect::<Vec<_>>()
             .join(", ");
         let allow_conclude_huddle =
@@ -403,6 +416,7 @@ impl OrchestratorService {
             allow_open_huddle,
             huddle_peer_names,
             huddle_peer_summary,
+            huddle_cross_role_leads_summary,
             allow_conclude_huddle,
             parent_room_id: if room.is_huddle() {
                 room.parent_room_id.clone()

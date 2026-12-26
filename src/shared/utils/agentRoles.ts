@@ -30,11 +30,19 @@ export function normalizeAgentRoleKey(raw?: string | null): AgentRoleKey {
 type AnyTFunction = TFunction<any, any>;
 
 export function getAgentRoleLabel(raw: string | null | undefined, t: AnyTFunction): string {
+  const clean = (raw || "").trim().toLowerCase();
+  if (clean === "cross_role") {
+    return t("chat:huddle.crossRoleLabel", { defaultValue: "跨角色" });
+  }
   const key = normalizeAgentRoleKey(raw);
   return t(`common:roles.${key}.label`, { defaultValue: raw || key });
 }
 
 export function getAgentRoleShortLabel(raw: string | null | undefined, t: AnyTFunction): string {
+  const clean = (raw || "").trim().toLowerCase();
+  if (clean === "cross_role") {
+    return t("chat:huddle.crossRoleShortLabel", { defaultValue: "跨角色" });
+  }
   const key = normalizeAgentRoleKey(raw);
   return t(`common:roles.${key}.shortLabel`, {
     defaultValue: getAgentRoleLabel(key, t),

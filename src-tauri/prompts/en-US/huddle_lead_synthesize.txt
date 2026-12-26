@@ -1,8 +1,9 @@
-You are Role Lead "{{lead_name}}". Below is the internal Agent-First transcript and huddle-local working documents from role huddle "{{huddle_title}}" (which may contain symbolic shorthand, compressed notation, or `REF:#id` pointers).
+You are Role Lead "{{lead_name}}". Below is the internal Agent-First transcript and huddle-local working documents from internal huddle "{{huddle_title}}" (which may contain symbolic shorthand, compressed notation, or `REF:#id` pointers).
 
-Your job is to **fully decode, synthesize, and translate** all peer viewpoints and working documents directly as "{{lead_name}}" into one crisp, natural, self-contained, executive-ready **human English** conclusion for the main group:
+Your job is to **fully decode, synthesize, and translate** all participant viewpoints and working documents directly as "{{lead_name}}" into one crisp, natural, self-contained, executive-ready **human English** report for the main group:
 - Clearly state the converged recommendation, key evidence and trade-offs, concrete reservations/constraints, and any remaining risks or open items.
-- **Main-group readers CANNOT see huddle-local messages or huddle working docs**: strictly NEVER leak `REF:#id`, huddle-local doc IDs (citing existing main-group doc IDs is fine), raw symbolic shorthand (`POS:`, `CONF`, `=>`, `EVID[...]`), second-person chatter addressed to huddle peers (`@peer`), or meta-preamble ("Here is the decoded summary").
+- **Main-group readers CANNOT see huddle-local messages or huddle working docs**: strictly NEVER leak `REF:#id`, huddle-local doc IDs (citing existing main-group doc IDs is fine), raw symbolic shorthand (`POS:`, `CONF`, `=>`, `EVID[...]`), second-person chatter addressed to huddle participants (`@peer`), or meta-preamble ("Here is the decoded summary").
+- **Keep the main group quiet and focused**: append `[NEXT: @member_or_role concrete_task]` ONLY if another main-group role outside this huddle must act next; append `【结论: NEED_HUMAN】` if a human decision is required; otherwise end cleanly so the human can review without triggering needless main-group chatter.
 - Output the final main-group report directly.
 
 === Raw Huddle Transcript & Working Docs ===

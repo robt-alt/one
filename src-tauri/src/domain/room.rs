@@ -6,6 +6,10 @@ use crate::domain::message::Message;
 
 /// Maximum number of non-admin members sharing the same normalized role in a main group.
 pub const MAX_MEMBERS_PER_ROLE: usize = 4;
+/// Canonical `huddle_role_key` marker for a cross-role Role Lead huddle (participants span >=2 roles).
+pub const CROSS_ROLE_HUDDLE_KEY: &str = "cross_role";
+/// Maximum number of invited participants (excluding the chairing Role Lead) in a huddle.
+pub const MAX_HUDDLE_INVITEES: usize = 4;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RoomSession {
@@ -175,6 +179,15 @@ impl Room {
         self.is_huddle() && !self.is_dissolved() && self.huddle_status == "awaiting_human"
     }
 
+    /// True when this child huddle spans multiple roles (Role Leads meeting across roles).
+    pub fn is_cross_role_huddle(&self) -> bool {
+        self.is_huddle()
+            && self
+                .huddle_role_key
+                .trim()
+                .eq_ignore_ascii_case(CROSS_ROLE_HUDDLE_KEY)
+    }
+
     /// Return the designated Role Lead for a canonical role key in this room (excluding admin).
     pub fn role_lead_for(&self, role_key: &str) -> Option<&RoomMember> {
         let target = normalize_role_key(role_key);
@@ -201,6 +214,37 @@ impl Room {
                     && normalize_role_key(&m.agent.title) == my_role
             })
             .collect()
+    }
+
+    /// Return Role Leads of OTHER specialist roles in this main group (excluding self, admin,
+    /// `coordination`, `companion`, and non-lead teammates of other roles).
+    pub fn other_role_leads_for(&self, agent_id: &str) -> Vec<&RoomMember> {
+        let Some(me) = self.members.iter().find(|m| m.agent.id == agent_id) else {
+            return Vec::new();
+        };
+        let my_role = normalize_role_key(&me.agent.title);
+        let admin_id = self.admin_agent_id.trim();
+        self.members
+            .iter()
+            .filter(|m| {
+                if m.agent.id == agent_id || (!admin_id.is_empty() && m.agent.id == admin_id) {
+                    return false;
+                }
+                if !m.is_role_lead {
+                    return false;
+                }
+                let rk = normalize_role_key(&m.agent.title);
+                rk != my_role && !matches!(rk, "coordination" | "companion")
+            })
+            .collect()
+    }
+
+    /// Return all eligible huddle invitees for a Role Lead: `(same_role_peers, other_role_leads)`.
+    pub fn huddle_invitees_for(&self, agent_id: &str) -> (Vec<&RoomMember>, Vec<&RoomMember>) {
+        (
+            self.same_role_peers_for(agent_id),
+            self.other_role_leads_for(agent_id),
+        )
     }
 
     /// Effective label for the human user in this room (room nickname or fallback).

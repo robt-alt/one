@@ -1,6 +1,47 @@
+import type { TFunction } from "i18next";
 import type { Room } from "@/shared/types/domain";
+import {
+  getAgentRoleLabel,
+  getAgentRoleShortLabel,
+  normalizeAgentRoleKey,
+} from "@/shared/utils/agentRoles";
+
+export const CROSS_ROLE_HUDDLE_KEY = "cross_role";
 
 export type HuddleLifecycleStatus = "active" | "awaiting_human" | "concluded" | "terminated";
+
+export interface HuddleRoleTag {
+  key: string;
+  shortLabel: string;
+  fullLabel: string;
+  isCrossRole: boolean;
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type AnyTFunction = TFunction<any, any>;
+
+export function getHuddleRoleTag(
+  rawRoleKey: string | null | undefined,
+  t: AnyTFunction
+): HuddleRoleTag | null {
+  const clean = (rawRoleKey || "").trim().toLowerCase();
+  if (!clean) return null;
+  if (clean === CROSS_ROLE_HUDDLE_KEY) {
+    return {
+      key: CROSS_ROLE_HUDDLE_KEY,
+      shortLabel: getAgentRoleShortLabel(CROSS_ROLE_HUDDLE_KEY, t),
+      fullLabel: getAgentRoleLabel(CROSS_ROLE_HUDDLE_KEY, t),
+      isCrossRole: true,
+    };
+  }
+  const key = normalizeAgentRoleKey(clean);
+  return {
+    key,
+    shortLabel: getAgentRoleShortLabel(key, t),
+    fullLabel: getAgentRoleLabel(key, t),
+    isCrossRole: false,
+  };
+}
 
 export function getHuddleStatus(room: Room): HuddleLifecycleStatus {
   const raw = (room.huddle_status || "").trim();

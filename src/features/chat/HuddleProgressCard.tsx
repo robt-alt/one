@@ -2,16 +2,14 @@ import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
 import type { Message } from "@/shared/types/domain";
-import {
-  getAgentRoleLabel,
-  getAgentRoleShortLabel,
-  normalizeAgentRoleKey,
-} from "@/shared/utils/agentRoles";
+import { getAgentRoleShortLabel } from "@/shared/utils/agentRoles";
+import { getHuddleRoleTag } from "@/shared/utils/huddle";
 
 interface HuddleParticipant {
   id?: string;
   name?: string;
   provider?: string;
+  role?: string;
   is_lead?: boolean;
 }
 
@@ -58,9 +56,7 @@ export const HuddleProgressCard: React.FC<HuddleProgressCardProps> = ({ message 
   const rawRoleKey =
     liveRoom?.huddle_role_key ||
     (typeof meta.huddle_role_key === "string" ? meta.huddle_role_key : "");
-  const normalizedRole = rawRoleKey ? normalizeAgentRoleKey(rawRoleKey) : null;
-  const roleShort = normalizedRole ? getAgentRoleShortLabel(normalizedRole, t) : "";
-  const roleFull = normalizedRole ? getAgentRoleLabel(normalizedRole, t) : "";
+  const roleTag = getHuddleRoleTag(rawRoleKey, t);
   const rawStatus =
     liveRoom?.huddle_status ||
     (liveRoom?.dissolved_at ? "concluded" : "") ||
@@ -131,12 +127,12 @@ export const HuddleProgressCard: React.FC<HuddleProgressCardProps> = ({ message 
     >
       <div className="huddle-card-head">
         <div className="huddle-card-title-wrap">
-          {roleShort && normalizedRole ? (
+          {roleTag ? (
             <span
-              className={`ws-huddle-role is-role-${normalizedRole} huddle-card-role`}
-              title={roleFull}
+              className={`ws-huddle-role is-role-${roleTag.key} huddle-card-role`}
+              title={roleTag.fullLabel}
             >
-              {roleShort}
+              {roleTag.shortLabel}
             </span>
           ) : (
             <span className="huddle-card-badge">{t("chat:huddle.badge")}</span>
@@ -177,6 +173,9 @@ export const HuddleProgressCard: React.FC<HuddleProgressCardProps> = ({ message 
             >
               {p.is_lead ? <span className="huddle-peer-star" aria-hidden="true">★</span> : null}
               <span className="huddle-peer-name">{p.name}</span>
+              {roleTag?.isCrossRole && p.role ? (
+                <span className="huddle-peer-role">{getAgentRoleShortLabel(p.role, t)}</span>
+              ) : null}
               {p.provider ? <span className="huddle-peer-prov">{p.provider}</span> : null}
             </span>
           ))}

@@ -5,13 +5,14 @@ import { useAppStore } from "@/app/store";
 import { ipc } from "@/shared/api/ipcClient";
 import type { Room } from "@/shared/types/domain";
 import { ChatRailIcon } from "@/shared/ui/Icons";
-import {
-  getAgentRoleLabel,
-  getAgentRoleShortLabel,
-  normalizeAgentRoleKey,
-} from "@/shared/utils/agentRoles";
+import { getAgentRoleShortLabel } from "@/shared/utils/agentRoles";
 import { formatTimestamp } from "@/shared/utils/formatters";
-import { getHuddleStatus, isLiveHuddle, sortHuddles } from "@/shared/utils/huddle";
+import {
+  getHuddleRoleTag,
+  getHuddleStatus,
+  isLiveHuddle,
+  sortHuddles,
+} from "@/shared/utils/huddle";
 
 type HuddleFilter = "all" | "live" | "concluded" | "terminated";
 
@@ -64,9 +65,9 @@ export const RoomHuddlesTab: React.FC<RoomHuddlesTabProps> = ({
       if (statusFilter === "concluded" && (isLiveHuddle(h) || st !== "concluded")) return false;
       if (statusFilter === "terminated" && st !== "terminated") return false;
       if (!q) return true;
-      const roleKey = h.huddle_role_key ? normalizeAgentRoleKey(h.huddle_role_key) : null;
-      const roleShort = roleKey ? getAgentRoleShortLabel(roleKey, t).toLowerCase() : "";
-      const roleFull = roleKey ? getAgentRoleLabel(roleKey, t).toLowerCase() : "";
+      const roleTag = getHuddleRoleTag(h.huddle_role_key, t);
+      const roleShort = roleTag ? roleTag.shortLabel.toLowerCase() : "";
+      const roleFull = roleTag ? roleTag.fullLabel.toLowerCase() : "";
       const memberText = h.members
         .map((m) => `${m.room_nickname || m.display_name || m.name} ${m.provider}`)
         .join(" ")
@@ -190,10 +191,7 @@ export const RoomHuddlesTab: React.FC<RoomHuddlesTabProps> = ({
           {filtered.map((h) => {
             const status = getHuddleStatus(h);
             const live = isLiveHuddle(h);
-            const hasRole = Boolean(h.huddle_role_key?.trim());
-            const roleKey = hasRole ? normalizeAgentRoleKey(h.huddle_role_key) : null;
-            const roleShort = roleKey ? getAgentRoleShortLabel(roleKey, t) : "";
-            const roleFull = roleKey ? getAgentRoleLabel(roleKey, t) : "";
+            const roleTag = getHuddleRoleTag(h.huddle_role_key, t);
             const statusLabel =
               status === "awaiting_human"
                 ? t("chat:huddle.statusAwaitingHuman")
@@ -215,12 +213,12 @@ export const RoomHuddlesTab: React.FC<RoomHuddlesTabProps> = ({
                 <div className="room-huddle-item-head">
                   <div className="room-huddle-item-title-row">
                     <span className={`huddle-status-dot is-${status}`} aria-hidden="true" />
-                    {roleShort && roleKey && (
+                    {roleTag && (
                       <span
-                        className={`ws-huddle-role is-role-${roleKey}`}
-                        title={roleFull || undefined}
+                        className={`ws-huddle-role is-role-${roleTag.key}`}
+                        title={roleTag.fullLabel || undefined}
                       >
-                        {roleShort}
+                        {roleTag.shortLabel}
                       </span>
                     )}
                     <span className="room-huddle-item-title" title={h.name}>
@@ -244,6 +242,9 @@ export const RoomHuddlesTab: React.FC<RoomHuddlesTabProps> = ({
                         >
                           {isLead ? "★ " : ""}
                           {name}
+                          {roleTag?.isCrossRole && m.title ? (
+                            <small>{getAgentRoleShortLabel(m.title, t)}</small>
+                          ) : null}
                           {m.provider ? <small>{m.provider}</small> : null}
                         </span>
                       );

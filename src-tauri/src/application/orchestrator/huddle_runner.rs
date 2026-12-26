@@ -6,11 +6,14 @@ use crate::application::room_service::RoomService;
 use crate::domain::agent::{normalize_role_key, role_label_zh};
 use crate::domain::message::{attach_sys_msg, sys_meta, Message};
 use crate::domain::orchestration::directives::{
-    extract_done_flag, extract_next_hint, render_member_key_mentions, strip_self_directives,
+    extract_handoff_status, extract_next_hint, is_waiting_for_user_hint_for,
+    render_member_key_mentions, strip_self_directives,
 };
 use crate::domain::orchestration::prompt_builder::build_huddle_synthesize_prompt;
 use crate::domain::orchestration::prompt_templates::PromptLocale;
-use crate::domain::room::{HuddleContextScope, Room, RoomMember};
+use crate::domain::room::{
+    HuddleContextScope, Room, RoomMember, CROSS_ROLE_HUDDLE_KEY, MAX_HUDDLE_INVITEES,
+};
 use crate::domain::room_doc::{CreateRoomDocInput, RoomDoc};
 use crate::infra::mcp::McpHuddleOpenRequest;
 use crate::infra::providers::process_runner::run_provider_turn;
@@ -34,6 +37,35 @@ const HUDDLE_SYNTHESIS_TIMEOUT_SECS: u64 = 180;
 const HUDDLE_SYNTH_MAX_DOC_CHARS: usize = 8_000;
 const HUDDLE_SYNTH_MAX_TOTAL_DOC_CHARS: usize = 18_000;
 
+fn parse_member_query(raw: &str) -> Option<(String, String)> {
+    let q = raw
+        .trim()
+        .trim_start_matches('<')
+        .trim_end_matches('>')
+        .trim()
+        .trim_start_matches('@')
+        .trim()
+        .to_ascii_lowercase();
+    if q.is_empty() {
+        return None;
+    }
+    let leading = q
+        .split(|c: char| c.is_whitespace() || matches!(c, '(' | '（' | ')' | '）' | '[' | ']'))
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    Some((q, leading))
+}
+
+fn member_matches_query(member: &RoomMember, query: &(String, String)) -> bool {
+    let (w, lead_tok) = query;
+    let eff = member.effective_name().to_ascii_lowercase();
+    let base = member.agent.name.trim().to_ascii_lowercase();
+    let id = member.agent.id.to_ascii_lowercase();
+    *w == eff || *w == base || *w == id || *lead_tok == id
+}
+
 /// Select same-role peers for a Role Huddle:
 /// - Honors explicit `member_names` if any match existing same-role peers.
 /// - Otherwise orders all same-role peers prioritizing distinct CLI providers first
@@ -46,38 +78,11 @@ pub fn select_huddle_peers<'a>(
     if !requested_names.is_empty() {
         let wanted: Vec<(String, String)> = requested_names
             .iter()
-            .filter_map(|s| {
-                let q = s
-                    .trim()
-                    .trim_start_matches('<')
-                    .trim_end_matches('>')
-                    .trim()
-                    .trim_start_matches('@')
-                    .trim()
-                    .to_ascii_lowercase();
-                if q.is_empty() {
-                    return None;
-                }
-                let leading = q
-                    .split(|c: char| {
-                        c.is_whitespace() || matches!(c, '(' | '（' | ')' | '）' | '[' | ']')
-                    })
-                    .next()
-                    .unwrap_or("")
-                    .trim()
-                    .to_string();
-                Some((q, leading))
-            })
+            .filter_map(|s| parse_member_query(s))
             .collect();
         let mut matched: Vec<&'a RoomMember> = Vec::new();
         for p in all_peers {
-            let eff = p.effective_name().to_ascii_lowercase();
-            let base = p.agent.name.trim().to_ascii_lowercase();
-            let id = p.agent.id.to_ascii_lowercase();
-            if wanted
-                .iter()
-                .any(|(w, lead_tok)| *w == eff || *w == base || *w == id || *lead_tok == id)
-            {
+            if wanted.iter().any(|q| member_matches_query(p, q)) {
                 matched.push(*p);
             }
         }
@@ -120,6 +125,118 @@ pub fn select_huddle_peers<'a>(
     }
     ordered.extend(rest);
     ordered
+}
+
+/// Resolve huddle invitees strictly from `same_role_peers ∪ other_role_leads`:
+/// - Empty `requested_names`: defaults to diversity-ordered same-role peers (capped at
+///   `MAX_HUDDLE_INVITEES`). If the Lead has no same-role peers, returns `huddle.member_names_required`
+///   so cross-role huddles NEVER blindly invite every Role Lead in the room.
+/// - Non-empty `requested_names`: matches in requested order strictly within the eligible pool
+///   (ignoring self, deduped, capped at `MAX_HUDDLE_INVITEES`). Non-lead members of other roles
+///   are never eligible.
+pub fn select_huddle_invitees<'a>(
+    lead: &RoomMember,
+    same_role_peers: &[&'a RoomMember],
+    other_role_leads: &[&'a RoomMember],
+    requested_names: &[String],
+) -> AppResult<Vec<&'a RoomMember>> {
+    if requested_names.is_empty() {
+        if same_role_peers.is_empty() {
+            return Err(AppError::invalid("huddle.member_names_required"));
+        }
+        return Ok(select_huddle_peers(lead, same_role_peers, &[])
+            .into_iter()
+            .take(MAX_HUDDLE_INVITEES)
+            .collect());
+    }
+
+    let mut pool: Vec<&'a RoomMember> =
+        Vec::with_capacity(same_role_peers.len() + other_role_leads.len());
+    pool.extend_from_slice(same_role_peers);
+    pool.extend_from_slice(other_role_leads);
+
+    let mut matched: Vec<&'a RoomMember> = Vec::new();
+    let mut seen_ids: HashSet<&str> = HashSet::new();
+    for raw in requested_names {
+        let Some(query) = parse_member_query(raw) else {
+            continue;
+        };
+        if member_matches_query(lead, &query) {
+            continue;
+        }
+        if let Some(&cand) = pool.iter().find(|m| member_matches_query(m, &query)) {
+            if seen_ids.insert(cand.agent.id.as_str()) {
+                matched.push(cand);
+                if matched.len() >= MAX_HUDDLE_INVITEES {
+                    break;
+                }
+            }
+        }
+    }
+
+    if matched.is_empty() {
+        return Err(AppError::invalid("huddle.no_matching_invitees"));
+    }
+    Ok(matched)
+}
+
+/// Inspect explicit `requested_names` and report any entry that does NOT match `lead`,
+/// `same_role_peers`, or `other_role_leads` (for example, a non-lead member from another role
+/// or an unknown name), suggesting that role's designated Role Lead when applicable.
+pub fn find_ineligible_huddle_requests(
+    room: &Room,
+    lead: &RoomMember,
+    same_role_peers: &[&RoomMember],
+    other_role_leads: &[&RoomMember],
+    requested_names: &[String],
+) -> Vec<String> {
+    let mut bad = Vec::new();
+    for raw in requested_names {
+        let Some(query) = parse_member_query(raw) else {
+            continue;
+        };
+        if member_matches_query(lead, &query)
+            || same_role_peers.iter().any(|m| member_matches_query(m, &query))
+            || other_role_leads.iter().any(|m| member_matches_query(m, &query))
+        {
+            continue;
+        }
+        if let Some(other) = room.members.iter().find(|m| member_matches_query(m, &query)) {
+            let rk = normalize_role_key(&other.agent.title);
+            if let Some(role_lead) = room.role_lead_for(rk).filter(|l| l.agent.id != other.agent.id)
+            {
+                bad.push(format!(
+                    "{raw} (not Role Lead of `{rk}`; invite {} ({}) instead)",
+                    role_lead.agent.id,
+                    role_lead.effective_name()
+                ));
+            } else {
+                bad.push(format!("{raw} (role `{rk}` is not eligible for huddles)"));
+            }
+        } else {
+            bad.push(format!("{raw} (not found in this room)"));
+        }
+    }
+    bad
+}
+
+/// Decide whether concluding a huddle should wake the parent main group's Group Admin.
+/// Keeps the main group clean and focused on executive reports for the user:
+/// - Never resumes Group Admin when waiting on the human (`NEED_HUMAN` or user-directed `[NEXT]`).
+/// - Resumes Group Admin ONLY when the conclusion declares an explicit downstream agent `[NEXT: ...]`.
+pub(crate) fn should_resume_parent_admin_after_huddle(
+    final_conclusion: &str,
+    user_label: &str,
+) -> (bool, String) {
+    if extract_handoff_status(final_conclusion) == "NEED_HUMAN" {
+        return (false, String::new());
+    }
+    let next_hint = extract_next_hint(final_conclusion);
+    let trimmed = next_hint.trim();
+    if trimmed.is_empty() || is_waiting_for_user_hint_for(trimmed, user_label) {
+        return (false, String::new());
+    }
+    (true, trimmed.to_string())
 }
 
 const MAX_HUDDLE_SHARED_DOCS: usize = 8;
@@ -375,21 +492,37 @@ impl OrchestratorService {
 
         let role_key = normalize_role_key(&lead.agent.title);
         if room_repo
-            .find_active_huddle_for_role(&parent.id, role_key)?
+            .find_active_huddle_for_lead(&parent.id, &lead.agent.id)?
             .is_some()
         {
             return Err(AppError::conflict("huddle.already_active"));
         }
 
-        let all_peers = parent.same_role_peers_for(lead_agent_id);
-        let selected_peers: Vec<RoomMember> =
-            select_huddle_peers(&lead, &all_peers, &req.member_names)
-                .into_iter()
-                .cloned()
-                .collect();
+        let (same_role_peers, other_role_leads) = parent.huddle_invitees_for(lead_agent_id);
+        if same_role_peers.is_empty() && other_role_leads.is_empty() {
+            return Err(AppError::invalid("huddle.no_peers"));
+        }
+        let selected_peers: Vec<RoomMember> = select_huddle_invitees(
+            &lead,
+            &same_role_peers,
+            &other_role_leads,
+            &req.member_names,
+        )?
+        .into_iter()
+        .cloned()
+        .collect();
         if selected_peers.is_empty() {
             return Err(AppError::invalid("huddle.no_peers"));
         }
+
+        let is_cross_role = selected_peers
+            .iter()
+            .any(|p| normalize_role_key(&p.agent.title) != role_key);
+        let effective_role_key = if is_cross_role {
+            CROSS_ROLE_HUDDLE_KEY
+        } else {
+            role_key
+        };
 
         let mut member_ids: Vec<String> = Vec::new();
         member_ids.push(lead.agent.id.clone());
@@ -401,7 +534,11 @@ impl OrchestratorService {
 
         let huddle_title = take_chars(req.title.trim(), 48);
         let huddle_title = if huddle_title.is_empty() {
-            format!("{}内部讨论", role_label_zh(role_key))
+            if is_cross_role {
+                "跨角色专题讨论".to_string()
+            } else {
+                format!("{}内部讨论", role_label_zh(role_key))
+            }
         } else {
             huddle_title
         };
@@ -436,7 +573,7 @@ impl OrchestratorService {
             admin_effort: parent.admin_effort.clone(),
             parent_room_id: parent.id.clone(),
             parent_msg_id: None,
-            huddle_role_key: role_key.to_string(),
+            huddle_role_key: effective_role_key.to_string(),
             huddle_lead_agent_id: lead.agent.id.clone(),
             huddle_status: "active".to_string(),
             huddle_context_scope: context_scope.clone(),
@@ -448,6 +585,7 @@ impl OrchestratorService {
             "id": lead.agent.id,
             "name": lead.effective_name(),
             "provider": lead.agent.provider,
+            "role": role_key,
             "is_lead": true,
         }));
         for p in &selected_peers {
@@ -455,6 +593,7 @@ impl OrchestratorService {
                 "id": p.agent.id,
                 "name": p.effective_name(),
                 "provider": p.agent.provider,
+                "role": normalize_role_key(&p.agent.title),
                 "is_lead": false,
             }));
         }
@@ -474,7 +613,7 @@ impl OrchestratorService {
         card_meta.insert("is_huddle_card".to_string(), json!(true));
         card_meta.insert("huddle_room_id".to_string(), json!(huddle.id));
         card_meta.insert("huddle_title".to_string(), json!(huddle.name));
-        card_meta.insert("huddle_role_key".to_string(), json!(role_key));
+        card_meta.insert("huddle_role_key".to_string(), json!(effective_role_key));
         card_meta.insert("huddle_lead_agent_id".to_string(), json!(lead.agent.id));
         card_meta.insert("huddle_lead_name".to_string(), json!(lead.effective_name()));
         card_meta.insert("huddle_status".to_string(), json!("active"));
@@ -490,12 +629,21 @@ impl OrchestratorService {
             card_meta.insert("parent_trigger_msg_id".to_string(), json!(trig_id));
         }
 
-        let card_text = format!(
-            "已发起角色小群「{}」（主骨干 {} 拉起 {} 并行讨论中…）",
-            huddle.name,
-            lead.effective_name(),
-            participant_names.join("、")
-        );
+        let card_text = if is_cross_role {
+            format!(
+                "已发起跨角色小群「{}」（主骨干 {} 拉起 {} 并行对齐中…）",
+                huddle.name,
+                lead.effective_name(),
+                participant_names.join("、")
+            )
+        } else {
+            format!(
+                "已发起角色小群「{}」（主骨干 {} 拉起 {} 并行讨论中…）",
+                huddle.name,
+                lead.effective_name(),
+                participant_names.join("、")
+            )
+        };
         let card_msg = msg_repo.add(
             &parent.id,
             "system",
@@ -525,7 +673,14 @@ impl OrchestratorService {
         open_meta.insert("avatar_emoji".to_string(), json!(lead.agent.avatar_emoji));
         open_meta.insert("avatar_color".to_string(), json!(lead.agent.avatar_color));
         open_meta.insert("title".to_string(), json!(lead.agent.title));
-        open_meta.insert("triggered_by_name".to_string(), json!("发起角色小群"));
+        open_meta.insert(
+            "triggered_by_name".to_string(),
+            json!(if is_cross_role {
+                "发起跨角色小群"
+            } else {
+                "发起角色小群"
+            }),
+        );
         if let Some(extra) = extra_opening_meta {
             for (k, v) in extra {
                 open_meta.insert(k, v);
@@ -636,7 +791,7 @@ impl OrchestratorService {
             "[huddle:opened] parent={} huddle={} role={} lead={} peers={}",
             parent.id,
             huddle.id,
-            role_key,
+            effective_role_key,
             lead.agent.id,
             selected_peers.len()
         );
@@ -924,7 +1079,14 @@ impl OrchestratorService {
                 cmeta.insert("huddle_room_id".to_string(), json!(huddle.id));
                 cmeta.insert("huddle_title".to_string(), json!(huddle.name));
                 cmeta.insert("huddle_role_key".to_string(), json!(huddle.huddle_role_key));
-                cmeta.insert("triggered_by_name".to_string(), json!("角色小群汇总"));
+                cmeta.insert(
+                    "triggered_by_name".to_string(),
+                    json!(if huddle.is_cross_role_huddle() {
+                        "跨角色小群汇总"
+                    } else {
+                        "角色小群汇总"
+                    }),
+                );
                 if let Some(ref ag) = lead_agent {
                     cmeta.insert("agent_id".to_string(), json!(ag.id));
                     cmeta.insert("provider".to_string(), json!(ag.provider));
@@ -1047,7 +1209,9 @@ impl OrchestratorService {
             }
         }
 
-        // 5. Hand back to parent room's Group Admin so the main discussion continues seamlessly.
+        // 5. Hand back to parent room's Group Admin ONLY when the huddle conclusion explicitly
+        //    declares a downstream agent handoff `[NEXT: ...]` (not waiting on human / not NEED_HUMAN),
+        //    keeping the main group calm and focused on crisp executive reports for the user.
         if let Some(cmsg) = conclusion_msg_opt {
             if let Ok(Some(parent)) = room_repo.get(&huddle.parent_room_id) {
                 if !parent.is_dissolved()
@@ -1056,16 +1220,18 @@ impl OrchestratorService {
                     && parent.admin_enabled
                     && parent.kind == "group"
                 {
-                    let next_hint = extract_next_hint(&final_conclusion);
-                    let reply_done = extract_done_flag(&final_conclusion);
-                    if !reply_done || !next_hint.trim().is_empty() {
-                        let hints = if next_hint.trim().is_empty() {
-                            Vec::new()
+                    let user_label = parent.effective_user_label("用户");
+                    let (should_resume, next_hint) =
+                        should_resume_parent_admin_after_huddle(&final_conclusion, user_label);
+                    if should_resume {
+                        let huddle_kind = if huddle.is_cross_role_huddle() {
+                            "跨角色小群"
                         } else {
-                            vec![(lead_display_name.clone(), next_hint)]
+                            "角色小群"
                         };
+                        let hints = vec![(lead_display_name.clone(), next_hint)];
                         let trigger_context = format!(
-                            "角色小群「{}」已收敛并由 {} 汇总结论回主群，请决定主群下一步推进或收尾",
+                            "{huddle_kind}「{}」已收敛并由 {} 汇总结论回主群，请按其明确的下一步交接推进",
                             huddle.name, lead_display_name
                         );
                         self.spawn_admin_routing(
@@ -1141,7 +1307,11 @@ impl OrchestratorService {
                             hop: None,
                             replace_msg_id: None,
                             triggered_by_name: if status == "thinking" {
-                                "角色小群汇总".to_string()
+                                if huddle.is_cross_role_huddle() {
+                                    "跨角色小群汇总".to_string()
+                                } else {
+                                    "角色小群汇总".to_string()
+                                }
                             } else {
                                 String::new()
                             },
@@ -1186,17 +1356,22 @@ impl OrchestratorService {
         }
 
         // Deterministic fallback if synthesis LLM failed or transcript was empty.
+        let huddle_kind = if huddle.is_cross_role_huddle() {
+            "跨角色小群"
+        } else {
+            "角色小群"
+        };
         if let Some(raw) = lead_draft.map(str::trim).filter(|s| !s.is_empty()) {
-            return format!("【角色小群「{}」汇总】\n\n{}", huddle.name, raw);
+            return format!("【{huddle_kind}「{}」汇总】\n\n{}", huddle.name, raw);
         }
         if let Some(last) = substantive.last() {
             return format!(
-                "【角色小群「{}」汇总】\n\n{}",
+                "【{huddle_kind}「{}」汇总】\n\n{}",
                 huddle.name,
                 last.content.trim()
             );
         }
-        format!("角色小群「{}」已结束讨论并归档。", huddle.name)
+        format!("{huddle_kind}「{}」已结束讨论并归档。", huddle.name)
     }
 }
 
@@ -2044,5 +2219,43 @@ mod tests {
         assert!(input.contains("REF:#7 raw shorthand draft"));
         // Working docs are ordered chronologically (#6 before #7) for coherent decoding.
         assert!(input.find("DOC6_IN_PROCESS_REPRODUCIBILITY").unwrap() < input.find("DOC7_RESERVE_WORKDIR_AND_TIMEOUT").unwrap());
+    }
+
+    #[test]
+    fn huddle_conclusion_protects_main_group_focus_unless_explicit_agent_handoff() {
+        // Plain executive report (no [NEXT]) -> NEVER wakes Group Admin.
+        assert_eq!(
+            should_resume_parent_admin_after_huddle(
+                "已完成方案与开发的跨角色对齐，推荐采用路线 B。",
+                "用户"
+            ),
+            (false, String::new())
+        );
+
+        // NEED_HUMAN report (even if it mentions another role in [NEXT]) -> NEVER wakes Group Admin.
+        assert_eq!(
+            should_resume_parent_admin_after_huddle(
+                "请拍板路线 A 或 B。\n【结论: NEED_HUMAN】\n[NEXT: @开发专家 拍板后实施]",
+                "用户"
+            ),
+            (false, String::new())
+        );
+
+        // User-directed [NEXT] -> NEVER wakes Group Admin.
+        assert_eq!(
+            should_resume_parent_admin_after_huddle(
+                "方案已整理完毕。\n[NEXT: 等待用户确认后再推进]",
+                "用户"
+            ),
+            (false, String::new())
+        );
+
+        // Explicit downstream agent [NEXT] without NEED_HUMAN -> resumes Group Admin cleanly.
+        let (resume, hint) = should_resume_parent_admin_after_huddle(
+            "已完成架构与接口对齐。\n[NEXT: @审查专家 评审接口安全边界]",
+            "用户",
+        );
+        assert!(resume);
+        assert!(hint.contains("审查专家"));
     }
 }
