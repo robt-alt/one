@@ -770,15 +770,17 @@ async fn run_codex_app_server_turn_once(
                     }
                 }
                 Err(StdioReadErr::Io(err))
-                    if thread_method == "thread/resume"
-                        && !rt.stream.eof
-                        && (err.to_ascii_lowercase().contains("not found")
-                            || err.to_ascii_lowercase().contains("no such")
-                            || err.to_ascii_lowercase().contains("does not exist")) =>
+                    if !rt.stream.eof
+                        && (thread_method == "thread/fork"
+                            || (thread_method == "thread/resume"
+                                && (err.to_ascii_lowercase().contains("not found")
+                                    || err.to_ascii_lowercase().contains("no such")
+                                    || err.to_ascii_lowercase().contains("does not exist")))) =>
                 {
                     tracing::warn!(
-                        "Codex thread {} not found on resume; falling back to fresh thread/start",
-                        cfg.session_id
+                        "Codex {} failed ({}); falling back to fresh thread/start",
+                        thread_method,
+                        err
                     );
                     let mut fresh_params = thread_params;
                     fresh_params.remove("threadId");

@@ -7,6 +7,7 @@ use crate::domain::orchestration::directives::{
 use crate::domain::orchestration::prompt_templates::PromptLocale;
 use crate::domain::room_doc::{CreateRoomDocInput, RoomDoc, UpdateRoomDocInput};
 use crate::domain::work::launch_planner::extract_auto_title;
+use crate::domain::work::memory_digest::{build_review_self_digest, build_work_self_digest};
 use crate::domain::work::verdict_parser::ParsedReviewVerdict;
 use crate::domain::work::{WorkOrder, WorkStageKind};
 use crate::infra::sqlite::room_doc_repo::RoomDocRepo;
@@ -394,6 +395,13 @@ impl WorkService {
             .get(&fallback_ws)
             .map(|s| PromptLocale::from_code(&s.locale))
             .unwrap_or(PromptLocale::ZhCn);
+        let self_mem = build_work_self_digest(order, &clean_body, locale);
+        if !self_mem.digest.is_empty() {
+            meta.insert("work_self_digest".to_string(), json!(self_mem.digest));
+        }
+        if !self_mem.executor_agent_ids.is_empty() {
+            meta.insert("work_executor_ids".to_string(), json!(self_mem.executor_agent_ids));
+        }
         let mut archived_doc: Option<RoomDoc> = None;
         let chat_body = if is_group_room
             && should_archive_report_to_room_doc(
@@ -652,6 +660,13 @@ impl WorkService {
                 None => next_hint.trim().to_string(),
             };
             meta.insert("next_hint".to_string(), json!(rendered_hint));
+        }
+        let review_mem = build_review_self_digest(order, per_reviewer, locale);
+        if !review_mem.digest.is_empty() {
+            meta.insert("work_self_digest".to_string(), json!(review_mem.digest));
+        }
+        if !review_mem.executor_agent_ids.is_empty() {
+            meta.insert("work_executor_ids".to_string(), json!(review_mem.executor_agent_ids));
         }
         if let Some((ref doc, action)) = archived_doc {
             meta.insert(

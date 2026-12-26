@@ -460,8 +460,92 @@ fn classify_message_signal(msg: &Message) -> MemorySignalKind {
     MemorySignalKind::Normal
 }
 
+fn is_self_work_memory(msg: &Message, viewer_agent_id: Option<&str>) -> bool {
+    let Some(viewer) = viewer_agent_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let is_conclusion = msg
+        .meta
+        .get("is_work_conclusion")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if !is_conclusion {
+        return false;
+    }
+    if msg.sender_id.trim() == viewer {
+        return true;
+    }
+    msg.meta
+        .get("work_executor_ids")
+        .and_then(|v| v.as_array())
+        .is_some_and(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str())
+                .any(|id| id.trim() == viewer)
+        })
+}
+
+fn format_self_work_memory_line(
+    msg: &Message,
+    max_digest_chars: usize,
+    locale: PromptLocale,
+) -> String {
+    let ts = format_prompt_timestamp(msg.created_at);
+    let id_tag = if ts.is_empty() {
+        format!("[#{}]", msg.id)
+    } else {
+        format!("[{ts} #{}]", msg.id)
+    };
+    let title = msg
+        .meta
+        .get("work_order_title")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| take_chars(s, 38))
+        .unwrap_or_default();
+    let code_marker = match locale {
+        PromptLocale::ZhCn => " [代码] ",
+        PromptLocale::EnUs => " [code] ",
+    };
+    let digest = msg
+        .meta
+        .get("work_self_digest")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| take_chars(s, max_digest_chars))
+        .unwrap_or_else(|| clean_short(msg.content.trim(), max_digest_chars, code_marker));
+    let rdoc_trail: Vec<String> = extract_artifact_trail(msg, locale)
+        .into_iter()
+        .filter(|t| t.starts_with("群文档") || t.starts_with("Room Doc"))
+        .collect();
+    let label = match (locale, title.is_empty()) {
+        (PromptLocale::ZhCn, false) => format!("【你刚在工作台完成的任务记忆 · 「{title}」】"),
+        (PromptLocale::ZhCn, true) => "【你刚在工作台完成的任务记忆】".to_string(),
+        (PromptLocale::EnUs, false) => format!("[Your Completed Workbench Memory · \"{title}\"] "),
+        (PromptLocale::EnUs, true) => "[Your Completed Workbench Memory] ".to_string(),
+    };
+    if rdoc_trail.is_empty() {
+        format!("- {id_tag} {label}{digest}")
+    } else {
+        let sep = match locale {
+            PromptLocale::ZhCn => " → ",
+            PromptLocale::EnUs => " -> ",
+        };
+        format!("- {id_tag} {label}{digest}{sep}{}", rdoc_trail.join(" | "))
+    }
+}
+
 /// Format one background message as a concise Meeting Minute line (`DetailedMinute`).
-fn format_detailed_minute(msg: &Message, locale: PromptLocale) -> String {
+fn format_detailed_minute(
+    msg: &Message,
+    viewer_agent_id: Option<&str>,
+    locale: PromptLocale,
+) -> String {
+    if is_self_work_memory(msg, viewer_agent_id) {
+        return format_self_work_memory_line(msg, 680, locale);
+    }
     let header = format_message_header(msg, true, locale);
     let body_trimmed = msg.content.trim();
     let char_count = body_trimmed.chars().count();
@@ -503,7 +587,14 @@ fn format_detailed_minute(msg: &Message, locale: PromptLocale) -> String {
 }
 
 /// Format one medium-priority background message as an ultra-compact 1-line index (`CompactLine`).
-fn format_compact_line(msg: &Message, locale: PromptLocale) -> String {
+fn format_compact_line(
+    msg: &Message,
+    viewer_agent_id: Option<&str>,
+    locale: PromptLocale,
+) -> String {
+    if is_self_work_memory(msg, viewer_agent_id) {
+        return format_self_work_memory_line(msg, 220, locale);
+    }
     let header = format_message_header(msg, true, locale);
     let (code_marker, colon, open_p, close_p) = match locale {
         PromptLocale::ZhCn => (" [代码] ", "：", "（", "）"),
@@ -623,6 +714,7 @@ pub fn build_unread_context_plan(
     milestones: &[RoomMilestone],
     trace_id: Option<i64>,
     parent_msg_id: Option<i64>,
+    viewer_agent_id: Option<&str>,
     is_resume: bool,
     has_platform_mcp: bool,
     bm25_ranks: &HashMap<i64, usize>,
@@ -663,8 +755,8 @@ pub fn build_unread_context_plan(
 
     for m in &filtered {
         let is_pinned = pinned_ids.contains(&m.id);
-        let detailed = format_detailed_minute(m, locale);
-        let compact = format_compact_line(m, locale);
+        let detailed = format_detailed_minute(m, viewer_agent_id, locale);
+        let compact = format_compact_line(m, viewer_agent_id, locale);
         let elapsed_hours = if now_secs > 0.0 && m.created_at > 0.0 {
             ((now_secs - m.created_at) / 3600.0).max(0.0)
         } else {

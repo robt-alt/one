@@ -543,6 +543,7 @@ impl OrchestratorService {
                 &milestones,
                 trace_id,
                 parent_msg_id,
+                Some(&agent_id),
                 is_resume,
                 has_platform_mcp,
                 &bm25_ranks,

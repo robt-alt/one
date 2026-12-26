@@ -675,6 +675,43 @@ impl WorkRepo {
         Ok(())
     }
 
+    /// Clear a unit's ephemeral provider session ID once the WorkOrder finishes or is cancelled.
+    pub fn clear_unit_provider_session_id(&self, unit_id: &str) -> AppResult<()> {
+        let ts = now_epoch();
+        let conn = self.db.lock();
+        conn.execute(
+            "UPDATE work_units SET provider_session_id = '', updated_at = ?1 WHERE id = ?2",
+            params![ts, unit_id],
+        )?;
+        Ok(())
+    }
+
+    /// Return all non-empty ephemeral provider session IDs currently held by other non-terminal
+    /// WorkOrders so terminal cleanup can never reap a session still referenced elsewhere.
+    pub fn list_active_unit_provider_session_ids(
+        &self,
+        exclude_order_id: &str,
+    ) -> AppResult<std::collections::HashSet<String>> {
+        let conn = self.db.lock();
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT u.provider_session_id
+            FROM work_units u
+            JOIN work_orders o ON o.id = u.order_id
+            WHERE u.order_id != ?1
+              AND COALESCE(u.provider_session_id, '') != ''
+              AND o.status NOT IN ('delivered', 'cancelled')
+            "#,
+        )?;
+        let rows = stmt
+            .query_map(params![exclude_order_id], |r| r.get::<_, String>(0))?
+            .filter_map(|r| r.ok())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        Ok(rows)
+    }
+
     pub fn record_checkpoint(
         &self,
         unit_id: &str,

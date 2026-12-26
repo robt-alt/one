@@ -25,10 +25,11 @@ use crate::infra::providers::process_runner::{
     run_provider_turn, DEFAULT_TIMEOUT_SECS, NO_TIMEOUT_SECS,
 };
 use crate::infra::providers::registry::adapter_capabilities;
+use crate::infra::providers::session_cleanup::cleanup_ephemeral_provider_session;
 use crate::infra::providers::{LocalProviderContext, StreamCallback};
 use crate::infra::sqlite::{
-    agent_repo::AgentRepo, project_doc_repo::ProjectDocRepo, settings_repo::SettingsRepo,
-    work_repo::WorkRepo, workspace_repo::WorkspaceRepo, Database,
+    agent_repo::AgentRepo, project_doc_repo::ProjectDocRepo, room_repo::RoomRepo,
+    settings_repo::SettingsRepo, work_repo::WorkRepo, workspace_repo::WorkspaceRepo, Database,
 };
 use crate::infra::work::auto_env::{hydrate_sandbox_env, infer_auto_verify_command};
 use crate::infra::work::driver::{CapturedArtifact, SandboxHandle};
@@ -924,10 +925,26 @@ pub async fn execute_work_unit(
             effective_cwd.as_str()
         };
         let synthetic_room = build_sandbox_room(&unit, cwd_for_turn);
+        // Depart with memory (all CLIs): on Round 1 (empty `unit.provider_session_id`), fork from
+        // the executing agent's live room session so the ephemeral work session inherits full
+        // group-chat alignment while keeping tool noise isolated from the main room session.
+        let room_fork_source_sid = if unit.provider_session_id.trim().is_empty()
+            && !order.source_room_id.trim().is_empty()
+        {
+            RoomRepo::new(db.clone())
+                .get_session(&order.source_room_id, &agent.id)
+                .ok()
+                .map(|s| s.provider_session_id.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
         let ev_stream = events.clone();
         let db_for_sid = db.clone();
         let live_unit_sid = Arc::new(std::sync::Mutex::new(unit.provider_session_id.clone()));
         let live_unit_sid_cb = live_unit_sid.clone();
+        let fork_guard_sid = room_fork_source_sid.clone();
         let oid = order.id.clone();
         let uid_s = unit.id.clone();
         let round_prefix = format!("r{next_round}:");
@@ -936,7 +953,7 @@ pub async fn execute_work_unit(
                 .session_id
                 .as_deref()
                 .map(str::trim)
-                .filter(|s| !s.is_empty())
+                .filter(|s| !s.is_empty() && (fork_guard_sid.is_empty() || *s != fork_guard_sid))
             {
                 let should_persist = {
                     let mut sid_guard = live_unit_sid_cb
@@ -982,7 +999,7 @@ pub async fn execute_work_unit(
             &synthetic_room,
             &prompt,
             &unit.provider_session_id,
-            "",
+            &room_fork_source_sid,
             &[],
             NO_TIMEOUT_SECS,
             Some(&local_ctx),
@@ -991,14 +1008,19 @@ pub async fn execute_work_unit(
         .await;
 
         unit.current_round = next_round;
-        if !turn.session_id.trim().is_empty() {
-            unit.provider_session_id = turn.session_id.clone();
+        let returned_sid = turn.session_id.trim();
+        if !returned_sid.is_empty()
+            && (room_fork_source_sid.is_empty() || returned_sid != room_fork_source_sid)
+        {
+            unit.provider_session_id = returned_sid.to_string();
         } else {
             let persisted = live_unit_sid
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .clone();
-            if !persisted.is_empty() {
+            if !persisted.is_empty()
+                && (room_fork_source_sid.is_empty() || persisted != room_fork_source_sid)
+            {
                 unit.provider_session_id = persisted;
             }
         }
@@ -1493,6 +1515,7 @@ pub async fn run_parent_synthesis(
     fallback_summary: &str,
 ) -> String {
     let agent_repo = AgentRepo::new(db.clone());
+    let room_repo = RoomRepo::new(db.clone());
     let settings_repo = SettingsRepo::new(db);
     let Some(mut parent_agent) = agent_repo.get(order.parent_agent_id.trim()).ok().flatten() else {
         return fallback_summary.to_string();
@@ -1601,6 +1624,16 @@ pub async fn run_parent_synthesis(
         last_message: None,
     };
 
+    let synth_fork_sid = if !order.source_room_id.trim().is_empty() {
+        room_repo
+            .get_session(&order.source_room_id, &parent_agent.id)
+            .ok()
+            .map(|s| s.provider_session_id.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
     let prompt = build_parent_synthesize_prompt(order, stage, &parent_agent, linked_docs, prompt_locale);
     let mut turn = run_provider_turn(
         &parent_agent.provider,
@@ -1608,7 +1641,7 @@ pub async fn run_parent_synthesis(
         &synth_room,
         &prompt,
         "",
-        "",
+        &synth_fork_sid,
         &[],
         DEFAULT_TIMEOUT_SECS,
         Some(&local_ctx),
@@ -1637,6 +1670,31 @@ pub async fn run_parent_synthesis(
         .await;
     }
     let _ = mcp_lease.map(|l| l.finish());
+
+    // Immediately reap the disposable 1-shot synthesis session across any CLI implementing
+    // `ProviderAdapter::delete_session`, strictly protecting live room sessions.
+    let synth_sid = turn.session_id.trim().to_string();
+    if !synth_sid.is_empty() {
+        let mut protected = room_repo
+            .list_known_provider_session_ids()
+            .unwrap_or_default();
+        if !synth_fork_sid.is_empty() {
+            protected.insert(synth_fork_sid);
+        }
+        let provider_name = parent_agent.provider.clone();
+        let settings_clone = settings.clone();
+        let runtime_dir = paths.runtime_dir.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            cleanup_ephemeral_provider_session(
+                &provider_name,
+                &synth_sid,
+                &protected,
+                &settings_clone,
+                Some(runtime_dir.as_path()),
+            );
+        })
+        .await;
+    }
 
     let reply = turn.text.trim();
     if reply.is_empty() {

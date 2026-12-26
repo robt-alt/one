@@ -11,12 +11,12 @@ pub use journal_service::{ensure_rollover_handover_snapshot, JournalService};
 pub use milestone_service::MilestoneService;
 pub use provider_activity::{BackgroundCancelToken, ProviderActivityHub};
 
+use std::collections::HashSet;
 use std::future::Future;
 use std::path::Path;
 
 use crate::domain::settings::AppSettings;
-use crate::infra::providers::adapter::ProbeContext;
-use crate::infra::providers::registry::find_adapter;
+use crate::infra::providers::session_cleanup::cleanup_ephemeral_provider_session;
 
 /// Spawn a background memory task safely whether called inside an active Tokio worker
 /// OR from a synchronous OS thread (such as Tauri's `.setup()` hook on the main thread).
@@ -37,25 +37,16 @@ pub(crate) fn cleanup_disposable_cli_session(
     settings: &AppSettings,
     runtime_dir: Option<&Path>,
 ) {
-    let sid = returned_session_id.trim();
-    if sid.is_empty() || (!protected_session_id.trim().is_empty() && sid == protected_session_id.trim()) {
-        return;
+    let mut protected = HashSet::new();
+    let prot = protected_session_id.trim();
+    if !prot.is_empty() {
+        protected.insert(prot.to_string());
     }
-    let Some(adapter) = find_adapter(provider) else {
-        return;
-    };
-    let probe_ctx = ProbeContext {
-        sidecar: None,
-        runtime_dir,
-        ollama_base_url: &settings.ollama_base_url,
-        acp_agents: &settings.acp_agents,
-        provider_configs: Some(&settings.provider_configs),
-    };
-    if adapter.delete_session(sid, &probe_ctx) {
+    if cleanup_ephemeral_provider_session(provider, returned_session_id, &protected, settings, runtime_dir) {
         tracing::debug!(
             "[memory:cleanup] removed disposable `{}` session `{}`",
             provider,
-            sid
+            returned_session_id.trim()
         );
     }
 }

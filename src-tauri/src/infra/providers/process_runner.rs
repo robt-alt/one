@@ -60,6 +60,30 @@ fn current_remote_dispatcher() -> Option<Arc<dyn RemoteTurnDispatcher>> {
         .and_then(|g| g.clone())
 }
 
+fn should_retry_fork_as_fresh(res: &ProviderTurnResult) -> bool {
+    if res.returncode == 0 || !res.text.trim().is_empty() {
+        return false;
+    }
+    if matches!(
+        res.error_code.as_str(),
+        "provider.cli_not_found"
+            | "provider.unsupported"
+            | "provider.auth_required"
+            | "provider.acp_cli_not_found"
+            | "provider.acp_executable_not_found"
+            | "provider.acp_command_empty"
+            | "remote.node_offline"
+    ) {
+        return false;
+    }
+    let lower = res.error.to_ascii_lowercase();
+    !lower.contains("cancel")
+        && !lower.contains("abort")
+        && !lower.contains("timed out")
+        && !lower.contains("timeout")
+        && !lower.contains("authentication required")
+}
+
 /// Execute one isolated provider turn locally, or transparently dispatch it to a joined remote
 /// computer when `agent.node_id` points to a non-local edge node.
 #[allow(clippy::too_many_arguments)]
@@ -115,7 +139,8 @@ pub async fn run_provider_turn(
         );
     };
 
-    adapter
+    let attempting_fork = session_id.trim().is_empty() && !fork_from_session_id.trim().is_empty();
+    let res = adapter
         .run_turn(TurnRequest {
             agent,
             room,
@@ -125,7 +150,34 @@ pub async fn run_provider_turn(
             recent_messages,
             timeout_secs,
             local_ctx,
-            on_stream,
+            on_stream: on_stream.clone(),
         })
-        .await
+        .await;
+
+    // Universal cross-CLI fork fallback: if a native session fork fails before producing any
+    // response (e.g., cross-worktree CWD mismatch or expired parent session on Claude/Codex/Qoder),
+    // transparently retry once with a fresh session so execution never stalls.
+    if attempting_fork && should_retry_fork_as_fresh(&res) {
+        tracing::warn!(
+            "[provider:fork] `{}` fork from `{}` failed ({}); falling back to fresh session",
+            provider,
+            fork_from_session_id.trim(),
+            res.error.trim()
+        );
+        return adapter
+            .run_turn(TurnRequest {
+                agent,
+                room,
+                prompt,
+                session_id: "",
+                fork_from_session_id: "",
+                recent_messages,
+                timeout_secs,
+                local_ctx,
+                on_stream,
+            })
+            .await;
+    }
+
+    res
 }

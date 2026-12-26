@@ -56,6 +56,7 @@ fn separates_cross_topic_unread_minutes_from_verbatim_trigger() {
         &[],
         Some(105),
         Some(105),
+        None,
         true,
         true,
         &HashMap::new(),
@@ -116,6 +117,7 @@ fn en_us_minutes_have_zero_chinese_leakage_and_trigger_query_includes_parent_han
         &[],
         Some(201),
         Some(203),
+        None,
         true,
         true,
         &HashMap::new(),
@@ -178,6 +180,7 @@ fn milestone_boundary_downweights_pre_milestone_unread_messages() {
         &ms,
         Some(106),
         Some(106),
+        None,
         true,
         true,
         &HashMap::new(),
@@ -187,4 +190,69 @@ fn milestone_boundary_downweights_pre_milestone_unread_messages() {
     let minutes = plan.minutes_section.expect("active phase minutes present");
     assert!(minutes.contains("#105"));
     assert!(!minutes.contains("#20"), "2-milestone-old unrelated chatter should be cold-archived");
+}
+
+#[test]
+fn self_work_conclusion_renders_first_person_memory_digest_for_executor_and_concise_minute_for_peers() {
+    let now = 1_766_500_000.0;
+    let mut conclusion = make_msg(
+        426,
+        "agent",
+        "设计小芳",
+        &"详细交付报告正文。".repeat(80),
+        now - 120.0,
+    );
+    conclusion.sender_id = "ag_7".to_string();
+    conclusion.meta.insert("is_work_conclusion".to_string(), json!(true));
+    conclusion.meta.insert("work_order_id".to_string(), json!("wo_3180"));
+    conclusion
+        .meta
+        .insert("work_order_title".to_string(), json!("直连 Penpot 绘制 One v3 原型"));
+    conclusion
+        .meta
+        .insert("summary".to_string(), json!("已完成 9 张画板绘制"));
+    conclusion.meta.insert(
+        "work_self_digest".to_string(),
+        json!("在 Penpot 绘制了 3 页 9 张画板并导出至 /tmp/one-penpot-v3/exports — 执行步骤 80 步｜编辑文件：mcp-client.mjs、probe.mjs"),
+    );
+    conclusion
+        .meta
+        .insert("work_executor_ids".to_string(), json!(["ag_7"]));
+
+    let followup = make_msg(427, "user", "我", "1.2 画板是不是信息太密了", now);
+
+    // 1. Returning executor (`ag_7`) receives first-person self-memory with full compact digest
+    let self_plan = build_unread_context_plan(
+        &[conclusion.clone(), followup.clone()],
+        &[],
+        Some(427),
+        Some(427),
+        Some("ag_7"),
+        true,
+        true,
+        &HashMap::new(),
+        now,
+        PromptLocale::ZhCn,
+    );
+    let self_minutes = self_plan.minutes_section.expect("self work memory must appear");
+    assert!(self_minutes.contains("你刚在工作台完成的任务记忆"));
+    assert!(self_minutes.contains("/tmp/one-penpot-v3/exports"));
+    assert!(self_minutes.contains("mcp-client.mjs"));
+
+    // 2. Peer agent (`ag_2`) receives standard concise group minute instead of first-person framing
+    let peer_plan = build_unread_context_plan(
+        &[conclusion, followup],
+        &[],
+        Some(427),
+        Some(427),
+        Some("ag_2"),
+        true,
+        true,
+        &HashMap::new(),
+        now,
+        PromptLocale::ZhCn,
+    );
+    let peer_minutes = peer_plan.minutes_section.expect("peer minute must appear");
+    assert!(!peer_minutes.contains("你刚在工作台完成的任务记忆"));
+    assert!(peer_minutes.contains("已完成 9 张画板绘制"));
 }

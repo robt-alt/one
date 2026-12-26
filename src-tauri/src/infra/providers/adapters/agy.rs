@@ -128,7 +128,7 @@ impl ProviderAdapter for AgyAdapter {
             supports_streaming: true,
             supports_thinking: false,
             supports_session_resume: true,
-            supports_native_fork: false,
+            supports_native_fork: true,
             supports_images: false,
             supports_reasoning_effort: true,
             supports_json_schema: false,

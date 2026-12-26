@@ -74,12 +74,33 @@ fn fts5_trigram_bm25_and_short_query_and_range_and_concurrency_work() {
     assert!(repo.has_intervening_visible_messages(&room_id, m1.id, m3.id, "rev").unwrap());
     assert!(!repo.has_intervening_visible_messages(&room_id, m1.id, m3.id, "arch").unwrap());
 
-    // 5. Unread catch-up excluding self-authored message `m3` still sees `m2`
+    // 5. Unread catch-up excluding self-authored normal chat message `m3` still sees `m2`,
+    //    while self-attributed `is_work_conclusion` messages from ephemeral work sessions MUST remain visible.
+    let mut work_meta = Map::new();
+    work_meta.insert("is_work_conclusion".to_string(), Value::from(true));
+    work_meta.insert("work_order_id".to_string(), Value::from("wo_test_1"));
+    let m_work = repo
+        .add(
+            &room_id,
+            "agent",
+            "rev",
+            "审查官",
+            "工作台任务已完成：验证通过",
+            &[],
+            &[],
+            &work_meta,
+            None,
+        )
+        .unwrap();
     let unread_for_rev = repo
         .list_unread_visible_for_member(&room_id, m1.id, Some("rev"), 20)
         .unwrap();
-    assert_eq!(unread_for_rev.len(), 1);
-    assert_eq!(unread_for_rev[0].id, m2.id);
+    let unread_ids: Vec<i64> = unread_for_rev.iter().map(|m| m.id).collect();
+    assert_eq!(
+        unread_ids,
+        vec![m2.id, m_work.id],
+        "normal self message m3 stays skipped while self work conclusion m_work must surface"
+    );
 
     // 6. In-place message update (failed-turn retry) refreshes content, meta, and FTS5 index cleanly
     let mut retry_meta = Map::new();

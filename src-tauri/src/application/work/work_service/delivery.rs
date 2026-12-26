@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 use crate::application::work::unit_runner::sandbox_handle_from_unit;
@@ -10,6 +11,7 @@ use crate::domain::work::{
     WorkStageKind, WorkUnitStatus,
 };
 use crate::infra::desktop::opener::open_path_externally;
+use crate::infra::providers::session_cleanup::cleanup_ephemeral_provider_session;
 use crate::infra::work::driver::{sanitize_relative_path, DeliveryOptions};
 use crate::infra::work::drivers::file_asset::suggest_one_output_subdir;
 use crate::infra::work::registry::find_driver;
@@ -355,6 +357,9 @@ impl WorkService {
         } else {
             self.post_room_milestone(&updated, "delivered", &joined)
         };
+        // Reap ephemeral forked WorkUnit CLI sessions now that the order is terminally delivered
+        // and its distilled memory digest has been posted back to the originating room.
+        self.reap_order_sessions(&updated);
         // Complete the post-delivery handoff loop for W3 sandbox orders too: once the user
         // confirms delivery, hand off cleanly to `next_role` (unless it was `review` or the
         // parent summary explicitly requested human intervention).
@@ -465,5 +470,90 @@ impl WorkService {
                 }
             }
         }
+    }
+
+    /// Collect ephemeral provider sessions held by units of `order`, clear their DB pointers
+    /// immediately, and return `(provider, session_id)` pairs safe to delete externally
+    /// (never touching any live room session or active sibling WorkOrder session).
+    pub(super) fn detach_reapable_order_sessions(
+        &self,
+        order: &WorkOrder,
+    ) -> (Vec<(String, String)>, HashSet<String>) {
+        let mut protected = self
+            .room_repo
+            .list_known_provider_session_ids()
+            .unwrap_or_default();
+        if let Ok(active_other) = self
+            .work_repo
+            .list_active_unit_provider_session_ids(&order.id)
+        {
+            protected.extend(active_other);
+        }
+
+        let mut seen: HashSet<(String, String)> = HashSet::new();
+        let mut targets: Vec<(String, String)> = Vec::new();
+        for st in &order.stages {
+            for u in &st.units {
+                let sid = u.provider_session_id.trim();
+                if sid.is_empty() {
+                    continue;
+                }
+                let _ = self.work_repo.clear_unit_provider_session_id(&u.id);
+                if protected.contains(sid) {
+                    continue;
+                }
+                let provider = self
+                    .agent_repo
+                    .get(&u.agent_id)
+                    .ok()
+                    .flatten()
+                    .map(|a| a.provider)
+                    .unwrap_or_default();
+                if provider.trim().is_empty() {
+                    continue;
+                }
+                let key = (provider.clone(), sid.to_string());
+                if seen.insert(key.clone()) {
+                    targets.push(key);
+                }
+            }
+        }
+        (targets, protected)
+    }
+
+    /// Reap all ephemeral provider sessions of a terminally finished/cancelled/deleted WorkOrder:
+    /// clears DB pointers immediately and dispatches provider-agnostic `delete_session` cleanup
+    /// asynchronously so UI operations never stall on external CLI commands.
+    pub(super) fn reap_order_sessions(&self, order: &WorkOrder) {
+        let (targets, protected) = self.detach_reapable_order_sessions(order);
+        if targets.is_empty() {
+            return;
+        }
+        let fallback_ws = default_workspace_dir();
+        let settings = self
+            .settings_repo
+            .get(&fallback_ws)
+            .unwrap_or_else(|_| crate::domain::settings::AppSettings::with_defaults(&fallback_ws));
+        let runtime_dir = self.paths.runtime_dir.clone();
+        crate::shared::runtime::spawn_bg(async move {
+            let _ = tokio::task::spawn_blocking(move || {
+                for (provider, sid) in targets {
+                    if cleanup_ephemeral_provider_session(
+                        &provider,
+                        &sid,
+                        &protected,
+                        &settings,
+                        Some(runtime_dir.as_path()),
+                    ) {
+                        tracing::debug!(
+                            "[work:cleanup] reaped ephemeral `{}` work session `{}`",
+                            provider,
+                            sid
+                        );
+                    }
+                }
+            })
+            .await;
+        });
     }
 }

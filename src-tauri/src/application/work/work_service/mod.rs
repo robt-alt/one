@@ -1117,6 +1117,7 @@ impl WorkService {
             order.rework_count,
             None,
         )?;
+        self.reap_order_sessions(&order);
         let updated = self.get_order(order_id)?;
         self.emit_order_update(&updated);
         self.emit_orders_list();
@@ -1128,6 +1129,7 @@ impl WorkService {
             self.ensure_order_room_active(&order)?;
             self.abort_running_pipeline(order_id);
             self.cleanup_order_sandboxes(&order);
+            self.reap_order_sessions(&order);
         } else {
             self.abort_running_pipeline(order_id);
         }
