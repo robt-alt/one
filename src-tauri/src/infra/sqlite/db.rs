@@ -379,6 +379,7 @@ impl Database {
                 source_doc_ids_json TEXT NOT NULL DEFAULT '[]',
                 isolation_mode TEXT NOT NULL DEFAULT 'sandbox',
                 approval_policy TEXT NOT NULL DEFAULT 'gate_start_and_deliver',
+                effect_level TEXT NOT NULL DEFAULT '',
                 status TEXT NOT NULL DEFAULT 'pending_approval',
                 current_stage_index INTEGER NOT NULL DEFAULT 0,
                 max_rework_rounds INTEGER NOT NULL DEFAULT 2,
@@ -827,6 +828,12 @@ impl Database {
         if !wo_cols.contains("target_order_id") {
             conn.execute(
                 "ALTER TABLE work_orders ADD COLUMN target_order_id TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
+        if !wo_cols.contains("effect_level") {
+            conn.execute(
+                "ALTER TABLE work_orders ADD COLUMN effect_level TEXT NOT NULL DEFAULT ''",
                 [],
             )?;
         }

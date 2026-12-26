@@ -4,9 +4,9 @@ use std::collections::HashSet;
 
 use crate::domain::activity::ExecutionStep;
 use crate::domain::work::{
-    ApprovalPolicy, IsolationMode, WorkArtifact, WorkCheckpoint, WorkOrder, WorkOrderStatus,
-    WorkReview, WorkStage, WorkStageKind, WorkStageStatus, WorkUnit, WorkUnitStatus,
-    WorkVerification,
+    ApprovalPolicy, EffectLevel, IsolationMode, WorkArtifact, WorkCheckpoint, WorkOrder,
+    WorkOrderStatus, WorkReview, WorkStage, WorkStageKind, WorkStageStatus, WorkUnit,
+    WorkUnitStatus, WorkVerification,
 };
 use crate::infra::sqlite::db::Database;
 use crate::infra::work::driver::CapturedArtifact;
@@ -42,6 +42,7 @@ pub struct NewWorkOrderRecord {
     pub source_doc_ids: Vec<i64>,
     pub isolation_mode: IsolationMode,
     pub approval_policy: ApprovalPolicy,
+    pub effect_level: EffectLevel,
     pub status: WorkOrderStatus,
     pub max_rework_rounds: i32,
     pub parent_agent_id: String,
@@ -75,10 +76,10 @@ impl WorkRepo {
                     INSERT INTO work_orders (
                         id, title, brief, root_workspace_id, source_room_id, source_msg_id,
                         card_msg_id, source_doc_ids_json, isolation_mode, approval_policy,
-                        status, current_stage_index, max_rework_rounds, rework_count,
+                        effect_level, status, current_stage_index, max_rework_rounds, rework_count,
                         delivery_summary, parent_agent_id, next_role, parent_summary,
                         target_order_id, created_at, updated_at
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?9, ?10, 0, ?11, 0, '', ?12, ?13, '', ?14, ?15, ?16)
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?9, ?10, ?11, 0, ?12, 0, '', ?13, ?14, '', ?15, ?16, ?17)
                     "#,
                     params![
                         order_id,
@@ -90,6 +91,7 @@ impl WorkRepo {
                         doc_ids_json,
                         rec.isolation_mode.as_str(),
                         rec.approval_policy.as_str(),
+                        rec.effect_level.as_str(),
                         rec.status.as_str(),
                         rec.max_rework_rounds.clamp(0, 10),
                         rec.parent_agent_id.trim(),
@@ -260,7 +262,7 @@ impl WorkRepo {
 
     pub fn get_order(&self, order_id: &str) -> AppResult<Option<WorkOrder>> {
         let conn = self.db.lock();
-        let mut order = match conn
+        let (mut order, raw_effect_level) = match conn
             .query_row(
                 "SELECT * FROM work_orders WHERE id = ?1",
                 params![order_id],
@@ -270,36 +272,47 @@ impl WorkRepo {
                         serde_json::from_str(&doc_ids_raw).unwrap_or_default();
                     let iso_raw: String = row.get("isolation_mode")?;
                     let pol_raw: String = row.get("approval_policy")?;
+                    let eff_raw: String = row.get::<_, String>("effect_level").unwrap_or_default();
                     let status_raw: String = row.get("status")?;
-                    Ok(WorkOrder {
-                        id: row.get("id")?,
-                        title: row.get("title")?,
-                        brief: row.get("brief")?,
-                        root_workspace_id: row.get("root_workspace_id")?,
-                        source_room_id: row.get("source_room_id")?,
-                        source_msg_id: row.get("source_msg_id")?,
-                        card_msg_id: row.get("card_msg_id")?,
-                        source_doc_ids,
-                        isolation_mode: IsolationMode::from_str_lossy(&iso_raw),
-                        approval_policy: ApprovalPolicy::from_str_lossy(&pol_raw),
-                        status: WorkOrderStatus::from_str_lossy(&status_raw),
-                        current_stage_index: row.get("current_stage_index")?,
-                        max_rework_rounds: row.get("max_rework_rounds")?,
-                        rework_count: row.get("rework_count")?,
-                        delivery_summary: row.get("delivery_summary")?,
-                        parent_agent_id: row.get::<_, String>("parent_agent_id").unwrap_or_default(),
-                        next_role: row.get::<_, String>("next_role").unwrap_or_default(),
-                        parent_summary: row.get::<_, String>("parent_summary").unwrap_or_default(),
-                        target_order_id: row.get::<_, String>("target_order_id").unwrap_or_default(),
-                        created_at: row.get("created_at")?,
-                        updated_at: row.get("updated_at")?,
-                        stages: Vec::new(),
-                    })
+                    Ok((
+                        WorkOrder {
+                            id: row.get("id")?,
+                            title: row.get("title")?,
+                            brief: row.get("brief")?,
+                            root_workspace_id: row.get("root_workspace_id")?,
+                            source_room_id: row.get("source_room_id")?,
+                            source_msg_id: row.get("source_msg_id")?,
+                            card_msg_id: row.get("card_msg_id")?,
+                            source_doc_ids,
+                            isolation_mode: IsolationMode::from_str_lossy(&iso_raw),
+                            approval_policy: ApprovalPolicy::from_str_lossy(&pol_raw),
+                            effect_level: EffectLevel::from_str_lossy(&eff_raw),
+                            status: WorkOrderStatus::from_str_lossy(&status_raw),
+                            current_stage_index: row.get("current_stage_index")?,
+                            max_rework_rounds: row.get("max_rework_rounds")?,
+                            rework_count: row.get("rework_count")?,
+                            delivery_summary: row.get("delivery_summary")?,
+                            parent_agent_id: row
+                                .get::<_, String>("parent_agent_id")
+                                .unwrap_or_default(),
+                            next_role: row.get::<_, String>("next_role").unwrap_or_default(),
+                            parent_summary: row
+                                .get::<_, String>("parent_summary")
+                                .unwrap_or_default(),
+                            target_order_id: row
+                                .get::<_, String>("target_order_id")
+                                .unwrap_or_default(),
+                            created_at: row.get("created_at")?,
+                            updated_at: row.get("updated_at")?,
+                            stages: Vec::new(),
+                        },
+                        eff_raw,
+                    ))
                 },
             )
             .optional()?
         {
-            Some(o) => o,
+            Some(pair) => pair,
             None => return Ok(None),
         };
 
@@ -471,6 +484,15 @@ impl WorkRepo {
         }
 
         order.stages = stages;
+        if EffectLevel::parse_opt(&raw_effect_level).is_none() {
+            order.effect_level = if order.is_knowledge_only() {
+                EffectLevel::ReadOnly
+            } else if order.is_direct_action_only() {
+                EffectLevel::Action
+            } else {
+                EffectLevel::Mutating
+            };
+        }
         Ok(Some(order))
     }
 

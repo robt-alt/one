@@ -40,6 +40,7 @@
     "saveToProjectSpace": "存入项目空间",
     "sendToWork": "启动协作执行",
     "quickLaunchWork": "转入工作台执行",
+    "approveActionLaunch": "允许执行",
     "approveWriteLaunch": "批准写入并转入工作台",
     "confirmLaunchWork": "确认并转入工作台",
     "escalateToSandbox": "转入工作台沙箱执行",

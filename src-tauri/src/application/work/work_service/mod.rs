@@ -16,13 +16,15 @@ use crate::application::work::handoff::ChatHandoffSink;
 use crate::domain::orchestration::prompt_templates::PromptLocale;
 use crate::domain::work::decider::{
     can_approve_or_resume, can_rework, decide_after_stage_complete,
-    initial_order_status_for_order, resolve_rework_produce_stage_index, validate_create_input,
+    initial_order_status_for_effect, resolve_rework_produce_stage_index, validate_create_input,
     StageAdvanceDecision,
 };
 use crate::domain::work::{
-    CreateWorkOrderInput, DriverDetectionInfo, IsolationMode, ReworkWorkOrderInput, WorkOrder,
-    WorkOrderStatus, WorkStageKind, WorkStageStatus, WorkUnitStatus, WritePermissionRequest,
+    CreateWorkOrderInput, DriverDetectionInfo, EffectLevel, IsolationMode, ReworkWorkOrderInput,
+    WorkOrder, WorkOrderStatus, WorkStageKind, WorkStageStatus, WorkUnitStatus,
+    WritePermissionRequest,
 };
+use crate::infra::work::drivers::direct_action::resolve_safe_additive_subdir;
 use crate::infra::local_runtime::sidecar::BuiltinSidecarManager;
 use crate::infra::mcp::OnePlatformMcpServer;
 use crate::infra::sqlite::{
@@ -268,7 +270,8 @@ impl WorkService {
         }
 
         let mut stages = Vec::with_capacity(input.stages.len());
-        let mut has_mutating = false;
+        let mut has_sandbox_mutating = false;
+        let mut has_direct_action = false;
 
         for (idx, st) in input.stages.iter().enumerate() {
             let mut units = Vec::with_capacity(st.units.len());
@@ -293,8 +296,12 @@ impl WorkService {
                     "knowledge_doc".to_string()
                 };
 
-                if st.stage_kind == WorkStageKind::Produce && driver_id != "knowledge_doc" {
-                    has_mutating = true;
+                if st.stage_kind == WorkStageKind::Produce {
+                    if driver_id.eq_ignore_ascii_case("direct_action") {
+                        has_direct_action = true;
+                    } else if !driver_id.eq_ignore_ascii_case("knowledge_doc") {
+                        has_sandbox_mutating = true;
+                    }
                 }
 
                 units.push(NewWorkUnitRecord {
@@ -335,9 +342,20 @@ impl WorkService {
             });
         }
 
-        let init_status = initial_order_status_for_order(
+        let resolved_effect = if has_sandbox_mutating {
+            EffectLevel::Mutating
+        } else if has_direct_action {
+            match input.effect_level {
+                Some(EffectLevel::Additive) => EffectLevel::Additive,
+                _ => EffectLevel::Action,
+            }
+        } else {
+            EffectLevel::ReadOnly
+        };
+
+        let init_status = initial_order_status_for_effect(
             &input.approval_policy,
-            has_mutating,
+            &resolved_effect,
             explicit_launch,
         );
 
@@ -350,6 +368,7 @@ impl WorkService {
             source_doc_ids: input.source_doc_ids.clone(),
             isolation_mode: input.isolation_mode.clone(),
             approval_policy: input.approval_policy.clone(),
+            effect_level: resolved_effect.clone(),
             status: init_status.clone(),
             max_rework_rounds: input.max_rework_rounds.unwrap_or(2),
             parent_agent_id: input.parent_agent_id.clone(),
@@ -365,26 +384,50 @@ impl WorkService {
             .replace('\\', "/")
             .trim_matches('/')
             .to_string();
-        if !clean_subdir_hint.is_empty() {
-            for st in &mut order.stages {
-                if st.stage_kind != WorkStageKind::Produce {
-                    continue;
-                }
-                for u in &mut st.units {
-                    if u.driver_id.eq_ignore_ascii_case("file_asset") {
+        for st in &mut order.stages {
+            if st.stage_kind != WorkStageKind::Produce {
+                continue;
+            }
+            for u in &mut st.units {
+                if u.driver_id.eq_ignore_ascii_case("direct_action") {
+                    u.sandbox_meta
+                        .insert("effect_level".to_string(), json!(resolved_effect.as_str()));
+                    if resolved_effect == EffectLevel::Additive {
+                        if let Some(safe_sub) = resolve_safe_additive_subdir(
+                            &PathBuf::from(u.target_cwd.trim()),
+                            &order.title,
+                            &order.id,
+                            order.created_at,
+                            &clean_subdir_hint,
+                        ) {
+                            u.sandbox_meta
+                                .insert("direct_subdir".to_string(), json!(safe_sub));
+                        }
+                    } else if !clean_subdir_hint.is_empty() {
                         u.sandbox_meta
-                            .insert("force_blank_sandbox".to_string(), json!(true));
-                        u.sandbox_meta.insert(
-                            "suggested_target_subdir".to_string(),
-                            json!(clean_subdir_hint),
-                        );
-                        let _ = self.work_repo.update_unit_sandbox(
-                            &u.id,
-                            &u.driver_id,
-                            &u.sandbox_path,
-                            &u.sandbox_meta,
-                        );
+                            .insert("direct_subdir".to_string(), json!(clean_subdir_hint));
                     }
+                    let _ = self.work_repo.update_unit_sandbox(
+                        &u.id,
+                        &u.driver_id,
+                        &u.sandbox_path,
+                        &u.sandbox_meta,
+                    );
+                } else if !clean_subdir_hint.is_empty()
+                    && u.driver_id.eq_ignore_ascii_case("file_asset")
+                {
+                    u.sandbox_meta
+                        .insert("force_blank_sandbox".to_string(), json!(true));
+                    u.sandbox_meta.insert(
+                        "suggested_target_subdir".to_string(),
+                        json!(clean_subdir_hint),
+                    );
+                    let _ = self.work_repo.update_unit_sandbox(
+                        &u.id,
+                        &u.driver_id,
+                        &u.sandbox_path,
+                        &u.sandbox_meta,
+                    );
                 }
             }
         }
@@ -1075,6 +1118,7 @@ mod tests {
                 source_doc_ids: Vec::new(),
                 isolation_mode: IsolationMode::Sandbox,
                 approval_policy: ApprovalPolicy::GateStartAndDeliver,
+                effect_level: EffectLevel::ReadOnly,
                 status: WorkOrderStatus::Running,
                 max_rework_rounds: 2,
                 parent_agent_id: String::new(),

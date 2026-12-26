@@ -11,8 +11,8 @@ use crate::domain::work::launch_planner::{
     extract_auto_title, is_non_pipeline_role, room_has_chat_reviewer,
 };
 use crate::domain::work::{
-    ApprovalPolicy, CreateWorkOrderInput, IsolationMode, QuickLaunchWorkOrderInput, WorkOrder,
-    WorkOrderStatus, WorkStageKind, WorkStageStatus, WritePermissionRequest,
+    ApprovalPolicy, CreateWorkOrderInput, EffectLevel, IsolationMode, QuickLaunchWorkOrderInput,
+    WorkOrder, WorkOrderStatus, WorkStageKind, WorkStageStatus, WritePermissionRequest,
 };
 use crate::infra::work::registry::detect_best_driver;
 use crate::shared::error::{AppError, AppResult};
@@ -95,10 +95,15 @@ impl WorkService {
 
         let applicant_id = input.applicant_agent_id.trim();
         if !applicant_id.is_empty() {
-            if effective_cwd.trim().is_empty() || !std::path::Path::new(effective_cwd.trim()).is_dir() {
+            let req_effect = input.effect_level.clone().unwrap_or(EffectLevel::Mutating);
+            let needs_local_dir = matches!(req_effect, EffectLevel::Additive | EffectLevel::Mutating);
+            if needs_local_dir
+                && (effective_cwd.trim().is_empty()
+                    || !std::path::Path::new(effective_cwd.trim()).is_dir())
+            {
                 return Err(AppError::with_detail(
                     "work.local_dir_required",
-                    "Cannot start write sandbox: this group/project has no valid local folder bound on disk.",
+                    "Cannot start local file execution: this group/project has no valid local folder bound on disk.",
                 ));
             }
             let requested_role = input
@@ -110,7 +115,7 @@ impl WorkService {
                 &room,
                 applicant_id,
                 requested_role,
-                "write",
+                req_effect.as_str(),
                 &input.subtasks,
                 &room.workspace_id,
                 &ws_name,
@@ -127,10 +132,18 @@ impl WorkService {
             let verified_doc_ids = self.verify_room_doc_ids(&room.workspace_id, &input.doc_ids);
             let next_role = if !input.next_role.trim().is_empty() {
                 input.next_role.trim().to_string()
-            } else if room_has_chat_reviewer(&room, applicant_id) {
+            } else if req_effect == EffectLevel::Mutating
+                && room_has_chat_reviewer(&room, applicant_id)
+            {
                 "review".to_string()
             } else {
                 String::new()
+            };
+
+            let isolation_mode = if req_effect.is_direct_execution() {
+                IsolationMode::InPlace
+            } else {
+                IsolationMode::Sandbox
             };
 
             let create_input = CreateWorkOrderInput {
@@ -140,8 +153,9 @@ impl WorkService {
                 source_room_id: room.id.clone(),
                 source_msg_id: input.source_msg_id,
                 source_doc_ids: verified_doc_ids,
-                isolation_mode: IsolationMode::Sandbox,
+                isolation_mode,
                 approval_policy: policy,
+                effect_level: Some(req_effect),
                 max_rework_rounds: Some(2),
                 parent_agent_id: applicant_id.to_string(),
                 next_role,
@@ -182,6 +196,7 @@ impl WorkService {
             source_doc_ids: Vec::new(),
             isolation_mode: IsolationMode::Sandbox,
             approval_policy: policy,
+            effect_level: None,
             max_rework_rounds: Some(2),
             parent_agent_id: String::new(),
             next_role: String::new(),
@@ -281,16 +296,20 @@ impl WorkService {
             "general"
         };
 
-        let mode = directive.access_mode.trim().to_ascii_lowercase();
-        let wants_write = match mode.as_str() {
-            "read" => false,
-            "write" => true,
-            _ => has_real_local_dir && default_driver_for_role(effective_role) != "knowledge_doc",
+        let effect_level = match EffectLevel::parse_opt(&directive.access_mode) {
+            Some(lvl) => lvl,
+            None => {
+                if has_real_local_dir && default_driver_for_role(effective_role) != "knowledge_doc" {
+                    EffectLevel::Mutating
+                } else {
+                    EffectLevel::ReadOnly
+                }
+            }
         };
 
-        if !wants_write {
+        if effect_level == EffectLevel::ReadOnly {
             let mut read_dir = directive.clone();
-            read_dir.access_mode = "read".to_string();
+            read_dir.access_mode = EffectLevel::ReadOnly.as_str().to_string();
             let order = self.launch_scoped_order_from_agent_inner(
                 room_id,
                 parent_agent_id,
@@ -302,21 +321,38 @@ impl WorkService {
             return Ok(AgentWorkRequestOutcome::Launched(order));
         }
 
-        if !has_real_local_dir {
+        // W1 (Additive) and W3 (Mutating) require a real local folder on disk;
+        // W2 (Action) works both with a bound local folder AND without one (pure 3rd-party MCP).
+        if matches!(effect_level, EffectLevel::Additive | EffectLevel::Mutating)
+            && !has_real_local_dir
+        {
             return Err(AppError::with_detail(
                 "work.local_dir_required",
                 "Write permission denied: this group/project has no valid local folder bound on disk. Share deliverables in chat or Project Space instead.",
             ));
         }
 
-        if matches!(policy, ApprovalPolicy::FullAuto | ApprovalPolicy::SandboxAuto) {
-            let mut write_dir = directive.clone();
-            write_dir.access_mode = "write".to_string();
+        let auto_launch_now = match effect_level {
+            EffectLevel::ReadOnly => true,
+            EffectLevel::Additive => matches!(
+                policy,
+                ApprovalPolicy::FullAuto
+                    | ApprovalPolicy::SandboxAuto
+                    | ApprovalPolicy::GateStartAndDeliver
+            ),
+            EffectLevel::Action | EffectLevel::Mutating => {
+                matches!(policy, ApprovalPolicy::FullAuto | ApprovalPolicy::SandboxAuto)
+            }
+        };
+
+        if auto_launch_now {
+            let mut exec_dir = directive.clone();
+            exec_dir.access_mode = effect_level.as_str().to_string();
             let order = self.launch_scoped_order_from_agent_inner(
                 room_id,
                 parent_agent_id,
                 source_msg_id,
-                &write_dir,
+                &exec_dir,
                 fallback_brief,
                 true,
             )?;
@@ -336,16 +372,22 @@ impl WorkService {
         let verified_doc_ids = self.verify_room_doc_ids(&room.workspace_id, &directive.doc_ids);
         let next_role = if !directive.next_role.trim().is_empty() {
             directive.next_role.trim().to_string()
-        } else if room_has_chat_reviewer(&room, parent_agent_id) {
+        } else if effect_level == EffectLevel::Mutating
+            && room_has_chat_reviewer(&room, parent_agent_id)
+        {
             "review".to_string()
         } else {
             String::new()
         };
-        let detected = detect_best_driver(std::path::Path::new(&effective_cwd));
-        let driver_id = if detected.driver_id.is_empty() {
-            "file_asset".to_string()
+        let driver_id = if effect_level.is_direct_execution() {
+            "direct_action".to_string()
         } else {
-            detected.driver_id
+            let detected = detect_best_driver(std::path::Path::new(&effective_cwd));
+            if detected.driver_id.is_empty() {
+                "file_asset".to_string()
+            } else {
+                detected.driver_id
+            }
         };
 
         Ok(AgentWorkRequestOutcome::AwaitingUserPermission(
@@ -358,6 +400,7 @@ impl WorkService {
                 next_role,
                 target_cwd: effective_cwd,
                 driver_id,
+                effect_level,
                 doc_ids: verified_doc_ids,
                 subtasks: directive.subtasks.clone(),
                 target_subdir: directive.target_subdir.trim().to_string(),
@@ -433,6 +476,7 @@ impl WorkService {
             next_role,
             target_cwd: effective_cwd,
             driver_id,
+            effect_level: EffectLevel::Mutating,
             doc_ids: Vec::new(),
             subtasks: Vec::new(),
             target_subdir: String::new(),
@@ -563,14 +607,40 @@ impl WorkService {
             extract_auto_title(&brief, &room.name)
         };
 
+        let has_direct_unit = stage
+            .units
+            .iter()
+            .any(|u| u.driver_id.eq_ignore_ascii_case("direct_action"));
         let is_likely_mutating = !effective_cwd.trim().is_empty()
-            && stage.units.iter().any(|u| u.driver_id != "knowledge_doc");
+            && stage.units.iter().any(|u| {
+                !u.driver_id.eq_ignore_ascii_case("knowledge_doc")
+                    && !u.driver_id.eq_ignore_ascii_case("direct_action")
+            });
+        let resolved_effect = match EffectLevel::parse_opt(&directive.access_mode) {
+            Some(lvl) => lvl,
+            None => {
+                if is_likely_mutating {
+                    EffectLevel::Mutating
+                } else if has_direct_unit {
+                    EffectLevel::Action
+                } else {
+                    EffectLevel::ReadOnly
+                }
+            }
+        };
         let next_role = if !directive.next_role.trim().is_empty() {
             directive.next_role.trim().to_string()
-        } else if is_likely_mutating && room_has_chat_reviewer(&room, parent_agent_id) {
+        } else if resolved_effect == EffectLevel::Mutating
+            && room_has_chat_reviewer(&room, parent_agent_id)
+        {
             "review".to_string()
         } else {
             String::new()
+        };
+        let isolation_mode = if resolved_effect.is_direct_execution() {
+            IsolationMode::InPlace
+        } else {
+            IsolationMode::Sandbox
         };
 
         let create_input = CreateWorkOrderInput {
@@ -580,8 +650,9 @@ impl WorkService {
             source_room_id: room.id.clone(),
             source_msg_id,
             source_doc_ids: verified_doc_ids,
-            isolation_mode: IsolationMode::Sandbox,
+            isolation_mode,
             approval_policy: policy,
+            effect_level: Some(resolved_effect),
             max_rework_rounds: Some(2),
             parent_agent_id: parent_agent_id.to_string(),
             next_role,

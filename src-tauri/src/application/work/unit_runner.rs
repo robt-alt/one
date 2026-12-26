@@ -262,6 +262,7 @@ pub async fn execute_work_unit(
         let has_real_sandbox = prior_stage.as_ref().is_some_and(|ps| {
             ps.units.iter().any(|u| {
                 !u.driver_id.eq_ignore_ascii_case("knowledge_doc")
+                    && !u.driver_id.eq_ignore_ascii_case("direct_action")
                     && !u.sandbox_path.trim().is_empty()
             })
         });
@@ -372,6 +373,15 @@ pub async fn execute_work_unit(
                         step_update: Some(step),
                     });
                 };
+                if driver_id_clone.eq_ignore_ascii_case("direct_action") {
+                    return crate::infra::work::drivers::direct_action::DirectActionDriver
+                        .prepare_direct(
+                            &unit_id_clone,
+                            &target_dir_clone,
+                            &iso_clone,
+                            Some(&existing_meta_clone),
+                        );
+                }
                 if force_blank && driver_id_clone == "file_asset" {
                     return crate::infra::work::drivers::file_asset::FileAssetDriver
                         .prepare_blank_sandbox(
@@ -411,9 +421,10 @@ pub async fn execute_work_unit(
                     unit.sandbox_path = sb_str.clone();
                     unit.sandbox_meta = handle.meta.clone();
 
-                    // Zero-config invisible sandbox hydration (skipped for read-only knowledge units).
-                    let is_knowledge_unit = handle.driver_id.eq_ignore_ascii_case("knowledge_doc");
-                    if order.isolation_mode == IsolationMode::Sandbox && !is_knowledge_unit {
+                    // Zero-config invisible sandbox hydration (skipped for read-only & direct_action units).
+                    let is_lightweight_unit = handle.driver_id.eq_ignore_ascii_case("knowledge_doc")
+                        || handle.driver_id.eq_ignore_ascii_case("direct_action");
+                    if order.isolation_mode == IsolationMode::Sandbox && !is_lightweight_unit {
                         let drv_id = handle.driver_id.clone();
                         let src_dir = handle.target_cwd.clone();
                         let sb_dir = handle.sandbox_path.clone();
@@ -445,7 +456,7 @@ pub async fn execute_work_unit(
 
                     // Run optional workspace `setup_cmd` once when a fresh isolated mutating sandbox initializes.
                     if order.isolation_mode == IsolationMode::Sandbox
-                        && !is_knowledge_unit
+                        && !is_lightweight_unit
                         && !resolved_setup_cmd.is_empty()
                     {
                         let setup_start = upsert_execution_step(
@@ -1125,9 +1136,14 @@ pub async fn execute_work_unit(
         let reply_now = turn.text.clone();
         let mcp_verdict_now = mcp_effects.review_verdict;
         let is_knowledge_unit = unit.driver_id.eq_ignore_ascii_case("knowledge_doc");
-        // Pure read-only knowledge units deliver their full Markdown report via `summary`,
-        // so preserve up to 16,000 chars instead of truncating to a short 1,600-char diff blurb.
-        let summary_cap = if is_knowledge_unit { 16_000 } else { 1_600 };
+        let is_direct_action_unit = unit.driver_id.eq_ignore_ascii_case("direct_action");
+        // Pure read-only knowledge units and direct_action units deliver their full Markdown report
+        // via `summary`, so preserve up to 16,000 chars instead of truncating to a short diff blurb.
+        let summary_cap = if is_knowledge_unit || is_direct_action_unit {
+            16_000
+        } else {
+            1_600
+        };
         let mut summary_now = summarize_reply(&reply_now, summary_cap);
         if summary_now.trim().is_empty() {
             if let Some(ref mv) = mcp_verdict_now {
@@ -1258,11 +1274,15 @@ pub async fn execute_work_unit(
             }
         }
 
-        // Run objective host-side verification for file-mutating Produce units only
-        // (read-only knowledge/research stages never trigger code build verification).
+        // Run objective host-side verification for sandbox file-mutating Produce units only
+        // (read-only knowledge & lightweight direct_action stages never trigger code build verification).
         let is_knowledge_unit = unit.driver_id.eq_ignore_ascii_case("knowledge_doc");
+        let is_direct_action_unit = unit.driver_id.eq_ignore_ascii_case("direct_action");
         let (effective_verify_cmd, is_explicit_verify) =
-            if stage.stage_kind == WorkStageKind::Produce && !is_knowledge_unit {
+            if stage.stage_kind == WorkStageKind::Produce
+                && !is_knowledge_unit
+                && !is_direct_action_unit
+            {
                 if !verify_cmd.is_empty() {
                     (verify_cmd.clone(), true)
                 } else {

@@ -5,7 +5,7 @@ use crate::domain::message::Message;
 use crate::domain::orchestration::directives::WorkSubtaskSpec;
 use crate::domain::orchestration::prompt_templates::PromptLocale;
 use crate::domain::room::{Room, RoomMember};
-use crate::domain::work::{CreateWorkStageInput, CreateWorkUnitInput, WorkStageKind};
+use crate::domain::work::{CreateWorkStageInput, CreateWorkUnitInput, EffectLevel, WorkStageKind};
 use crate::shared::text::{strip_code, take_chars};
 
 /// Natural upstream-to-downstream ordering for universal multi-role pipelines.
@@ -102,10 +102,12 @@ pub fn build_scoped_stage_from_parent(
 }
 
 /// Access-mode-aware stage builder for agent-initiated Workbench requests:
-/// - `access_mode == "read"` strictly locks zero-copy read-only `knowledge_doc` regardless of caller role;
-/// - `access_mode == "write"` routes to auto-detected isolated sandbox (`git_worktree`/`file_asset`)
+/// - `read` (R0) strictly locks zero-copy read-only `knowledge_doc` regardless of caller role;
+/// - `additive` (W1) / `action` (W2) routes to lightweight `direct_action` (no git worktree, no
+///   merge delivery);
+/// - `mutate` / legacy `write` (W3) routes to auto-detected isolated sandbox (`git_worktree`/`file_asset`)
 ///   regardless of caller role whenever `effective_cwd` is bound;
-/// - `access_mode == ""` falls back to `default_driver_for_role` for backward compatibility.
+/// - omitted (`""`) falls back to `default_driver_for_role` for backward compatibility.
 #[allow(clippy::too_many_arguments)]
 pub fn build_scoped_stage_with_access_mode(
     room: &Room,
@@ -130,16 +132,17 @@ pub fn build_scoped_stage_with_access_mode(
         "general"
     };
 
-    let driver_id = match access_mode.trim().to_ascii_lowercase().as_str() {
-        "read" => "knowledge_doc".to_string(),
-        "write" => {
+    let driver_id = match EffectLevel::parse_opt(access_mode) {
+        Some(EffectLevel::ReadOnly) => "knowledge_doc".to_string(),
+        Some(EffectLevel::Additive | EffectLevel::Action) => "direct_action".to_string(),
+        Some(EffectLevel::Mutating) => {
             if effective_cwd.trim().is_empty() {
                 "knowledge_doc".to_string()
             } else {
                 String::new()
             }
         }
-        _ => {
+        None => {
             if effective_cwd.trim().is_empty() {
                 "knowledge_doc".to_string()
             } else {

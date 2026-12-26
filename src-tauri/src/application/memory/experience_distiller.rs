@@ -1040,6 +1040,7 @@ mod tests {
             source_doc_ids: vec![],
             isolation_mode: IsolationMode::Sandbox,
             approval_policy: ApprovalPolicy::default(),
+            effect_level: crate::domain::work::EffectLevel::Mutating,
             status: WorkOrderStatus::Delivered,
             current_stage_index: 1,
             max_rework_rounds: 3,

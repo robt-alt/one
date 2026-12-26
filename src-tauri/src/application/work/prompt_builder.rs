@@ -2,7 +2,7 @@ use crate::domain::agent::{role_label, Agent};
 use crate::domain::orchestration::directives::sanitize_work_brief;
 use crate::domain::orchestration::prompt_templates::{render_template, PromptId, PromptLocale};
 use crate::domain::project_doc::ProjectDoc;
-use crate::domain::work::{IsolationMode, WorkOrder, WorkStage, WorkUnit};
+use crate::domain::work::{EffectLevel, IsolationMode, WorkOrder, WorkStage, WorkUnit};
 
 fn format_optional_section(zh_heading: &str, en_heading: &str, locale: PromptLocale, body: &str) -> String {
     let trimmed = body.trim();
@@ -77,10 +77,35 @@ pub fn build_produce_prompt(
         .get("lazy_inplace")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
+    let is_direct_action = unit.driver_id.eq_ignore_ascii_case("direct_action");
+    let direct_effect = unit
+        .sandbox_meta
+        .get("effect_level")
+        .and_then(|v| v.as_str())
+        .and_then(EffectLevel::parse_opt)
+        .unwrap_or_else(|| order.effect_level.clone());
     let isolation_desc = if is_readonly_knowledge {
         match locale {
             PromptLocale::ZhCn => "只读分析与报告模式（严禁修改、新建或删除任何本地文件）",
             PromptLocale::EnUs => "Read-only analysis & reporting (do NOT modify, create, or delete any local files)",
+        }
+    } else if is_direct_action && direct_effect == EffectLevel::Additive {
+        match locale {
+            PromptLocale::ZhCn => {
+                "增量产出模式（W1 · 仅在当前独立输出目录内新建产物文件，严禁修改或删除目录外已有文件；完成后直接落盘回报，无需沙箱合并）"
+            }
+            PromptLocale::EnUs => {
+                "Additive output mode (W1 · create new deliverable files strictly inside this dedicated output directory; do NOT edit or delete existing files outside it; completes directly with no merge step)"
+            }
+        }
+    } else if is_direct_action {
+        match locale {
+            PromptLocale::ZhCn => {
+                "轻量直执模式（W2 · 直接执行本地服务/环境命令或外部 MCP 工具动作，无 worktree 隔离与合并步骤；严禁修改已有业务源码；完成后直接汇报结果与可访问地址/产物）"
+            }
+            PromptLocale::EnUs => {
+                "Direct action mode (W2 · execute local service/environment commands or external MCP tool calls directly with no git worktree or merge step; do NOT edit existing project source files; report concrete outcomes directly upon completion)"
+            }
         }
     } else if is_blank_sandbox {
         match locale {

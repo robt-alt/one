@@ -1,6 +1,9 @@
 use std::path::PathBuf;
 
 use crate::application::work::unit_runner::sandbox_handle_from_unit;
+use crate::domain::agent::role_label;
+use crate::domain::orchestration::directives::extract_handoff_status;
+use crate::domain::orchestration::prompt_templates::PromptLocale;
 use crate::domain::work::decider::can_deliver;
 use crate::domain::work::{
     ArtifactPreview, DeliverWorkOrderInput, WorkDeliveryResult, WorkOrder, WorkOrderStatus,
@@ -11,6 +14,7 @@ use crate::infra::work::driver::{sanitize_relative_path, DeliveryOptions};
 use crate::infra::work::drivers::file_asset::suggest_one_output_subdir;
 use crate::infra::work::registry::find_driver;
 use crate::shared::error::{AppError, AppResult};
+use crate::shared::paths::default_workspace_dir;
 
 use super::WorkService;
 
@@ -201,7 +205,8 @@ impl WorkService {
             .flat_map(|st| st.units.iter())
             .map(|u| u.latest_artifacts.len())
             .sum();
-        let is_knowledge_delivery = order.is_knowledge_only() || total_disk_artifacts == 0;
+        let is_knowledge_delivery =
+            order.is_knowledge_only() || order.is_direct_action_only() || total_disk_artifacts == 0;
 
         let mut summaries = Vec::new();
         let mut delivered_file_units = 0usize;
@@ -215,7 +220,9 @@ impl WorkService {
                 if u.status == WorkUnitStatus::Delivered {
                     continue;
                 }
-                if u.driver_id.eq_ignore_ascii_case("knowledge_doc") {
+                if u.driver_id.eq_ignore_ascii_case("knowledge_doc")
+                    || u.driver_id.eq_ignore_ascii_case("direct_action")
+                {
                     self.work_repo.update_unit_state(
                         &u.id,
                         &WorkUnitStatus::Delivered,
@@ -225,7 +232,15 @@ impl WorkService {
                         None,
                         Some(""),
                     )?;
-                    summaries.push(format!("{}: knowledge report ready", u.title));
+                    summaries.push(format!(
+                        "{}: {}",
+                        u.title,
+                        if u.driver_id.eq_ignore_ascii_case("direct_action") {
+                            "direct action completed"
+                        } else {
+                            "knowledge report ready"
+                        }
+                    ));
                     continue;
                 }
                 if u.sandbox_path.trim().is_empty() {
@@ -329,15 +344,71 @@ impl WorkService {
         }
         self.emit_order_update(&updated);
         self.emit_orders_list();
-        if is_knowledge_delivery {
+        let delivered_msg_id = if is_knowledge_delivery {
             if updated.parent_summary.trim().is_empty() {
                 let conclusion_md = self.build_order_conclusion_markdown(&updated);
-                self.post_room_conclusion(&updated, &conclusion_md);
+                self.post_scoped_parent_conclusion(&updated, &conclusion_md, "", false)
+                    .map(|(mid, _)| mid)
             } else {
-                self.post_room_milestone(&updated, "delivered", &joined);
+                self.post_room_milestone(&updated, "delivered", &joined)
             }
         } else {
-            self.post_room_milestone(&updated, "delivered", &joined);
+            self.post_room_milestone(&updated, "delivered", &joined)
+        };
+        // Complete the post-delivery handoff loop for W3 sandbox orders too: once the user
+        // confirms delivery, hand off cleanly to `next_role` (unless it was `review` or the
+        // parent summary explicitly requested human intervention).
+        let next_role = updated.next_role.trim().to_string();
+        if !updated.source_room_id.trim().is_empty()
+            && !next_role.is_empty()
+            && next_role != "review"
+            && extract_handoff_status(&updated.parent_summary) != "NEED_HUMAN"
+        {
+            if let (Some(anchor_msg_id), Some(sink)) =
+                (delivered_msg_id.or(updated.source_msg_id), self.handoff_sink.get())
+            {
+                let fallback_ws = default_workspace_dir();
+                let locale = self
+                    .settings_repo
+                    .get(&fallback_ws)
+                    .map(|s| PromptLocale::from_code(&s.locale))
+                    .unwrap_or(PromptLocale::ZhCn);
+                let speaker_name = self
+                    .room_repo
+                    .get(&updated.source_room_id)
+                    .ok()
+                    .flatten()
+                    .and_then(|r| {
+                        r.members
+                            .iter()
+                            .find(|m| m.agent.id == updated.parent_agent_id)
+                            .map(|m| m.effective_name().to_string())
+                    })
+                    .or_else(|| {
+                        self.agent_repo
+                            .get(&updated.parent_agent_id)
+                            .ok()
+                            .flatten()
+                            .map(|a| a.name)
+                    })
+                    .unwrap_or_else(|| "One".to_string());
+                let rl = role_label(&next_role, locale);
+                let handoff_hint = match locale {
+                    PromptLocale::ZhCn => {
+                        format!("协作工单已完成交付，请交由「{rl}」职责承接下一步")
+                    }
+                    PromptLocale::EnUs => {
+                        format!("WorkOrder delivered; hand off next step to \"{rl}\" role")
+                    }
+                };
+                sink.on_work_returned_to_chat(
+                    updated.source_room_id.clone(),
+                    anchor_msg_id,
+                    speaker_name,
+                    next_role,
+                    handoff_hint,
+                );
+            }
         }
         if let Some(distiller) = self.experience_distiller.get() {
             distiller.spawn_distill_from_verified_rework(updated.clone());

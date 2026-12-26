@@ -1005,6 +1005,65 @@ impl WorkService {
                             }
                             return;
                         }
+                        ScopedOrderCompletion::DeliverDirectAndHandoff { next_role } => {
+                            for u in &ready_order.stages[0].units {
+                                let _ = self.work_repo.update_unit_state(
+                                    &u.id,
+                                    &WorkUnitStatus::Delivered,
+                                    None,
+                                    None,
+                                    None,
+                                    None,
+                                    Some(""),
+                                );
+                            }
+                            let _ = self.work_repo.update_order_state(
+                                order_id,
+                                &WorkOrderStatus::Delivered,
+                                0,
+                                ready_order.rework_count,
+                                Some("direct_action_delivered"),
+                            );
+                            if let Ok(done_o) = self.get_order(order_id) {
+                                self.emit_order_update(&done_o);
+                                self.emit_orders_list();
+                                let needs_human =
+                                    extract_handoff_status(&parent_report) == "NEED_HUMAN";
+                                let handoff_hint = if !next_role.is_empty() && !needs_human {
+                                    let rl = role_label(&next_role, locale);
+                                    match locale {
+                                        PromptLocale::ZhCn => {
+                                            format!("本步执行已完成，请交由「{rl}」职责承接下一步")
+                                        }
+                                        PromptLocale::EnUs => {
+                                            format!("Action completed; hand off next step to \"{rl}\" role")
+                                        }
+                                    }
+                                } else {
+                                    String::new()
+                                };
+                                let posted = self.post_scoped_parent_conclusion(
+                                    &done_o,
+                                    &parent_report,
+                                    &handoff_hint,
+                                    false,
+                                );
+                                if !next_role.is_empty() && !needs_human {
+                                    if let (Some((mid, sname)), Some(sink)) =
+                                        (posted, self.handoff_sink.get())
+                                    {
+                                        sink.on_work_returned_to_chat(
+                                            done_o.source_room_id.clone(),
+                                            mid,
+                                            sname,
+                                            next_role,
+                                            handoff_hint,
+                                        );
+                                    }
+                                }
+                            }
+                            return;
+                        }
                         ScopedOrderCompletion::RunSandboxReview => {
                             let _ = self.post_scoped_parent_conclusion(
                                 &ready_order,
@@ -1119,7 +1178,9 @@ impl WorkService {
                 // - Otherwise notify the user in group chat with the exact no-reviewer guidance.
                 let mut current_order = refreshed;
                 let mut missing_room_reviewer = false;
-                if stage_idx + 1 >= current_order.stages.len() && !current_order.is_knowledge_only()
+                if stage_idx + 1 >= current_order.stages.len()
+                    && !current_order.is_knowledge_only()
+                    && !current_order.is_direct_action_only()
                 {
                     let (active_room, auto_reviewer_ids) = self.resolve_auto_reviewers_for_stage(
                         &current_order,

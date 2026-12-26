@@ -218,9 +218,14 @@ impl WorkService {
             });
         }
     }
-    pub(super) fn post_room_milestone(&self, order: &WorkOrder, milestone: &str, detail: &str) {
+    pub(super) fn post_room_milestone(
+        &self,
+        order: &WorkOrder,
+        milestone: &str,
+        detail: &str,
+    ) -> Option<i64> {
         if !self.is_source_room_writable(&order.source_room_id) {
-            return;
+            return None;
         }
         let sys_code = format!("work_{milestone}");
         let mut meta = Map::new();
@@ -251,11 +256,14 @@ impl WorkService {
             &meta,
             None,
         ) {
+            let msg_id = msg.id;
             self.events.emit(DomainEvent::MessageCreated { message: msg });
             if let Ok(Some(room)) = self.room_repo.get(&order.source_room_id) {
                 self.events.emit(DomainEvent::RoomUpdated { room });
             }
+            return Some(msg_id);
         }
+        None
     }
 
     pub(super) fn post_scoped_parent_conclusion(
@@ -384,7 +392,10 @@ impl WorkService {
             .unwrap_or(PromptLocale::ZhCn);
         let mut archived_doc: Option<RoomDoc> = None;
         let chat_body = if is_group_room
-            && should_archive_report_to_room_doc(&clean_body, order.is_knowledge_only())
+            && should_archive_report_to_room_doc(
+                &clean_body,
+                order.is_knowledge_only() || order.is_direct_action_only(),
+            )
         {
             let doc_title = derive_work_report_doc_title(&clean_body, &order.title, None);
             let doc_category = infer_work_report_category(order, false);
@@ -441,10 +452,6 @@ impl WorkService {
             return Some((msg_id, sender_name));
         }
         None
-    }
-
-    pub(super) fn post_room_conclusion(&self, order: &WorkOrder, markdown_body: &str) {
-        let _ = self.post_scoped_parent_conclusion(order, markdown_body, "", false);
     }
 
     /// Post a Review/QA stage's real sandbox findings back into the originating group chat under
@@ -801,6 +808,7 @@ mod tests {
                 source_doc_ids: Vec::new(),
                 isolation_mode: IsolationMode::Sandbox,
                 approval_policy: ApprovalPolicy::GateStartAndDeliver,
+                effect_level: crate::domain::work::EffectLevel::ReadOnly,
                 status: WorkOrderStatus::Delivered,
                 max_rework_rounds: 2,
                 parent_agent_id: ag.id.clone(),

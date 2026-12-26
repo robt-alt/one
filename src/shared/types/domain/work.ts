@@ -1,3 +1,4 @@
+export type EffectLevel = "read" | "additive" | "action" | "mutate";
 export type IsolationMode = "sandbox" | "in_place";
 export type ApprovalPolicy =
   | "gate_start_and_deliver"
@@ -165,6 +166,7 @@ export interface WorkOrder {
   source_doc_ids: number[];
   isolation_mode: IsolationMode;
   approval_policy: ApprovalPolicy;
+  effect_level?: EffectLevel;
   status: WorkOrderStatus;
   current_stage_index: number;
   max_rework_rounds: number;
@@ -223,6 +225,7 @@ export interface CreateWorkOrderInput {
   source_doc_ids?: number[];
   isolation_mode?: IsolationMode;
   approval_policy?: ApprovalPolicy;
+  effect_level?: EffectLevel;
   max_rework_rounds?: number;
   stages: CreateWorkStageInput[];
 }
@@ -241,6 +244,7 @@ export interface WritePermissionRequestMeta {
   next_role: string;
   target_cwd: string;
   driver_id: string;
+  effect_level?: EffectLevel;
   doc_ids?: number[];
   subtasks?: WorkSubtaskSpec[];
   target_subdir?: string;
@@ -253,6 +257,7 @@ export interface QuickLaunchWorkOrderInput {
   brief?: string;
   suggested_roles?: string[];
   policy_override?: ApprovalPolicy | null;
+  effect_level?: EffectLevel | null;
   applicant_agent_id?: string;
   next_role?: string;
   doc_ids?: number[];

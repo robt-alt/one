@@ -5,6 +5,54 @@ use crate::domain::activity::ExecutionStep;
 use crate::domain::orchestration::directives::WorkSubtaskSpec;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum EffectLevel {
+    /// R0: Pure read-only exploration, search, analysis, or review with zero side effects.
+    #[serde(rename = "read", alias = "readonly", alias = "read_only")]
+    ReadOnly,
+    /// W1: Purely additive new outputs (new files/folder only; never mutates existing assets).
+    #[serde(rename = "additive", alias = "add")]
+    Additive,
+    /// W2: Local environment/process or external tool/MCP action (no worktree, no merge delivery).
+    #[serde(rename = "action", alias = "tool_action")]
+    Action,
+    /// W3: Modifies or overwrites existing local project files/code (sandbox/snapshot + delivery gate).
+    #[default]
+    #[serde(rename = "mutate", alias = "write", alias = "mutating", alias = "sandbox")]
+    Mutating,
+}
+
+impl EffectLevel {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::ReadOnly => "read",
+            Self::Additive => "additive",
+            Self::Action => "action",
+            Self::Mutating => "mutate",
+        }
+    }
+
+    /// Parse an explicit wire token into `EffectLevel`; returns `None` when omitted or unknown.
+    pub fn parse_opt(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "read" | "readonly" | "read_only" => Some(Self::ReadOnly),
+            "additive" | "add" | "new_output" => Some(Self::Additive),
+            "action" | "tool_action" | "direct" | "direct_action" => Some(Self::Action),
+            "mutate" | "mutating" | "write" | "sandbox" => Some(Self::Mutating),
+            _ => None,
+        }
+    }
+
+    pub fn from_str_lossy(raw: &str) -> Self {
+        Self::parse_opt(raw).unwrap_or(Self::Mutating)
+    }
+
+    /// True for W1/W2 direct execution modes that bypass git worktree isolation & merge delivery.
+    pub fn is_direct_execution(&self) -> bool {
+        matches!(self, Self::Additive | Self::Action)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IsolationMode {
     #[default]
@@ -335,6 +383,8 @@ pub struct WorkOrder {
     pub source_doc_ids: Vec<i64>,
     pub isolation_mode: IsolationMode,
     pub approval_policy: ApprovalPolicy,
+    #[serde(default)]
+    pub effect_level: EffectLevel,
     pub status: WorkOrderStatus,
     pub current_stage_index: i32,
     pub max_rework_rounds: i32,
@@ -355,19 +405,35 @@ pub struct WorkOrder {
 }
 
 impl WorkOrder {
-    /// Returns `true` when at least one Produce unit uses a file-mutating driver
-    /// (`git_worktree` / `file_asset`) rather than read-only `knowledge_doc`.
+    /// Returns `true` when at least one Produce unit uses a sandbox file-mutating driver
+    /// (`git_worktree` / `file_asset`) rather than read-only `knowledge_doc` or `direct_action`.
     pub fn has_mutating_produce_stage(&self) -> bool {
         self.stages.iter().any(|st| {
             st.stage_kind == WorkStageKind::Produce
-                && st.units.iter().any(|u| u.driver_id != "knowledge_doc")
+                && st.units.iter().any(|u| {
+                    !u.driver_id.eq_ignore_ascii_case("knowledge_doc")
+                        && !u.driver_id.eq_ignore_ascii_case("direct_action")
+                })
         })
     }
 
     /// Returns `true` when this order is purely read-only knowledge work (research/planning/review)
     /// with zero workspace file mutation risk.
     pub fn is_knowledge_only(&self) -> bool {
+        !self.has_mutating_produce_stage() && !self.is_direct_action_only()
+    }
+
+    /// Returns `true` when all Produce units run via lightweight `direct_action` (W1 Additive or
+    /// W2 Action) with no sandbox-mutating driver (`git_worktree` / `file_asset`).
+    pub fn is_direct_action_only(&self) -> bool {
         !self.has_mutating_produce_stage()
+            && self.stages.iter().any(|st| {
+                st.stage_kind == WorkStageKind::Produce
+                    && st
+                        .units
+                        .iter()
+                        .any(|u| u.driver_id.eq_ignore_ascii_case("direct_action"))
+            })
     }
 
     /// Returns `true` when this order was initiated by a Parent Agent in group chat as a
@@ -445,6 +511,8 @@ pub struct CreateWorkOrderInput {
     #[serde(default)]
     pub approval_policy: ApprovalPolicy,
     #[serde(default)]
+    pub effect_level: Option<EffectLevel>,
+    #[serde(default)]
     pub max_rework_rounds: Option<i32>,
     #[serde(default)]
     pub parent_agent_id: String,
@@ -469,6 +537,8 @@ pub struct WritePermissionRequest {
     pub target_cwd: String,
     pub driver_id: String,
     #[serde(default)]
+    pub effect_level: EffectLevel,
+    #[serde(default)]
     pub doc_ids: Vec<i64>,
     #[serde(default)]
     pub subtasks: Vec<WorkSubtaskSpec>,
@@ -489,7 +559,9 @@ pub struct QuickLaunchWorkOrderInput {
     pub suggested_roles: Vec<String>,
     #[serde(default)]
     pub policy_override: Option<ApprovalPolicy>,
-    /// When present, launches a scoped write sandbox owned directly by the verified applicant agent
+    #[serde(default)]
+    pub effect_level: Option<EffectLevel>,
+    /// When present, launches a scoped execution owned directly by the verified applicant agent
     /// (from a backend-signed `WritePermissionRequest`), independent of the agent's role label.
     #[serde(default)]
     pub applicant_agent_id: String,

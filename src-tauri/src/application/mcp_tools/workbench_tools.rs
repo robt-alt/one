@@ -3,7 +3,7 @@ use serde_json::{json, Map, Value};
 use crate::application::work::{AgentWorkRequestOutcome, WorkService};
 use crate::domain::agent::{normalize_role_key, parse_role_enum};
 use crate::domain::orchestration::directives::{WorkOrderDirective, WorkSubtaskSpec};
-use crate::domain::work::{ReworkWorkOrderInput, WorkOrderStatus, WorkStageKind};
+use crate::domain::work::{EffectLevel, ReworkWorkOrderInput, WorkOrderStatus, WorkStageKind};
 use crate::infra::mcp::{
     McpReviewVerdict, McpToolAnnotations, McpToolSpec, McpTurnEffects, McpTurnScope,
     PlatformToolGroup,
@@ -52,11 +52,8 @@ impl WorkbenchToolGroup {
             .get("access_mode")
             .or_else(|| args.get("mode"))
             .and_then(|v| v.as_str())
-            .map(|s| match s.trim().to_ascii_lowercase().as_str() {
-                "read" | "readonly" | "read_only" => "read".to_string(),
-                "write" | "mutating" | "sandbox" => "write".to_string(),
-                _ => String::new(),
-            })
+            .and_then(EffectLevel::parse_opt)
+            .map(|lvl| lvl.as_str().to_string())
             .unwrap_or_default();
         let next_role = args
             .get("next_role")
@@ -118,7 +115,7 @@ impl WorkbenchToolGroup {
 
         // Auto-bind `target_order_id` if a reviewer spawns a parallel read-only review order while
         // an active `AwaitingReview` sandbox order exists in the room.
-        if target_order_id.is_empty() && access_mode != "write" {
+        if target_order_id.is_empty() && (access_mode.is_empty() || access_mode == "read") {
             let is_review_role = role == "review"
                 || (role.is_empty()
                     && self
@@ -184,17 +181,26 @@ impl WorkbenchToolGroup {
             AgentWorkRequestOutcome::AwaitingUserPermission(req) => {
                 let target_cwd = req.target_cwd.clone();
                 let driver_id = req.driver_id.clone();
+                let eff = req.effect_level.clone();
                 effects.write_permission_request = Some(req);
                 tracing::info!(
-                    "[mcp:launch_work_order] write_permission_requested room={} applicant={} cwd={} driver={}",
+                    "[mcp:launch_work_order] permission_requested room={} applicant={} effect={} cwd={} driver={}",
                     scope.room_id,
                     scope.agent_id,
+                    eff.as_str(),
                     target_cwd,
                     driver_id,
                 );
-                Ok(format!(
-                    "Write permission request verified and queued for user authorization (sandbox_dir=`{target_cwd}`, driver=`{driver_id}`). Do NOT edit local files in this read-only chat; summarize your confirmed implementation plan briefly so the user can click to authorize and launch the sandbox."
-                ))
+                if eff == EffectLevel::Action {
+                    Ok(
+                        "Direct action request verified and queued for one-click user approval (no sandbox merge required). Summarize the concrete action briefly and end your turn so the user can approve and run."
+                            .to_string(),
+                    )
+                } else {
+                    Ok(format!(
+                        "Write permission request verified and queued for user authorization (sandbox_dir=`{target_cwd}`, driver=`{driver_id}`). Do NOT edit local files in this read-only chat; summarize your confirmed implementation plan briefly so the user can click to authorize and launch the sandbox."
+                    ))
+                }
             }
         }
     }
@@ -374,14 +380,14 @@ impl PlatformToolGroup for WorkbenchToolGroup {
         if scope.allow_workbench {
             tools.push(McpToolSpec {
                 name: "launch_work_order",
-                description: "Request One Workbench execution through the platform permission gate: (1) `access_mode=\"read\"` launches zero-copy read-only parallel sub-agents immediately with NO user sign-off (use for complex multi-facet research, planning exploration, or parallel review; skip for simple Q&A); (2) `access_mode=\"write\"` applies for isolated sandbox write permission (any file creation/modification, coding, or running tests — group chat turns are strictly read-only). One's server validates the bound local directory and room state, then either launches (under auto policy) or presents a single approval button to the user.",
+                description: "Request One execution through the platform's 4-level side-effect control plane (group chat itself stays read-only): (1) `read` (R0): pure read-only research, analysis, or review — starts immediately with zero approval; (2) `additive` (W1): pure new output files/folder (new report, doc, spreadsheet, or standalone new project subdir; never edits existing files) — starts immediately without git worktree or merge delivery (One isolates outputs in a fresh folder when the workspace already contains files); (3) `action` (W2): local service/environment setup or external tool/MCP action that does NOT modify existing project source files — asks one lightweight click under standard policy, runs directly without git worktree or merge delivery, and hands off `next_role` automatically; (4) `mutate` (W3): modifying or overwriting existing project files/code — runs in an isolated sandbox (`git_worktree` / `file_asset`) with diff review and delivery confirmation.",
                 input_schema: json!({
                     "type": "object",
                     "properties": {
                         "access_mode": {
                             "type": "string",
-                            "enum": ["read", "write"],
-                            "description": "Explicit capability level: `read` for zero-copy read-only parallel investigation/review (immediate, no confirmation), or `write` to request isolated sandbox write permission on the bound local folder."
+                            "enum": ["read", "additive", "action", "mutate"],
+                            "description": "Physical side-effect level: `read` (zero side effects, immediate), `additive` (new files/folder only, never modifies existing assets, direct output, immediate), `action` (local service/command or external MCP tool action without editing existing source files, direct execution, no worktree/merge), or `mutate` (modifies existing local files/code in an isolated sandbox with delivery confirmation)."
                         },
                         "title": {
                             "type": "string",

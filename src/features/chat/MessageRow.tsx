@@ -601,6 +601,9 @@ export const MessageRow: React.FC<MessageRowProps> = memo(
               (Boolean(writePermReq) || hasWriteDenial);
             const isLowAutonomy =
               workAutonomyPolicy === "supervised" || workAutonomyPolicy === "per_stage";
+            const isDirectActionReq =
+              writePermReq?.effect_level === "action" ||
+              writePermReq?.driver_id === "direct_action";
 
             const openStageModal = () =>
               openModal({
@@ -629,6 +632,7 @@ export const MessageRow: React.FC<MessageRowProps> = memo(
                   title: extractAutoTitle(),
                   brief: resolvedBrief,
                   suggested_roles: resolvedSuggestedRoles,
+                  effect_level: writePermReq?.effect_level || undefined,
                   applicant_agent_id: writePermReq?.applicant_agent_id || undefined,
                   next_role: writePermReq?.next_role || undefined,
                   doc_ids: writePermReq?.doc_ids?.length ? writePermReq.doc_ids : undefined,
@@ -771,13 +775,15 @@ export const MessageRow: React.FC<MessageRowProps> = memo(
                       ▶{" "}
                       {hasWriteDenial
                         ? t("chat:message.escalateToSandbox")
-                        : isLowAutonomy
-                          ? t("chat:message.confirmLaunchWork")
-                          : writePermReq
-                            ? t("chat:message.approveWriteLaunch")
-                            : t("chat:message.quickLaunchWork")}
+                        : isDirectActionReq
+                          ? t("chat:message.approveActionLaunch")
+                          : isLowAutonomy
+                            ? t("chat:message.confirmLaunchWork")
+                            : writePermReq
+                              ? t("chat:message.approveWriteLaunch")
+                              : t("chat:message.quickLaunchWork")}
                     </button>
-                    {!isLowAutonomy && (
+                    {!isLowAutonomy && !isDirectActionReq && (
                       <button
                         type="button"
                         className="chip-btn chip-btn-launch-tune"

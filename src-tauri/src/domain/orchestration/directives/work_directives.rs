@@ -37,7 +37,7 @@ pub struct WorkSubtaskSpec {
 pub struct WorkOrderDirective {
     pub title: String,
     pub role: String,
-    /// Explicit capability mode requested by the caller: `"read"` | `"write"` | `""` (legacy infer).
+    /// Explicit effect level requested by caller: `"read"` | `"additive"` | `"action"` | `"mutate"` | `""` (legacy infer).
     pub access_mode: String,
     pub brief: String,
     pub next_role: String,
@@ -248,11 +248,8 @@ pub fn extract_work_order(text: &str) -> Option<WorkOrderDirective> {
         .get("access_mode")
         .or_else(|| obj.get("mode"))
         .and_then(|v| v.as_str())
-        .map(|s| match s.trim().to_ascii_lowercase().as_str() {
-            "read" | "readonly" | "read_only" => "read".to_string(),
-            "write" | "mutating" | "sandbox" => "write".to_string(),
-            _ => String::new(),
-        })
+        .and_then(crate::domain::work::EffectLevel::parse_opt)
+        .map(|lvl| lvl.as_str().to_string())
         .unwrap_or_default();
     let brief = obj
         .get("brief")

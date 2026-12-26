@@ -3,15 +3,20 @@ use std::path::Path;
 use crate::domain::work::DriverDetectionInfo;
 use crate::infra::work::driver::WorkDriver;
 use crate::infra::work::drivers::{
-    file_asset::FileAssetDriver, git_worktree::GitWorkDriver, knowledge_doc::KnowledgeDocDriver,
+    direct_action::DirectActionDriver, file_asset::FileAssetDriver, git_worktree::GitWorkDriver,
+    knowledge_doc::KnowledgeDocDriver,
 };
 
 /// Single Open-Closed registration point for all workspace execution drivers.
 /// Ordered by specificity: Git repos match `GitWorkDriver` first; any non-Git directory
-/// cleanly falls back to `FileAssetDriver`; `KnowledgeDocDriver` is selected explicitly for
-/// zero-copy read-only research/planning/review stages.
-static WORK_DRIVERS: &[&'static dyn WorkDriver] =
-    &[&GitWorkDriver, &FileAssetDriver, &KnowledgeDocDriver];
+/// cleanly falls back to `FileAssetDriver`; `DirectActionDriver` and `KnowledgeDocDriver`
+/// are selected explicitly by effect level (`additive`/`action` and `read`).
+static WORK_DRIVERS: &[&'static dyn WorkDriver] = &[
+    &GitWorkDriver,
+    &FileAssetDriver,
+    &DirectActionDriver,
+    &KnowledgeDocDriver,
+];
 
 pub fn all_drivers() -> &'static [&'static dyn WorkDriver] {
     WORK_DRIVERS
