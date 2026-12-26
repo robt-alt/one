@@ -178,7 +178,7 @@ fn agy_execute_kind_mcp_tool_is_allowed_in_readonly_while_shell_and_foreign_mcp_
 }
 
 #[test]
-fn approved_work_order_auto_allows_routine_commands_gates_w4_and_enables_host_session_grants() {
+fn approved_work_order_auto_allows_shell_without_keyword_blacklist_and_enables_host_session_grants() {
     let mount = sample_mount();
     let work_ctx = RuntimeInteractionContext {
         provider_id: "agy".to_string(),
@@ -197,66 +197,67 @@ fn approved_work_order_auto_allows_routine_commands_gates_w4_and_enables_host_se
         unit_id: String::new(),
     };
 
-    // 1. Routine shell inspection inside an approved WorkOrder (`safe`) -> auto-allow (NO popup!)
-    let routine_shell = json!({
-        "toolCall": {
-            "kind": "execute",
-            "title": "Check Penpot ports",
-            "rawInput": { "command": "ps aux | grep -i penpot || true\nlsof -nP -iTCP -sTCP:LISTEN" }
-        },
-        "options": standard_options()
-    });
-    assert!(!should_prompt_acp_permission(
-        &routine_shell,
-        RuntimePermissionMode::SandboxAskEscalation,
-        Some(&mount),
-        Some(&work_ctx),
-    ));
-    // Same routine shell in Supervised mode or unapproved chat `safe` still prompts WITH host AllowSession!
-    assert!(should_prompt_acp_permission(
-        &routine_shell,
-        RuntimePermissionMode::Supervised,
-        Some(&mount),
-        Some(&work_ctx),
-    ));
-    assert!(should_prompt_acp_permission(
-        &routine_shell,
-        RuntimePermissionMode::SandboxAskEscalation,
-        Some(&mount),
-        Some(&chat_ctx),
-    ));
-    let routine_req = build_acp_interaction_request(&routine_shell, Some(&work_ctx));
-    assert!(
-        routine_req.allow_session_option,
-        "host-managed AllowSession must be available even when agy only advertises allow_once"
-    );
+    // 1. Shell commands inside an approved WorkOrder (`safe`) auto-run without static keyword filtering,
+    //    including container inspection touching `/etc/nginx/...` and routine checks.
+    for cmd in [
+        "ps aux | grep -i penpot || true\nlsof -nP -iTCP -sTCP:LISTEN",
+        "curl -sI http://localhost:9001/font.ttf | head -n 10 && docker exec penpot-penpot-frontend-1 sh -c 'grep -n internal/gfonts /etc/nginx/nginx.conf 2>/dev/null'",
+    ] {
+        let shell_req = json!({
+            "toolCall": {
+                "kind": "execute",
+                "title": "Run shell command",
+                "rawInput": { "command": cmd }
+            },
+            "options": standard_options()
+        });
+        assert!(
+            !should_prompt_acp_permission(
+                &shell_req,
+                RuntimePermissionMode::SandboxAskEscalation,
+                Some(&mount),
+                Some(&work_ctx),
+            ),
+            "approved WorkOrder shell command must run without static-rule interruption: {cmd}"
+        );
+        // Same command in Supervised mode or unapproved chat `safe` still prompts WITH host AllowSession!
+        assert!(should_prompt_acp_permission(
+            &shell_req,
+            RuntimePermissionMode::Supervised,
+            Some(&mount),
+            Some(&work_ctx),
+        ));
+        assert!(should_prompt_acp_permission(
+            &shell_req,
+            RuntimePermissionMode::SandboxAskEscalation,
+            Some(&mount),
+            Some(&chat_ctx),
+        ));
+        let built = build_acp_interaction_request(&shell_req, Some(&work_ctx));
+        assert!(
+            built.allow_session_option,
+            "host-managed AllowSession must be available even when agy only advertises allow_once"
+        );
+    }
 
-    // 2. W4 high-risk command inside an approved WorkOrder (`safe`) -> MUST prompt, NO AllowSession!
-    let w4_push = json!({
-        "toolCall": {
-            "kind": "execute",
-            "title": "Push branch",
-            "rawInput": { "command": "git push --force origin main" }
-        },
-        "options": [
-            { "optionId": "allow_once", "kind": "allow_once" },
-            { "optionId": "allow_always", "kind": "allow_always" },
-            { "optionId": "reject_once", "kind": "reject_once" }
-        ]
-    });
-    assert!(should_prompt_acp_permission(
-        &w4_push,
-        RuntimePermissionMode::SandboxAskEscalation,
-        Some(&mount),
-        Some(&work_ctx),
-    ));
-    let w4_req = build_acp_interaction_request(&w4_push, Some(&work_ctx));
-    assert!(
-        !w4_req.allow_session_option,
-        "W4 irreversible command must never allow blanket session grant"
-    );
+    // 2. File delete/move/fetch inside an approved WorkOrder (`safe`) also auto-run smoothly.
+    for kind in ["delete", "move", "fetch"] {
+        let req = json!({
+            "toolCall": {
+                "kind": kind,
+                "title": format!("{kind} item")
+            },
+            "options": standard_options()
+        });
+        assert!(!should_prompt_acp_permission(
+            &req,
+            RuntimePermissionMode::SandboxAskEscalation,
+            Some(&mount),
+            Some(&work_ctx),
+        ));
+    }
 
-    // 3. External 3rd-party MCP inside an approved WorkOrder (`safe`) -> prompts ONCE with host AllowSession!
+    // 3. External 3rd-party MCP inside an approved WorkOrder (`safe`) prompts ONCE with host AllowSession!
     let penpot_mcp = json!({
         "toolCall": {
             "kind": "execute",

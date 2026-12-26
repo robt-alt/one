@@ -118,8 +118,7 @@ pub fn initial_order_status(policy: &ApprovalPolicy) -> WorkOrderStatus {
 /// Effect-level-aware initial order status:
 /// - `FullAuto` & `SandboxAuto`: always launch immediately;
 /// - `GateStartAndDeliver`: `ReadOnly` (R0), `Additive` (W1), and `Action` (W2) launch immediately
-///   without a pre-launch confirmation card (none modify existing project source files, and W2
-///   commands remain strictly protected by One's runtime W4 high-risk command gate); `Mutating`
+///   without a pre-launch confirmation card (none modify existing project source files); `Mutating`
 ///   (W3) launches immediately only on explicit user approval (`explicit_launch == true`) and
 ///   otherwise pauses at `PendingApproval`;
 /// - `PerStage` & `Supervised`: always pause at `PendingApproval`.

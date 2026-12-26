@@ -769,7 +769,6 @@ async fn run_claude_control_turn_once(
                             | RuntimePermissionMode::SandboxAskEscalation => {
                                 if should_auto_allow_claude_work_tool(
                                     tool_name,
-                                    &tool_input,
                                     perm_mode,
                                     cfg.interaction_ctx,
                                 ) {

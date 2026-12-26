@@ -2,9 +2,9 @@ use serde_json::{json, Value};
 
 use crate::domain::activity::now_epoch_ms;
 use crate::domain::runtime_interaction::{
-    has_host_session_grant_scope, is_approved_work_order_ctx, is_high_risk_w4_command,
-    ApprovalCategory, ApprovalDecision, RuntimeInteractionContext, RuntimeInteractionKind,
-    RuntimeInteractionRequest, RuntimePermissionMode,
+    has_host_session_grant_scope, is_approved_work_order_ctx, ApprovalCategory, ApprovalDecision,
+    RuntimeInteractionContext, RuntimeInteractionKind, RuntimeInteractionRequest,
+    RuntimePermissionMode,
 };
 use crate::infra::mcp::PlatformMcpMount;
 use crate::shared::text::take_chars;
@@ -364,17 +364,18 @@ pub(super) fn should_prompt_acp_permission(
             if matches!(kind.as_str(), "read" | "edit" | "write" | "search" | "think") {
                 return false;
             }
-            // Inside an already-approved WorkOrder (`!order_id.is_empty()`), routine shell
-            // commands auto-run silently while W4 high-risk/irreversible commands ALWAYS prompt.
-            // External 3rd-party MCP, file deletions, network escalations, and ad-hoc chat turns
-            // still prompt (with One's host-managed `AllowSession` button).
+            // Inside an already-approved WorkOrder (`!order_id.is_empty()`), execution runs
+            // autonomously without static shell keyword filtering (isolation is handled by
+            // worktree + task-level gates, with cross-platform OS sandboxing planned separately).
+            // External 3rd-party MCP and ad-hoc chat turns still prompt once with host-managed
+            // `AllowSession`.
             if is_approved_work_order_ctx(ctx) {
                 let command = extract_acp_command(tool_call);
                 let is_shell_exec = !has_explicit_acp_mcp_marker(params)
                     && (matches!(kind.as_str(), "shell" | "terminal")
                         || (kind == "execute" && !command.is_empty()));
-                if is_shell_exec {
-                    return is_high_risk_w4_command(&command);
+                if is_shell_exec || matches!(kind.as_str(), "delete" | "move" | "fetch") {
+                    return false;
                 }
             }
             true
@@ -567,11 +568,9 @@ pub(super) fn build_acp_interaction_request(
             })
         })
         .unwrap_or(false);
-    // Never allow blanket session grants for W4 high-risk/irreversible commands; otherwise enable
-    // One's host-managed session grant whenever a room or work-unit scope is present (even when
-    // underlying ACP CLIs such as `agy` only advertise `allow_once` on the wire).
-    let is_w4_cmd = !command.is_empty() && is_high_risk_w4_command(&command);
-    let has_session_opt = !is_w4_cmd && (has_native_session_opt || has_host_session_grant_scope(ctx));
+    // Enable One's host-managed session grant whenever a room or work-unit scope is present
+    // (even when underlying ACP CLIs such as `agy` only advertise `allow_once` on the wire).
+    let has_session_opt = has_native_session_opt || has_host_session_grant_scope(ctx);
 
     RuntimeInteractionRequest {
         request_id: format!("ri_{}", uuid::Uuid::new_v4().simple()),
