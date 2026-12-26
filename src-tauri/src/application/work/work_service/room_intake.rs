@@ -334,13 +334,13 @@ impl WorkService {
 
         let auto_launch_now = match effect_level {
             EffectLevel::ReadOnly => true,
-            EffectLevel::Additive => matches!(
+            EffectLevel::Additive | EffectLevel::Action => matches!(
                 policy,
                 ApprovalPolicy::FullAuto
                     | ApprovalPolicy::SandboxAuto
                     | ApprovalPolicy::GateStartAndDeliver
             ),
-            EffectLevel::Action | EffectLevel::Mutating => {
+            EffectLevel::Mutating => {
                 matches!(policy, ApprovalPolicy::FullAuto | ApprovalPolicy::SandboxAuto)
             }
         };
@@ -699,18 +699,22 @@ impl WorkService {
                 }
             }
         }
-        if let Ok(Some(order)) = self
-            .work_repo
-            .find_latest_order_by_statuses_in_room(room_id, &[WorkOrderStatus::AwaitingRework])
-        {
-            let is_order_producer = agent_id == order.parent_agent_id
-                || order.stages.iter().any(|st| {
-                    st.stage_kind == WorkStageKind::Produce
-                        && st.units.iter().any(|u| u.agent_id == agent_id)
-                });
-            if is_order_producer || role_key == "execution" {
-                let block = build_chat_sandbox_rework_context(&order, locale);
-                return Some((order.id, block));
+        if let Ok(Some(order)) = self.work_repo.find_latest_order_by_statuses_in_room(
+            room_id,
+            &[WorkOrderStatus::AwaitingRework, WorkOrderStatus::Paused],
+        ) {
+            if order.status == WorkOrderStatus::AwaitingRework
+                || order.is_paused_by_upstream_blocker()
+            {
+                let is_order_producer = agent_id == order.parent_agent_id
+                    || order.stages.iter().any(|st| {
+                        st.stage_kind == WorkStageKind::Produce
+                            && st.units.iter().any(|u| u.agent_id == agent_id)
+                    });
+                if is_order_producer || role_key == "execution" {
+                    let block = build_chat_sandbox_rework_context(&order, locale);
+                    return Some((order.id, block));
+                }
             }
         }
         None

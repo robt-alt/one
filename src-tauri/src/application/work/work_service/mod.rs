@@ -16,8 +16,8 @@ use crate::application::work::handoff::ChatHandoffSink;
 use crate::domain::orchestration::prompt_templates::PromptLocale;
 use crate::domain::work::decider::{
     can_approve_or_resume, can_rework, decide_after_stage_complete,
-    initial_order_status_for_effect, resolve_rework_produce_stage_index, validate_create_input,
-    StageAdvanceDecision,
+    find_preceding_produce_stage_index, initial_order_status_for_effect,
+    resolve_rework_produce_stage_index, validate_create_input, StageAdvanceDecision,
 };
 use crate::domain::work::{
     CreateWorkOrderInput, DriverDetectionInfo, EffectLevel, IsolationMode, ReworkWorkOrderInput,
@@ -503,6 +503,55 @@ impl WorkService {
             }
         }
 
+        // When resuming an order that was paused by a `blocked_upstream` review verdict, rewind
+        // cleanly to its preceding Produce stage (without consuming a rework round) so the
+        // downstream unit can complete its work now that the upstream prerequisite is resolved.
+        if order.is_paused_by_upstream_blocker() {
+            if let Some(prod_idx) = find_preceding_produce_stage_index(&order.stages, stage_idx) {
+                for st in order.stages.iter().skip(prod_idx) {
+                    let _ = self
+                        .work_repo
+                        .update_stage_state(&st.id, &WorkStageStatus::Pending, None);
+                    for u in &st.units {
+                        if u.sandbox_meta.contains_key("error_code")
+                            || u.sandbox_meta.contains_key("error_params")
+                        {
+                            let mut cleaned_meta = u.sandbox_meta.clone();
+                            cleaned_meta.remove("error_code");
+                            cleaned_meta.remove("error_params");
+                            let _ = self.work_repo.update_unit_sandbox(
+                                &u.id,
+                                &u.driver_id,
+                                &u.sandbox_path,
+                                &cleaned_meta,
+                            );
+                        }
+                        let _ = self.work_repo.update_unit_state(
+                            &u.id,
+                            &WorkUnitStatus::Pending,
+                            None,
+                            Some(0),
+                            None,
+                            None,
+                            Some(""),
+                        );
+                    }
+                }
+                self.work_repo.update_order_state(
+                    order_id,
+                    &WorkOrderStatus::Running,
+                    prod_idx as i32,
+                    order.rework_count,
+                    None,
+                )?;
+                let updated = self.get_order(order_id)?;
+                self.emit_order_update(&updated);
+                self.emit_orders_list();
+                self.spawn_pipeline(order_id.to_string(), None);
+                return Ok(updated);
+            }
+        }
+
         // Reset incomplete units in the active stage back to Pending so they re-run cleanly.
         // Already-completed Produce sibling units stay intact (breakpoint resume); for an
         // interrupted Review stage, reset ALL co-reviewers so every verdict is collected together.
@@ -742,11 +791,16 @@ impl WorkService {
                 }
             }
         }
+        let next_rework_count = if order.is_paused_by_upstream_blocker() {
+            order.rework_count
+        } else {
+            order.rework_count + 1
+        };
         self.work_repo.update_order_state(
             order_id,
             &WorkOrderStatus::Running,
             prod_idx as i32,
-            order.rework_count + 1,
+            next_rework_count,
             None,
         )?;
 
@@ -1222,5 +1276,118 @@ mod tests {
         // Stopping an already-paused order is idempotent.
         let stopped_again = svc.stop_order(&order.id).unwrap();
         assert_eq!(stopped_again.status, WorkOrderStatus::Paused);
+    }
+
+    #[test]
+    fn blocked_upstream_pause_rewinds_to_produce_without_burning_rework_budget() {
+        let dir = tempdir().unwrap();
+        let paths = AppPaths::from_data_dir(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        let db = Database::open(&paths.db_path).unwrap();
+        let events: Arc<dyn EventBus> = Arc::new(NoopBus);
+        let sidecar = BuiltinSidecarManager::new(paths.clone());
+        let svc = WorkService::new(paths, db.clone(), events, sidecar);
+
+        let order = svc
+            .work_repo
+            .create_order(&NewWorkOrderRecord {
+                title: "Prototype drawing".to_string(),
+                brief: "Render UI via local service".to_string(),
+                root_workspace_id: String::new(),
+                source_room_id: String::new(),
+                source_msg_id: None,
+                source_doc_ids: Vec::new(),
+                isolation_mode: IsolationMode::Sandbox,
+                approval_policy: ApprovalPolicy::GateStartAndDeliver,
+                effect_level: EffectLevel::Mutating,
+                status: WorkOrderStatus::Paused,
+                max_rework_rounds: 2,
+                parent_agent_id: "ag_creative".to_string(),
+                next_role: "review".to_string(),
+                target_order_id: String::new(),
+                stages: vec![
+                    NewWorkStageRecord {
+                        title: "Produce".to_string(),
+                        role_key: "creative".to_string(),
+                        stage_kind: WorkStageKind::Produce,
+                        units: vec![NewWorkUnitRecord {
+                            title: "Prototype".to_string(),
+                            brief_override: String::new(),
+                            workspace_id: String::new(),
+                            target_cwd: String::new(),
+                            driver_id: "git_worktree".to_string(),
+                            agent_id: "ag_creative".to_string(),
+                        }],
+                    },
+                    NewWorkStageRecord {
+                        title: "Review".to_string(),
+                        role_key: "review".to_string(),
+                        stage_kind: WorkStageKind::Review,
+                        units: vec![NewWorkUnitRecord {
+                            title: "Reviewer".to_string(),
+                            brief_override: String::new(),
+                            workspace_id: String::new(),
+                            target_cwd: String::new(),
+                            driver_id: "knowledge_doc".to_string(),
+                            agent_id: "ag_review".to_string(),
+                        }],
+                    },
+                ],
+            })
+            .unwrap();
+
+        let review_stage = &order.stages[1];
+        svc.work_repo
+            .update_order_state(&order.id, &WorkOrderStatus::Paused, 1, 0, None)
+            .unwrap();
+        svc.work_repo
+            .update_stage_state(&review_stage.id, &WorkStageStatus::AwaitingGate, None)
+            .unwrap();
+        svc.work_repo
+            .record_review(
+                &review_stage.id,
+                &order.id,
+                "ag_review",
+                "Reviewer",
+                "blocked_upstream",
+                "Local service port unreachable; downstream unit clean",
+                &[],
+            )
+            .unwrap();
+
+        let paused = svc.get_order(&order.id).unwrap();
+        assert!(paused.is_paused_by_upstream_blocker());
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        // 1. `request_rework` on an upstream-blocked paused order resumes stage 0 with rework_count == 0.
+        let reworked = rt.block_on(async {
+            let o = svc
+                .request_rework(
+                    &order.id,
+                    &ReworkWorkOrderInput {
+                        feedback: "Upstream service is now live".to_string(),
+                        target_unit_ids: vec![],
+                    },
+                )
+                .unwrap();
+            let _ = svc.stop_order(&o.id);
+            o
+        });
+        assert_eq!(reworked.current_stage_index, 0);
+        assert_eq!(reworked.rework_count, 0);
+
+        // Re-park at stage 1 as paused-by-upstream-blocker and verify `approve_or_resume` rewinds to stage 0 too.
+        svc.work_repo
+            .update_order_state(&order.id, &WorkOrderStatus::Paused, 1, 0, None)
+            .unwrap();
+        let resumed = rt.block_on(async {
+            let o = svc.approve_or_resume(&order.id).unwrap();
+            let _ = svc.stop_order(&o.id);
+            o
+        });
+        assert_eq!(resumed.current_stage_index, 0);
+        assert_eq!(resumed.rework_count, 0);
+        assert_eq!(resumed.stages[0].status, WorkStageStatus::Pending);
+        assert_eq!(resumed.stages[1].status, WorkStageStatus::Pending);
     }
 }

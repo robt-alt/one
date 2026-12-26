@@ -312,7 +312,7 @@ pub struct WorkReview {
     pub order_id: String,
     pub reviewer_agent_id: String,
     pub reviewer_name: String,
-    /// `"approved"` | `"changes_requested"` | `"uncertain"`
+    /// `"approved"` | `"changes_requested"` | `"blocked_upstream"` | `"uncertain"`
     pub verdict: String,
     pub summary: String,
     #[serde(default)]
@@ -440,6 +440,22 @@ impl WorkOrder {
     /// scoped single-step work order (sub-agents report strictly to parent; parent returns to chat).
     pub fn is_scoped_parent_order(&self) -> bool {
         !self.parent_agent_id.trim().is_empty()
+    }
+
+    /// Return the latest persisted review verdict on the order's current stage (if it is a Review stage).
+    pub fn latest_review_verdict(&self) -> Option<&str> {
+        self.stages
+            .get(self.current_stage_index.max(0) as usize)
+            .filter(|st| st.stage_kind == WorkStageKind::Review)
+            .and_then(|st| st.reviews.iter().max_by_key(|r| r.id))
+            .map(|r| r.verdict.as_str())
+    }
+
+    /// True when the order was paused specifically because a Review stage determined the Produce
+    /// unit is blocked by an upstream deliverable or external environment prerequisite.
+    pub fn is_paused_by_upstream_blocker(&self) -> bool {
+        self.status == WorkOrderStatus::Paused
+            && self.latest_review_verdict() == Some("blocked_upstream")
     }
 }
 

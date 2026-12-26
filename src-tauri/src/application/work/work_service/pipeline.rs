@@ -7,7 +7,7 @@ use tokio::task::JoinSet;
 use crate::application::work::unit_runner::{
     execute_work_unit, run_parent_synthesis, sandbox_handle_from_unit,
 };
-use crate::domain::agent::normalize_role_key;
+use crate::domain::agent::{normalize_role_key, role_label};
 use crate::domain::orchestration::directives::{
     extract_handoff_status, render_member_key_mentions, strip_self_directives,
 };
@@ -15,7 +15,7 @@ use crate::domain::orchestration::prompt_templates::PromptLocale;
 use crate::domain::project_doc::ProjectDoc;
 use crate::domain::room::{Room, RoomMember};
 use crate::domain::work::decider::{
-    decide_after_review, decide_after_stage_complete, decide_scoped_order_completion,
+    decide_after_review_with_blocker, decide_after_stage_complete, decide_scoped_order_completion,
     find_preceding_produce_stage_index, resolve_post_scoped_handoff, ReviewAdvanceDecision,
     ScopedOrderCompletion, StageAdvanceDecision,
 };
@@ -516,6 +516,7 @@ impl WorkService {
                                 .filter(|id| valid_ids.is_empty() || valid_ids.contains(*id))
                                 .cloned()
                                 .collect(),
+                            blocker_role: mv.blocker_role.clone(),
                             summary: full_summary,
                         }
                     } else {
@@ -545,11 +546,12 @@ impl WorkService {
                     .collect::<Vec<_>>()
                     .join("、");
 
-                match decide_after_review(
+                match decide_after_review_with_blocker(
                     &refreshed,
                     stage_idx,
                     parsed.verdict.as_deref(),
                     &parsed.target_unit_ids,
+                    &parsed.blocker_role,
                 ) {
                     ReviewAdvanceDecision::Advance(adv) => {
                         let _ = self.work_repo.update_stage_state(
@@ -774,6 +776,68 @@ impl WorkService {
                         if let Ok(o) = self.get_order(order_id) {
                             self.emit_order_update(&o);
                         }
+                    }
+                    ReviewAdvanceDecision::BlockedUpstream { blocker_role } => {
+                        // Upstream deliverable / external environment prerequisite is broken (not a
+                        // defect in the current Produce unit): preserve sandbox state in `Paused`
+                        // without consuming rework budget or penalizing the implementer, and route
+                        // recovery directly to the responsible upstream role in group chat.
+                        let _ = self.work_repo.update_stage_state(
+                            &stage.id,
+                            &WorkStageStatus::AwaitingGate,
+                            Some(&join_summary),
+                        );
+                        let _ = self.work_repo.update_order_state(
+                            order_id,
+                            &WorkOrderStatus::Paused,
+                            stage_idx as i32,
+                            refreshed.rework_count,
+                            None,
+                        );
+                        let clean_role = blocker_role.trim().to_string();
+                        let handoff_hint = match locale {
+                            PromptLocale::ZhCn => {
+                                if clean_role.is_empty() {
+                                    "沙箱审查确认当前任务受上游环境或前置交付阻塞（非本单元缺陷），工单已保留现场暂停；请负责上游环境的成员修复阻塞项后恢复续跑".to_string()
+                                } else {
+                                    let rl = role_label(&clean_role, locale);
+                                    format!("沙箱审查确认当前任务受上游环境或前置交付阻塞（非本单元缺陷），工单已保留现场暂停；请「{rl}」职责修复阻塞项后恢复续跑")
+                                }
+                            }
+                            PromptLocale::EnUs => {
+                                if clean_role.is_empty() {
+                                    "Review confirmed an upstream/environment blocker (not a defect in this unit); WorkOrder paused preserving state — please resolve the upstream prerequisite and resume".to_string()
+                                } else {
+                                    let rl = role_label(&clean_role, locale);
+                                    format!("Review confirmed an upstream/environment blocker (not a defect in this unit); WorkOrder paused preserving state — please have the \"{rl}\" role resolve the blocker and resume")
+                                }
+                            }
+                        };
+                        if let Ok(paused_o) = self.get_order(order_id) {
+                            self.emit_order_update(&paused_o);
+                            self.emit_orders_list();
+                            let posted = self.post_review_stage_conclusion(
+                                &paused_o,
+                                &per_reviewer_with_id,
+                                Some("blocked_upstream"),
+                                &handoff_hint,
+                                locale,
+                            );
+                            if self.is_source_room_writable(&paused_o.source_room_id) {
+                                if let (Some((mid, sname)), Some(sink)) =
+                                    (posted, self.handoff_sink.get())
+                                {
+                                    sink.on_work_returned_to_chat(
+                                        paused_o.source_room_id.clone(),
+                                        mid,
+                                        sname,
+                                        clean_role,
+                                        handoff_hint,
+                                    );
+                                }
+                            }
+                        }
+                        return;
                     }
                     ReviewAdvanceDecision::PauseForHumanDecision => {
                         let _ = self.work_repo.update_stage_state(

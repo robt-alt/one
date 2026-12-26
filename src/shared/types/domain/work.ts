@@ -79,7 +79,7 @@ export interface WorkReview {
   order_id: string;
   reviewer_agent_id: string;
   reviewer_name: string;
-  verdict: "approved" | "changes_requested" | "uncertain" | string;
+  verdict: "approved" | "changes_requested" | "blocked_upstream" | "uncertain" | string;
   summary: string;
   target_unit_ids: string[];
   created_at: number;

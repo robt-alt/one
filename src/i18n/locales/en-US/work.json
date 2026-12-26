@@ -63,7 +63,7 @@
   },
   "policy": {
     "gate_start_and_deliver": "Risk-Aware Gates (Recommended)",
-    "gate_start_and_deliver_desc": "Read-only research/review runs automatically; file-editing tasks confirm at start and merge back, while routine in-sandbox work runs smoothly and escalations/external MCP prompt inline",
+    "gate_start_and_deliver_desc": "Read-only research, additive outputs, and direct local/MCP actions launch automatically while runtime gates block high-risk/irreversible commands; tasks editing existing source files confirm at start and delivery",
     "per_stage": "Per-Stage Approval",
     "per_stage_desc": "Pause at start, after every stage, and before final delivery; routine in-sandbox work runs smoothly while escalations prompt inline",
     "supervised": "Strict Supervised",
@@ -173,6 +173,7 @@
     "parentSummaryHint": "Sub-agents report strictly to the parent; inspect private sub-unit outputs & diffs below",
     "reviewApproved": "Approved",
     "reviewRejected": "Changes Requested",
+    "reviewBlockedUpstream": "Upstream Blocked",
     "reviewUncertain": "Needs Human Decision",
     "artifactsTitle": "Changed Artifacts ({{count}})",
     "noArtifacts": "No file changes captured yet",

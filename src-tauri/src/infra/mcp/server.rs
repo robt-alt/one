@@ -872,6 +872,7 @@ mod tests {
                         summary: "单测全绿".to_string(),
                         target_unit_ids: vec![],
                         checks_run: vec!["cargo test".to_string()],
+                        blocker_role: String::new(),
                     });
                     Some(Ok("recorded".to_string()))
                 }

@@ -473,7 +473,12 @@ impl WorkService {
         }
         let primary = per_reviewer
             .iter()
-            .find(|(_, _, p)| p.verdict.as_deref() == Some("changes_requested"))
+            .find(|(_, _, p)| p.verdict.as_deref() == Some("blocked_upstream"))
+            .or_else(|| {
+                per_reviewer
+                    .iter()
+                    .find(|(_, _, p)| p.verdict.as_deref() == Some("changes_requested"))
+            })
             .unwrap_or(&per_reviewer[0]);
         let primary_agent = self.agent_repo.get(&primary.0).ok().flatten();
         let source_room = self.room_repo.get(&order.source_room_id).ok().flatten();
@@ -527,6 +532,8 @@ impl WorkService {
                     let tag = match (p.verdict.as_deref(), locale) {
                         (Some("approved"), PromptLocale::ZhCn) => "通过",
                         (Some("approved"), PromptLocale::EnUs) => "APPROVED",
+                        (Some("blocked_upstream"), PromptLocale::ZhCn) => "上游阻塞",
+                        (Some("blocked_upstream"), PromptLocale::EnUs) => "UPSTREAM BLOCKED",
                         (Some("changes_requested"), PromptLocale::ZhCn) => "发现问题",
                         (Some("changes_requested"), PromptLocale::EnUs) => "CHANGES REQUESTED",
                         (_, PromptLocale::ZhCn) => "待裁定",
@@ -582,6 +589,8 @@ impl WorkService {
                 match (agg_verdict, locale) {
                     (Some("approved"), PromptLocale::ZhCn) => "沙箱审查与测试通过，可交付。".to_string(),
                     (Some("approved"), PromptLocale::EnUs) => "Sandbox review and tests passed; ready to deliver.".to_string(),
+                    (Some("blocked_upstream"), PromptLocale::ZhCn) => "沙箱审查确认当前任务受上游环境或前置交付阻塞（非本单元缺陷），工单已保留现场暂停。".to_string(),
+                    (Some("blocked_upstream"), PromptLocale::EnUs) => "Sandbox review confirmed an upstream/environment blocker (not a unit defect); WorkOrder paused preserving state.".to_string(),
                     (Some("changes_requested"), PromptLocale::ZhCn) => "沙箱审查/测试发现需修复的问题，请查看工作台详情并对齐修复方案。".to_string(),
                     (Some("changes_requested"), PromptLocale::EnUs) => "Sandbox review/QA found defects requiring fixes; please align and rework.".to_string(),
                     (_, PromptLocale::ZhCn) => "沙箱审查已完成，等待人工裁定。".to_string(),
@@ -597,6 +606,8 @@ impl WorkService {
                     let tag = match (p.verdict.as_deref(), locale) {
                         (Some("approved"), PromptLocale::ZhCn) => "通过",
                         (Some("approved"), PromptLocale::EnUs) => "APPROVED",
+                        (Some("blocked_upstream"), PromptLocale::ZhCn) => "上游阻塞",
+                        (Some("blocked_upstream"), PromptLocale::EnUs) => "UPSTREAM BLOCKED",
                         (Some("changes_requested"), PromptLocale::ZhCn) => "发现问题",
                         (Some("changes_requested"), PromptLocale::EnUs) => "CHANGES REQUESTED",
                         (_, PromptLocale::ZhCn) => "待裁定",
@@ -610,7 +621,7 @@ impl WorkService {
 
         let handoff_status = match agg_verdict {
             Some("approved") => "APPROVED",
-            Some("changes_requested") => "BLOCK",
+            Some("changes_requested") | Some("blocked_upstream") => "BLOCK",
             _ => "NEED_HUMAN",
         };
         let final_summary = extract_auto_title(&body, &order.title);
@@ -716,9 +727,11 @@ impl WorkService {
                     .map(|r| {
                         let tag = match (locale, r.verdict.as_str()) {
                             (PromptLocale::ZhCn, "approved") => "通过",
+                            (PromptLocale::ZhCn, "blocked_upstream") => "上游阻塞",
                             (PromptLocale::ZhCn, "changes_requested") => "需修改",
                             (PromptLocale::ZhCn, _) => "待确认",
                             (PromptLocale::EnUs, "approved") => "Approved",
+                            (PromptLocale::EnUs, "blocked_upstream") => "Upstream Blocked",
                             (PromptLocale::EnUs, "changes_requested") => "Changes Requested",
                             (PromptLocale::EnUs, _) => "Needs Decision",
                         };

@@ -25,6 +25,12 @@ pub enum ReviewAdvanceDecision {
         stage_idx: usize,
         target_unit_ids: Vec<String>,
     },
+    /// Downstream unit stopped honestly due to an upstream deliverable/environment prerequisite
+    /// outside its own defect scope: pause cleanly without penalizing rework budget or implementer,
+    /// and route recovery directly to `blocker_role` (when specified) in group chat.
+    BlockedUpstream {
+        blocker_role: String,
+    },
     PauseForHumanDecision,
 }
 
@@ -113,9 +119,11 @@ pub fn initial_order_status(policy: &ApprovalPolicy) -> WorkOrderStatus {
 
 /// Effect-level-aware initial order status:
 /// - `FullAuto` & `SandboxAuto`: always launch immediately;
-/// - `GateStartAndDeliver`: `ReadOnly` (R0) and `Additive` (W1) launch immediately without start
-///   sign-off, while `Action` (W2) and `Mutating` (W3) launch immediately only on explicit user
-///   approval (`explicit_launch == true`) and otherwise pause at `PendingApproval`;
+/// - `GateStartAndDeliver`: `ReadOnly` (R0), `Additive` (W1), and `Action` (W2) launch immediately
+///   without a pre-launch confirmation card (none modify existing project source files, and W2
+///   commands remain strictly protected by One's runtime W4 high-risk command gate); `Mutating`
+///   (W3) launches immediately only on explicit user approval (`explicit_launch == true`) and
+///   otherwise pauses at `PendingApproval`;
 /// - `PerStage` & `Supervised`: always pause at `PendingApproval`.
 pub fn initial_order_status_for_effect(
     policy: &ApprovalPolicy,
@@ -125,8 +133,10 @@ pub fn initial_order_status_for_effect(
     match policy {
         ApprovalPolicy::FullAuto | ApprovalPolicy::SandboxAuto => WorkOrderStatus::Running,
         ApprovalPolicy::GateStartAndDeliver => match effect {
-            EffectLevel::ReadOnly | EffectLevel::Additive => WorkOrderStatus::Running,
-            EffectLevel::Action | EffectLevel::Mutating => {
+            EffectLevel::ReadOnly | EffectLevel::Additive | EffectLevel::Action => {
+                WorkOrderStatus::Running
+            }
+            EffectLevel::Mutating => {
                 if explicit_launch {
                     WorkOrderStatus::Running
                 } else {
@@ -230,17 +240,32 @@ pub fn decide_after_stage_complete(order: &WorkOrder, stage_idx: usize) -> Stage
     }
 }
 
-/// Pure transition after a Review stage emits a parsed verdict.
+/// Pure transition after a Review stage emits a parsed verdict (backward-compatible 4-arg wrapper).
 pub fn decide_after_review(
     order: &WorkOrder,
     review_stage_idx: usize,
     verdict: Option<&str>,
     requested_targets: &[String],
 ) -> ReviewAdvanceDecision {
+    decide_after_review_with_blocker(order, review_stage_idx, verdict, requested_targets, "")
+}
+
+/// Pure transition after a Review stage emits a parsed 3-state orthogonal verdict
+/// (`approved` | `changes_requested` | `blocked_upstream`).
+pub fn decide_after_review_with_blocker(
+    order: &WorkOrder,
+    review_stage_idx: usize,
+    verdict: Option<&str>,
+    requested_targets: &[String],
+    blocker_role: &str,
+) -> ReviewAdvanceDecision {
     match verdict {
         Some("approved") => {
             ReviewAdvanceDecision::Advance(decide_after_stage_complete(order, review_stage_idx))
         }
+        Some("blocked_upstream") => ReviewAdvanceDecision::BlockedUpstream {
+            blocker_role: blocker_role.trim().to_string(),
+        },
         Some("changes_requested") => {
             if order.rework_count >= order.max_rework_rounds {
                 return ReviewAdvanceDecision::PauseForHumanDecision;
@@ -462,11 +487,20 @@ mod tests {
             ),
             WorkOrderStatus::Running
         );
-        // W2 (Action) & W3 (Mutating) require explicit approval under GateStartAndDeliver (Option 1),
-        // then run immediately once approved (`explicit_launch = true`).
+        // W2 (Action) auto-launches under GateStartAndDeliver (protected internally by One's
+        // runtime W4 high-risk command gate), while W3 (Mutating) gates start unless explicitly
+        // approved (`explicit_launch = true`), and Supervised/PerStage still gate W2.
         assert_eq!(
             initial_order_status_for_effect(
                 &ApprovalPolicy::GateStartAndDeliver,
+                &EffectLevel::Action,
+                false
+            ),
+            WorkOrderStatus::Running
+        );
+        assert_eq!(
+            initial_order_status_for_effect(
+                &ApprovalPolicy::Supervised,
                 &EffectLevel::Action,
                 false
             ),
@@ -475,7 +509,15 @@ mod tests {
         assert_eq!(
             initial_order_status_for_effect(
                 &ApprovalPolicy::GateStartAndDeliver,
-                &EffectLevel::Action,
+                &EffectLevel::Mutating,
+                false
+            ),
+            WorkOrderStatus::PendingApproval
+        );
+        assert_eq!(
+            initial_order_status_for_effect(
+                &ApprovalPolicy::GateStartAndDeliver,
+                &EffectLevel::Mutating,
                 true
             ),
             WorkOrderStatus::Running
@@ -587,6 +629,21 @@ mod tests {
         assert_eq!(
             decide_after_stage_complete(&direct_order, 0),
             StageAdvanceDecision::AutoDeliver
+        );
+        // `blocked_upstream` returns `BlockedUpstream` even if rework budget is already exhausted.
+        let mut maxed_order = direct_order.clone();
+        maxed_order.rework_count = maxed_order.max_rework_rounds;
+        assert_eq!(
+            decide_after_review_with_blocker(
+                &maxed_order,
+                0,
+                Some("blocked_upstream"),
+                &[],
+                "execution",
+            ),
+            ReviewAdvanceDecision::BlockedUpstream {
+                blocker_role: "execution".into(),
+            }
         );
     }
 

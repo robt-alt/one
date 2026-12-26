@@ -448,6 +448,7 @@ export const WorkDeliveryDock: React.FC<WorkDeliveryDockProps> = ({
   const formatVerdictLabel = (verdict: string): string => {
     if (verdict === "approved") return t("work:detail.reviewApproved");
     if (verdict === "changes_requested") return t("work:detail.reviewRejected");
+    if (verdict === "blocked_upstream") return t("work:detail.reviewBlockedUpstream");
     return t("work:detail.reviewUncertain");
   };
   const combinedConclusionText =

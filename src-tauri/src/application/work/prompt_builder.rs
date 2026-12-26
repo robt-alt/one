@@ -101,10 +101,10 @@ pub fn build_produce_prompt(
     } else if is_direct_action {
         match locale {
             PromptLocale::ZhCn => {
-                "轻量直执模式（W2 · 直接执行本地服务/环境命令或外部 MCP 工具动作，无 worktree 隔离与合并步骤；严禁修改已有业务源码。若需启动跨回合常驻服务，严禁仅靠临时 shell 后台 `&`（本轮命令退出时子进程会被回收），必须用 Docker 容器或完全脱离会话的守护进程启动并在独立子 shell 验证端口存活。若遇上游环境/服务阻塞且队友可修，严禁把终端命令甩给用户执行，应如实汇报故障并在末尾另起一行输出 `[NEXT: @角色或成员 具体修复事项]` 交由系统自动转交修复；仅当确需人类亲自操作如登录、浏览器界面点击或业务拍板时才输出 `【结论: NEED_HUMAN】`）"
+                "轻量直执模式（W2 · 直接执行本地排查/服务/环境命令或外部 MCP 工具动作，无 worktree 隔离与合并步骤；严禁修改已有业务源码。持久配置与脚本请直接落在持久目录而非临时路径；若需启动跨回合常驻服务，严禁仅靠留在原进程组的裸 `&` 或普通 `nohup ... &`（子任务退出会被回收），必须用容器、系统服务管理器或完全脱离进程组的新会话守护方式启动并在独立子 shell 实测端到端可用。若遇上游环境/服务阻塞且队友可修，严禁把终端命令甩给用户，应如实汇报故障并在末尾另起一行输出 `[NEXT: @角色或成员 具体修复事项]` 自动转交；仅确需人类亲自操作如登录、浏览器界面点击或业务拍板时才输出 `【结论: NEED_HUMAN】`）"
             }
             PromptLocale::EnUs => {
-                "Direct action mode (W2 · execute local service/environment commands or external MCP tool calls directly with no git worktree or merge step; do NOT edit existing project source files. For background services that must survive across turns, NEVER rely on bare shell `&` (ephemeral turn child processes are reaped on exit) — use Docker containers or a fully session-detached daemon verified from a fresh subshell. If blocked by an upstream environment/service issue a teammate can fix, NEVER dump terminal commands onto the user — report the concrete failure and append a standalone `[NEXT: @role/member concrete fix]` line for automatic handoff; reserve `【结论: NEED_HUMAN】` strictly for genuinely human-only actions such as logins, browser UI clicks, or product decisions)"
+                "Direct action mode (W2 · execute local diagnostic/service/environment commands or external MCP tool calls directly with no git worktree or merge step; do NOT edit existing project source files. Keep durable configs/scripts in a persistent directory; for background services that must survive across turns, NEVER rely on bare `&` or process-group-bound `nohup ... &` (reaped on turn exit) — use a container, OS service manager, or a fully session-detached daemon verified end-to-end from a fresh subshell. If blocked by an upstream environment/service issue a teammate can fix, NEVER dump terminal commands onto the user — report the concrete failure and append a standalone `[NEXT: @role/member concrete fix]` line for automatic handoff; reserve `【结论: NEED_HUMAN】` strictly for genuinely human-only actions such as logins, browser UI clicks, or product decisions)"
             }
         }
     } else if is_blank_sandbox {
@@ -300,16 +300,16 @@ pub fn build_review_prompt(
 
     let verdict_instruction = match (locale, has_review_mcp) {
         (PromptLocale::ZhCn, true) => {
-            "请调用 One 平台 MCP 工具 `submit_review_verdict` 提交结构化结论（`verdict` 选 `approved` 或 `changes_requested`，`summary` 写清实测项与具体问题，需返工时在 `target_unit_ids` 填写对应 `unit_id`，在 `checks_run` 列出执行的验证命令）；提交后简短回复即可，无需手写文本标签。"
+            "请调用 One 平台 MCP 工具 `submit_review_verdict` 提交三态正交结构化结论：\n- `approved`：验收目标全部达成且实测通过，可交付（**严禁对 0 产出或因环境阻塞停机的工单标 `approved`**）；\n- `changes_requested`：当前单元自身代码/产物存在缺陷需返工（在 `target_unit_ids` 填写对应 `unit_id`）；\n- `blocked_upstream`：当前单元本身无缺陷、因上游交付或外部环境前置未就绪而诚实停机（**不扣当前成员分、不耗返工轮次**，请在 `blocker_role` 填负责修复的上游角色如 `execution`）。\n同时在 `summary` 写清实测项与结论、在 `checks_run` 列出执行的验证命令；提交后简短回复即可，无需手写文本标签。"
         }
         (PromptLocale::EnUs, true) => {
-            "Call the One platform MCP tool `submit_review_verdict` to record your structured verdict (`verdict`: `approved` or `changes_requested`, `summary` with checks and findings, optional `target_unit_ids` for rework, and `checks_run` listing commands executed); then finish with a brief reply without text verdict tags."
+            "Call the One platform MCP tool `submit_review_verdict` with one of three orthogonal verdicts:\n- `approved`: acceptance criteria met and tests pass for delivery (**NEVER mark `approved` on incomplete work stopped by an environment blocker**);\n- `changes_requested`: defects in this unit's own deliverable require rework (set `target_unit_ids`);\n- `blocked_upstream`: unit stopped cleanly due to a broken upstream deliverable or external environment prerequisite (not this unit's defect — preserves state without consuming rework budget; set `blocker_role` such as `execution`).\nInclude checks and findings in `summary` and executed commands in `checks_run`; finish briefly without text verdict tags."
         }
         (PromptLocale::ZhCn, false) => {
-            "并在回复最后一行附带如下结构化结论标记之一：\n- 若实测与审查通过、可交付：`[VERDICT: APPROVED]`\n- 若发现缺陷需返回讨论对齐并返工：`[VERDICT: CHANGES_REQUESTED | TARGETS: <需返工的 unit_id，多个用逗号分隔>]`"
+            "并在回复最后一行附带如下三态结构化结论标记之一（严禁对因前置阻塞而未达标的工单标 APPROVED）：\n- 若实测与审查全部达标、可交付：`[VERDICT: APPROVED]`\n- 若当前单元自身存在缺陷需返工：`[VERDICT: CHANGES_REQUESTED | TARGETS: <需返工的 unit_id，多个用逗号分隔>]`\n- 若非当前单元缺陷，而是上游交付或外部环境未就绪阻塞：`[VERDICT: BLOCKED_UPSTREAM | ROLE: <负责修复的上游角色如 execution>]`"
         }
         (PromptLocale::EnUs, false) => {
-            "End your reply with one structured verdict line:\n- If tests and review pass for delivery: `[VERDICT: APPROVED]`\n- If defects require alignment and rework: `[VERDICT: CHANGES_REQUESTED | TARGETS: <comma-separated unit_id list>]`"
+            "End your reply with one structured verdict line (never mark APPROVED on incomplete work blocked by a prerequisite):\n- If acceptance criteria and tests pass for delivery: `[VERDICT: APPROVED]`\n- If defects in this unit require rework: `[VERDICT: CHANGES_REQUESTED | TARGETS: <comma-separated unit_id list>]`\n- If blocked by an upstream deliverable or external environment prerequisite (not this unit's defect): `[VERDICT: BLOCKED_UPSTREAM | ROLE: <upstream role e.g. execution>]`"
         }
     };
 
@@ -550,6 +550,41 @@ pub fn build_chat_sandbox_rework_context(order: &WorkOrder, locale: PromptLocale
         .map(|u| format!("`{}` ({})", u.id, u.title.trim()))
         .collect();
 
+    if order.is_paused_by_upstream_blocker() {
+        return match locale {
+            PromptLocale::ZhCn => format!(
+                "【上游阻塞暂停中的沙箱工单（恢复不消耗返工次数）】\n\
+                - 工单 ID：`{}`｜标题：{}\n\
+                - 已保留的沙箱单元：{}\n\
+                - 审查确认的上游阻塞原因：{}\n\
+                - **恢复与自愈规则**：\n\
+                  1. 若上游环境或前置条件尚未修复且属于本机可执行操作（查状态、起停服务、修配置等），严禁把终端命令甩给用户手动跑——负责该环节的成员请直接调用 `launch_work_order(access_mode=\"action\")` 自动修好并验证存活，或输出 `[NEXT: @上游角色或成员 具体修复事项]` 移交修复。\n\
+                  2. 一旦上游前置条件已恢复就绪，直接调用 `rework_work_order`（参数 `order_id=\"{}\"`、`feedback` 写清环境恢复状态与续跑约束）在原沙箱原地恢复续跑（不会消耗返工额度、不会重复新建工单）。\n\
+                  3. 仅当确需人类亲自操作（如登录、浏览器界面点击或业务拍板）时才输出 `【结论: NEED_HUMAN】`。",
+                order.id,
+                order.title.trim(),
+                unit_ids.join("、"),
+                if review_note.is_empty() { "见上文审查意见" } else { &review_note },
+                order.id,
+            ),
+            PromptLocale::EnUs => format!(
+                "[Sandbox WorkOrder Paused by Upstream Blocker (Resuming Consumes 0 Rework Rounds)]\n\
+                - Order ID: `{}` | Title: {}\n\
+                - Preserved sandbox units: {}\n\
+                - Confirmed upstream blocker: {}\n\
+                - **Recovery & Resume Rules**:\n\
+                  1. If the upstream prerequisite is not yet fixed and can be repaired locally (diagnostics, service startup, config fixes), NEVER dump terminal commands onto the user — run `launch_work_order(access_mode=\"action\")` directly if in your scope, or emit `[NEXT: @role/member concrete fix]` to hand off recovery.\n\
+                  2. Once the prerequisite is ready, call `rework_work_order` (`order_id=\"{}\"` with updated readiness context in `feedback`) to resume inside the existing sandbox without consuming rework budget or creating a duplicate order.\n\
+                  3. Reserve `【结论: NEED_HUMAN】` strictly for genuinely human-only steps (logins, GUI/browser clicks, product decisions).",
+                order.id,
+                order.title.trim(),
+                unit_ids.join(", "),
+                if review_note.is_empty() { "See reviewer message above" } else { &review_note },
+                order.id,
+            ),
+        };
+    }
+
     match locale {
         PromptLocale::ZhCn => format!(
             "【待原沙箱返工工单】\n\
@@ -559,7 +594,7 @@ pub fn build_chat_sandbox_rework_context(order: &WorkOrder, locale: PromptLocale
             - 最近审查/测试打回意见：{}\n\
             - **协作与返工规则**：\n\
               1. 若缺陷定位清晰且与既有方案无冲突，请调用 `rework_work_order` 工具（参数 `order_id=\"{}\"`、`feedback` 写清本次修复要点；若无 MCP 工具则在回复末尾单独一行输出 `[WORK_REWORK: {{\"order_id\":\"{}\",\"feedback\":\"本次针对审查意见的修复要点\"}}]`）。系统将在原沙箱内直接返工并在修复后自动复审，不会重复新建工单。\n\
-              2. 若对审查结论或修复方案存在分歧，请直接在群内与审查/相关成员讨论对齐；仅当需要用户拍板业务取舍时输出 `【结论: NEED_HUMAN】`。",
+              2. 若实际阻塞来自上游队友的交付或本机环境问题，严禁把终端命令甩给用户执行，应先输出 `[NEXT: @上游角色或成员 具体修复事项]` 自动移交修好后再续跑；若对审查结论或修复方案存在分歧，在群内讨论对齐；仅当确需人类亲自操作或拍板业务取舍时输出 `【结论: NEED_HUMAN】`。",
             order.id,
             order.title.trim(),
             order.rework_count + 1,
@@ -577,7 +612,7 @@ pub fn build_chat_sandbox_rework_context(order: &WorkOrder, locale: PromptLocale
             - Latest review/QA feedback: {}\n\
             - **Alignment & Rework Rules**:\n\
               1. If the findings are clear and actionable, call `rework_work_order` (`order_id=\"{}\"` with concise `feedback`; or without MCP emit standalone `[WORK_REWORK: {{\"order_id\":\"{}\",\"feedback\":\"Concise fixes to apply\"}}]`). One will resume inside the existing sandbox and re-run review automatically.\n\
-              2. If the findings need technical discussion with the reviewer/architect first, align in chat before reworking; only emit `【结论: NEED_HUMAN】` when user trade-off approval is required.",
+              2. If blocked by an upstream teammate's deliverable or local environment issue, NEVER dump terminal commands onto the user — emit `[NEXT: @role/member concrete fix]` to trigger automatic upstream repair first; otherwise align in chat and reserve `【结论: NEED_HUMAN】` strictly for genuinely human-only steps or trade-off sign-off.",
             order.id,
             order.title.trim(),
             order.rework_count + 1,

@@ -242,11 +242,14 @@ impl WorkbenchToolGroup {
                 .list_orders()
                 .ok()
                 .and_then(|orders| {
-                    orders
+                    let room_orders: Vec<_> = orders
                         .into_iter()
+                        .filter(|o| o.source_room_id == scope.room_id)
+                        .collect();
+                    room_orders
+                        .iter()
                         .find(|o| {
-                            o.source_room_id == scope.room_id
-                                && o.status == WorkOrderStatus::AwaitingRework
+                            o.status == WorkOrderStatus::AwaitingRework
                                 && (o.parent_agent_id.is_empty()
                                     || o.parent_agent_id == scope.agent_id
                                     || o.stages.iter().any(|st| {
@@ -254,9 +257,17 @@ impl WorkbenchToolGroup {
                                             && st.units.iter().any(|u| u.agent_id == scope.agent_id)
                                     }))
                         })
-                        .map(|o| o.id)
+                        .or_else(|| {
+                            room_orders
+                                .iter()
+                                .find(|o| o.is_paused_by_upstream_blocker())
+                        })
+                        .map(|o| o.id.clone())
                 })
-                .ok_or_else(|| "No active AwaitingRework WorkOrder found in this room".to_string())?
+                .ok_or_else(|| {
+                    "No active AwaitingRework or upstream-blocked Paused WorkOrder found in this room"
+                        .to_string()
+                })?
         };
 
         let order = self
@@ -300,9 +311,10 @@ impl WorkbenchToolGroup {
         {
             Some("approved") => "approved".to_string(),
             Some("changes_requested") => "changes_requested".to_string(),
+            Some("blocked_upstream") => "blocked_upstream".to_string(),
             _ => {
                 return Err(
-                    "Invalid `verdict`: must be strictly \"approved\" or \"changes_requested\"."
+                    "Invalid `verdict`: must be strictly \"approved\", \"changes_requested\", or \"blocked_upstream\"."
                         .to_string(),
                 )
             }
@@ -354,18 +366,27 @@ impl WorkbenchToolGroup {
             })
             .unwrap_or_default();
 
+        let blocker_role = args
+            .get("blocker_role")
+            .and_then(|v| v.as_str())
+            .and_then(parse_role_enum)
+            .unwrap_or("")
+            .to_string();
+
         effects.review_verdict = Some(McpReviewVerdict {
             verdict: verdict.clone(),
             summary,
             target_unit_ids: target_unit_ids.clone(),
             checks_run,
+            blocker_role: blocker_role.clone(),
         });
 
         tracing::info!(
-            "[mcp:submit_review_verdict] agent={} verdict={} targets={}",
+            "[mcp:submit_review_verdict] agent={} verdict={} targets={} blocker_role={}",
             scope.agent_id,
             verdict,
             target_unit_ids.len(),
+            blocker_role,
         );
 
         Ok(format!(
@@ -380,14 +401,14 @@ impl PlatformToolGroup for WorkbenchToolGroup {
         if scope.allow_workbench {
             tools.push(McpToolSpec {
                 name: "launch_work_order",
-                description: "Request One execution through the platform's 4-level side-effect control plane (group chat itself stays read-only): (1) `read` (R0): pure read-only research, analysis, or review — starts immediately with zero approval; (2) `additive` (W1): pure new output files/folder (new report, doc, spreadsheet, or standalone new project subdir; never edits existing files) — starts immediately without git worktree or merge delivery (One isolates outputs in a fresh folder when the workspace already contains files); (3) `action` (W2): local service/environment setup or external tool/MCP action that does NOT modify existing project source files — asks one lightweight click under standard policy, runs directly without git worktree or merge delivery, and hands off `next_role` automatically; (4) `mutate` (W3): modifying or overwriting existing project files/code — runs in an isolated sandbox (`git_worktree` / `file_asset`) with diff review and delivery confirmation.",
+                description: "Request One execution through the platform's 4-level side-effect control plane (group chat itself stays read-only; NEVER dump host-runnable shell commands onto the user when you can run `action` here): (1) `read` (R0): pure file/doc/web read-only research or analysis (NO terminal/shell access) — starts immediately; (2) `additive` (W1): pure new output files/folder (new report, doc, spreadsheet, or standalone new project subdir; never edits existing files) — starts immediately without git worktree or merge delivery; (3) `action` (W2): ANY local shell/CLI command (including read-only environment probes, local service/daemon ops, or external MCP tool calls) that does NOT modify existing project source files — starts immediately under standard policy with zero worktree/merge overhead (runtime still gates destructive/irreversible ops) and hands off `next_role` automatically; (4) `mutate` (W3): modifying or overwriting existing project files/code — runs in an isolated sandbox (`git_worktree` / `file_asset`) with diff review and delivery confirmation.",
                 input_schema: json!({
                     "type": "object",
                     "properties": {
                         "access_mode": {
                             "type": "string",
                             "enum": ["read", "additive", "action", "mutate"],
-                            "description": "Physical side-effect level: `read` (zero side effects, immediate), `additive` (new files/folder only, never modifies existing assets, direct output, immediate), `action` (local service/command or external MCP tool action without editing existing source files, direct execution, no worktree/merge), or `mutate` (modifies existing local files/code in an isolated sandbox with delivery confirmation)."
+                            "description": "Physical side-effect level: `read` (file/doc/web read-only ONLY, zero shell access, immediate), `additive` (new files/folder only, never modifies existing assets, direct output, immediate), `action` (ANY local shell/probe/service command or external MCP tool action without editing existing source files, direct execution, immediate under standard policy, no worktree/merge), or `mutate` (modifies existing local files/code in an isolated sandbox with start & delivery confirmation)."
                         },
                         "title": {
                             "type": "string",
@@ -439,7 +460,7 @@ impl PlatformToolGroup for WorkbenchToolGroup {
             });
             tools.push(McpToolSpec {
                 name: "rework_work_order",
-                description: "Continue fixing an existing blocked Workbench sandbox WorkOrder in place after review feedback.",
+                description: "Continue fixing an existing blocked or upstream-paused Workbench sandbox WorkOrder in place without creating a duplicate order.",
                 input_schema: json!({
                     "type": "object",
                     "properties": {
@@ -471,17 +492,22 @@ impl PlatformToolGroup for WorkbenchToolGroup {
                     "properties": {
                         "verdict": {
                             "type": "string",
-                            "enum": ["approved", "changes_requested"],
-                            "description": "`approved` when tests and code review pass for delivery; `changes_requested` when defects require alignment and rework."
+                            "enum": ["approved", "changes_requested", "blocked_upstream"],
+                            "description": "`approved` when deliverables meet acceptance criteria for delivery; `changes_requested` when defects in this unit's own deliverables require rework; `blocked_upstream` when the unit stopped cleanly due to a broken upstream deliverable or external environment prerequisite (not a defect in this unit — preserves sandbox without penalizing the unit and routes recovery to `blocker_role`)."
                         },
                         "summary": {
                             "type": "string",
-                            "description": "Concise executive markdown summary (3-6 bullets: verdict, key checks passed/failed, concrete blocking defects; no step-by-step troubleshooting narration)."
+                            "description": "Concise executive markdown summary (3-6 bullets: verdict, key checks passed/failed, concrete blocking defects or upstream prerequisite; no step-by-step troubleshooting narration)."
                         },
                         "target_unit_ids": {
                             "type": "array",
                             "items": { "type": "string" },
                             "description": "Optional specific prior-stage `unit_id` values requiring rework when verdict is `changes_requested`."
+                        },
+                        "blocker_role": {
+                            "type": "string",
+                            "enum": ["", "execution", "planning", "research", "creative", "review", "general"],
+                            "description": "Optional canonical upstream role responsible for fixing the prerequisite when verdict is `blocked_upstream` (e.g. `execution` for local service/runtime setup)."
                         },
                         "checks_run": {
                             "type": "array",

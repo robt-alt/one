@@ -133,12 +133,14 @@ pub struct McpLearningSuggestion {
 }
 
 /// Structured review verdict submitted by a Workbench Review/QA agent via `submit_review_verdict`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct McpReviewVerdict {
     pub verdict: String,
     pub summary: String,
     pub target_unit_ids: Vec<String>,
     pub checks_run: Vec<String>,
+    /// Optional canonical upstream role responsible for fixing a `blocked_upstream` prerequisite.
+    pub blocker_role: String,
 }
 
 /// Room-scoped collaborative document created or revised during a turn via `write_room_doc`.

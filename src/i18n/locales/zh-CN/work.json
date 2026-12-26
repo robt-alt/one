@@ -63,7 +63,7 @@
   },
   "policy": {
     "gate_start_and_deliver": "智能风险门禁（默认推荐）",
-    "gate_start_and_deliver_desc": "纯只读调研/评审与开发后自动审查免审批运行；改文件工单在动工前与合入主目录前确认，沙箱内常规读写顺滑执行、遇提权/越界/外部 MCP 时弹出审批",
+    "gate_start_and_deliver_desc": "纯只读调研、独立新增输出与本地轻量操作（排查/起服务/外部 MCP）自动直跑，高危不可逆命令由运行时强弹窗把关；修改已有源码的工单在动工前与合入主目录前确认",
     "per_stage": "逐阶段确认",
     "per_stage_desc": "启动前、每完成一个职责阶段以及最终交付前均暂停确认；沙箱内常规读写自动放行，遇提权或越界操作时弹出审批",
     "supervised": "严格审批模式",
@@ -173,6 +173,7 @@
     "parentSummaryHint": "子 Agent 仅向父负责；下方可按需展开各子单元原始产出与 Diff",
     "reviewApproved": "审查通过",
     "reviewRejected": "审查打回",
+    "reviewBlockedUpstream": "上游阻塞",
     "reviewUncertain": "待人工裁定",
     "artifactsTitle": "变更产物（{{count}}）",
     "noArtifacts": "本轮尚无文件变更",

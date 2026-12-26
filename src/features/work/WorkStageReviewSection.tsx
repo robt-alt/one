@@ -39,6 +39,7 @@ export const WorkStageReviewSection: React.FC<WorkStageReviewSectionProps> = ({
   const verdictLabel = (verdict: string): string => {
     if (verdict === "approved") return t("work:detail.reviewApproved");
     if (verdict === "changes_requested") return t("work:detail.reviewRejected");
+    if (verdict === "blocked_upstream") return t("work:detail.reviewBlockedUpstream");
     return t("work:detail.reviewUncertain");
   };
 
@@ -72,11 +73,13 @@ export const WorkStageReviewSection: React.FC<WorkStageReviewSectionProps> = ({
         // Each completed review round persists exactly `stage.units.length` rows
         // (`ORDER BY id DESC`), so slicing preserves co-reviewers even if two units share an agent.
         const latestReviews = stage.reviews.slice(0, Math.max(1, stage.units.length));
-        const aggVerdict = latestReviews.some((r) => r.verdict === "changes_requested")
-          ? "changes_requested"
-          : latestReviews.every((r) => r.verdict === "approved")
-            ? "approved"
-            : "uncertain";
+        const aggVerdict = latestReviews.some((r) => r.verdict === "blocked_upstream")
+          ? "blocked_upstream"
+          : latestReviews.some((r) => r.verdict === "changes_requested")
+            ? "changes_requested"
+            : latestReviews.every((r) => r.verdict === "approved")
+              ? "approved"
+              : "uncertain";
         const previewText = latestReviews
           .map((rev) => {
             const snippet = buildOneLinePreview(rev.summary);
