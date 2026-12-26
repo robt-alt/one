@@ -14,6 +14,7 @@ use crate::application::work::{ChatHandoffSink, WorkService};
 use crate::domain::message::{attach_sys_msg, sys_meta, Attachment, Message};
 use crate::domain::milestone::CreateMilestoneInput;
 use crate::domain::orchestration::directives::extract_mentions;
+use crate::domain::orchestration::prompt_templates::PromptLocale;
 use crate::domain::orchestration::routing_pipeline::{
     evaluate_ingress_routing, IngressAction, IngressContext,
 };
@@ -31,6 +32,18 @@ use crate::infra::sqlite::{
 };
 use crate::shared::error::{AppError, AppResult};
 use crate::shared::events::{DomainEvent, EventBus};
+
+/// Concurrency mode for dispatching a multi-member turn wave.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum WaveExecutionMode {
+    /// Run all targets concurrently (used for greetings/roll-call `broadcast`, manual
+    /// `trigger_all`, and internal Role Huddle peer waves).
+    Parallel,
+    /// Run targets sequentially one after another: `target_ids[0]` leads first and persists
+    /// its reply, then each subsequent member sees the lead's message and responds directly
+    /// with commentary/critique instead of writing parallel overlapping essays.
+    Sequential,
+}
 
 /// Public orchestration facade for user messages, manual member triggers, room pausing, and wave dispatch.
 #[derive(Clone)]
@@ -319,6 +332,7 @@ impl OrchestratorService {
             "user",
             &user_display,
             admin_managed,
+            WaveExecutionMode::Sequential,
         );
         Ok(())
     }
@@ -406,18 +420,20 @@ impl OrchestratorService {
         let svc = self.clone();
         let rid = room_id.to_string();
         let abort_handle = spawn_background(async move {
-            svc.run_agent_turn(
-                rid,
-                agent_id,
-                hop,
-                trace_id,
-                parent_id,
-                "user".to_string(),
-                triggered_by_name,
-                admin_managed,
-                Some(msg_id),
-            )
-            .await;
+            let _ = svc
+                .run_agent_turn(
+                    rid,
+                    agent_id,
+                    hop,
+                    trace_id,
+                    parent_id,
+                    "user".to_string(),
+                    triggered_by_name,
+                    admin_managed,
+                    Some(msg_id),
+                    None,
+                )
+                .await;
         });
         self.state.track_handle(room_id, abort_handle);
         Ok(())
@@ -705,6 +721,11 @@ impl OrchestratorService {
         if !target_ids.is_empty() {
             let user_display = room.effective_user_label("我").to_string();
             let admin_managed = room.kind == "group" && room.admin_enabled && room.auto_relay;
+            let mode = if room.is_huddle() {
+                WaveExecutionMode::Parallel
+            } else {
+                WaveExecutionMode::Sequential
+            };
             self.dispatch_wave(
                 room_id,
                 target_ids,
@@ -714,6 +735,7 @@ impl OrchestratorService {
                 "user",
                 &user_display,
                 admin_managed,
+                mode,
             );
         } else {
             let svc = self.clone();
@@ -793,6 +815,7 @@ impl OrchestratorService {
                     "user",
                     &user_display,
                     false,
+                    WaveExecutionMode::Parallel,
                 );
             }
             return;
@@ -817,6 +840,11 @@ impl OrchestratorService {
                 target_ids,
                 admin_managed,
             } => {
+                let mode = if trigger_all || room.is_huddle() {
+                    WaveExecutionMode::Parallel
+                } else {
+                    WaveExecutionMode::Sequential
+                };
                 self.dispatch_wave(
                     room_id,
                     target_ids,
@@ -826,6 +854,7 @@ impl OrchestratorService {
                     "user",
                     &user_display,
                     admin_managed,
+                    mode,
                 );
             }
             IngressAction::DelegateToAdmin {
@@ -867,6 +896,7 @@ impl OrchestratorService {
         triggered_by_id: &str,
         triggered_by_name: &str,
         admin_managed: bool,
+        mode: WaveExecutionMode,
     ) {
         if target_ids.is_empty() {
             return;
@@ -874,24 +904,105 @@ impl OrchestratorService {
         if let Some(tid) = trace_id {
             self.state.register_wave_targets(tid, hop, &target_ids);
         }
+
+        // Main-group substantive multi-speaker waves run sequentially (Lead -> Commentator):
+        // speaker 0 leads first and posts to the room, then each subsequent member sees the
+        // lead's reply in unread context and responds directly instead of writing parallel
+        // overlapping essays.
+        if mode == WaveExecutionMode::Sequential && target_ids.len() >= 2 {
+            let svc = self.clone();
+            let rid = room_id.to_string();
+            let trig_id = triggered_by_id.to_string();
+            let trig_name = triggered_by_name.to_string();
+            let (_, locale) = self.state.build_local_provider_ctx();
+            let abort_handle = spawn_background(async move {
+                let mut prior_speakers: Vec<String> = Vec::new();
+                let mut current_parent_msg_id = parent_msg_id;
+                let mut halted = false;
+
+                for (idx, aid) in target_ids.into_iter().enumerate() {
+                    if idx > 0 {
+                        if !halted {
+                            halted = svc.state.is_trace_paused_for_goal_shift(trace_id)
+                                || RoomRepo::new(svc.state.db.clone())
+                                    .get(&rid)
+                                    .ok()
+                                    .flatten()
+                                    .map(|r| r.paused || r.is_dissolved())
+                                    .unwrap_or(true);
+                        }
+                        if halted {
+                            svc.state.discard_wave_member(trace_id, hop, &aid);
+                            continue;
+                        }
+                    }
+
+                    let relay_prior = if prior_speakers.is_empty() {
+                        None
+                    } else {
+                        Some(prior_speakers.clone())
+                    };
+                    let effective_trig_name = if prior_speakers.is_empty() {
+                        trig_name.clone()
+                    } else {
+                        match locale {
+                            PromptLocale::ZhCn => format!("{trig_name}（接力评议）"),
+                            PromptLocale::EnUs => format!("{trig_name} (Relay Commentary)"),
+                        }
+                    };
+
+                    let outcome = svc
+                        .run_agent_turn(
+                            rid.clone(),
+                            aid,
+                            hop,
+                            trace_id,
+                            current_parent_msg_id,
+                            trig_id.clone(),
+                            effective_trig_name,
+                            admin_managed,
+                            None,
+                            relay_prior,
+                        )
+                        .await;
+
+                    if outcome.triggered_human_gate {
+                        halted = true;
+                    }
+                    if !outcome.is_reroute {
+                        if let Some(mid) = outcome.posted_msg_id {
+                            current_parent_msg_id = Some(mid);
+                        }
+                        if !outcome.speaker_name.is_empty() {
+                            prior_speakers.push(outcome.speaker_name);
+                        }
+                    }
+                }
+            });
+            self.state.track_handle(room_id, abort_handle);
+            return;
+        }
+
         for aid in target_ids {
             let svc = self.clone();
             let rid = room_id.to_string();
             let trig_id = triggered_by_id.to_string();
             let trig_name = triggered_by_name.to_string();
             let abort_handle = spawn_background(async move {
-                svc.run_agent_turn(
-                    rid,
-                    aid,
-                    hop,
-                    trace_id,
-                    parent_msg_id,
-                    trig_id,
-                    trig_name,
-                    admin_managed,
-                    None,
-                )
-                .await;
+                let _ = svc
+                    .run_agent_turn(
+                        rid,
+                        aid,
+                        hop,
+                        trace_id,
+                        parent_msg_id,
+                        trig_id,
+                        trig_name,
+                        admin_managed,
+                        None,
+                        None,
+                    )
+                    .await;
             });
             self.state.track_handle(room_id, abort_handle);
         }

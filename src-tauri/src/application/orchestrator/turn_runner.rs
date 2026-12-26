@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use crate::application::memory::calibration_feedback::build_active_calibration_prompt;
 use crate::application::orchestrator::reply_processor::process_agent_reply_with_goal_policy;
 use crate::application::orchestrator::runtime_state::spawn_background;
-use crate::application::orchestrator::OrchestratorService;
+use crate::application::orchestrator::{OrchestratorService, WaveExecutionMode};
 use crate::application::references::registry::resolve_references;
 use crate::application::references::resolver::ResolveContext;
 use crate::application::work::{AgentWorkRequestOutcome, ChatReviewVerdictOutcome};
@@ -39,9 +39,9 @@ use crate::domain::orchestration::loop_detector::{extract_trace_nodes, TurnTrace
 use crate::domain::orchestration::prompt_builder::{
     build_cloned_dm_prompt, build_fetched_docs_prompt, build_fetched_room_docs_prompt,
     build_fetched_topics_prompt, build_incoming_handoff_section, build_room_doc_toc_lines,
-    build_turn_prompt_with_memory, compute_static_context_fingerprints,
-    format_role_huddle_status_section, GoalTurnPolicy, HANDOFF_AUTO_LINK_BUDGET_CHARS,
-    HANDOFF_AUTO_LINK_MAX_DOCS,
+    build_sequential_commentary_section, build_turn_prompt_with_memory,
+    compute_static_context_fingerprints, format_role_huddle_status_section, GoalTurnPolicy,
+    HANDOFF_AUTO_LINK_BUDGET_CHARS, HANDOFF_AUTO_LINK_MAX_DOCS,
 };
 use crate::domain::orchestration::prompt_templates::{render_template, PromptId, PromptLocale};
 use crate::domain::room_doc::{
@@ -77,6 +77,16 @@ use crate::shared::id::uid;
 use crate::shared::text::take_chars;
 use crate::shared::time::now_epoch;
 
+/// Summary of one executed agent turn used by sequential multi-speaker waves to pass
+/// lead context to commentators or halt cleanly on blocking human gates.
+#[derive(Debug, Default)]
+pub(super) struct TurnOutcome {
+    pub posted_msg_id: Option<i64>,
+    pub speaker_name: String,
+    pub is_reroute: bool,
+    pub triggered_human_gate: bool,
+}
+
 impl OrchestratorService {
     /// Execute a single agent's turn: build prompt, stream live progress, run up to 2 on-demand
     /// `[FETCH]` topic pulls, post-process reply/directives, persist state, and advance the relay wave.
@@ -88,10 +98,44 @@ impl OrchestratorService {
         hop: i32,
         trace_id: Option<i64>,
         parent_msg_id: Option<i64>,
+        triggered_by_id: String,
+        triggered_by_name: String,
+        admin_managed: bool,
+        replace_msg_id: Option<i64>,
+        sequential_prior_speakers: Option<Vec<String>>,
+    ) -> TurnOutcome {
+        let mut outcome = TurnOutcome::default();
+        self.run_agent_turn_inner(
+            room_id,
+            agent_id,
+            hop,
+            trace_id,
+            parent_msg_id,
+            triggered_by_id,
+            triggered_by_name,
+            admin_managed,
+            replace_msg_id,
+            sequential_prior_speakers,
+            &mut outcome,
+        )
+        .await;
+        outcome
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run_agent_turn_inner(
+        &self,
+        room_id: String,
+        agent_id: String,
+        hop: i32,
+        trace_id: Option<i64>,
+        parent_msg_id: Option<i64>,
         _triggered_by_id: String,
         triggered_by_name: String,
         admin_managed: bool,
         replace_msg_id: Option<i64>,
+        sequential_prior_speakers: Option<Vec<String>>,
+        turn_outcome: &mut TurnOutcome,
     ) {
         let lock = self.state.session_lock(&room_id, &agent_id);
         let _guard = lock.lock().await;
@@ -754,6 +798,13 @@ impl OrchestratorService {
         if let Some((_, ref work_ctx_block)) = active_room_work {
             prompt.push_str("\n\n");
             prompt.push_str(work_ctx_block);
+        }
+        if let Some(ref leads) = sequential_prior_speakers {
+            let cue = build_sequential_commentary_section(leads, prompt_locale);
+            if !cue.is_empty() {
+                prompt.push_str("\n\n");
+                prompt.push_str(&cue);
+            }
         }
 
         let live_session_id = Arc::new(StdMutex::new(provider_session_id.clone()));
@@ -1869,6 +1920,10 @@ impl OrchestratorService {
             self.state.discard_wave_member(trace_id, hop, &agent_id);
             return;
         };
+        turn_outcome.posted_msg_id = Some(out_msg.id);
+        turn_outcome.speaker_name = processed.display_name.clone();
+        turn_outcome.is_reroute = processed.reroute_dir.is_some();
+        turn_outcome.triggered_human_gate = pending_write_perm.is_some();
 
         if !mcp_effects.written_room_docs.is_empty() {
             let written_ids: Vec<i64> = mcp_effects.written_room_docs.iter().map(|d| d.id).collect();
@@ -2262,6 +2317,7 @@ impl OrchestratorService {
                     &processed.next_hint,
                     rr_hint,
                     processed.reply_done,
+                    processed.handoff_status == "NEED_HUMAN",
                 )
                 .await
         } else {
@@ -2321,6 +2377,7 @@ impl OrchestratorService {
                     &agent_id,
                     &processed.display_name,
                     false,
+                    WaveExecutionMode::Parallel,
                 );
             } else {
                 let mentioned_peers: Vec<String> = processed
@@ -2350,6 +2407,7 @@ impl OrchestratorService {
                         &agent_id,
                         &processed.display_name,
                         false,
+                        WaveExecutionMode::Parallel,
                     );
                 } else {
                     let svc = self.clone();
@@ -2379,6 +2437,19 @@ impl OrchestratorService {
         };
         let trace_nodes: Vec<TurnTraceNode> =
             extract_trace_nodes(&topic_msgs, &latest_room.admin_agent_id);
+        let effective_mentioned_ids: Vec<String> = processed
+            .mentioned_ids
+            .iter()
+            .filter(|id| !completion.pending_ids.contains(*id))
+            .cloned()
+            .collect();
+        let effective_handoff_status = if !processed.handoff_status.is_empty() {
+            processed.handoff_status.as_str()
+        } else if completion.complete && completion.any_need_human {
+            "NEED_HUMAN"
+        } else {
+            ""
+        };
         let relay = evaluate_relay_routing(&RelayContext {
             room: &latest_room,
             hop,
@@ -2387,8 +2458,8 @@ impl OrchestratorService {
             wave_hints: &completion.hints,
             wave_reroutes: &completion.reroutes,
             wave_all_done: completion.all_done,
-            handoff_status: &processed.handoff_status,
-            mentioned_ids: &processed.mentioned_ids,
+            handoff_status: effective_handoff_status,
+            mentioned_ids: &effective_mentioned_ids,
             next_hint: &processed.next_hint,
             admin_managed,
             pending_required_left: pending_req_left,
@@ -2425,6 +2496,7 @@ impl OrchestratorService {
                                 &agent_id,
                                 &processed.display_name,
                                 false,
+                                WaveExecutionMode::Parallel,
                             );
                         } else if relay.trace.matched_rule == "AllDoneStopRule"
                             || agent_id == latest_room.huddle_lead_agent_id
@@ -2443,6 +2515,11 @@ impl OrchestratorService {
                 next_hop,
                 admin_managed: next_managed,
             } => {
+                let mode = if latest_room.is_huddle() {
+                    WaveExecutionMode::Parallel
+                } else {
+                    WaveExecutionMode::Sequential
+                };
                 self.dispatch_wave(
                     &room_id,
                     target_ids,
@@ -2452,6 +2529,7 @@ impl OrchestratorService {
                     &agent_id,
                     &processed.display_name,
                     next_managed,
+                    mode,
                 );
             }
             RelayAction::HopLimitReached { max_hops } => {

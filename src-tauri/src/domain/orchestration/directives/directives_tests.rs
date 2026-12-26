@@ -210,3 +210,24 @@ fn key_mentions_and_structured_status_tags_parse_cleanly() {
         "NEED_HUMAN"
     );
 }
+
+#[test]
+fn extract_mentions_preserves_text_appearance_order_for_lead_selection() {
+    let members = vec![
+        mk_member("ag_2", "方案专家"),
+        mk_member("ag_3", "审核专家"),
+        mk_member("ag_7", "设计小芳"),
+    ];
+    // Even though `ag_2` appears before `ag_7` in the roster, mentioning `@设计小芳` first
+    // must keep `ag_7` at index 0 so she leads and `ag_2` comments second.
+    let ids = extract_mentions(
+        "由@设计小芳联动@方案专家并请@审核专家把关",
+        &members,
+        "",
+        false,
+    );
+    assert_eq!(
+        ids,
+        vec!["ag_7".to_string(), "ag_2".to_string(), "ag_3".to_string()]
+    );
+}

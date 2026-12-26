@@ -416,6 +416,38 @@ pub const HANDOFF_AUTO_LINK_MAX_DOCS: usize = 2;
 /// Maximum total character budget for auto-inlined room documents attached to a Handoff Card.
 pub const HANDOFF_AUTO_LINK_BUDGET_CHARS: usize = 12_000;
 
+/// Format a concise relay-commentary directive appended for sequential commentators (`idx >= 1`)
+/// in a main-group multi-speaker wave so they directly respond to the lead speaker's reply
+/// rather than duplicating an independent monologue from scratch.
+pub fn build_sequential_commentary_section(
+    prior_speakers: &[String],
+    locale: PromptLocale,
+) -> String {
+    let clean: Vec<&str> = prior_speakers
+        .iter()
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if clean.is_empty() {
+        return String::new();
+    }
+    match locale {
+        PromptLocale::ZhCn => {
+            let names = clean.join("、");
+            format!(
+                "【接力评议】本轮已由「{names}」牵头作答（完整发言见上方最新消息）。严禁复述对方已说过的要点；请直接针对其观点做点评、补充盲区、提出异议，或从你的专长视角往前推进。"
+            )
+        }
+        PromptLocale::EnUs => {
+            let names = clean.join(", ");
+            format!(
+                "[Relay Commentary] {names} already led this turn above. Do NOT repeat their points—directly critique, challenge, fill blind spots, or advance their reply from your specialty."
+            )
+        }
+    }
+}
+
 /// Render the pinned incoming Handoff Task Card + auto-linked room document full text(s)
 /// so the receiving agent combines the card, linked docs, and chat context to start immediately.
 pub fn build_incoming_handoff_section(

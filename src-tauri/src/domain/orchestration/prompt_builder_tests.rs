@@ -257,3 +257,23 @@ fn huddle_prompts_use_agent_first_protocol_without_main_group_human_boilerplate(
     assert!(!main_resume.contains("Bash/Write/Edit"));
     assert!(!main_resume.contains("launch_work_order"));
 }
+
+#[test]
+fn sequential_commentary_section_renders_bilingual_anti_repetition_directive() {
+    assert_eq!(
+        build_sequential_commentary_section(&[], PromptLocale::ZhCn),
+        ""
+    );
+    let zh = build_sequential_commentary_section(&["设计小芳".into()], PromptLocale::ZhCn);
+    assert!(zh.contains("【接力评议】"));
+    assert!(zh.contains("设计小芳"));
+    assert!(zh.contains("严禁复述"));
+
+    let en = build_sequential_commentary_section(
+        &["Designer".into(), "Planner".into()],
+        PromptLocale::EnUs,
+    );
+    assert!(en.contains("[Relay Commentary]"));
+    assert!(en.contains("Designer, Planner"));
+    assert!(en.contains("Do NOT repeat"));
+}

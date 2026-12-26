@@ -16,7 +16,7 @@ use crate::infra::sqlite::{settings_repo::SettingsRepo, Database};
 use crate::shared::events::EventBus;
 use crate::shared::paths::default_workspace_dir;
 
-/// Tracks completion state for one parallel wave `(trace_id, hop)`.
+/// Tracks completion state for one wave `(trace_id, hop)` (parallel or sequential).
 #[derive(Default)]
 pub(crate) struct WaveState {
     pub pending: HashSet<String>,
@@ -24,9 +24,10 @@ pub(crate) struct WaveState {
     pub hints: Vec<(String, String)>,
     pub reroutes: Vec<RerouteHint>,
     pub done_flags: Vec<bool>,
+    pub any_need_human: bool,
 }
 
-/// Completed wave summary returned when the last member in a parallel wave finishes.
+/// Wave progress summary returned after each member finishes.
 #[derive(Default)]
 pub(crate) struct WaveCompletion {
     pub complete: bool,
@@ -34,6 +35,9 @@ pub(crate) struct WaveCompletion {
     pub hints: Vec<(String, String)>,
     pub reroutes: Vec<RerouteHint>,
     pub all_done: bool,
+    pub any_need_human: bool,
+    /// Remaining wave member IDs still queued/running when `complete == false`.
+    pub pending_ids: Vec<String>,
 }
 
 /// Shared concurrency primitives, wave tracking, and cancellation registry for `OrchestratorService`.
@@ -269,6 +273,7 @@ impl OrchestratorState {
         next_hint: &str,
         reroute: Option<RerouteHint>,
         reply_done: bool,
+        need_human: bool,
     ) -> WaveCompletion {
         let wlock = self.wave_lock(trace_id);
         let _wguard = wlock.lock().await;
@@ -294,7 +299,9 @@ impl OrchestratorState {
             entry.reroutes.push(rr);
         }
         entry.done_flags.push(reply_done);
-        if entry.pending.is_empty() {
+        entry.any_need_human |= need_human;
+        let pending_ids: Vec<String> = entry.pending.iter().cloned().collect();
+        if pending_ids.is_empty() {
             if let Some(finished) = waves.remove(&(trace_id, hop)) {
                 let all_done =
                     !finished.done_flags.is_empty() && finished.done_flags.iter().all(|&f| f);
@@ -304,10 +311,15 @@ impl OrchestratorState {
                     hints: finished.hints,
                     reroutes: finished.reroutes,
                     all_done,
+                    any_need_human: finished.any_need_human,
+                    pending_ids: Vec::new(),
                 };
             }
         }
-        WaveCompletion::default()
+        WaveCompletion {
+            pending_ids,
+            ..Default::default()
+        }
     }
 }
 
@@ -318,3 +330,7 @@ where
 {
     crate::shared::runtime::spawn_abortable(fut)
 }
+
+#[cfg(test)]
+#[path = "runtime_state_tests.rs"]
+mod tests;

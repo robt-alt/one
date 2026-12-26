@@ -498,18 +498,22 @@ pub fn detect_hop1_prior_context(
         // 1. Prefer explicit `@Member` syntax inside the pending waiting-for-user hint.
         let mut handoff_ids = extract_mentions(next_hint, eligible_candidates, "", false);
 
-        // 2. Fallback: unambiguous collaborator alias mentioned in the pending hint.
+        // 2. Fallback: unambiguous collaborator alias mentioned in the pending hint,
+        //    preserving order of first appearance so the lead collaborator speaks first.
         if handoff_ids.is_empty() {
             let lower_hint = next_hint.to_lowercase();
-            handoff_ids = eligible_candidates
+            let mut alias_hits: Vec<(usize, String)> = eligible_candidates
                 .iter()
-                .filter(|m| {
+                .filter_map(|m| {
                     member_short_aliases(m)
                         .iter()
-                        .any(|alias| lower_hint.contains(&alias.to_lowercase()))
+                        .filter_map(|alias| lower_hint.find(&alias.to_lowercase()))
+                        .min()
+                        .map(|pos| (pos, m.agent.id.clone()))
                 })
-                .map(|m| m.agent.id.clone())
                 .collect();
+            alias_hits.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+            handoff_ids = alias_hits.into_iter().map(|(_, id)| id).collect();
         }
 
         // Ignore self-handoff pointing solely back to `prior_speaker_id` (already handled by `follow_up`).

@@ -312,8 +312,7 @@ pub fn extract_mentions(
     }
     pairs.sort_by_key(|(alias, _)| std::cmp::Reverse(alias.chars().count()));
 
-    let mut matched = Vec::new();
-    let mut seen = HashSet::new();
+    let mut matched_pos: HashMap<String, usize> = HashMap::new();
     let mut claimed_at_offsets: HashSet<usize> = HashSet::new();
     for (alias, aid) in pairs {
         let esc = regex::escape(&alias);
@@ -344,12 +343,23 @@ pub fn extract_mentions(
                 }
             }
             claimed_at_offsets.insert(at_start);
-            if seen.insert(aid.clone()) {
-                matched.push(aid.clone());
-            }
+            matched_pos
+                .entry(aid.clone())
+                .and_modify(|pos| {
+                    if at_start < *pos {
+                        *pos = at_start;
+                    }
+                })
+                .or_insert(at_start);
         }
     }
-    matched
+    // Preserve exact order of first appearance in text so the first-mentioned member leads.
+    let mut ordered: Vec<(usize, String)> = matched_pos
+        .into_iter()
+        .map(|(aid, pos)| (pos, aid))
+        .collect();
+    ordered.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    ordered.into_iter().map(|(_, aid)| aid).collect()
 }
 
 /// Replace internal ASCII member-key mentions (`@ag_1`, `<@ag_1>`, or `@ag_1 显示名`) outside

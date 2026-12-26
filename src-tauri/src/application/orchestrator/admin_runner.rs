@@ -478,6 +478,11 @@ impl OrchestratorService {
         }
 
         if !decision.next_ids.is_empty() {
+            let mode = if room.is_huddle() || decision.declared_intent == "broadcast" {
+                crate::application::orchestrator::WaveExecutionMode::Parallel
+            } else {
+                crate::application::orchestrator::WaveExecutionMode::Sequential
+            };
             self.dispatch_wave(
                 &room_id,
                 decision.next_ids,
@@ -487,6 +492,7 @@ impl OrchestratorService {
                 &admin_id,
                 &admin_name,
                 true,
+                mode,
             );
         } else if decision.done && !decision.intervene && room.is_active_huddle() {
             let svc = self.clone();

@@ -808,6 +808,7 @@ impl OrchestratorService {
             &lead.agent.id,
             lead.effective_name(),
             huddle.admin_enabled,
+            crate::application::orchestrator::WaveExecutionMode::Parallel,
         );
 
         tracing::info!(

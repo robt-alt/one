@@ -282,9 +282,9 @@ fn is_ascii_word_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
 
-fn ascii_whole_word_in(token: &str, haystack: &str) -> bool {
+fn ascii_whole_word_pos(token: &str, haystack: &str) -> Option<usize> {
     if token.is_empty() || haystack.len() < token.len() {
-        return false;
+        return None;
     }
     let mut start = 0;
     while let Some(rel) = haystack[start..].find(token) {
@@ -301,39 +301,44 @@ fn ascii_whole_word_in(token: &str, haystack: &str) -> bool {
             .map(|c| !is_ascii_word_char(c))
             .unwrap_or(true);
         if prev_ok && next_ok {
-            return true;
+            return Some(abs);
         }
         start = abs + token.len().max(1);
         while start < haystack.len() && !haystack.is_char_boundary(start) {
             start += 1;
         }
     }
-    false
+    None
 }
 
-/// Pure metadata-derived check: returns true if `member` is literally named in `root_text`
-/// via any full alias OR a unique non-role-label trailing nickname suffix (e.g. `"老王"` from
-/// `"开发老王"`, `"Alex"` from `"Dev Alex"`). Uses whole-word matching for ASCII tokens so
-/// single-word ASCII names never collide with unrelated words.
-pub(super) fn member_literally_named_in_text(
+/// Pure metadata-derived lookup returning the earliest byte offset where `member` is literally
+/// named in `root_text` via any full alias OR a unique non-role-label trailing nickname suffix
+/// (e.g. `"老王"` from `"开发老王"`, `"Alex"` from `"Dev Alex"`). Uses whole-word matching for
+/// ASCII tokens so single-word ASCII names never collide with unrelated words.
+pub(super) fn member_literal_mention_pos(
     member: &RoomMember,
     all_members: &[RoomMember],
     root_text: &str,
-) -> bool {
+) -> Option<usize> {
     let lower_root = root_text.to_lowercase();
     if lower_root.trim().is_empty() {
-        return false;
+        return None;
     }
+
+    let mut best: Option<usize> = None;
+    let mut record = |pos: usize| {
+        best = Some(best.map_or(pos, |cur| cur.min(pos)));
+    };
 
     for alias in member_short_aliases(member) {
         let lower_alias = alias.to_lowercase();
         let hit = if contains_cjk(&lower_alias) {
-            lower_root.contains(&lower_alias)
+            lower_root.find(&lower_alias)
         } else {
-            ascii_whole_word_in(&lower_alias, &lower_root)
+            ascii_whole_word_pos(&lower_alias, &lower_root)
         };
-        if hit {
-            return true;
+        if let Some(pos) = hit {
+            record(pos);
         }
     }
 
@@ -370,14 +375,14 @@ pub(super) fn member_literally_named_in_text(
         if role_zh.contains(&suf) || role_en.contains(&suf) {
             continue;
         }
-        let present = if is_cjk {
-            lower_root.contains(&suf)
+        let pos_opt = if is_cjk {
+            lower_root.find(&suf)
         } else {
-            ascii_whole_word_in(&suf, &lower_root)
+            ascii_whole_word_pos(&suf, &lower_root)
         };
-        if !present {
+        let Some(pos) = pos_opt else {
             continue;
-        }
+        };
         let match_count = all_members
             .iter()
             .filter(|m| {
@@ -387,10 +392,18 @@ pub(super) fn member_literally_named_in_text(
             })
             .count();
         if match_count == 1 {
-            return true;
+            record(pos);
         }
     }
-    false
+    best
+}
+
+pub(super) fn member_literally_named_in_text(
+    member: &RoomMember,
+    all_members: &[RoomMember],
+    root_text: &str,
+) -> bool {
+    member_literal_mention_pos(member, all_members, root_text).is_some()
 }
 
 pub(super) fn match_members_in_text<'a>(
@@ -648,16 +661,21 @@ impl AdminPostRule for IntentResolutionGuardRule {
             .map(|m| (m.agent.id.as_str(), m))
             .collect();
 
-        // 2. Grounded literal member names present in the model's selected `agents`
-        let named_in_agents: Vec<&RoomMember> = decision
+        // 2. Grounded literal member names present in the model's selected `agents`,
+        //    ordered by earliest appearance in the user's message so the first-named leads.
+        let mut named_with_pos: Vec<(usize, &RoomMember)> = decision
             .next_ids
             .iter()
             .filter_map(|id| by_id.get(id.as_str()).copied())
-            .filter(|m| {
-                member_literally_named_in_text(m, input.all_eligible, input.round_root_text)
+            .filter_map(|m| {
+                member_literal_mention_pos(m, input.all_eligible, input.round_root_text)
+                    .map(|pos| (pos, m))
             })
             .collect();
-        if !named_in_agents.is_empty() {
+        if !named_with_pos.is_empty() {
+            named_with_pos.sort_by_key(|(pos, _)| *pos);
+            let named_in_agents: Vec<&RoomMember> =
+                named_with_pos.into_iter().map(|(_, m)| m).collect();
             return apply_targets(decision, &named_in_agents, "grounded_named_agents");
         }
 

@@ -216,6 +216,38 @@ fn zero_wordlist_intent_resolution_covers_all_orthogonal_intents_and_regressions
     );
     assert_eq!(dec_multi.next_ids, vec!["ag_2".to_string(), "ag_3".to_string()]);
 
+    // Reversed user order puts the first-named specialist first as sequential lead
+    let dec_multi_rev = run_hop1(
+        &room,
+        &members,
+        r#"{"intent":"planning","agents":["ag_2","ag_7"]}"#,
+        "让设计小芳和方案专家一起碰撞一下这个范式",
+        &Hop1PriorContext::default(),
+    );
+    assert_eq!(dec_multi_rev.next_ids, vec!["ag_7".to_string(), "ag_2".to_string()]);
+
+    // Pending multi-member handoff preserves lead-first order even when model outputs roster order
+    let prior_design_lead_handoff = Hop1PriorContext {
+        prior_speaker_id: "ag_7".into(),
+        prior_speaker_name: "设计小芳".into(),
+        prior_summary: "拆解传统IM死穴".into(),
+        pending_handoff_ids: vec!["ag_7".into(), "ag_2".into()],
+        pending_handoff_names: vec!["设计小芳".into(), "方案专家".into()],
+        pending_handoff_hint: "由@设计小芳联动@方案专家重构".into(),
+        ..Default::default()
+    };
+    let dec_lead_order = run_hop1(
+        &room,
+        &members,
+        r#"{"intent":"follow_up","agents":["ag_2","ag_7"]}"#,
+        "我觉得有一点你说的很对，ai-ai拓扑更无损",
+        &prior_design_lead_handoff,
+    );
+    assert_eq!(
+        dec_lead_order.next_ids,
+        vec!["ag_7".to_string(), "ag_2".to_string()]
+    );
+
     // 7. Broadcast fills all eligible members; Others excludes prior speaker & companion
     let dec_bcast = run_hop1(
         &room,
