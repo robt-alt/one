@@ -49,6 +49,7 @@ cargo test --manifest-path src-tauri/Cargo.toml
 请同时遵循以下基本约定：
 
 - **单一职责（SRP）**：保持每个模块、组件和后端服务职责清晰内聚，将通用 UI 与工具逻辑沉淀到共享层复用，避免把多个无关职责揉进同一个文件。
+- **测试与正式代码物理分离**：严禁将单元测试体（如 Rust 的 `#[cfg(test)] mod tests { ... }` 或测试夹具）直接内联写在正式生产代码文件中；Rust 单元测试统一放在同级独立 `*_tests.rs` 文件中（正式文件末尾仅保留 `#[cfg(test)] #[path = "..._tests.rs"] mod tests;` 挂载声明），前端测试统一使用独立 `*.test.ts` / `*.test.tsx` 文件。
 - **中英文国际化一致**：所有新增或修改的界面文案请同步维护 `zh-CN` 与 `en-US` 两套词条，不要在组件中硬编码面向用户的展示文本。
 - **保持本地隐私与干净提交**：请勿提交本机绝对路径、个人密钥/证书、测试数据库或无关的格式化噪音；每个 PR 尽量聚焦一个明确主题。
 - **提交信息建议**：推荐采用 Conventional Commits 风格（如 `feat:`、`fix:`、`docs:`、`refactor:`、`chore:`）。
@@ -102,6 +103,7 @@ cargo test --manifest-path src-tauri/Cargo.toml
 Please keep these guidelines in mind:
 
 - **Single Responsibility (SRP)**: Keep modules, UI components, and backend services focused on one clear responsibility, reusing shared primitives instead of duplicating logic.
+- **Separate Test & Production Files**: Never inline unit test bodies (such as Rust `#[cfg(test)] mod tests { ... }` blocks or test fixtures) inside production source files. Place Rust unit tests in sibling `*_tests.rs` files (keeping only `#[cfg(test)] #[path = "..._tests.rs"] mod tests;` in the source file), and use standalone `*.test.ts` / `*.test.tsx` files for frontend tests.
 - **Bilingual i18n Parity**: Keep `zh-CN` and `en-US` locale strings completely in sync—avoid hardcoded user-facing copy in UI components.
 - **Privacy & Clean Diffs**: Never commit local absolute paths, private keys/certificates, database files, or unrelated formatting changes. Keep each PR focused on a single topic.
 - **Commit Messages**: Conventional Commits (`feat:`, `fix:`, `docs:`, `refactor:`, `chore:`) are appreciated.
