@@ -121,19 +121,46 @@ pub fn format_hop1_prior_block(prior_ctx: &Hop1PriorContext, locale: PromptLocal
         let id = prior_ctx.prior_speaker_id.trim();
         let name = prior_ctx.prior_speaker_name.trim();
         let summary = prior_ctx.prior_summary.trim();
-        match locale {
-            PromptLocale::ZhCn => {
-                if summary.is_empty() {
-                    parts.push(format!("【上轮发言者】{id}({name})"));
-                } else {
-                    parts.push(format!("【上轮发言者】{id}({name})：{summary}"));
+        if prior_ctx.prior_awaiting_user && !prior_ctx.has_pending_handoff() {
+            let tail = prior_ctx.prior_awaiting_tail.trim();
+            let detail = if !tail.is_empty() { tail } else { summary };
+            match locale {
+                PromptLocale::ZhCn => {
+                    if detail.is_empty() {
+                        parts.push(format!("【上轮待用户拍板】{id}({name}) 正在等你确认"));
+                    } else {
+                        parts.push(format!(
+                            "【上轮待用户拍板】{id}({name}) 正在等你确认：{detail}"
+                        ));
+                    }
+                }
+                PromptLocale::EnUs => {
+                    if detail.is_empty() {
+                        parts.push(format!(
+                            "[Awaiting User Decision] {id}({name}) is waiting for your confirmation"
+                        ));
+                    } else {
+                        parts.push(format!(
+                            "[Awaiting User Decision] {id}({name}) is waiting for your confirmation: {detail}"
+                        ));
+                    }
                 }
             }
-            PromptLocale::EnUs => {
-                if summary.is_empty() {
-                    parts.push(format!("[Prior Speaker] {id}({name})"));
-                } else {
-                    parts.push(format!("[Prior Speaker] {id}({name}): {summary}"));
+        } else {
+            match locale {
+                PromptLocale::ZhCn => {
+                    if summary.is_empty() {
+                        parts.push(format!("【上轮发言者】{id}({name})"));
+                    } else {
+                        parts.push(format!("【上轮发言者】{id}({name})：{summary}"));
+                    }
+                }
+                PromptLocale::EnUs => {
+                    if summary.is_empty() {
+                        parts.push(format!("[Prior Speaker] {id}({name})"));
+                    } else {
+                        parts.push(format!("[Prior Speaker] {id}({name}): {summary}"));
+                    }
                 }
             }
         }
@@ -316,10 +343,25 @@ pub fn build_admin_prompt(
         }
     }
     if prior_ctx.has_prior_speaker() {
-        extra_blocks.push_str(&format!(
-            "【上轮发言者（追问/质疑默认承接对象）】{}\n",
-            prior_ctx.prior_speaker_name
-        ));
+        if prior_ctx.prior_awaiting_user && !prior_ctx.has_pending_handoff() {
+            let tail = prior_ctx.prior_awaiting_tail.trim();
+            if tail.is_empty() {
+                extra_blocks.push_str(&format!(
+                    "【上轮待用户拍板（确认/回答其提议或追问默认承接对象）】{}\n",
+                    prior_ctx.prior_speaker_name
+                ));
+            } else {
+                extra_blocks.push_str(&format!(
+                    "【上轮待用户拍板（确认/回答其提议或追问默认承接对象）】{}（{}）\n",
+                    prior_ctx.prior_speaker_name, tail
+                ));
+            }
+        } else {
+            extra_blocks.push_str(&format!(
+                "【上轮发言者（追问/质疑默认承接对象）】{}\n",
+                prior_ctx.prior_speaker_name
+            ));
+        }
     } else if prior_ctx.has_prior_turn_steps() {
         let steps_desc: Vec<String> = prior_ctx
             .prior_turn_steps
@@ -503,10 +545,17 @@ pub fn build_hop1_intent_rules(
     match locale {
         PromptLocale::ZhCn => {
             if include_non_task && has_prior_speaker {
-                lines.push(
-                    "   - \"follow_up\"：直接回应【上轮发言者】（追问、质疑/反问其输出异常或不满、补充信息、要求其解释/修改/继续）"
-                        .to_string(),
-                );
+                if has_pending_handoff {
+                    lines.push(
+                        "   - \"follow_up\"：直接回应【上轮发言者】（追问、质疑/反问其输出异常或不满、补充信息、要求其解释/修改/继续）"
+                            .to_string(),
+                    );
+                } else {
+                    lines.push(
+                        "   - \"follow_up\"：直接回应【上轮发言者/待拍板者】（同意/确认其提议、回答其提问、追问、质疑/反问其输出异常或不满、补充信息、要求其解释/修改/继续）"
+                            .to_string(),
+                    );
+                }
             }
             for &rk in active_roles {
                 lines.push(format!("   - \"{rk}\"：{}", hop1_role_routing_hint(rk, locale)));
@@ -541,10 +590,17 @@ pub fn build_hop1_intent_rules(
         }
         PromptLocale::EnUs => {
             if include_non_task && has_prior_speaker {
-                lines.push(
-                    "   - \"follow_up\": replying directly to [Prior Speaker] (follow-up question, questioning/pushing back on their broken/incomplete reply, adding context, asking to explain/revise/continue)"
-                        .to_string(),
-                );
+                if has_pending_handoff {
+                    lines.push(
+                        "   - \"follow_up\": replying directly to [Prior Speaker] (follow-up question, questioning/pushing back on their broken/incomplete reply, adding context, asking to explain/revise/continue)"
+                            .to_string(),
+                    );
+                } else {
+                    lines.push(
+                        "   - \"follow_up\": replying directly to [Prior Speaker / Awaiting Decision] (approving/confirming their proposal, answering their question, follow-up question, questioning/pushing back on their broken/incomplete reply, adding context, asking to explain/revise/continue)"
+                            .to_string(),
+                    );
+                }
             }
             for &rk in active_roles {
                 lines.push(format!("   - \"{rk}\": {}", hop1_role_routing_hint(rk, locale)));

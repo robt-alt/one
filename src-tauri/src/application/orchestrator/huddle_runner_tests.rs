@@ -565,3 +565,51 @@ fn huddle_conclusion_protects_main_group_focus_unless_explicit_agent_handoff() {
     assert!(resume);
     assert!(hint.contains("审查专家"));
 }
+
+#[test]
+fn attach_huddle_conclusion_routing_meta_persists_status_summary_and_rendered_next_hint() {
+    let members: Vec<RoomMember> = vec![serde_json::from_value(json!({
+        "id": "ag_4",
+        "name": "开发专家",
+        "title": "execution",
+        "personality": "",
+        "avatar_emoji": "🤖",
+        "avatar_color": "#1456f0",
+        "provider": "codex",
+        "model": "",
+        "reasoning_effort": "",
+        "role_prompt": "",
+        "default_cwd": "",
+        "sandbox_mode": "readonly",
+        "enabled_skills": [],
+        "created_at": 0.0,
+        "updated_at": 0.0,
+        "room_nickname": "",
+        "display_name": "开发专家",
+        "last_seen_msg_id": 0,
+        "session": {
+            "provider_session_id": "",
+            "fork_from_session_id": "",
+            "turn_count": 0,
+            "status": "idle",
+            "last_error": ""
+        }
+    }))
+    .unwrap()];
+    let raw = "请拍板两个小问题。\n【结论: NEED_HUMAN】\n[SUMMARY: 待用户拍板是否先画 3 张核心主屏]\n[NEXT: 待确认后交 <@ag_4> 落地]";
+    let mut cmeta = Map::new();
+    attach_huddle_conclusion_routing_meta(&mut cmeta, raw, &members);
+
+    assert_eq!(
+        cmeta.get("handoff_status").and_then(|v| v.as_str()),
+        Some("NEED_HUMAN")
+    );
+    assert_eq!(
+        cmeta.get("summary").and_then(|v| v.as_str()),
+        Some("待用户拍板是否先画 3 张核心主屏")
+    );
+    assert_eq!(
+        cmeta.get("next_hint").and_then(|v| v.as_str()),
+        Some("待确认后交 @开发专家 落地")
+    );
+}

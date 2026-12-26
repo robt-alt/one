@@ -5,10 +5,12 @@ use std::sync::LazyLock;
 
 use crate::domain::agent::normalize_role_key;
 use crate::domain::message::Message;
-use crate::domain::orchestration::directives::extract_mentions;
+use crate::domain::orchestration::directives::{
+    extract_handoff_status, extract_mentions, sanitize_work_brief,
+};
 use crate::domain::orchestration::routing_pipeline::RuleTraceEntry;
 use crate::domain::room::{Room, RoomMember};
-use crate::shared::text::{clean_short, take_chars, truncate_chars};
+use crate::shared::text::{clean_short, strip_code, take_chars, truncate_chars};
 
 static FENCE_STRIP_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?is)^```(?:json)?\s*|\s*```$").unwrap());
@@ -41,6 +43,8 @@ pub struct Hop1PriorContext {
     pub prior_speaker_id: String,
     pub prior_speaker_name: String,
     pub prior_summary: String,
+    pub prior_awaiting_user: bool,
+    pub prior_awaiting_tail: String,
     pub pending_handoff_ids: Vec<String>,
     pub pending_handoff_names: Vec<String>,
     pub pending_handoff_hint: String,
@@ -125,6 +129,105 @@ pub fn summarize_agent_for_admin(msg: &Message, max_chars: usize) -> String {
         .find(|line| !line.is_empty() && !line.starts_with("```"))
         .unwrap_or_else(|| msg.content.trim());
     clean_short(first_line, max_chars, "[代码]")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MarkdownListKind {
+    None,
+    Bullet,
+    Numbered,
+}
+
+fn markdown_list_kind(line: &str) -> MarkdownListKind {
+    let t = line.trim_start();
+    if t.starts_with("- ") || t.starts_with("* ") || t.starts_with("• ") {
+        return MarkdownListKind::Bullet;
+    }
+    let digits = t.chars().take_while(|c| c.is_ascii_digit()).count();
+    if digits > 0 && digits <= 2 {
+        let rest = &t[digits..];
+        if rest.starts_with(". ")
+            || rest.starts_with(") ")
+            || rest.starts_with('、')
+            || rest.starts_with('）')
+        {
+            return MarkdownListKind::Numbered;
+        }
+    }
+    MarkdownListKind::None
+}
+
+/// Extract the trailing decision-request block from an awaiting-user (`NEED_HUMAN`) message
+/// using pure Markdown paragraph/list structure (zero natural-language wordlists):
+/// - Strips fenced code blocks, self-directives, and trailing status/verdict markers;
+/// - Groups consecutive same-kind trailing list paragraphs (handling both tight and loose lists);
+/// - Prepends an immediately preceding short colon lead-in line (`<= 60` chars) if present;
+/// - Strips lightweight inline Markdown formatting and caps to `max_chars`.
+pub fn extract_awaiting_user_tail(content: &str, max_chars: usize) -> String {
+    let stripped = strip_code(&sanitize_work_brief(content));
+    // Each paragraph stores `(cleaned_line, list_kind)`.
+    let mut paragraphs: Vec<Vec<(String, MarkdownListKind)>> = Vec::new();
+    let mut current: Vec<(String, MarkdownListKind)> = Vec::new();
+    for raw_line in stripped.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            if !current.is_empty() {
+                paragraphs.push(std::mem::take(&mut current));
+            }
+            continue;
+        }
+        let kind = markdown_list_kind(trimmed);
+        let cleaned_line = trimmed
+            .trim_start_matches(['#', '>', '-', '*', ' '])
+            .replace("**", "")
+            .trim()
+            .to_string();
+        if !cleaned_line.is_empty() {
+            current.push((cleaned_line, kind));
+        }
+    }
+    if !current.is_empty() {
+        paragraphs.push(current);
+    }
+    let Some(last_para) = paragraphs.pop() else {
+        return String::new();
+    };
+
+    let mut tail_paras: Vec<Vec<(String, MarkdownListKind)>> = vec![last_para];
+    // Only merge preceding loose-list paragraphs when the final paragraph consists purely of
+    // list items of the same list kind (never crosses a lead-in line or a different list kind).
+    let tail_kind = tail_paras[0]
+        .first()
+        .map(|(_, k)| *k)
+        .unwrap_or(MarkdownListKind::None);
+    if tail_kind != MarkdownListKind::None
+        && tail_paras[0].iter().all(|(_, k)| *k == tail_kind)
+    {
+        while let Some(prev) = paragraphs.last() {
+            if prev.iter().all(|(_, k)| *k == tail_kind) && tail_paras.len() < 4 {
+                tail_paras.push(paragraphs.pop().unwrap());
+            } else {
+                break;
+            }
+        }
+    }
+    tail_paras.reverse();
+
+    let mut selected_lines: Vec<String> = Vec::new();
+    if let Some(prev_para) = paragraphs.last() {
+        if prev_para.len() == 1 {
+            let lead = prev_para[0].0.trim();
+            if lead.chars().count() <= 60 && (lead.ends_with(':') || lead.ends_with('：')) {
+                selected_lines.push(lead.to_string());
+            }
+        }
+    }
+    for para in tail_paras {
+        for (line, _) in para {
+            selected_lines.push(line);
+        }
+    }
+    clean_short(&selected_lines.join(" "), max_chars, "[代码]")
 }
 
 /// Compute unique, human-readable routing labels for `candidate_members`.
@@ -273,13 +376,18 @@ pub fn detect_hop1_prior_context(
         .and_then(|v| v.as_str())
         .map(str::trim)
         .unwrap_or("");
-    let handoff_status = last_ag
+    let meta_handoff_status = last_ag
         .meta
         .get("handoff_status")
         .and_then(|v| v.as_str())
         .map(str::trim)
         .unwrap_or("");
-    let awaiting_user = saw_admin_pause || handoff_status == "NEED_HUMAN";
+    let effective_handoff_status = if !meta_handoff_status.is_empty() {
+        meta_handoff_status.to_string()
+    } else {
+        extract_handoff_status(&last_ag.content)
+    };
+    let awaiting_user = saw_admin_pause || effective_handoff_status == "NEED_HUMAN";
 
     let find_eligible_member = |msg: &Message| -> Option<&RoomMember> {
         eligible_candidates
@@ -375,6 +483,10 @@ pub fn detect_hop1_prior_context(
         ctx.prior_speaker_id = pm.agent.id.clone();
         ctx.prior_speaker_name = pm.effective_name().to_string();
         ctx.prior_summary = summarize_agent_for_admin(last_ag, 60);
+        ctx.prior_awaiting_user = awaiting_user;
+        if awaiting_user {
+            ctx.prior_awaiting_tail = extract_awaiting_user_tail(&last_ag.content, 160);
+        }
     }
 
     if awaiting_user && !next_hint.is_empty() {
@@ -597,3 +709,7 @@ pub fn parse_admin_decision(
         ..Default::default()
     }
 }
+
+#[cfg(test)]
+#[path = "routing_rules_tests.rs"]
+mod tests;

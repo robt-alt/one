@@ -6,7 +6,7 @@ use crate::application::room_service::RoomService;
 use crate::domain::agent::{normalize_role_key, role_label_zh};
 use crate::domain::message::{attach_sys_msg, sys_meta, Message};
 use crate::domain::orchestration::directives::{
-    extract_handoff_status, extract_next_hint, render_member_key_mentions,
+    extract_handoff_status, extract_next_hint, extract_reply_summary, render_member_key_mentions,
     strip_self_directives,
 };
 use crate::domain::orchestration::prompt_builder::build_huddle_synthesize_prompt;
@@ -1122,6 +1122,7 @@ impl OrchestratorService {
                     .map(|a| a.id.as_str())
                     .unwrap_or(&huddle.huddle_lead_agent_id);
                 let stripped_pass = strip_peer_review_pass_tag(&final_conclusion);
+                attach_huddle_conclusion_routing_meta(&mut cmeta, &stripped_pass, &parent.members);
                 let rendered_conclusion = strip_self_directives(&render_member_key_mentions(
                     &stripped_pass,
                     &parent.members,
@@ -1763,6 +1764,29 @@ pub(crate) fn build_huddle_synthesis_input(
     }
 
     blocks.join("\n\n")
+}
+
+/// Extract structured routing metadata (`handoff_status`, `next_hint`, `summary`) from a huddle's
+/// synthesized conclusion before self-directives are stripped, keeping huddle conclusions at full
+/// parity with normal replies and work-order reports for Hop-1 routing.
+pub(crate) fn attach_huddle_conclusion_routing_meta(
+    cmeta: &mut Map<String, serde_json::Value>,
+    raw_conclusion: &str,
+    parent_members: &[RoomMember],
+) {
+    let handoff_status = extract_handoff_status(raw_conclusion);
+    if !handoff_status.is_empty() {
+        cmeta.insert("handoff_status".to_string(), json!(handoff_status));
+    }
+    let next_hint = render_member_key_mentions(&extract_next_hint(raw_conclusion), parent_members);
+    if !next_hint.trim().is_empty() {
+        cmeta.insert("next_hint".to_string(), json!(next_hint.trim()));
+    }
+    let summary =
+        render_member_key_mentions(&extract_reply_summary(raw_conclusion), parent_members);
+    if !summary.trim().is_empty() {
+        cmeta.insert("summary".to_string(), json!(summary.trim()));
+    }
 }
 
 #[cfg(test)]

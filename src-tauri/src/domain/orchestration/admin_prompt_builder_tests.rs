@@ -44,4 +44,51 @@ fn hop1_intent_rules_expose_orthogonal_axes_only_when_context_present() {
     assert!(rules_en_steps.starts_with("   - \"planning\""));
     assert!(rules_en_steps.contains("\"follow_up\""));
     assert!(!rules_en_steps.contains("\"others\""));
+
+    // Without pending handoff, `follow_up` covers confirming/answering prior speaker's proposal;
+    // with pending handoff, `follow_up` stays strictly orthogonal to `confirm_handoff`.
+    let rules_zh_await =
+        build_hop1_intent_rules(&roles, true, true, false, false, PromptLocale::ZhCn);
+    assert!(rules_zh_await.contains("同意/确认其提议"));
+    assert!(!rules_zh_handoff.contains("同意/确认其提议"));
+
+    let rules_en_await =
+        build_hop1_intent_rules(&roles, true, true, false, false, PromptLocale::EnUs);
+    assert!(rules_en_await.contains("approving/confirming their proposal"));
+    assert!(!rules_en_handoff.contains("approving/confirming their proposal"));
+}
+
+#[test]
+fn format_hop1_prior_block_surfaces_awaiting_user_tail_unless_pending_handoff_exists() {
+    let awaiting_self = Hop1PriorContext {
+        prior_speaker_id: "ag_7".into(),
+        prior_speaker_name: "设计小芳".into(),
+        prior_summary: "刚拉上方案、设计几位主骨干重盘产品心智".into(),
+        prior_awaiting_user: true,
+        prior_awaiting_tail: "请拍板：1. 先画 3 张核心主屏吗？（推荐：先出 3 张）".into(),
+        ..Default::default()
+    };
+    let zh = format_hop1_prior_block(&awaiting_self, PromptLocale::ZhCn);
+    assert!(zh.contains("【上轮待用户拍板】ag_7(设计小芳) 正在等你确认：请拍板：1. 先画 3 张核心主屏吗？"));
+    assert!(!zh.contains("刚拉上方案"));
+
+    let en = format_hop1_prior_block(&awaiting_self, PromptLocale::EnUs);
+    assert!(en.contains("[Awaiting User Decision] ag_7(设计小芳) is waiting for your confirmation:"));
+
+    // When a distinct cross-member `pending_handoff` exists, keep `[Prior Speaker]` + `[Pending Handoff]` separate.
+    let awaiting_handoff = Hop1PriorContext {
+        prior_speaker_id: "ag_2".into(),
+        prior_speaker_name: "方案专家".into(),
+        prior_summary: "已给出方案 A/B 对比".into(),
+        prior_awaiting_user: true,
+        prior_awaiting_tail: "请选定方案 A 或 B".into(),
+        pending_handoff_ids: vec!["ag_4".into()],
+        pending_handoff_names: vec!["开发专家".into()],
+        pending_handoff_hint: "选定后交 @开发专家 落地".into(),
+        ..Default::default()
+    };
+    let zh_ho = format_hop1_prior_block(&awaiting_handoff, PromptLocale::ZhCn);
+    assert!(zh_ho.contains("【上轮发言者】ag_2(方案专家)：已给出方案 A/B 对比"));
+    assert!(zh_ho.contains("【待确认交接建议】ag_4(开发专家)"));
+    assert!(!zh_ho.contains("【上轮待用户拍板】"));
 }
