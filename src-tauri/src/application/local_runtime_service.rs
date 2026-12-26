@@ -137,6 +137,13 @@ impl LocalRuntimeService {
     /// Quietly pre-warm the built-in local inference engine on startup when configured on the
     /// default Group Admin (via onboarding, Settings, or Contacts), eliminating cold-start wait.
     pub fn warmup_if_configured(&self) {
+        // Always sweep stale `llama-server.<dead_owner>.pid` files on startup even when builtin is
+        // currently disabled, so hard-killed dev/daemon sessions never leave orphaned sidecars behind.
+        let sweep_sidecar = self.inner.sidecar.clone();
+        spawn_bg(async move {
+            let _ = tokio::task::spawn_blocking(move || sweep_sidecar.reap_stale_orphans()).await;
+        });
+
         let Ok(settings) = self.current_settings() else {
             return;
         };

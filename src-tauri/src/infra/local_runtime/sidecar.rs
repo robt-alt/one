@@ -151,10 +151,16 @@ impl BuiltinSidecarManager {
                 let _ = existing.child.kill().await;
             }
         }
-        remove_owned_pid_file(&self.paths.runtime_dir.join("llama-server.pid"));
+        remove_own_pid_file(&self.paths.runtime_dir, std::process::id());
 
         self.spawn_and_wait_locked(spec.id, model_path, bin_path, hw.active_variant.uses_gpu())
             .await
+    }
+
+    /// Reap any orphaned `llama-server` processes whose recorded owner One instance has exited,
+    /// while strictly preserving every sidecar owned by a currently alive sibling instance.
+    pub fn reap_stale_orphans(&self) {
+        reap_stale_sidecar_pids(&self.paths.runtime_dir);
     }
 
     async fn spawn_and_wait_locked(
@@ -164,10 +170,10 @@ impl BuiltinSidecarManager {
         bin_path: PathBuf,
         uses_gpu: bool,
     ) -> AppResult<String> {
-        // Reap any genuinely orphaned llama-server left over from a crashed/killed session,
-        // while preserving any llama-server owned by another currently alive One instance.
-        let pid_path = self.paths.runtime_dir.join("llama-server.pid");
-        reap_stale_sidecar_pid(&pid_path);
+        // Reap any genuinely orphaned llama-server left over from crashed/killed sessions
+        // across both per-owner `llama-server.<owner_pid>.pid` files and legacy `llama-server.pid`,
+        // while preserving every llama-server owned by another currently alive One instance.
+        reap_stale_sidecar_pids(&self.paths.runtime_dir);
 
         let port = pick_free_loopback_port()?;
         let log_path = self.paths.runtime_dir.join("llama-server.log");
@@ -222,14 +228,15 @@ impl BuiltinSidecarManager {
             .spawn()
             .map_err(|e| AppError::internal(format!("Failed to start llama-server: {e}")))?;
 
+        let owner_pid = std::process::id();
         if let Some(pid) = child.id() {
-            write_owned_pid_file(&pid_path, pid, std::process::id());
+            write_own_pid_file(&self.paths.runtime_dir, pid, owner_pid);
         }
 
         let base_url = format!("http://127.0.0.1:{port}");
         if let Err(err) = wait_until_healthy(&base_url, &mut child, &log_path).await {
             let _ = child.kill().await;
-            remove_owned_pid_file(&pid_path);
+            remove_own_pid_file(&self.paths.runtime_dir, owner_pid);
             return Err(err);
         }
 
@@ -248,7 +255,7 @@ impl BuiltinSidecarManager {
         if let Some(mut srv) = guard.take() {
             let _ = srv.child.kill().await;
         }
-        remove_owned_pid_file(&self.paths.runtime_dir.join("llama-server.pid"));
+        remove_own_pid_file(&self.paths.runtime_dir, std::process::id());
     }
 
     /// Synchronous best-effort cleanup for Tauri `RunEvent::Exit`.
@@ -258,7 +265,7 @@ impl BuiltinSidecarManager {
                 let _ = srv.child.start_kill();
             }
         }
-        remove_owned_pid_file(&self.paths.runtime_dir.join("llama-server.pid"));
+        remove_own_pid_file(&self.paths.runtime_dir, std::process::id());
     }
 
     pub fn is_engine_installed(&self) -> bool {
@@ -271,7 +278,42 @@ impl BuiltinSidecarManager {
     }
 }
 
-/// Parse `llama-server.pid` supporting both `<llama_pid>:<owner_pid>` and legacy `<llama_pid>`.
+const LEGACY_PID_FILE: &str = "llama-server.pid";
+const PID_FILE_PREFIX: &str = "llama-server.";
+const PID_FILE_SUFFIX: &str = ".pid";
+
+fn own_pid_file_path(runtime_dir: &Path, owner_pid: u32) -> PathBuf {
+    runtime_dir.join(format!("{PID_FILE_PREFIX}{owner_pid}{PID_FILE_SUFFIX}"))
+}
+
+fn parse_owner_pid_from_filename(file_name: &str) -> Option<u32> {
+    let middle = file_name
+        .strip_prefix(PID_FILE_PREFIX)?
+        .strip_suffix(PID_FILE_SUFFIX)?;
+    middle.parse::<u32>().ok().filter(|&pid| pid > 0)
+}
+
+fn list_sidecar_pid_files(runtime_dir: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let Ok(entries) = std::fs::read_dir(runtime_dir) else {
+        return files;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if name == LEGACY_PID_FILE || parse_owner_pid_from_filename(name).is_some() {
+            files.push(path);
+        }
+    }
+    files
+}
+
+/// Parse a sidecar pid record supporting both `<llama_pid>:<owner_pid>` and legacy `<llama_pid>`.
 fn parse_sidecar_pid_record(raw: &str) -> Option<(u32, Option<u32>)> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -286,28 +328,23 @@ fn parse_sidecar_pid_record(raw: &str) -> Option<(u32, Option<u32>)> {
     Some((child_pid, None))
 }
 
-fn write_owned_pid_file(pid_path: &Path, child_pid: u32, owner_pid: u32) {
-    // Do not clobber a pidfile owned by another live One instance.
-    if let Ok(raw) = std::fs::read_to_string(pid_path) {
-        if let Some((_, Some(existing_owner))) = parse_sidecar_pid_record(&raw) {
-            if existing_owner != owner_pid && is_process_alive(existing_owner) {
-                return;
+fn write_own_pid_file(runtime_dir: &Path, child_pid: u32, owner_pid: u32) {
+    let _ = std::fs::create_dir_all(runtime_dir);
+    let pid_path = own_pid_file_path(runtime_dir, owner_pid);
+    let _ = std::fs::write(&pid_path, format!("{child_pid}:{owner_pid}"));
+}
+
+fn remove_own_pid_file(runtime_dir: &Path, owner_pid: u32) {
+    let _ = std::fs::remove_file(own_pid_file_path(runtime_dir, owner_pid));
+    // Also clean legacy single pidfile only if it belongs to this owner (never touch live siblings).
+    let legacy = runtime_dir.join(LEGACY_PID_FILE);
+    if let Ok(raw) = std::fs::read_to_string(&legacy) {
+        if let Some((_, Some(recorded_owner))) = parse_sidecar_pid_record(&raw) {
+            if recorded_owner == owner_pid {
+                let _ = std::fs::remove_file(&legacy);
             }
         }
     }
-    let _ = std::fs::write(pid_path, format!("{child_pid}:{owner_pid}"));
-}
-
-fn remove_owned_pid_file(pid_path: &Path) {
-    let Ok(raw) = std::fs::read_to_string(pid_path) else {
-        return;
-    };
-    if let Some((_, Some(owner_pid))) = parse_sidecar_pid_record(&raw) {
-        if owner_pid != std::process::id() && is_process_alive(owner_pid) {
-            return;
-        }
-    }
-    let _ = std::fs::remove_file(pid_path);
 }
 
 fn is_process_alive(pid: u32) -> bool {
@@ -336,20 +373,32 @@ fn is_process_alive(pid: u32) -> bool {
     }
 }
 
+fn reap_stale_sidecar_pids(runtime_dir: &Path) {
+    for pid_path in list_sidecar_pid_files(runtime_dir) {
+        reap_stale_sidecar_pid(&pid_path);
+    }
+}
+
 fn reap_stale_sidecar_pid(pid_path: &Path) {
     let Ok(raw) = std::fs::read_to_string(pid_path) else {
         return;
     };
-    let Some((pid, owner_pid)) = parse_sidecar_pid_record(&raw) else {
+    let Some((pid, content_owner)) = parse_sidecar_pid_record(&raw) else {
         let _ = std::fs::remove_file(pid_path);
         return;
     };
+    let filename_owner = pid_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(parse_owner_pid_from_filename);
+    let owner_pid = content_owner.or(filename_owner);
+
     if pid == 0 {
         let _ = std::fs::remove_file(pid_path);
         return;
     }
     // Critical guard: never SIGTERM a llama-server owned by another live One instance (e.g.
-    // desktop app + `one-daemon` or multi-window session sharing the same AppData directory).
+    // desktop app + `one-daemon` or multi-window/dev session sharing the same runtime directory).
     if let Some(owner) = owner_pid {
         if owner != std::process::id() && is_process_alive(owner) {
             tracing::debug!(
@@ -378,10 +427,20 @@ fn reap_stale_sidecar_pid(pid_path: &Path) {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
-        let _ = std::process::Command::new("taskkill")
-            .args(["/PID", &pid.to_string(), "/F"])
+        // Verify process image name before taskkill so a recycled unrelated PID is never harmed.
+        if let Ok(out) = std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
             .creation_flags(0x08000000)
-            .status();
+            .output()
+        {
+            let row = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+            if row.contains("llama-server") {
+                let _ = std::process::Command::new("taskkill")
+                    .args(["/PID", &pid.to_string(), "/F"])
+                    .creation_flags(0x08000000)
+                    .status();
+            }
+        }
     }
     let _ = std::fs::remove_file(pid_path);
 }
