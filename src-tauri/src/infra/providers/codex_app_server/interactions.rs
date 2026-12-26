@@ -3,9 +3,9 @@ use std::collections::HashSet;
 
 use crate::domain::activity::{now_epoch_ms, path_basename, strip_shell_wrapper};
 use crate::domain::runtime_interaction::{
-    ApprovalCategory, ApprovalDecision, RuntimeInteractionContext, RuntimeInteractionKind,
-    RuntimeInteractionOption, RuntimeInteractionQuestion, RuntimeInteractionRequest,
-    RuntimeInteractionResponse, RuntimePermissionMode,
+    is_high_risk_w4_command, ApprovalCategory, ApprovalDecision, RuntimeInteractionContext,
+    RuntimeInteractionKind, RuntimeInteractionOption, RuntimeInteractionQuestion,
+    RuntimeInteractionRequest, RuntimeInteractionResponse, RuntimePermissionMode,
 };
 use crate::shared::text::take_chars;
 
@@ -370,10 +370,12 @@ pub(super) fn build_codex_interaction_request(
                 "Command execution".to_string()
             };
             // Per Codex v2 schema, `kind: "humanCommand"` only accepts `accept`, `decline`, or `cancel`.
+            // W4 high-risk commands likewise must never allow blanket session grants.
             let is_human_only = params
                 .get("kind")
                 .and_then(|v| v.as_str())
                 .is_some_and(|k| k.eq_ignore_ascii_case("humanCommand"));
+            let is_w4_cmd = !cmd.is_empty() && is_high_risk_w4_command(&cmd);
             Some(RuntimeInteractionRequest {
                 request_id,
                 provider_id: base_provider,
@@ -389,7 +391,7 @@ pub(super) fn build_codex_interaction_request(
                 command: cmd,
                 file_paths: Vec::new(),
                 diff_preview: String::new(),
-                allow_session_option: !is_human_only,
+                allow_session_option: !is_human_only && !is_w4_cmd,
                 questions: Vec::new(),
                 created_at_ms,
             })

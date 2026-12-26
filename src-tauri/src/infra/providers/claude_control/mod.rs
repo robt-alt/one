@@ -35,7 +35,7 @@ use crate::shared::text::take_chars;
 use interactions::{
     build_ask_user_question_request, build_claude_approval_request, build_control_error_reply,
     build_control_success_reply, is_claude_mutating_or_shell_tool, is_one_platform_mcp_tool,
-    translate_claude_interaction_response,
+    should_auto_allow_claude_work_tool, translate_claude_interaction_response,
 };
 
 /// Configuration for one bidirectional `claude -p --input-format stream-json --output-format stream-json --permission-prompt-tool stdio` turn.
@@ -767,7 +767,20 @@ async fn run_claude_control_turn_once(
                             }
                             RuntimePermissionMode::Supervised
                             | RuntimePermissionMode::SandboxAskEscalation => {
-                                if let Some(handler) = cfg.interaction_handler {
+                                if should_auto_allow_claude_work_tool(
+                                    tool_name,
+                                    &tool_input,
+                                    perm_mode,
+                                    cfg.interaction_ctx,
+                                ) {
+                                    Some(build_control_success_reply(
+                                        &req_id,
+                                        json!({
+                                            "behavior": "allow",
+                                            "updatedInput": tool_input
+                                        }),
+                                    ))
+                                } else if let Some(handler) = cfg.interaction_handler {
                                     let ui_req = build_claude_approval_request(
                                         tool_name,
                                         &tool_input,

@@ -2,6 +2,7 @@ use serde_json::{json, Value};
 
 use crate::domain::activity::now_epoch_ms;
 use crate::domain::runtime_interaction::{
+    has_host_session_grant_scope, is_approved_work_order_ctx, is_high_risk_w4_command,
     ApprovalCategory, ApprovalDecision, RuntimeInteractionContext, RuntimeInteractionKind,
     RuntimeInteractionRequest, RuntimePermissionMode,
 };
@@ -340,6 +341,7 @@ pub(super) fn should_prompt_acp_permission(
     params: &Value,
     mode: RuntimePermissionMode,
     platform_mcp: Option<&PlatformMcpMount>,
+    ctx: Option<&RuntimeInteractionContext>,
 ) -> bool {
     if platform_mcp
         .map(|mcp| is_allowed_platform_mcp_permission(params, mcp))
@@ -358,9 +360,24 @@ pub(super) fn should_prompt_acp_permission(
                 .unwrap_or("")
                 .trim()
                 .to_ascii_lowercase();
-            // Routine in-sandbox edits/reads run smoothly; commands, deletions, network,
-            // 3rd-party MCP, or unclassified requests prompt the user.
-            !matches!(kind.as_str(), "read" | "edit" | "write" | "search" | "think")
+            // Routine in-sandbox edits/reads always run smoothly.
+            if matches!(kind.as_str(), "read" | "edit" | "write" | "search" | "think") {
+                return false;
+            }
+            // Inside an already-approved WorkOrder (`!order_id.is_empty()`), routine shell
+            // commands auto-run silently while W4 high-risk/irreversible commands ALWAYS prompt.
+            // External 3rd-party MCP, file deletions, network escalations, and ad-hoc chat turns
+            // still prompt (with One's host-managed `AllowSession` button).
+            if is_approved_work_order_ctx(ctx) {
+                let command = extract_acp_command(tool_call);
+                let is_shell_exec = !has_explicit_acp_mcp_marker(params)
+                    && (matches!(kind.as_str(), "shell" | "terminal")
+                        || (kind == "execute" && !command.is_empty()));
+                if is_shell_exec {
+                    return is_high_risk_w4_command(&command);
+                }
+            }
+            true
         }
     }
 }
@@ -541,7 +558,7 @@ pub(super) fn build_acp_interaction_request(
         }
     }
     let options = params.get("options").and_then(|v| v.as_array());
-    let has_session_opt = options
+    let has_native_session_opt = options
         .map(|arr| {
             arr.iter().any(|o| {
                 o.get("kind")
@@ -550,6 +567,11 @@ pub(super) fn build_acp_interaction_request(
             })
         })
         .unwrap_or(false);
+    // Never allow blanket session grants for W4 high-risk/irreversible commands; otherwise enable
+    // One's host-managed session grant whenever a room or work-unit scope is present (even when
+    // underlying ACP CLIs such as `agy` only advertise `allow_once` on the wire).
+    let is_w4_cmd = !command.is_empty() && is_high_risk_w4_command(&command);
+    let has_session_opt = !is_w4_cmd && (has_native_session_opt || has_host_session_grant_scope(ctx));
 
     RuntimeInteractionRequest {
         request_id: format!("ri_{}", uuid::Uuid::new_v4().simple()),
@@ -659,7 +681,8 @@ mod tests {
         assert!(!should_prompt_acp_permission(
             &agy_doc,
             RuntimePermissionMode::Supervised,
-            Some(&mount)
+            Some(&mount),
+            None,
         ));
 
         // 2. Server-prefixed MCP wrapper: "MCP Tool one/handoff_to_member"
@@ -691,7 +714,8 @@ mod tests {
         assert!(should_prompt_acp_permission(
             &external_prefix,
             RuntimePermissionMode::Supervised,
-            Some(&mount)
+            Some(&mount),
+            None,
         ));
 
         let external_server_field = json!({
@@ -721,7 +745,8 @@ mod tests {
         assert!(!should_prompt_acp_permission(
             &web_fetch,
             RuntimePermissionMode::ReadOnly,
-            Some(&mount)
+            Some(&mount),
+            None,
         ));
 
         // 4. Shell command spoofing MCP title MUST be rejected
@@ -791,5 +816,103 @@ mod tests {
         .unwrap();
         assert_eq!(step.kind, StepKind::Mcp);
         assert!(step.command.is_empty());
+    }
+
+    #[test]
+    fn approved_work_order_auto_allows_routine_commands_gates_w4_and_enables_host_session_grants() {
+        let mount = sample_mount();
+        let work_ctx = RuntimeInteractionContext {
+            provider_id: "agy".to_string(),
+            agent_id: "ag_7".to_string(),
+            agent_name: "设计小芳".to_string(),
+            room_id: "rm_1".to_string(),
+            order_id: "wo_650fd14ee3".to_string(),
+            unit_id: "wu_a19be86bdb".to_string(),
+        };
+        let chat_ctx = RuntimeInteractionContext {
+            provider_id: "agy".to_string(),
+            agent_id: "ag_7".to_string(),
+            agent_name: "设计小芳".to_string(),
+            room_id: "rm_1".to_string(),
+            order_id: String::new(),
+            unit_id: String::new(),
+        };
+
+        // 1. Routine shell inspection inside an approved WorkOrder (`safe`) -> auto-allow (NO popup!)
+        let routine_shell = json!({
+            "toolCall": {
+                "kind": "execute",
+                "title": "Check Penpot ports",
+                "rawInput": { "command": "ps aux | grep -i penpot || true\nlsof -nP -iTCP -sTCP:LISTEN" }
+            },
+            "options": standard_options()
+        });
+        assert!(!should_prompt_acp_permission(
+            &routine_shell,
+            RuntimePermissionMode::SandboxAskEscalation,
+            Some(&mount),
+            Some(&work_ctx),
+        ));
+        // Same routine shell in Supervised mode or unapproved chat `safe` still prompts WITH host AllowSession!
+        assert!(should_prompt_acp_permission(
+            &routine_shell,
+            RuntimePermissionMode::Supervised,
+            Some(&mount),
+            Some(&work_ctx),
+        ));
+        assert!(should_prompt_acp_permission(
+            &routine_shell,
+            RuntimePermissionMode::SandboxAskEscalation,
+            Some(&mount),
+            Some(&chat_ctx),
+        ));
+        let routine_req = build_acp_interaction_request(&routine_shell, Some(&work_ctx));
+        assert!(
+            routine_req.allow_session_option,
+            "host-managed AllowSession must be available even when agy only advertises allow_once"
+        );
+
+        // 2. W4 high-risk command inside an approved WorkOrder (`safe`) -> MUST prompt, NO AllowSession!
+        let w4_push = json!({
+            "toolCall": {
+                "kind": "execute",
+                "title": "Push branch",
+                "rawInput": { "command": "git push --force origin main" }
+            },
+            "options": [
+                { "optionId": "allow_once", "kind": "allow_once" },
+                { "optionId": "allow_always", "kind": "allow_always" },
+                { "optionId": "reject_once", "kind": "reject_once" }
+            ]
+        });
+        assert!(should_prompt_acp_permission(
+            &w4_push,
+            RuntimePermissionMode::SandboxAskEscalation,
+            Some(&mount),
+            Some(&work_ctx),
+        ));
+        let w4_req = build_acp_interaction_request(&w4_push, Some(&work_ctx));
+        assert!(
+            !w4_req.allow_session_option,
+            "W4 irreversible command must never allow blanket session grant"
+        );
+
+        // 3. External 3rd-party MCP inside an approved WorkOrder (`safe`) -> prompts ONCE with host AllowSession!
+        let penpot_mcp = json!({
+            "toolCall": {
+                "kind": "execute",
+                "title": "MCP Tool penpot/execute_code",
+                "rawInput": { "code": "return penpot.currentFile.name;" }
+            },
+            "options": standard_options()
+        });
+        assert!(should_prompt_acp_permission(
+            &penpot_mcp,
+            RuntimePermissionMode::SandboxAskEscalation,
+            Some(&mount),
+            Some(&work_ctx),
+        ));
+        let mcp_req = build_acp_interaction_request(&penpot_mcp, Some(&work_ctx));
+        assert!(mcp_req.allow_session_option);
     }
 }

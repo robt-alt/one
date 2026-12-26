@@ -304,7 +304,9 @@ async fn wait_for_rpc_response(
                         .unwrap_or("tool")
                         .to_string();
                     let outcome_opt = if let Some(handler) = interaction_handler
-                        .filter(|_| should_prompt_acp_permission(&params, mode, platform_mcp))
+                        .filter(|_| {
+                            should_prompt_acp_permission(&params, mode, platform_mcp, interaction_ctx)
+                        })
                     {
                         let ui_req = build_acp_interaction_request(&params, interaction_ctx);
                         await_acp_interaction(handler, ui_req, expected_id, stream, raw_stdout)

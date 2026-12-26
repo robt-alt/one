@@ -2,9 +2,10 @@ use serde_json::{json, Map, Value};
 
 use crate::domain::activity::{path_basename, strip_shell_wrapper};
 use crate::domain::runtime_interaction::{
-    ApprovalCategory, ApprovalDecision, RuntimeInteractionContext, RuntimeInteractionKind,
-    RuntimeInteractionOption, RuntimeInteractionQuestion, RuntimeInteractionRequest,
-    RuntimeInteractionResponse,
+    is_approved_work_order_ctx, is_high_risk_w4_command, ApprovalCategory, ApprovalDecision,
+    RuntimeInteractionContext, RuntimeInteractionKind, RuntimeInteractionOption,
+    RuntimeInteractionQuestion, RuntimeInteractionRequest, RuntimeInteractionResponse,
+    RuntimePermissionMode,
 };
 use crate::infra::mcp::PlatformMcpMount;
 use crate::shared::text::take_chars;
@@ -224,6 +225,40 @@ pub(super) fn build_ask_user_question_request(
     })
 }
 
+/// Returns true when a Claude `can_use_tool` request inside an already-approved WorkOrder
+/// (`SandboxAskEscalation` / `safe`) can auto-run silently without interrupting the user:
+/// routine non-W4 shell commands and in-sandbox file/read tools pass silently, while W4 high-risk
+/// commands and external 3rd-party MCP tools still prompt the user.
+pub(super) fn should_auto_allow_claude_work_tool(
+    tool_name: &str,
+    tool_input: &Value,
+    mode: RuntimePermissionMode,
+    ctx: Option<&RuntimeInteractionContext>,
+) -> bool {
+    if mode != RuntimePermissionMode::SandboxAskEscalation || !is_approved_work_order_ctx(ctx) {
+        return false;
+    }
+    if matches!(tool_name, "Bash" | "Shell") {
+        let cmd = tool_input
+            .get("command")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        return !cmd.trim().is_empty() && !is_high_risk_w4_command(cmd);
+    }
+    matches!(
+        tool_name,
+        "Read"
+            | "Glob"
+            | "Grep"
+            | "Edit"
+            | "Write"
+            | "MultiEdit"
+            | "NotebookEdit"
+            | "WebSearch"
+            | "WebFetch"
+    )
+}
+
 pub(super) fn build_claude_approval_request(
     tool_name: &str,
     tool_input: &Value,
@@ -344,6 +379,7 @@ pub(super) fn build_claude_approval_request(
         )
     };
 
+    let is_w4_cmd = !command.is_empty() && is_high_risk_w4_command(&command);
     RuntimeInteractionRequest {
         request_id: format!("ri_{}", uuid::Uuid::new_v4().simple()),
         provider_id: ctx
@@ -365,7 +401,7 @@ pub(super) fn build_claude_approval_request(
         command,
         file_paths,
         diff_preview,
-        allow_session_option: tool_name != "ExitPlanMode",
+        allow_session_option: tool_name != "ExitPlanMode" && !is_w4_cmd,
         questions: Vec::new(),
         created_at_ms: crate::domain::activity::now_epoch_ms(),
     }
