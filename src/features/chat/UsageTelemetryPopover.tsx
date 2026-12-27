@@ -684,8 +684,8 @@ export const UsageMetaPill: React.FC<UsageMetaPillProps> = ({ usage }) => {
     const updatePosition = () => {
       if (!btnRef.current) return;
       const rect = btnRef.current.getBoundingClientRect();
-      const popW = popRef.current?.offsetWidth || 360;
-      const popH = popRef.current?.offsetHeight || 340;
+      const popW = popRef.current?.offsetWidth || 416;
+      const popH = popRef.current?.offsetHeight || 360;
       const margin = 10;
       let left = rect.left;
       if (left + popW > window.innerWidth - margin) {
