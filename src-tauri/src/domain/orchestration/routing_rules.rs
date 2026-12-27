@@ -45,6 +45,10 @@ pub struct Hop1PriorContext {
     pub prior_summary: String,
     pub prior_awaiting_user: bool,
     pub prior_awaiting_tail: String,
+    /// Trailing paragraph/option-list focus of a long non-`NEED_HUMAN` prior reply (`> 120` chars)
+    /// so small Hop-1 routers still see trailing questions/choices even when the agent omitted
+    /// an explicit `【结论: NEED_HUMAN】` tag.
+    pub prior_closing_tail: String,
     pub pending_handoff_ids: Vec<String>,
     pub pending_handoff_names: Vec<String>,
     pub pending_handoff_hint: String,
@@ -165,9 +169,9 @@ fn markdown_list_kind(line: &str) -> MarkdownListKind {
 /// - Strips lightweight inline Markdown formatting and caps to `max_chars`.
 pub fn extract_awaiting_user_tail(content: &str, max_chars: usize) -> String {
     let stripped = strip_code(&sanitize_work_brief(content));
-    // Each paragraph stores `(cleaned_line, list_kind)`.
-    let mut paragraphs: Vec<Vec<(String, MarkdownListKind)>> = Vec::new();
-    let mut current: Vec<(String, MarkdownListKind)> = Vec::new();
+    // Each paragraph stores `(cleaned_line, list_kind, is_heading)`.
+    let mut paragraphs: Vec<Vec<(String, MarkdownListKind, bool)>> = Vec::new();
+    let mut current: Vec<(String, MarkdownListKind, bool)> = Vec::new();
     for raw_line in stripped.lines() {
         let trimmed = raw_line.trim();
         if trimmed.is_empty() {
@@ -176,14 +180,16 @@ pub fn extract_awaiting_user_tail(content: &str, max_chars: usize) -> String {
             }
             continue;
         }
+        let is_heading = trimmed.starts_with('#');
         let kind = markdown_list_kind(trimmed);
         let cleaned_line = trimmed
             .trim_start_matches(['#', '>', '-', '*', ' '])
+            .trim_end_matches('*')
             .replace("**", "")
             .trim()
             .to_string();
         if !cleaned_line.is_empty() {
-            current.push((cleaned_line, kind));
+            current.push((cleaned_line, kind, is_heading));
         }
     }
     if !current.is_empty() {
@@ -193,45 +199,43 @@ pub fn extract_awaiting_user_tail(content: &str, max_chars: usize) -> String {
         return String::new();
     };
 
-    let mut tail_paras: Vec<Vec<(String, MarkdownListKind)>> = vec![last_para];
-    // If the final block is a short closing call-to-action line (e.g. "直接回个字母就行！" /
-    // "Just reply with a letter!") sitting directly below a Markdown option list, pull that
-    // option list in so the concrete choices are never dropped.
-    let is_short_closing_line = tail_paras[0].len() == 1
+    let mut tail_paras: Vec<Vec<(String, MarkdownListKind, bool)>> = vec![last_para];
+    // If the final block is a single closing call-to-action / confirmation paragraph sitting
+    // directly below a Markdown option list (including nested sub-bullet option items), pull
+    // that option list in so concrete choices are never dropped.
+    let is_closing_note = tail_paras[0].len() == 1
         && tail_paras[0][0].1 == MarkdownListKind::None
-        && tail_paras[0][0].0.chars().count() <= 40;
-    if is_short_closing_line {
-        if let Some(prev_kind) = paragraphs
-            .last()
-            .and_then(|p| p.last().map(|(_, k)| *k))
-            .filter(|k| *k != MarkdownListKind::None)
-        {
+        && !tail_paras[0][0].2
+        && tail_paras[0][0].0.chars().count() <= 140;
+    if is_closing_note {
+        let first_list_kind = |para: &[(String, MarkdownListKind, bool)]| {
+            para.iter()
+                .find_map(|(_, k, _)| (*k != MarkdownListKind::None).then_some(*k))
+        };
+        if let Some(prev_kind) = paragraphs.last().and_then(|p| first_list_kind(p)) {
             if let Some(prev) = paragraphs.pop() {
-                let all_same_list = prev.iter().all(|(_, k)| *k == prev_kind);
                 tail_paras.push(prev);
-                if all_same_list {
-                    while let Some(earlier) = paragraphs.last() {
-                        if earlier.iter().all(|(_, k)| *k == prev_kind) && tail_paras.len() < 5 {
-                            tail_paras.push(paragraphs.pop().unwrap());
-                        } else {
-                            break;
-                        }
+                while let Some(earlier) = paragraphs.last() {
+                    if earlier.first().map(|(_, k, _)| *k) == Some(prev_kind)
+                        && tail_paras.len() < 5
+                    {
+                        tail_paras.push(paragraphs.pop().unwrap());
+                    } else {
+                        break;
                     }
                 }
             }
         }
     } else {
-        // Only merge preceding loose-list paragraphs when the final paragraph consists purely of
-        // list items of the same list kind (never crosses a lead-in line or a different list kind).
+        // Group consecutive loose-list paragraphs whose leading line shares the same list kind
+        // (supports both flat lists and numbered items with nested `- A` / `- B` sub-bullets).
         let tail_kind = tail_paras[0]
             .first()
-            .map(|(_, k)| *k)
+            .map(|(_, k, _)| *k)
             .unwrap_or(MarkdownListKind::None);
-        if tail_kind != MarkdownListKind::None
-            && tail_paras[0].iter().all(|(_, k)| *k == tail_kind)
-        {
+        if tail_kind != MarkdownListKind::None {
             while let Some(prev) = paragraphs.last() {
-                if prev.iter().all(|(_, k)| *k == tail_kind) && tail_paras.len() < 4 {
+                if prev.first().map(|(_, k, _)| *k) == Some(tail_kind) && tail_paras.len() < 4 {
                     tail_paras.push(paragraphs.pop().unwrap());
                 } else {
                     break;
@@ -245,17 +249,29 @@ pub fn extract_awaiting_user_tail(content: &str, max_chars: usize) -> String {
     if let Some(prev_para) = paragraphs.last() {
         if prev_para.len() == 1 {
             let lead = prev_para[0].0.trim();
-            if lead.chars().count() <= 60 && (lead.ends_with(':') || lead.ends_with('：')) {
+            let is_lead = prev_para[0].2 || lead.ends_with(':') || lead.ends_with('：');
+            if is_lead && lead.chars().count() <= 60 {
                 selected_lines.push(lead.to_string());
             }
         }
     }
     for para in tail_paras {
-        for (line, _) in para {
+        for (line, _, _) in para {
             selected_lines.push(line);
         }
     }
-    clean_short(&selected_lines.join(" "), max_chars, "[代码]")
+    let joined = selected_lines.join(" ");
+    if joined.chars().count() > max_chars && selected_lines.len() >= 3 {
+        // Budget each line proportionally so multi-question option lists keep every item number
+        // & option cue visible inside `max_chars` instead of letting item 1 consume the budget.
+        let per_line = (max_chars / selected_lines.len()).clamp(18, 48);
+        let compact: Vec<String> = selected_lines
+            .iter()
+            .map(|l| clean_short(l, per_line, "[代码]"))
+            .collect();
+        return clean_short(&compact.join(" "), max_chars, "[代码]");
+    }
+    clean_short(&joined, max_chars, "[代码]")
 }
 
 /// Compute unique, human-readable routing labels for `candidate_members`.
@@ -556,6 +572,11 @@ pub fn detect_hop1_prior_context(
         ctx.prior_awaiting_user = awaiting_user;
         if awaiting_user {
             ctx.prior_awaiting_tail = extract_awaiting_user_tail(&last_ag.content, 160);
+        } else if last_ag.content.chars().count() > 120 {
+            let tail = extract_awaiting_user_tail(&last_ag.content, 160);
+            if !tail.is_empty() && !ctx.prior_summary.contains(&tail) {
+                ctx.prior_closing_tail = tail;
+            }
         }
     }
 

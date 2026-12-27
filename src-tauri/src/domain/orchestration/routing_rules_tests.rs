@@ -270,3 +270,55 @@ fn self_led_next_hint_stays_in_awaiting_user_and_tail_pulls_preceding_option_lis
     assert!(ctx_cross.has_pending_handoff());
     assert_eq!(ctx_cross.pending_handoff_ids, vec!["ag_7".to_string()]);
 }
+
+#[test]
+fn long_non_need_human_reply_with_nested_option_list_exposes_prior_closing_tail() {
+    let members = vec![
+        mk_member("ag_2", "方案专家", "planning"),
+        mk_member("ag_7", "设计小芳", "creative"),
+    ];
+    let room = mk_room(&members);
+
+    let msg_635 = "\
+说得太对了——把「发问题卡」硬架成一个独立大按钮，确实像进茶馆先被塞了一张工单表；后续要支撑多人多团队协作，人和人之间自然顺手的交流入口必须是头等公民。\n\
+\n\
+### 第 1 步拍板：先定这 3 道单选题\n\
+\n\
+1. **整体壳层骨架**\n\
+   - **A（推荐）**：单一 220px 浅灰左栏 + 1220px 纯白主舞台\n\
+   - **B**：保留旧版双层壳\n\
+\n\
+2. **上半区一级菜单结构**\n\
+   - **A（推荐 · 3 项）**：进展 · 消息 · 团队\n\
+   - **B（更极简 · 2 项）**：进展 · 消息\n\
+\n\
+3. **左栏项目怎么摆**\n\
+   - **A（推荐）**：直接摊在左栏下半区\n\
+   - **B**：折成一个一级菜单\n\
+\n\
+*(顺带确认一个词：如果偏爱沟通，拍板时顺口说一声就行，比如回 AAA 或 AAA，把消息改叫沟通！)*";
+
+    let msgs = vec![
+        mk_msg(
+            635,
+            "agent",
+            "ag_7",
+            "设计小芳",
+            msg_635,
+            json!({ "is_huddle_conclusion": true }),
+        ),
+        mk_msg(637, "user", "user", "我", "1a；2a；3a", json!({})),
+    ];
+
+    let ctx = detect_hop1_prior_context(&msgs, &room, &members, 1, &[]);
+    assert_eq!(ctx.prior_speaker_id, "ag_7");
+    assert!(!ctx.prior_awaiting_user);
+    assert!(ctx.prior_awaiting_tail.is_empty());
+    assert!(
+        ctx.prior_closing_tail.contains("1. 整体壳层骨架")
+            && ctx.prior_closing_tail.contains("2. 上半区一级菜单结构")
+            && ctx.prior_closing_tail.contains("3. 左栏项目怎么摆"),
+        "closing tail should retain all 3 nested option items: {}",
+        ctx.prior_closing_tail
+    );
+}

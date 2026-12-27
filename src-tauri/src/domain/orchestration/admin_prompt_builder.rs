@@ -147,16 +147,29 @@ pub fn format_hop1_prior_block(prior_ctx: &Hop1PriorContext, locale: PromptLocal
                 }
             }
         } else {
+            let closing_tail = prior_ctx.prior_closing_tail.trim();
             match locale {
                 PromptLocale::ZhCn => {
-                    if summary.is_empty() {
+                    if !closing_tail.is_empty() && !summary.is_empty() {
+                        parts.push(format!(
+                            "【上轮发言者】{id}({name})：{summary}｜末尾：{closing_tail}"
+                        ));
+                    } else if !closing_tail.is_empty() {
+                        parts.push(format!("【上轮发言者】{id}({name})：{closing_tail}"));
+                    } else if summary.is_empty() {
                         parts.push(format!("【上轮发言者】{id}({name})"));
                     } else {
                         parts.push(format!("【上轮发言者】{id}({name})：{summary}"));
                     }
                 }
                 PromptLocale::EnUs => {
-                    if summary.is_empty() {
+                    if !closing_tail.is_empty() && !summary.is_empty() {
+                        parts.push(format!(
+                            "[Prior Speaker] {id}({name}): {summary} | Ending: {closing_tail}"
+                        ));
+                    } else if !closing_tail.is_empty() {
+                        parts.push(format!("[Prior Speaker] {id}({name}): {closing_tail}"));
+                    } else if summary.is_empty() {
                         parts.push(format!("[Prior Speaker] {id}({name})"));
                     } else {
                         parts.push(format!("[Prior Speaker] {id}({name}): {summary}"));
@@ -357,10 +370,18 @@ pub fn build_admin_prompt(
                 ));
             }
         } else {
-            extra_blocks.push_str(&format!(
-                "【上轮发言者（追问/质疑默认承接对象）】{}\n",
-                prior_ctx.prior_speaker_name
-            ));
+            let closing_tail = prior_ctx.prior_closing_tail.trim();
+            if closing_tail.is_empty() {
+                extra_blocks.push_str(&format!(
+                    "【上轮发言者（追问/质疑默认承接对象）】{}\n",
+                    prior_ctx.prior_speaker_name
+                ));
+            } else {
+                extra_blocks.push_str(&format!(
+                    "【上轮发言者（追问/质疑默认承接对象）】{}（末尾：{}）\n",
+                    prior_ctx.prior_speaker_name, closing_tail
+                ));
+            }
         }
     } else if prior_ctx.has_prior_turn_steps() {
         let steps_desc: Vec<String> = prior_ctx

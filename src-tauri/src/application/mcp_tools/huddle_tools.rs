@@ -359,7 +359,7 @@ impl PlatformToolGroup for HuddleToolGroup {
                     "properties": {
                         "conclusion": {
                             "type": "string",
-                            "description": "Clear, natural, self-contained human-readable executive report in the main group's language (natural Chinese if the main group is Chinese), fully decoded from the huddle discussion and all referenced huddle-local working docs. Strictly NEVER leak raw internal shorthand, telegraphic English, peer banter, or huddle-local REF:#N doc IDs (the main group cannot see huddle docs). Only append `[NEXT: @role ...]` if another main-group role outside this huddle still needs to take over next."
+                            "description": "Clear, natural, self-contained human-readable executive report in the main group's language (natural Chinese if the main group is Chinese), fully decoded from the huddle discussion and all referenced huddle-local working docs. Strictly NEVER leak raw internal shorthand, telegraphic English, peer banter, or huddle-local REF:#N doc IDs (the main group cannot see huddle docs). Append `【结论: NEED_HUMAN】` on the final line whenever the conclusion asks the user to choose options or confirm before proceeding. Only append `[NEXT: @role ...]` if another main-group role outside this huddle still needs to take over next."
                         }
                     },
                     "required": ["conclusion"]

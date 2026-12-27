@@ -91,4 +91,15 @@ fn format_hop1_prior_block_surfaces_awaiting_user_tail_unless_pending_handoff_ex
     assert!(zh_ho.contains("【上轮发言者】ag_2(方案专家)：已给出方案 A/B 对比"));
     assert!(zh_ho.contains("【待确认交接建议】ag_4(开发专家)"));
     assert!(!zh_ho.contains("【上轮待用户拍板】"));
+
+    // Long non-NEED_HUMAN reply with a closing tail exposes `｜末尾：` so small routers see trailing options.
+    let long_prior = Hop1PriorContext {
+        prior_speaker_id: "ag_7".into(),
+        prior_speaker_name: "设计小芳".into(),
+        prior_summary: "把发问题卡收成对话里的结构化形态".into(),
+        prior_closing_tail: "第 1 步拍板 1. 整体壳层骨架 A/B 2. 一级菜单 A/B 3. 左栏项目 A/B".into(),
+        ..Default::default()
+    };
+    let zh_long = format_hop1_prior_block(&long_prior, PromptLocale::ZhCn);
+    assert!(zh_long.contains("【上轮发言者】ag_7(设计小芳)：把发问题卡收成对话里的结构化形态｜末尾：第 1 步拍板"));
 }
