@@ -5,6 +5,7 @@ use crate::application::group_admin_service::decide_next_speakers;
 use crate::application::orchestrator::runtime_state::spawn_background;
 use crate::application::orchestrator::OrchestratorService;
 use crate::domain::message::{attach_sys_msg, Message};
+use crate::domain::orchestration::admin_prompt_builder::format_user_message_for_admin;
 use crate::domain::orchestration::loop_detector::{extract_trace_nodes, TurnTraceNode};
 use crate::domain::orchestration::routing_pipeline::RoutingTrace;
 use crate::domain::orchestration::routing_rules::{AdminDecision, RerouteHint};
@@ -174,6 +175,7 @@ impl OrchestratorService {
             );
         }
 
+        let (local_ctx, prompt_locale) = self.state.build_local_provider_ctx();
         let root_text = msg_repo
             .get(trace_id)
             .ok()
@@ -194,7 +196,7 @@ impl OrchestratorService {
                         })
                         .unwrap_or(m.content)
                 } else {
-                    m.content
+                    format_user_message_for_admin(&m.content, &m.attachments, prompt_locale)
                 }
             })
             .unwrap_or_default();
@@ -227,7 +229,6 @@ impl OrchestratorService {
         }
 
         let req_ids = self.state.pending_required_ids(trace_id);
-        let (local_ctx, prompt_locale) = self.state.build_local_provider_ctx();
         let decision = decide_next_speakers(
             &room,
             &visible_recent,

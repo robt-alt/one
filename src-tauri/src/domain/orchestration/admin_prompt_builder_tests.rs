@@ -182,3 +182,55 @@ fn hop1_user_templates_place_roster_before_prior_speaker_adjacent_to_current_use
         );
     }
 }
+
+#[test]
+fn user_attachment_metadata_formats_cleanly_and_survives_long_message_compaction() {
+    let img = Attachment {
+        name: "image.png".into(),
+        path: "/tmp/image.png".into(),
+        url: "uploads/image.png".into(),
+        mime: "image/png".into(),
+        size: 12345,
+    };
+    let log_file = Attachment {
+        name: "server_crash.log".into(),
+        path: "/tmp/server_crash.log".into(),
+        url: "uploads/server_crash.log".into(),
+        mime: "text/plain".into(),
+        size: 800,
+    };
+
+    // Text + image (zh-CN & en-US)
+    assert_eq!(
+        format_user_message_for_admin("这种长条太重了可以做成Toast", &[img.clone()], PromptLocale::ZhCn),
+        "这种长条太重了可以做成Toast [附带1张图片]"
+    );
+    assert_eq!(
+        format_user_message_for_admin("Make this banner a toast", &[img.clone()], PromptLocale::EnUs),
+        "Make this banner a toast [Attached 1 image]"
+    );
+
+    // Bare image with empty text is no longer blank for Group Admin
+    assert_eq!(
+        format_user_message_for_admin("   ", &[img.clone()], PromptLocale::ZhCn),
+        "[附带1张图片]"
+    );
+
+    // Non-image file & mixed attachments
+    assert_eq!(
+        format_user_message_for_admin("查下报错", &[log_file.clone()], PromptLocale::ZhCn),
+        "查下报错 [附带文件: server_crash.log]"
+    );
+    assert_eq!(
+        format_user_message_for_admin("看下这两份", &[img.clone(), log_file.clone()], PromptLocale::ZhCn),
+        "看下这两份 [附带1张图片、1个文件: server_crash.log]"
+    );
+
+    // Long user message (> head + tail budget) compacts prose while preserving trailing attachment tag
+    let long_body = "这".repeat(400);
+    let combined = format_user_message_for_admin(&long_body, &[img], PromptLocale::ZhCn);
+    let compacted = compact_root_for_admin(&combined, 160, 100);
+    assert!(compacted.ends_with("[附带1张图片]"), "got: {compacted}");
+    assert!(compacted.contains(" … "), "long prose should be compacted: {compacted}");
+    assert!(compacted.chars().count() < 280, "len={}", compacted.chars().count());
+}

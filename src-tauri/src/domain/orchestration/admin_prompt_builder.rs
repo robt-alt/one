@@ -1,18 +1,127 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::domain::agent::{normalize_role_key, role_label, role_routing_hint, Agent};
-use crate::domain::message::Message;
+use crate::domain::message::{Attachment, Message};
 use crate::domain::orchestration::prompt_templates::{render_template, PromptId, PromptLocale};
 use crate::domain::orchestration::routing_rules::{
     member_short_aliases, summarize_agent_for_admin, Hop1PriorContext, RerouteHint,
 };
 use crate::domain::room::{Room, RoomMember};
-use crate::shared::text::compact_gist;
+use crate::shared::text::{compact_gist, take_chars};
+
+fn is_image_attachment(att: &Attachment) -> bool {
+    if att.mime.trim().to_ascii_lowercase().starts_with("image/") {
+        return true;
+    }
+    let ext = att
+        .name
+        .rsplit('.')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    matches!(
+        ext.as_str(),
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" | "heic" | "avif"
+    )
+}
+
+/// Format a concise, factual attachment metadata tag for text-only Group Admin routers
+/// (e.g. `[附带1张图片]`, `[附带文件: crash.log]`, `[Attached 1 image]`).
+pub fn format_attachment_tag(attachments: &[Attachment], locale: PromptLocale) -> String {
+    if attachments.is_empty() {
+        return String::new();
+    }
+    let mut img_count = 0usize;
+    let mut file_names: Vec<String> = Vec::new();
+    for att in attachments {
+        if is_image_attachment(att) {
+            img_count += 1;
+        } else {
+            let raw_name = att.name.trim();
+            let clean = if raw_name.is_empty() {
+                match locale {
+                    PromptLocale::ZhCn => "未命名文件".to_string(),
+                    PromptLocale::EnUs => "file".to_string(),
+                }
+            } else {
+                take_chars(raw_name, 28)
+            };
+            file_names.push(clean);
+        }
+    }
+    let file_count = file_names.len();
+    let file_preview = if file_count <= 2 {
+        file_names.join(", ")
+    } else {
+        format!("{}, +{}", file_names[..2].join(", "), file_count - 2)
+    };
+    match locale {
+        PromptLocale::ZhCn => match (img_count, file_count) {
+            (i, 0) => format!("[附带{i}张图片]"),
+            (0, 1) => format!("[附带文件: {file_preview}]"),
+            (0, f) => format!("[附带{f}个文件: {file_preview}]"),
+            (i, f) => format!("[附带{i}张图片、{f}个文件: {file_preview}]"),
+        },
+        PromptLocale::EnUs => {
+            let img_part = if img_count == 1 {
+                "1 image".to_string()
+            } else {
+                format!("{img_count} images")
+            };
+            match (img_count, file_count) {
+                (_, 0) => format!("[Attached {img_part}]"),
+                (0, 1) => format!("[Attached file: {file_preview}]"),
+                (0, f) => format!("[Attached {f} files: {file_preview}]"),
+                (_, 1) => format!("[Attached {img_part}, 1 file: {file_preview}]"),
+                (_, f) => format!("[Attached {img_part}, {f} files: {file_preview}]"),
+            }
+        }
+    }
+}
+
+/// Append factual attachment metadata onto a user message for Group Admin routing so text-only
+/// routers know when the user shared screenshots or files (including bare image-only messages).
+pub fn format_user_message_for_admin(
+    content: &str,
+    attachments: &[Attachment],
+    locale: PromptLocale,
+) -> String {
+    let tag = format_attachment_tag(attachments, locale);
+    if tag.is_empty() {
+        return content.to_string();
+    }
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        tag
+    } else {
+        format!("{trimmed} {tag}")
+    }
+}
+
+/// Compact `round_root_text` for admin prompts while keeping any trailing factual
+/// attachment tag (`[附带...]` / `[Attached ...]`) intact alongside head+tail prose.
+pub fn compact_root_for_admin(text: &str, head_chars: usize, tail_chars: usize) -> String {
+    let trimmed = text.trim();
+    if trimmed.ends_with(']') {
+        let split_at = trimmed
+            .rfind(" [附带")
+            .or_else(|| trimmed.rfind(" [Attached "));
+        if let Some(idx) = split_at {
+            let prefix = trimmed[..idx].trim();
+            let tag = trimmed[idx + 1..].trim();
+            let compacted_prefix = compact_gist(prefix, head_chars, tail_chars);
+            return format!("{compacted_prefix} {tag}");
+        }
+    }
+    compact_gist(trimmed, head_chars, tail_chars)
+}
 
 pub fn format_context_line(msg: &Message) -> String {
     let body = msg.content.trim();
     if msg.sender_type == "user" {
-        return format!("用户: {}", compact_gist(body, 140, 80));
+        let with_att = format_user_message_for_admin(body, &msg.attachments, PromptLocale::ZhCn);
+        return format!("用户: {}", compact_root_for_admin(&with_att, 140, 80));
     }
     let who = if msg.sender_name.trim().is_empty() {
         "成员"
@@ -410,7 +519,7 @@ pub fn build_admin_prompt(
     if !round_root_text.is_empty() && (hop > 1 || is_resume) {
         extra_blocks.push_str(&format!(
             "【本轮原始需求/提问】{}\n",
-            compact_gist(round_root_text, 160, 80)
+            compact_root_for_admin(round_root_text, 160, 80)
         ));
     }
     if !required_names.is_empty() {
@@ -804,7 +913,7 @@ pub fn build_compact_local_admin_prompts(
         } else {
             String::new()
         };
-        let root_gist = compact_gist(round_root_text, 160, 100);
+        let root_gist = compact_root_for_admin(round_root_text, 160, 100);
         render_template(
             PromptId::AdminLocalHop1User,
             locale,
@@ -846,7 +955,7 @@ pub fn build_compact_local_admin_prompts(
         } else {
             just_spoke_lines.join("\n")
         };
-        let root_gist = compact_gist(round_root_text, 140, 80);
+        let root_gist = compact_root_for_admin(round_root_text, 140, 80);
         render_template(
             PromptId::AdminLocalHop2User,
             locale,
@@ -998,7 +1107,7 @@ pub fn build_coarse_role_admin_prompts(
         } else {
             String::new()
         };
-        let root_gist = compact_gist(round_root_text, 160, 100);
+        let root_gist = compact_root_for_admin(round_root_text, 160, 100);
         render_template(
             PromptId::AdminCoarseHop1User,
             locale,
@@ -1040,7 +1149,7 @@ pub fn build_coarse_role_admin_prompts(
         } else {
             just_spoke_lines.join("\n")
         };
-        let root_gist = compact_gist(round_root_text, 140, 80);
+        let root_gist = compact_root_for_admin(round_root_text, 140, 80);
         render_template(
             PromptId::AdminCoarseHop2User,
             locale,
