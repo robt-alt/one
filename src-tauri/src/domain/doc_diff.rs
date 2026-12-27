@@ -44,6 +44,8 @@ pub enum DocReadMode {
     /// already read at the latest version.
     #[default]
     Auto,
+    /// Return ONLY the Markdown heading outline (`S1`, `S2`, ...) with line ranges and char counts.
+    Outline,
     /// Always return full document content (escape hatch after CLI context compaction).
     Full,
     /// Prefer diff output whenever a base version snapshot is available.
@@ -53,6 +55,7 @@ pub enum DocReadMode {
 impl DocReadMode {
     pub fn from_str_lossy(raw: Option<&str>) -> Self {
         match raw.map(str::trim).unwrap_or("").to_ascii_lowercase().as_str() {
+            "outline" | "toc" | "headings" | "index" => Self::Outline,
             "full" | "all" | "raw" => Self::Full,
             "diff" | "delta" | "changes" => Self::Diff,
             _ => Self::Auto,

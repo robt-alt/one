@@ -210,7 +210,7 @@ fn project_doc_revisions_and_versioned_diff_reads_work_and_isolate_roots() {
         ..Default::default()
     };
 
-    // list_project_docs exposes outdated read_status
+    // list_project_docs exposes outdated read_status plus char_count and section_count
     let mut effects = McpTurnEffects::default();
     let list_raw = group
         .call_tool("list_project_docs", &Map::new(), &scope, &mut effects)
@@ -219,6 +219,30 @@ fn project_doc_revisions_and_versioned_diff_reads_work_and_isolate_roots() {
     let list_json: Value = serde_json::from_str(&list_raw).unwrap();
     assert_eq!(list_json["docs"][0]["read_status"], "outdated");
     assert_eq!(list_json["docs"][0]["your_read_version"], 1);
+    assert_eq!(list_json["docs"][0]["section_count"], 3);
+    assert!(list_json["docs"][0]["char_count"].as_u64().unwrap() > 400);
+
+    // Outline and targeted section reads work without mutating full-doc read tracking
+    let mut outline_args = Map::new();
+    outline_args.insert("doc_ids".into(), json!([doc.id]));
+    outline_args.insert("mode".into(), json!("outline"));
+    let outline_out = group
+        .call_tool("read_project_doc", &outline_args, &scope, &mut effects)
+        .unwrap()
+        .unwrap();
+    assert!(outline_out.contains("## 2. 鉴权规则"), "outline_out={outline_out}");
+    assert!(effects.fetched_docs.is_empty());
+
+    let mut sec_args = Map::new();
+    sec_args.insert("doc_ids".into(), json!([doc.id]));
+    sec_args.insert("sections".into(), json!(["鉴权规则"]));
+    let sec_out = group
+        .call_tool("read_project_doc", &sec_args, &scope, &mut effects)
+        .unwrap()
+        .unwrap();
+    assert!(sec_out.contains("短期 JWT + 轮换刷新"), "sec_out={sec_out}");
+    assert!(!sec_out.contains("跨平台打包发布"), "sec_out={sec_out}");
+    assert!(effects.fetched_docs.is_empty());
 
     // read_project_doc returns compact v1 -> v2 diff
     let mut read_args = Map::new();

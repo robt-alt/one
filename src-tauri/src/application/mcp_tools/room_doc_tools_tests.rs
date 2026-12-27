@@ -446,3 +446,104 @@ fn read_room_doc_returns_full_for_unread_and_version_diff_for_previously_read_do
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn outline_and_section_reads_stay_targeted_and_do_not_mark_whole_doc_read() {
+    let dir = std::env::temp_dir().join(format!(
+        "one-mcp-room-doc-outline-test-{}",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = Database::open(&dir.join("test.sqlite3")).unwrap();
+    let room_repo = RoomRepo::new(db.clone());
+    let rdoc_repo = RoomDocRepo::new(db.clone());
+
+    let room = room_repo
+        .create(&NewRoomRecord {
+            name: "研发群".into(),
+            kind: "group".into(),
+            workspace_id: "ws_default".into(),
+            ..Default::default()
+        })
+        .unwrap();
+
+    let md = "## 1. 数据库表\nCREATE TABLE question_cards;\n\n## 2. 四屏交互原型\n卡片流与确认抽屉布局细节。\n\n## 3. 安全边界\nEd25519 防伪校验。";
+    let doc = rdoc_repo
+        .create(
+            &room.id,
+            &CreateRoomDocInput {
+                title: "总规格".into(),
+                category: "design".into(),
+                summary: "三章合集".into(),
+                content: md.into(),
+                author_agent_id: "ag_arch".into(),
+                author_name: "方案专家".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    let group = RoomDocToolGroup::new(db.clone(), Arc::new(TestNoopEventBus));
+    let scope = McpTurnScope {
+        room_id: room.id.clone(),
+        agent_id: "ag_design".into(),
+        agent_name: "设计师cc".into(),
+        is_group_chat: true,
+        allow_room_docs: true,
+        ..Default::default()
+    };
+
+    // 1. list_room_docs exposes char_count and section_count
+    let mut effects = McpTurnEffects::default();
+    let list_raw = group
+        .call_tool("list_room_docs", &Map::new(), &scope, &mut effects)
+        .unwrap()
+        .unwrap();
+    let list_json: Value = serde_json::from_str(&list_raw).unwrap();
+    assert_eq!(list_json["docs"][0]["section_count"], 3);
+    assert!(list_json["docs"][0]["char_count"].as_u64().unwrap() > 40);
+    assert_eq!(list_json["docs"][0]["read_status"], "unread");
+
+    // 2. mode="outline" returns only headings and does NOT mark whole doc as read
+    let mut outline_args = Map::new();
+    outline_args.insert("doc_ids".into(), json!([doc.id]));
+    outline_args.insert("mode".into(), json!("outline"));
+    let outline_out = group
+        .call_tool("read_room_doc", &outline_args, &scope, &mut effects)
+        .unwrap()
+        .unwrap();
+    assert!(outline_out.contains("Outline"), "outline_out={outline_out}");
+    assert!(outline_out.contains("S2"), "outline_out={outline_out}");
+    assert!(outline_out.contains("四屏交互原型"), "outline_out={outline_out}");
+    assert!(!outline_out.contains("CREATE TABLE"), "outline must omit body");
+    assert!(effects.fetched_room_docs.is_empty());
+
+    // 3. sections=["S2"] returns ONLY section 2 and STILL does NOT mark whole doc as read
+    let mut sec_args = Map::new();
+    sec_args.insert("doc_ids".into(), json!([doc.id]));
+    sec_args.insert("sections".into(), json!(["S2"]));
+    let sec_out = group
+        .call_tool("read_room_doc", &sec_args, &scope, &mut effects)
+        .unwrap()
+        .unwrap();
+    assert!(sec_out.contains("卡片流与确认抽屉布局细节"), "sec_out={sec_out}");
+    assert!(!sec_out.contains("CREATE TABLE"), "sec_out={sec_out}");
+    assert!(!sec_out.contains("Ed25519"), "sec_out={sec_out}");
+    assert!(
+        effects.fetched_room_docs.is_empty(),
+        "partial section read must NOT mark the whole doc as read"
+    );
+
+    // 4. Subsequent full read delivers all chapters and marks read_latest
+    let mut full_args = Map::new();
+    full_args.insert("doc_ids".into(), json!([doc.id]));
+    let full_out = group
+        .call_tool("read_room_doc", &full_args, &scope, &mut effects)
+        .unwrap()
+        .unwrap();
+    assert!(full_out.contains("CREATE TABLE"));
+    assert!(full_out.contains("Ed25519"));
+    assert_eq!(effects.fetched_room_docs.len(), 1);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

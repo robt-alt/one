@@ -1,6 +1,9 @@
 use serde_json::{json, Map, Value};
 
 use crate::domain::doc_diff::{format_versioned_doc_read, DocReadMode, DocRevision};
+use crate::domain::doc_outline::{
+    count_doc_sections, format_doc_outline_read, format_doc_sections_read,
+};
 use crate::domain::journal::{local_iso_week_key, select_tiered_journals_for_recall};
 use crate::domain::message::Message;
 use crate::domain::orchestration::prompt_templates::PromptLocale;
@@ -94,6 +97,8 @@ impl KnowledgeToolGroup {
                     "category": d.category,
                     "version": d.version,
                     "summary": d.summary,
+                    "char_count": d.content.trim().chars().count(),
+                    "section_count": count_doc_sections(&d.content),
                     "source_room_name": d.source_room_name,
                 });
                 attach_project_doc_read_status(&mut row, d.version, read_ver);
@@ -121,27 +126,39 @@ impl KnowledgeToolGroup {
             .get("since_version")
             .and_then(|v| v.as_i64())
             .filter(|&v| v > 0);
+        let requested_sections = extract_section_selectors(args);
         let repo = ProjectDocRepo::new(self.db.clone());
         let mut sections = Vec::new();
         for did in doc_ids {
             match repo.get_published_in_root(&scope.root_workspace_id, did) {
                 Ok(Some(doc)) if !doc.is_folder() => {
-                    let prior_ver = effective_project_doc_read_version(doc.id, scope, effects);
-                    effects.push_fetched_doc(doc.id, doc.title.clone(), doc.version);
                     let latest = project_doc_to_revision(&doc);
-                    sections.push(format_versioned_doc_read(
-                        "Project Doc",
-                        &latest,
-                        prior_ver,
-                        explicit_since,
-                        read_mode,
-                        MAX_DOC_CONTENT_CHARS,
-                        |v| {
-                            repo.get_revision_in_root(&scope.root_workspace_id, doc.id, v)
-                                .ok()
-                                .flatten()
-                        },
-                    ));
+                    if !requested_sections.is_empty() {
+                        sections.push(format_doc_sections_read(
+                            "Project Doc",
+                            &latest,
+                            &requested_sections,
+                            MAX_DOC_CONTENT_CHARS,
+                        ));
+                    } else if read_mode == DocReadMode::Outline {
+                        sections.push(format_doc_outline_read("Project Doc", &latest));
+                    } else {
+                        let prior_ver = effective_project_doc_read_version(doc.id, scope, effects);
+                        effects.push_fetched_doc(doc.id, doc.title.clone(), doc.version);
+                        sections.push(format_versioned_doc_read(
+                            "Project Doc",
+                            &latest,
+                            prior_ver,
+                            explicit_since,
+                            read_mode,
+                            MAX_DOC_CONTENT_CHARS,
+                            |v| {
+                                repo.get_revision_in_root(&scope.root_workspace_id, doc.id, v)
+                                    .ok()
+                                    .flatten()
+                            },
+                        ));
+                    }
                 }
                 _ => {
                     sections.push(format!(
@@ -512,7 +529,7 @@ impl PlatformToolGroup for KnowledgeToolGroup {
             });
             tools.push(McpToolSpec {
                 name: "read_project_doc",
-                description: "Read 1-5 Project Space documents by ID (version-aware: unread returns full Markdown; previously read at an older version returns a compact unified diff unless mode='full').",
+                description: "Read 1-5 Project Space documents by ID (for large docs, call mode='outline' first to inspect headings then pass sections=[...] to read only relevant chapters; previously read docs automatically return a compact version diff unless mode='full').",
                 input_schema: json!({
                     "type": "object",
                     "properties": {
@@ -523,8 +540,13 @@ impl PlatformToolGroup for KnowledgeToolGroup {
                         },
                         "mode": {
                             "type": "string",
-                            "enum": ["auto", "diff", "full"],
-                            "description": "Optional delivery mode (default 'auto': full text if unread, compact diff if previously read at an older version, brief unchanged notice if already at latest). Pass 'full' to reload full text."
+                            "enum": ["auto", "outline", "diff", "full"],
+                            "description": "Optional delivery mode: 'outline' returns only the Markdown heading TOC with S# IDs and char counts; 'auto' (default) returns full text if unread, compact diff if previously read at an older version, or brief unchanged notice if already at latest; 'full' reloads full text."
+                        },
+                        "sections": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "description": "Optional section selectors to read only specific chapters (e.g. [\"S2\", \"§2.1\", \"鉴权规则\"]). Partial section reads do not mark the whole document as read."
                         },
                         "since_version": {
                             "type": "integer",
@@ -673,6 +695,33 @@ impl PlatformToolGroup for KnowledgeToolGroup {
             _ => None,
         }
     }
+}
+
+fn extract_section_selectors(args: &Map<String, Value>) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(arr) = args.get("sections").and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                if !out.iter().any(|existing| existing == s) {
+                    out.push(s.to_string());
+                }
+                if out.len() >= 12 {
+                    break;
+                }
+            }
+        }
+    }
+    if out.is_empty() {
+        if let Some(s) = args
+            .get("section")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            out.push(s.to_string());
+        }
+    }
+    out
 }
 
 fn project_doc_to_revision(doc: &ProjectDoc) -> DocRevision {

@@ -3,6 +3,9 @@ use std::sync::Arc;
 
 use crate::domain::agent::normalize_role_key;
 use crate::domain::doc_diff::{format_versioned_doc_read, DocReadMode, DocRevision};
+use crate::domain::doc_outline::{
+    count_doc_sections, format_doc_outline_read, format_doc_sections_read,
+};
 use crate::domain::room_doc::{
     infer_room_doc_relation, normalize_room_doc_relation, CreateRoomDocInput, RoomDoc,
     UpdateRoomDocInput,
@@ -103,6 +106,8 @@ impl RoomDocToolGroup {
                         "category": d.category,
                         "version": d.version,
                         "summary": d.summary,
+                        "char_count": d.content.trim().chars().count(),
+                        "section_count": count_doc_sections(&d.content),
                         "author_name": d.author_name,
                         "parent_doc_id": d.parent_doc_id,
                         "relation": d.relation,
@@ -123,6 +128,8 @@ impl RoomDocToolGroup {
                         "category": d.category,
                         "version": d.version,
                         "summary": d.summary,
+                        "char_count": d.content.trim().chars().count(),
+                        "section_count": count_doc_sections(&d.content),
                         "author_name": d.author_name,
                         "parent_doc_id": d.parent_doc_id,
                         "relation": d.relation,
@@ -146,6 +153,8 @@ impl RoomDocToolGroup {
                     "category": d.category,
                     "version": d.version,
                     "summary": d.summary,
+                    "char_count": d.content.trim().chars().count(),
+                    "section_count": count_doc_sections(&d.content),
                     "author_name": d.author_name,
                     "parent_doc_id": d.parent_doc_id,
                     "relation": d.relation,
@@ -183,6 +192,7 @@ impl RoomDocToolGroup {
             .get("since_version")
             .and_then(|v| v.as_i64())
             .filter(|&v| v > 0);
+        let requested_sections = extract_section_selectors(args);
         let huddle_turn = Self::is_huddle_turn(scope);
         let repo = RoomDocRepo::new(self.db.clone());
         let mut sections = Vec::new();
@@ -191,16 +201,15 @@ impl RoomDocToolGroup {
                 // First check huddle-local working drafts (strictly owned by this huddle).
                 if scope.allow_huddle_working_docs {
                     if let Ok(Some(doc)) = repo.get_in_room(&scope.room_id, did) {
-                        let prior_ver = effective_read_version(doc.id, scope, effects);
-                        effects.push_fetched_room_doc(doc.id, doc.title.clone(), doc.version);
                         let latest = room_doc_to_revision(&doc);
-                        sections.push(format_versioned_doc_read(
+                        sections.push(render_room_doc_read_item(
                             "Huddle Working Doc",
                             &latest,
-                            prior_ver,
-                            explicit_since,
+                            &requested_sections,
                             read_mode,
-                            MAX_ROOM_DOC_CONTENT_CHARS,
+                            explicit_since,
+                            scope,
+                            effects,
                             |v| repo.get_revision_in_room(&scope.room_id, doc.id, v).ok().flatten(),
                         ));
                         continue;
@@ -215,16 +224,15 @@ impl RoomDocToolGroup {
                 }
                 match repo.get_in_room(&scope.parent_room_id, did) {
                     Ok(Some(doc)) => {
-                        let prior_ver = effective_read_version(doc.id, scope, effects);
-                        effects.push_fetched_room_doc(doc.id, doc.title.clone(), doc.version);
                         let latest = room_doc_to_revision(&doc);
-                        sections.push(format_versioned_doc_read(
+                        sections.push(render_room_doc_read_item(
                             "Main-Group Doc (Read-Only)",
                             &latest,
-                            prior_ver,
-                            explicit_since,
+                            &requested_sections,
                             read_mode,
-                            MAX_ROOM_DOC_CONTENT_CHARS,
+                            explicit_since,
+                            scope,
+                            effects,
                             |v| {
                                 repo.get_revision_in_room(&scope.parent_room_id, doc.id, v)
                                     .ok()
@@ -241,16 +249,15 @@ impl RoomDocToolGroup {
             } else {
                 match repo.get_in_room(&scope.room_id, did) {
                     Ok(Some(doc)) => {
-                        let prior_ver = effective_read_version(doc.id, scope, effects);
-                        effects.push_fetched_room_doc(doc.id, doc.title.clone(), doc.version);
                         let latest = room_doc_to_revision(&doc);
-                        sections.push(format_versioned_doc_read(
+                        sections.push(render_room_doc_read_item(
                             "Room Doc",
                             &latest,
-                            prior_ver,
-                            explicit_since,
+                            &requested_sections,
                             read_mode,
-                            MAX_ROOM_DOC_CONTENT_CHARS,
+                            explicit_since,
+                            scope,
+                            effects,
                             |v| repo.get_revision_in_room(&scope.room_id, doc.id, v).ok().flatten(),
                         ));
                     }
@@ -483,9 +490,9 @@ impl PlatformToolGroup for RoomDocToolGroup {
             tools.push(McpToolSpec {
                 name: "read_room_doc",
                 description: if huddle_turn {
-                    "Read 1-5 huddle working drafts or Lead-authorized main-group docs (version-aware: unread returns full text; previously read returns compact diff since your last-read version unless mode='full')."
+                    "Read 1-5 huddle working drafts or Lead-authorized main-group docs (supports mode='outline' + sections=[...] for targeted chapter reads on large docs, and automatic version diffs for previously read docs)."
                 } else {
-                    "Read 1-5 room-scoped documents by ID (version-aware: unread returns full Markdown; previously read at an older version returns a compact unified diff unless mode='full')."
+                    "Read 1-5 room-scoped documents by ID (for large docs, call mode='outline' first to inspect headings then pass sections=[...] to read only relevant chapters; previously read docs automatically return a compact version diff unless mode='full')."
                 },
                 input_schema: json!({
                     "type": "object",
@@ -497,8 +504,13 @@ impl PlatformToolGroup for RoomDocToolGroup {
                         },
                         "mode": {
                             "type": "string",
-                            "enum": ["auto", "diff", "full"],
-                            "description": "Optional delivery mode (default 'auto': full text if unread, compact diff if you already read an earlier version, brief unchanged notice if already at latest). Pass 'full' to force full content."
+                            "enum": ["auto", "outline", "diff", "full"],
+                            "description": "Optional delivery mode: 'outline' returns only the Markdown heading TOC with S# IDs and char counts; 'auto' (default) returns full text if unread, compact diff if previously read at an older version, or brief unchanged notice if already at latest; 'full' forces complete content."
+                        },
+                        "sections": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "description": "Optional section selectors to read only specific chapters (e.g. [\"S3\", \"§3.1\", \"出处标防伪\"]). Partial section reads do not mark the whole document as read."
                         },
                         "since_version": {
                             "type": "integer",
@@ -574,6 +586,68 @@ impl PlatformToolGroup for RoomDocToolGroup {
             _ => None,
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_room_doc_read_item<F>(
+    label: &str,
+    latest: &DocRevision,
+    requested_sections: &[String],
+    read_mode: DocReadMode,
+    explicit_since: Option<i64>,
+    scope: &McpTurnScope,
+    effects: &mut McpTurnEffects,
+    load_revision: F,
+) -> String
+where
+    F: FnOnce(i64) -> Option<DocRevision>,
+{
+    // Outline-only or partial section reads deliberately do NOT call `push_fetched_room_doc`
+    // so unread chapters are never misclassified as `read_latest` on future version diffs.
+    if !requested_sections.is_empty() {
+        return format_doc_sections_read(label, latest, requested_sections, MAX_ROOM_DOC_CONTENT_CHARS);
+    }
+    if read_mode == DocReadMode::Outline {
+        return format_doc_outline_read(label, latest);
+    }
+    let prior_ver = effective_read_version(latest.doc_id, scope, effects);
+    effects.push_fetched_room_doc(latest.doc_id, latest.title.clone(), latest.version);
+    format_versioned_doc_read(
+        label,
+        latest,
+        prior_ver,
+        explicit_since,
+        read_mode,
+        MAX_ROOM_DOC_CONTENT_CHARS,
+        load_revision,
+    )
+}
+
+fn extract_section_selectors(args: &Map<String, Value>) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(arr) = args.get("sections").and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                if !out.iter().any(|existing| existing == s) {
+                    out.push(s.to_string());
+                }
+                if out.len() >= 12 {
+                    break;
+                }
+            }
+        }
+    }
+    if out.is_empty() {
+        if let Some(s) = args
+            .get("section")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            out.push(s.to_string());
+        }
+    }
+    out
 }
 
 fn room_doc_to_revision(doc: &RoomDoc) -> DocRevision {
