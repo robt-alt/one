@@ -668,19 +668,14 @@ impl AdminPostRule for IntentResolutionGuardRule {
             ));
         }
 
-        // 1. Explicit silence (`no_reply`) -> honor cleanly with zero keyword override
-        if intent == "no_reply" {
-            return apply_targets(decision, &[], "intent=no_reply");
-        }
-
         let by_id: HashMap<&str, &RoomMember> = input
             .all_eligible
             .iter()
             .map(|m| (m.agent.id.as_str(), m))
             .collect();
 
-        // 2. Grounded literal member names present in the model's selected `agents`,
-        //    ordered by earliest appearance in the user's message so the first-named leads.
+        // Grounded literal member names present in the model's selected `agents`,
+        // ordered by earliest appearance in the user's message so the first-named leads.
         let mut named_with_pos: Vec<(usize, &RoomMember)> = decision
             .next_ids
             .iter()
@@ -690,6 +685,22 @@ impl AdminPostRule for IntentResolutionGuardRule {
                     .map(|pos| (pos, m))
             })
             .collect();
+
+        // 1. Explicit silence (`no_reply`) -> honor cleanly with zero keyword override,
+        //    UNLESS the model simultaneously populated `agents` with a member literally named
+        //    in the user's message (structural contradiction on negative-constraint prompts
+        //    like "don't let A interrupt, let B speak" where `agents` holds grounded B).
+        if intent == "no_reply" {
+            if !named_with_pos.is_empty() {
+                named_with_pos.sort_by_key(|(pos, _)| *pos);
+                let named_in_agents: Vec<&RoomMember> =
+                    named_with_pos.into_iter().map(|(_, m)| m).collect();
+                return apply_targets(decision, &named_in_agents, "grounded_named_over_no_reply");
+            }
+            return apply_targets(decision, &[], "intent=no_reply");
+        }
+
+        // 2. Grounded literal member names present in the model's selected `agents`
         if !named_with_pos.is_empty() {
             named_with_pos.sort_by_key(|(pos, _)| *pos);
             let named_in_agents: Vec<&RoomMember> =
@@ -764,31 +775,9 @@ impl AdminPostRule for IntentResolutionGuardRule {
             }
             "follow_up" => {
                 if input.prior_ctx.has_prior_speaker() {
-                    // Honor pending handoff if the model pointed `agents` directly at the pending
-                    // handoff target set; otherwise deterministically continue 1-on-1 with prior speaker.
-                    if input.prior_ctx.has_pending_handoff() && !decision.next_ids.is_empty() {
-                        let handoff_targets: Vec<&RoomMember> = input
-                            .prior_ctx
-                            .pending_handoff_ids
-                            .iter()
-                            .filter_map(|id| by_id.get(id.as_str()).copied())
-                            .collect();
-                        let handoff_set: HashSet<&str> =
-                            handoff_targets.iter().map(|m| m.agent.id.as_str()).collect();
-                        let matches_handoff = !handoff_targets.is_empty()
-                            && decision.next_ids.len() == handoff_set.len()
-                            && decision
-                                .next_ids
-                                .iter()
-                                .all(|id| handoff_set.contains(id.as_str()));
-                        if matches_handoff {
-                            return apply_targets(
-                                decision,
-                                &handoff_targets,
-                                "intent=follow_up(pending_handoff)",
-                            );
-                        }
-                    }
+                    // Strictly orthogonal to `confirm_handoff`: when the model explicitly picks
+                    // `follow_up` (rejecting the adjacent `confirm_handoff`), stay deterministically
+                    // on `[Prior Speaker]` so pushback/questions are never hijacked to pending handoff.
                     let Some(prior) = by_id.get(input.prior_ctx.prior_speaker_id.as_str()).copied()
                     else {
                         return None;

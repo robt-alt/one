@@ -167,15 +167,16 @@ fn zero_wordlist_intent_resolution_covers_all_orthogonal_intents_and_regressions
     );
     assert_eq!(dec_confirm.next_ids, vec!["ag_7".to_string()]);
 
-    // 3. Follow-up where model points directly at pending handoff target (e.g. "go语言吧") honors handoff
-    let dec_fu_handoff = run_hop1(
+    // 3. Strict follow_up vs confirm_handoff orthogonality (#281): even if `agents` picks up the
+    //    adjacent pending-handoff key, an explicit `follow_up` intent stays faithfully on prior speaker.
+    let dec_fu_stays = run_hop1(
         &room,
         &members,
         r#"{"intent":"follow_up","agents":["ag_7"]}"#,
-        "路线B吧",
+        "按照你的b感觉和现在的harness的交互是不是一样了",
         &prior_plan_with_design_handoff,
     );
-    assert_eq!(dec_fu_handoff.next_ids, vec!["ag_7".to_string()]);
+    assert_eq!(dec_fu_stays.next_ids, vec!["ag_2".to_string()]);
 
     // 4. #273 regression: follow_up with spilled multi-agent keys clamps back to 1-on-1 prior speaker
     let dec_spill = run_hop1(
@@ -226,11 +227,11 @@ fn zero_wordlist_intent_resolution_covers_all_orthogonal_intents_and_regressions
     );
     assert_eq!(dec_multi_rev.next_ids, vec!["ag_7".to_string(), "ag_2".to_string()]);
 
-    // Pending multi-member handoff preserves lead-first order even when model outputs roster order
+    // Pending multi-member handoff via explicit `confirm_handoff` preserves lead-first order
     let prior_design_lead_handoff = Hop1PriorContext {
-        prior_speaker_id: "ag_7".into(),
-        prior_speaker_name: "设计小芳".into(),
-        prior_summary: "拆解传统IM死穴".into(),
+        prior_speaker_id: "ag_4".into(),
+        prior_speaker_name: "开发老王".into(),
+        prior_summary: "完成后端接口调研".into(),
         pending_handoff_ids: vec!["ag_7".into(), "ag_2".into()],
         pending_handoff_names: vec!["设计小芳".into(), "方案专家".into()],
         pending_handoff_hint: "由@设计小芳联动@方案专家重构".into(),
@@ -239,8 +240,8 @@ fn zero_wordlist_intent_resolution_covers_all_orthogonal_intents_and_regressions
     let dec_lead_order = run_hop1(
         &room,
         &members,
-        r#"{"intent":"follow_up","agents":["ag_2","ag_7"]}"#,
-        "我觉得有一点你说的很对，ai-ai拓扑更无损",
+        r#"{"intent":"confirm_handoff","agents":["ag_2","ag_7"]}"#,
+        "可以，按这个交接推进吧",
         &prior_design_lead_handoff,
     );
     assert_eq!(
@@ -270,7 +271,8 @@ fn zero_wordlist_intent_resolution_covers_all_orthogonal_intents_and_regressions
         vec!["ag_7".to_string(), "ag_4".to_string(), "ag_3".to_string()]
     );
 
-    // 8. Pure zero-wordlist `no_reply` is honored directly without resurrecting via keyword lists
+    // 8. Pure zero-wordlist `no_reply` is honored directly when `agents` is empty,
+    //    while contradictory `no_reply` + grounded literal named addressee rescues the named member
     let dec_stop = run_hop1(
         &room,
         &members,
@@ -279,6 +281,15 @@ fn zero_wordlist_intent_resolution_covers_all_orthogonal_intents_and_regressions
         &prior_plan_with_design_handoff,
     );
     assert!(dec_stop.next_ids.is_empty() && dec_stop.done);
+
+    let dec_neg_named = run_hop1(
+        &room,
+        &members,
+        r#"{"intent":"no_reply","agents":["ag_2"]}"#,
+        "不要让开心果插嘴，方案专家说下看法",
+        &Hop1PriorContext::default(),
+    );
+    assert_eq!(dec_neg_named.next_ids, vec!["ag_2".to_string()]);
 
     // 9. Strong non-schema CLI admin (`declared_intent == ""`) on Hop 1 is NEVER overridden
     let dec_cli = run_hop1(

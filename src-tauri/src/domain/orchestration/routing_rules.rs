@@ -754,7 +754,7 @@ pub fn parse_admin_decision(
     let mut next_ids = Vec::new();
     let mut next_names = Vec::new();
     let mut seen = HashSet::new();
-    if action != "done" && declared_intent != "no_reply" {
+    if action != "done" {
         let selected_arr = payload
             .get("agents")
             .or_else(|| payload.get("next"))

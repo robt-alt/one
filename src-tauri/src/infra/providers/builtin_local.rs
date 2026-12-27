@@ -10,14 +10,16 @@ use crate::infra::providers::{StreamCallback, StreamProgress};
 
 /// Build the ordered `intent` enum for Hop-1 local small-model routing:
 /// - Normal Hop 1 (`!must_pick`):
-///   1. `"follow_up"` first when there is a single active `prior_speaker` (1-on-1 or paused)
-///   2. active canonical worker roles present in candidates
+///   1. Higher-level conversational / audience-scope intents FIRST (so specialist roles never
+///      hijack follow-ups, handoff confirmations, whole-group broadcasts, or "ask others"):
+///      - `"follow_up"` (when there is a single active `prior_speaker`)
+///      - `"confirm_handoff"` (immediately adjacent to `"follow_up"` when awaiting user decision
+///        with a distinct pending handoff target)
+///      - `"broadcast"` (whole-group greetings, introductions, or asking everyone)
+///      - `"others"` (when there is a single active `prior_speaker`)
+///   2. Active canonical worker roles present in candidates
 ///   3. `"follow_up"` after worker roles when there are multi-step `prior_turn_steps`
-///      (so explicit role switches stay sharp while elliptical continuations still route cleanly)
-///   4. `"confirm_handoff"` (only when awaiting user decision with a distinct pending handoff target)
-///   5. `"broadcast"` (whole-group greetings, introductions, or asking everyone)
-///   6. `"others"` (only when there is a single active `prior_speaker`)
-///   7. `"no_reply"` strictly LAST so 1.5B–3B models never collapse ordinary queries into silence.
+///   4. `"no_reply"` strictly LAST so 1.5B–3B models never collapse ordinary queries into silence.
 /// - Reroute (`must_pick`): active canonical worker roles only.
 fn build_hop1_intent_values(
     candidate_roles: &[String],
@@ -27,8 +29,17 @@ fn build_hop1_intent_values(
     has_pending_handoff: bool,
 ) -> Vec<String> {
     let mut intents: Vec<String> = Vec::new();
-    if !must_pick && has_prior_speaker {
-        intents.push("follow_up".to_string());
+    if !must_pick {
+        if has_prior_speaker {
+            intents.push("follow_up".to_string());
+        }
+        if has_pending_handoff {
+            intents.push("confirm_handoff".to_string());
+        }
+        intents.push("broadcast".to_string());
+        if has_prior_speaker {
+            intents.push("others".to_string());
+        }
     }
     for rk in candidate_roles {
         let trimmed = rk.trim();
@@ -39,13 +50,6 @@ fn build_hop1_intent_values(
     if !must_pick {
         if !has_prior_speaker && has_prior_turn_steps {
             intents.push("follow_up".to_string());
-        }
-        if has_pending_handoff {
-            intents.push("confirm_handoff".to_string());
-        }
-        intents.push("broadcast".to_string());
-        if has_prior_speaker {
-            intents.push("others".to_string());
         }
         intents.push("no_reply".to_string());
     } else if intents.is_empty() {
