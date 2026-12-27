@@ -55,7 +55,7 @@ use crate::domain::orchestration::routing_pipeline::{
 use crate::domain::orchestration::routing_rules::RerouteHint;
 use crate::domain::orchestration::topic_summarizer::build_topic_summary;
 use crate::domain::orchestration::unread_minutes::{
-    build_unread_context_plan, extract_trigger_query,
+    build_unread_context_plan_with_mode, extract_trigger_query, UnreadMinutesMode,
 };
 use crate::infra::mcp::{McpTurnScope, McpWrittenRoomDoc};
 use crate::infra::providers::output_parser::has_explicit_write_denial;
@@ -237,14 +237,17 @@ impl OrchestratorService {
                 .list_current_topic_messages(&room_id, trace_id, if is_resume { last_seen } else { 0 })
                 .unwrap_or_default()
         } else if is_resume && last_seen > 0 {
+            // Hard active-goal boundary: never pull unread chat messages from already-archived
+            // previous goals/milestones (prior phases are already distilled into closed milestones).
+            let unread_floor = last_seen.max(active_start_id);
             let unread = msg_repo
-                .list_unread_visible_for_member(&room_id, last_seen, Some(&agent_id), 60)
+                .list_unread_visible_for_member(&room_id, unread_floor, Some(&agent_id), 60)
                 .unwrap_or_default();
             if !unread.is_empty() {
                 unread
             } else {
                 topic_repo
-                    .list_current_topic_messages(&room_id, trace_id, last_seen)
+                    .list_current_topic_messages(&room_id, trace_id, unread_floor)
                     .unwrap_or_default()
             }
         } else {
@@ -564,10 +567,67 @@ impl OrchestratorService {
                 prompt_locale,
             )
         } else {
+            let has_platform_mcp = local_ctx.platform_mcp.is_some()
+                && crate::infra::providers::registry::adapter_capabilities(&agent.provider)
+                    .map(|c| c.supports_platform_mcp)
+                    .unwrap_or(false);
+            let incoming_handoff_section = if is_group_chat {
+                handoff_source_msg_id
+                    .or(parent_msg_id)
+                    .and_then(|pid| msg_repo.get(pid).ok().flatten())
+                    .filter(|pm| pm.room_id == room_id)
+                    .and_then(|pm| {
+                        let card: HandoffCard = pm
+                            .meta
+                            .get("handoff_card")
+                            .and_then(|v| serde_json::from_value(v.clone()).ok())?;
+                        if !card.is_valid() || !card.targets_agent(&agent_id) {
+                            return None;
+                        }
+                        // Pointer-only handoff delivery: never auto-inline document bodies;
+                        // refresh explicit doc pointers from SQLite and annotate with the
+                        // receiver's per-session read status so cached docs are skipped cleanly.
+                        let mut pointer_doc_refs = Vec::new();
+                        for doc_ref in &card.room_docs {
+                            if let Ok(Some(doc)) = room_doc_repo.get_in_room(&room_id, doc_ref.id) {
+                                pointer_doc_refs.push(HandoffDocRef {
+                                    id: doc.id,
+                                    title: doc.title,
+                                    version: doc.version,
+                                });
+                            }
+                        }
+                        tracing::info!(
+                            "[handoff:deliver] room={} from={} to={} pointer_docs={}",
+                            room_id,
+                            pm.sender_name,
+                            display_name,
+                            pointer_doc_refs.len()
+                        );
+                        Some(build_incoming_handoff_section_with_read_state(
+                            &pm.sender_name,
+                            &card,
+                            &[],
+                            &pointer_doc_refs,
+                            if is_resume {
+                                Some(&prev_fp.read_room_doc_versions)
+                            } else {
+                                None
+                            },
+                            has_platform_mcp,
+                            prompt_locale,
+                        ))
+                    })
+            } else {
+                None
+            };
+            has_incoming_handoff = incoming_handoff_section.is_some();
+
             let earliest_in_window = new_messages.first().map(|m| m.id).unwrap_or(i64::MAX);
-            let topic_index = if is_resume {
-                // On resumed sessions, unread messages are already covered by Meeting Minutes;
-                // only surface older topic references if they predate the current unread window.
+            let topic_index = if is_resume || has_incoming_handoff {
+                // On resumed turns (already covered by Meeting Minutes) or incoming Handoff Card
+                // turns (where the card + compact current-goal overview supply context), omit
+                // older topic indexes so fresh/resumed handoff receivers stay laser-focused.
                 Vec::new()
             } else {
                 topic_repo
@@ -583,10 +643,6 @@ impl OrchestratorService {
             let skills = vault_repo
                 .list_applicable_skills(&agent)
                 .unwrap_or_default();
-            let has_platform_mcp = local_ctx.platform_mcp.is_some()
-                && crate::infra::providers::registry::adapter_capabilities(&agent.provider)
-                    .map(|c| c.supports_platform_mcp)
-                    .unwrap_or(false);
             let trigger_query = extract_trigger_query(&new_messages, trace_id, parent_msg_id);
             let bm25_ranks = if trigger_query.is_empty() {
                 std::collections::HashMap::new()
@@ -596,7 +652,12 @@ impl OrchestratorService {
                     .unwrap_or_default()
             };
             let now_secs = now_epoch();
-            let unread_plan = build_unread_context_plan(
+            let minutes_mode = if has_incoming_handoff {
+                UnreadMinutesMode::HandoffCompact
+            } else {
+                UnreadMinutesMode::Standard
+            };
+            let unread_plan = build_unread_context_plan_with_mode(
                 &new_messages,
                 &milestones,
                 trace_id,
@@ -606,6 +667,7 @@ impl OrchestratorService {
                 has_platform_mcp,
                 &bm25_ranks,
                 now_secs,
+                minutes_mode,
                 prompt_locale,
             );
             tracing::info!(
@@ -706,57 +768,6 @@ impl OrchestratorService {
             } else {
                 None
             };
-            let incoming_handoff_section = if is_group_chat {
-                handoff_source_msg_id
-                    .or(parent_msg_id)
-                    .and_then(|pid| msg_repo.get(pid).ok().flatten())
-                    .filter(|pm| pm.room_id == room_id)
-                    .and_then(|pm| {
-                        let card: HandoffCard = pm
-                            .meta
-                            .get("handoff_card")
-                            .and_then(|v| serde_json::from_value(v.clone()).ok())?;
-                        if !card.is_valid() || !card.targets_agent(&agent_id) {
-                            return None;
-                        }
-                        // Pointer-only handoff delivery: never auto-inline document bodies;
-                        // refresh explicit doc pointers from SQLite and annotate with the
-                        // receiver's per-session read status so cached docs are skipped cleanly.
-                        let mut pointer_doc_refs = Vec::new();
-                        for doc_ref in &card.room_docs {
-                            if let Ok(Some(doc)) = room_doc_repo.get_in_room(&room_id, doc_ref.id) {
-                                pointer_doc_refs.push(HandoffDocRef {
-                                    id: doc.id,
-                                    title: doc.title,
-                                    version: doc.version,
-                                });
-                            }
-                        }
-                        tracing::info!(
-                            "[handoff:deliver] room={} from={} to={} pointer_docs={}",
-                            room_id,
-                            pm.sender_name,
-                            display_name,
-                            pointer_doc_refs.len()
-                        );
-                        Some(build_incoming_handoff_section_with_read_state(
-                            &pm.sender_name,
-                            &card,
-                            &[],
-                            &pointer_doc_refs,
-                            if is_resume {
-                                Some(&prev_fp.read_room_doc_versions)
-                            } else {
-                                None
-                            },
-                            has_platform_mcp,
-                            prompt_locale,
-                        ))
-                    })
-            } else {
-                None
-            };
-            has_incoming_handoff = incoming_handoff_section.is_some();
             let mut lead_status_lines: Vec<String> = Vec::new();
             if let Some(huddle_status_line) =
                 format_role_huddle_status_section(latest_role_huddle.as_ref(), prompt_locale)

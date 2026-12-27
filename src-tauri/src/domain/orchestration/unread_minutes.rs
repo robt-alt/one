@@ -11,7 +11,9 @@ use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 
 use crate::domain::message::{Attachment, Message};
-use crate::domain::milestone::{resolve_message_milestone_delta, RoomMilestone};
+use crate::domain::milestone::{
+    active_phase_start_msg_id, resolve_message_milestone_delta, RoomMilestone,
+};
 use crate::domain::orchestration::memory_scorer::{
     is_chatter_message, rank_and_pack_mmr, MemoryCandidate, MemorySelectionTrace, MemorySignalKind,
     MemoryTier, DEFAULT_MMR_LAMBDA,
@@ -24,6 +26,24 @@ use crate::shared::time::format_prompt_timestamp;
 pub const SHORT_UNREAD_VERBATIM_CHARS: usize = 200;
 /// Default character budget for background unread meeting minutes.
 pub const UNREAD_MINUTES_BUDGET_CHARS: usize = 6_000;
+/// Tighter character budget for background unread minutes when an incoming Handoff Task Card
+/// already distills the assigned task and deliverables.
+pub const HANDOFF_UNREAD_MINUTES_BUDGET_CHARS: usize = 1_500;
+/// Maximum number of non-pinned background minute lines included alongside an incoming Handoff Card.
+pub const HANDOFF_UNREAD_MINUTES_MAX_ITEMS: usize = 8;
+
+/// Packing policy for background unread Meeting Minutes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum UnreadMinutesMode {
+    /// Standard group-chat catch-up (6,000-char budget, full detailed/compact mix).
+    #[default]
+    Standard,
+    /// Incoming Handoff Task Card mode: strictly scoped to the current active goal phase,
+    /// capped at 1,500 chars / 8 background items, preserving same-trace messages, human
+    /// decisions, and self-completed Workbench/Huddle memories while compressing other
+    /// teammate chatter to single-line <=64-char summaries.
+    HandoffCompact,
+}
 
 /// Formatted output ready to embed cleanly into `build_turn_prompt`.
 #[derive(Debug, Clone)]
@@ -753,12 +773,8 @@ pub fn extract_trigger_query(
         .join(" ")
 }
 
-/// Build the structured two-part Unread Meeting Minutes + Verbatim Trigger plan.
-///
-/// - `visible_messages`: chronological non-system messages loaded for this member (either all
-///   unread messages since `last_seen_msg_id`, or recent room messages for a fresh/reset session).
-/// - `trace_id` / `parent_msg_id`: identify the exact triggering messages that must stay Pinned
-///   100% verbatim so user instructions, code snippets, and immediate handoffs are never lost.
+/// Build the structured two-part Unread Meeting Minutes + Verbatim Trigger plan using the
+/// standard 6,000-char group-chat catch-up budget.
 #[allow(clippy::too_many_arguments)]
 pub fn build_unread_context_plan(
     visible_messages: &[Message],
@@ -772,6 +788,47 @@ pub fn build_unread_context_plan(
     now_secs: f64,
     locale: PromptLocale,
 ) -> UnreadContextPlan {
+    build_unread_context_plan_with_mode(
+        visible_messages,
+        milestones,
+        trace_id,
+        parent_msg_id,
+        viewer_agent_id,
+        is_resume,
+        has_platform_mcp,
+        bm25_ranks,
+        now_secs,
+        UnreadMinutesMode::Standard,
+        locale,
+    )
+}
+
+/// Build the structured two-part Unread Meeting Minutes + Verbatim Trigger plan with an explicit
+/// packing mode (`Standard` vs `HandoffCompact`).
+///
+/// - `visible_messages`: chronological non-system messages loaded for this member (either all
+///   unread messages since `last_seen_msg_id.max(active_start_id)`, or recent room messages for a
+///   fresh/reset session).
+/// - `trace_id` / `parent_msg_id`: identify the exact triggering messages that must stay Pinned
+///   100% verbatim so user instructions, code snippets, and immediate handoffs are never lost.
+#[allow(clippy::too_many_arguments)]
+pub fn build_unread_context_plan_with_mode(
+    visible_messages: &[Message],
+    milestones: &[RoomMilestone],
+    trace_id: Option<i64>,
+    parent_msg_id: Option<i64>,
+    viewer_agent_id: Option<&str>,
+    is_resume: bool,
+    has_platform_mcp: bool,
+    bm25_ranks: &HashMap<i64, usize>,
+    now_secs: f64,
+    mode: UnreadMinutesMode,
+    locale: PromptLocale,
+) -> UnreadContextPlan {
+    let budget_limit = match mode {
+        UnreadMinutesMode::Standard => UNREAD_MINUTES_BUDGET_CHARS,
+        UnreadMinutesMode::HandoffCompact => HANDOFF_UNREAD_MINUTES_BUDGET_CHARS,
+    };
     let filtered: Vec<&Message> = visible_messages
         .iter()
         .filter(|m| m.sender_type != "system")
@@ -782,13 +839,15 @@ pub fn build_unread_context_plan(
             minutes_section: None,
             trigger_section: None,
             trace: MemorySelectionTrace {
-                budget_limit_chars: UNREAD_MINUTES_BUDGET_CHARS,
+                budget_limit_chars: budget_limit,
                 ..Default::default()
             },
         };
     }
 
     let pinned_ids = identify_pinned_trigger_ids(&filtered, trace_id, parent_msg_id);
+    let active_start_id = active_phase_start_msg_id(milestones);
+    let is_handoff_compact = mode == UnreadMinutesMode::HandoffCompact;
 
     // Extract query text from pinned trigger messages for lexical recall against background unread.
     let query_text: String = filtered
@@ -802,12 +861,42 @@ pub fn build_unread_context_plan(
     // Pre-format detailed & compact forms so character budgets are exact.
     let mut detailed_map: HashMap<i64, String> = HashMap::new();
     let mut compact_map: HashMap<i64, String> = HashMap::new();
+    let mut handoff_priority_ids: HashSet<i64> = HashSet::new();
     let mut candidates: Vec<MemoryCandidate> = Vec::with_capacity(filtered.len());
 
     for m in &filtered {
         let is_pinned = pinned_ids.contains(&m.id);
-        let detailed = format_detailed_minute(m, viewer_agent_id, locale);
+        let msg_tid = m
+            .meta
+            .get("trace_id")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(m.id);
+        let is_same_trace = trace_id.is_some_and(|tid| msg_tid == tid);
+        let is_user_msg = m.sender_type == "user";
+        let is_self_memory = detect_self_ephemeral_memory(m, viewer_agent_id).is_some();
+
+        if is_handoff_compact && !is_pinned {
+            // Hard active-goal boundary: never pull archived previous-goal chatter into a handoff turn.
+            if active_start_id > 0 && m.id <= active_start_id {
+                continue;
+            }
+            // Drop low-signal cross-trace chatter ("好的"/"ok") outright when a Handoff Card is present.
+            if !is_same_trace && !is_user_msg && !is_self_memory && is_chatter_message(&m.content) {
+                continue;
+            }
+        }
+
         let compact = format_compact_line(m, viewer_agent_id, locale);
+        let detailed = if is_handoff_compact && !is_pinned && !is_same_trace && !is_user_msg && !is_self_memory {
+            // Compress other teammates' cross-trace discussion into 1-line <=64-char summaries.
+            compact.clone()
+        } else {
+            format_detailed_minute(m, viewer_agent_id, locale)
+        };
+        if is_handoff_compact && !is_pinned && (is_same_trace || is_user_msg || is_self_memory) {
+            handoff_priority_ids.insert(m.id);
+        }
+
         let elapsed_hours = if now_secs > 0.0 && m.created_at > 0.0 {
             ((now_secs - m.created_at) / 3600.0).max(0.0)
         } else {
@@ -826,6 +915,11 @@ pub fn build_unread_context_plan(
             Some(sum) => format!("{sum} {}", take_chars(m.content.trim(), 160)),
             None => take_chars(m.content.trim(), 220),
         };
+        let mut signal = classify_message_signal(m);
+        if is_handoff_compact && !is_pinned && (is_same_trace || is_user_msg || is_self_memory) {
+            // Ensure same-trace steps, human decisions, and self-memory outrank older peer chatter.
+            signal = MemorySignalKind::CritiqueOrDelivery;
+        }
         candidates.push(MemoryCandidate {
             id: m.id,
             text_for_similarity: sim_text,
@@ -833,7 +927,7 @@ pub fn build_unread_context_plan(
             compact_chars: compact.chars().count(),
             elapsed_hours,
             milestone_delta: resolve_message_milestone_delta(m.id, milestones),
-            signal: classify_message_signal(m),
+            signal,
             access_count: 0,
             pinned: is_pinned,
             bm25_rank: bm25_ranks.get(&m.id).copied(),
@@ -842,13 +936,78 @@ pub fn build_unread_context_plan(
         compact_map.insert(m.id, compact);
     }
 
-    let plan = rank_and_pack_mmr(
+    let mut plan = rank_and_pack_mmr(
         &candidates,
         &query_text,
-        UNREAD_MINUTES_BUDGET_CHARS,
+        budget_limit,
         DEFAULT_MMR_LAMBDA,
     );
-    let tier_map = plan.tier_map();
+    let mut tier_map = plan.tier_map();
+
+    // Enforce hard max background line count in HandoffCompact mode so even ultra-short messages
+    // stay concise while prioritizing same-trace context, human decisions, and highest-scored items.
+    if is_handoff_compact {
+        let mut selected_bg: Vec<(bool, f64, i64)> = plan
+            .decisions
+            .iter()
+            .filter(|d| matches!(d.tier, MemoryTier::DetailedMinute | MemoryTier::CompactLine))
+            .map(|d| (handoff_priority_ids.contains(&d.id), d.final_score, d.id))
+            .collect();
+        if selected_bg.len() > HANDOFF_UNREAD_MINUTES_MAX_ITEMS {
+            selected_bg.sort_by(|a, b| {
+                b.0.cmp(&a.0)
+                    .then_with(|| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal))
+                    .then_with(|| b.2.cmp(&a.2))
+            });
+            let keep_ids: HashSet<i64> = selected_bg
+                .into_iter()
+                .take(HANDOFF_UNREAD_MINUTES_MAX_ITEMS)
+                .map(|(_, _, id)| id)
+                .collect();
+            let mut detailed_count = 0usize;
+            let mut compact_count = 0usize;
+            let mut cold_count = 0usize;
+            let mut budget_used = 0usize;
+            for d in &mut plan.decisions {
+                match d.tier {
+                    MemoryTier::Pinned => {}
+                    MemoryTier::DetailedMinute => {
+                        if keep_ids.contains(&d.id) {
+                            detailed_count += 1;
+                            budget_used += detailed_map
+                                .get(&d.id)
+                                .map(|s| s.chars().count())
+                                .unwrap_or(0);
+                        } else {
+                            d.tier = MemoryTier::Cold;
+                            tier_map.insert(d.id, MemoryTier::Cold);
+                            cold_count += 1;
+                        }
+                    }
+                    MemoryTier::CompactLine => {
+                        if keep_ids.contains(&d.id) {
+                            compact_count += 1;
+                            budget_used += compact_map
+                                .get(&d.id)
+                                .map(|s| s.chars().count())
+                                .unwrap_or(0);
+                        } else {
+                            d.tier = MemoryTier::Cold;
+                            tier_map.insert(d.id, MemoryTier::Cold);
+                            cold_count += 1;
+                        }
+                    }
+                    MemoryTier::Cold => {
+                        cold_count += 1;
+                    }
+                }
+            }
+            plan.trace.detailed_count = detailed_count;
+            plan.trace.compact_count = compact_count;
+            plan.trace.cold_count = cold_count;
+            plan.trace.budget_used_chars = budget_used;
+        }
+    }
 
     // Render selected background minutes in natural chronological order (`id ASC`).
     let mut minute_lines: Vec<String> = Vec::new();
@@ -876,29 +1035,46 @@ pub fn build_unread_context_plan(
     let minutes_section = if minute_lines.is_empty() {
         None
     } else {
-        let header = match (locale, is_resume, has_platform_mcp) {
-            (PromptLocale::ZhCn, true, true) => {
-                "【你上次离开后的群聊会议纪要（背景参考，无需逐条回复；如需某条完整原文可通过 One 平台 MCP 检索或调阅历史消息）】"
+        let header = if is_handoff_compact {
+            match (locale, has_platform_mcp) {
+                (PromptLocale::ZhCn, true) => {
+                    "【当前目标前情概览（仅列关键脉络；具体任务见下方交接任务卡，如需某条原文可通过 One 平台 MCP 检索）】"
+                }
+                (PromptLocale::ZhCn, false) => {
+                    "【当前目标前情概览（仅列关键脉络；具体任务见下方交接任务卡）】"
+                }
+                (PromptLocale::EnUs, true) => {
+                    "[Current Goal Context Overview (high-level only; see Handoff Card below, or use One Platform MCP for verbatim quotes)]"
+                }
+                (PromptLocale::EnUs, false) => {
+                    "[Current Goal Context Overview (high-level only; see Handoff Card below)]"
+                }
             }
-            (PromptLocale::ZhCn, true, false) => {
-                "【你上次离开后的群聊会议纪要（背景参考，无需逐条回复）】"
+        } else {
+            match (locale, is_resume, has_platform_mcp) {
+                (PromptLocale::ZhCn, true, true) => {
+                    "【你上次离开后的群聊会议纪要（背景参考，无需逐条回复；如需某条完整原文可通过 One 平台 MCP 检索或调阅历史消息）】"
+                }
+                (PromptLocale::ZhCn, true, false) => {
+                    "【你上次离开后的群聊会议纪要（背景参考，无需逐条回复）】"
+                }
+                (PromptLocale::ZhCn, false, true) => {
+                    "【本群近期会议纪要（入群前情参考；如需某条完整原文可通过 One 平台 MCP 检索或调阅历史消息）】"
+                }
+                (PromptLocale::ZhCn, false, false) => {
+                    "【本群近期会议纪要（入群前情参考）】"
+                }
+                (PromptLocale::EnUs, true, true) => {
+                    "[Prior Unread Group Minutes (context only; use One Platform MCP history tools if you need verbatim quotes)]"
+                }
+                (PromptLocale::EnUs, true, false) => {
+                    "[Prior Unread Group Minutes (context only)]"
+                }
+                (PromptLocale::EnUs, false, true) => {
+                    "[Recent Group Minutes (onboarding context; use One Platform MCP history tools for verbatim history)]"
+                }
+                (PromptLocale::EnUs, false, false) => "[Recent Group Minutes (onboarding context)]",
             }
-            (PromptLocale::ZhCn, false, true) => {
-                "【本群近期会议纪要（入群前情参考；如需某条完整原文可通过 One 平台 MCP 检索或调阅历史消息）】"
-            }
-            (PromptLocale::ZhCn, false, false) => {
-                "【本群近期会议纪要（入群前情参考）】"
-            }
-            (PromptLocale::EnUs, true, true) => {
-                "[Prior Unread Group Minutes (context only; use One Platform MCP history tools if you need verbatim quotes)]"
-            }
-            (PromptLocale::EnUs, true, false) => {
-                "[Prior Unread Group Minutes (context only)]"
-            }
-            (PromptLocale::EnUs, false, true) => {
-                "[Recent Group Minutes (onboarding context; use One Platform MCP history tools for verbatim history)]"
-            }
-            (PromptLocale::EnUs, false, false) => "[Recent Group Minutes (onboarding context)]",
         };
         Some(format!("{header}\n{}", minute_lines.join("\n")))
     };

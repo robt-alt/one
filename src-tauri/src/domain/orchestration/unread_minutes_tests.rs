@@ -323,3 +323,129 @@ fn self_huddle_conclusion_renders_first_person_memory_for_lead_and_participants_
     assert!(!out_minutes.contains("你刚在小群对齐的讨论记忆"));
     assert!(out_minutes.contains("先做极简三栏+非粘滞浮层"));
 }
+
+#[test]
+fn handoff_compact_mode_enforces_active_goal_boundary_cap_and_prioritizes_same_trace_and_user() {
+    let now = 1_766_500_000.0;
+    let milestones = vec![RoomMilestone {
+        id: "ms_1".to_string(),
+        room_id: "r1".to_string(),
+        seq: 1,
+        title: "旧目标阶段".to_string(),
+        start_msg_id: 1,
+        end_msg_id: 200,
+        summary: "已完成旧目标".to_string(),
+        deliverables: vec![],
+        status: "closed".to_string(),
+        access_count: 0,
+        created_at: now - 7200.0,
+        closed_at: now - 3600.0,
+    }];
+
+    // Archived previous-goal message (id <= 200) must be dropped completely in HandoffCompact
+    let old_goal_user = make_msg(180, "user", "我", "旧目标里的重要讨论，不应该进新目标交接", now - 3700.0);
+
+    // Current-goal messages across an earlier trace (210) and current trace (230)
+    let mut msgs = vec![old_goal_user];
+
+    // Earlier-trace user decision (must stay preserved & verbatim <=200 chars)
+    let mut prior_user = make_msg(210, "user", "我", "硬约束：绝不改旧表结构，只做增量扩展", now - 600.0);
+    prior_user.meta.insert("trace_id".to_string(), json!(210));
+    msgs.push(prior_user);
+
+    // Earlier-trace pure chatter (must be dropped outright)
+    let mut chatter = make_msg(211, "agent", "方案专家", "好的", now - 580.0);
+    chatter.meta.insert("trace_id".to_string(), json!(210));
+    msgs.push(chatter);
+
+    // 10 earlier-trace agent discussions (should be compressed to compact lines & capped at 8 total)
+    for i in 0..10 {
+        let id = 212 + i as i64;
+        let mut m = make_msg(
+            id,
+            "agent",
+            "方案专家",
+            &format!("第 {i} 条较长的跨话题讨论内容：{}", "详细过程分析".repeat(25)),
+            now - 500.0 + (i as f64) * 10.0,
+        );
+        m.meta.insert("trace_id".to_string(), json!(210));
+        msgs.push(m);
+    }
+
+    // Current-trace user root (Pinned), same-trace intermediate agent step (prioritized), and parent handoff (Pinned)
+    let mut trace_user = make_msg(230, "user", "我", "把四屏契约和原型收敛一下", now - 120.0);
+    trace_user.meta.insert("trace_id".to_string(), json!(230));
+    msgs.push(trace_user);
+
+    let mut same_trace_step = make_msg(
+        231,
+        "agent",
+        "方案专家",
+        "已在群文档 #36 合并定稿，重点锁定了出处标防伪与两段式编译。",
+        now - 60.0,
+    );
+    same_trace_step.meta.insert("trace_id".to_string(), json!(230));
+    msgs.push(same_trace_step);
+
+    let mut parent_handoff = make_msg(232, "agent", "方案专家", "交接给 @审核专家 审查 #36 v2。", now);
+    parent_handoff.meta.insert("trace_id".to_string(), json!(230));
+    msgs.push(parent_handoff);
+
+    let plan = build_unread_context_plan_with_mode(
+        &msgs,
+        &milestones,
+        Some(230),
+        Some(232),
+        Some("ag_rev"),
+        true,
+        true,
+        &HashMap::new(),
+        now,
+        UnreadMinutesMode::HandoffCompact,
+        PromptLocale::ZhCn,
+    );
+
+    let minutes = plan.minutes_section.expect("compact overview present");
+    let trig = plan.trigger_section.expect("verbatim triggers present");
+
+    assert!(minutes.contains("【当前目标前情概览"), "minutes={minutes}");
+    assert!(!minutes.contains("#180"), "archived previous-goal msg must be excluded: {minutes}");
+    assert!(!minutes.contains("#211"), "cross-trace chatter must be dropped: {minutes}");
+    assert!(
+        minutes.contains("硬约束：绝不改旧表结构，只做增量扩展"),
+        "human decision inside active goal must be preserved: {minutes}"
+    );
+    assert!(
+        minutes.contains("已在群文档 #36 合并定稿"),
+        "same-trace step must be preserved: {minutes}"
+    );
+    let bg_lines = minutes.lines().filter(|l| l.starts_with("- ")).count();
+    assert!(
+        bg_lines <= HANDOFF_UNREAD_MINUTES_MAX_ITEMS,
+        "background items must respect hard cap ({bg_lines} > {HANDOFF_UNREAD_MINUTES_MAX_ITEMS})"
+    );
+    assert!(
+        plan.trace.budget_used_chars <= HANDOFF_UNREAD_MINUTES_BUDGET_CHARS,
+        "budget used {} exceeded {}",
+        plan.trace.budget_used_chars,
+        HANDOFF_UNREAD_MINUTES_BUDGET_CHARS
+    );
+    assert!(trig.contains("#230") && trig.contains("#232"));
+
+    // Verify EN header has zero Chinese leakage
+    let plan_en = build_unread_context_plan_with_mode(
+        &msgs,
+        &milestones,
+        Some(230),
+        Some(232),
+        Some("ag_rev"),
+        true,
+        true,
+        &HashMap::new(),
+        now,
+        UnreadMinutesMode::HandoffCompact,
+        PromptLocale::EnUs,
+    );
+    let minutes_en = plan_en.minutes_section.expect("en overview present");
+    assert!(minutes_en.contains("[Current Goal Context Overview"));
+}
