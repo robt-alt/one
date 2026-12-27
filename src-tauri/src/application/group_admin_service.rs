@@ -14,8 +14,8 @@ use crate::domain::orchestration::routing_pipeline::{
     CoarseRoleOutcome,
 };
 use crate::domain::orchestration::routing_rules::{
-    detect_hop1_prior_context, extract_json_object, parse_admin_decision, AdminDecision,
-    RerouteHint,
+    detect_active_hop1_prior_speaker_id, detect_hop1_prior_context, extract_json_object,
+    parse_admin_decision, AdminDecision, RerouteHint,
 };
 use crate::domain::room::{Room, RoomMember};
 use crate::infra::providers::builtin_local::{
@@ -103,11 +103,20 @@ pub async fn decide_next_speakers(
     locale: PromptLocale,
 ) -> AdminDecision {
     // Stage 1: Pure pre-LLM Chain of Responsibility
+    let active_prior_speaker_id = detect_active_hop1_prior_speaker_id(
+        recent_messages,
+        room,
+        excluded_ids,
+        hop,
+        last_speakers,
+        reroute_hints,
+    );
     let pre = run_admin_pre_pipeline(&AdminPreInput {
         room,
         last_speakers,
         reroute_hints,
         excluded_ids,
+        active_prior_speaker_id: active_prior_speaker_id.as_deref(),
         hop,
         session_id,
     });

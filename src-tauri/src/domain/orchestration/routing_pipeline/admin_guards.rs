@@ -22,6 +22,10 @@ pub struct AdminPreInput<'a> {
     pub last_speakers: &'a [String],
     pub reroute_hints: &'a [RerouteHint],
     pub excluded_ids: &'a HashSet<String>,
+    /// Optional member ID of the immediately preceding Hop-1 1-on-1 / `NEED_HUMAN` speaker so
+    /// direct human follow-ups (e.g. replying "按照b" without re-`@`-mentioning a non-lead) stay
+    /// routed to that active conversation partner, then automatically drop out once the turn moves on.
+    pub active_prior_speaker_id: Option<&'a str>,
     pub hop: i32,
     pub session_id: &'a str,
 }
@@ -69,7 +73,8 @@ impl AdminPreRule for CandidatePoolRule {
         // Main-group Role Lead filter: when multiple members share the same normalized role
         // in a top-level main group and a Role Lead is designated, only the Role Lead enters
         // the Group Admin candidate pool (non-lead teammates stay silent at 0 token cost unless
-        // explicitly `@`-mentioned or pulled into a Role Huddle).
+        // explicitly `@`-mentioned, pulled into a Role Huddle, or actively continuing a direct
+        // Hop-1 1-on-1 / `NEED_HUMAN` exchange with the user).
         if !input.room.is_huddle() {
             let mut roles_with_lead: HashSet<&'static str> = HashSet::new();
             for m in &eligible {
@@ -78,9 +83,22 @@ impl AdminPreRule for CandidatePoolRule {
                 }
             }
             if !roles_with_lead.is_empty() {
+                let active_prior = if input.hop == 1
+                    && input.last_speakers.is_empty()
+                    && input.reroute_hints.is_empty()
+                {
+                    input
+                        .active_prior_speaker_id
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                } else {
+                    None
+                };
                 eligible.retain(|m| {
                     let rk = normalize_role_key(&m.agent.title);
-                    !roles_with_lead.contains(rk) || m.is_role_lead
+                    !roles_with_lead.contains(rk)
+                        || m.is_role_lead
+                        || active_prior == Some(m.agent.id.as_str())
                 });
             }
         }
@@ -685,7 +703,16 @@ impl AdminPostRule for IntentResolutionGuardRule {
                 if input.all_eligible.is_empty() {
                     return None;
                 }
-                let all_refs: Vec<&RoomMember> = input.all_eligible.iter().collect();
+                let non_shadowed: Vec<&RoomMember> = input
+                    .all_eligible
+                    .iter()
+                    .filter(|m| !input.room.is_shadowed_non_lead_in_main_group(&m.agent.id))
+                    .collect();
+                let all_refs: Vec<&RoomMember> = if non_shadowed.is_empty() {
+                    input.all_eligible.iter().collect()
+                } else {
+                    non_shadowed
+                };
                 apply_targets(decision, &all_refs, "intent=broadcast")
             }
             "others" => {
@@ -813,10 +840,15 @@ impl AdminPostRule for IntentResolutionGuardRule {
                     .filter_map(|id| by_id.get(id.as_str()).copied())
                     .filter(|m| role_set.contains(m.agent.id.as_str()))
                     .collect();
-                let final_targets = if in_role.is_empty() {
-                    role_matches
-                } else {
+                let final_targets = if !in_role.is_empty() {
                     in_role
+                } else if !input.room.is_huddle() && role_matches.iter().any(|m| m.is_role_lead) {
+                    role_matches
+                        .into_iter()
+                        .filter(|m| m.is_role_lead)
+                        .collect()
+                } else {
+                    role_matches
                 };
                 apply_targets(decision, &final_targets, &format!("intent={rk}"))
             }

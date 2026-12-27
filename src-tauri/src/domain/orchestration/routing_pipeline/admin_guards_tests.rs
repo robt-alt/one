@@ -291,3 +291,164 @@ fn zero_wordlist_intent_resolution_covers_all_orthogonal_intents_and_regressions
     assert_eq!(dec_cli.next_ids, vec!["ag_3".to_string()]);
     assert_ne!(dec_cli.matched_rule, "IntentResolutionGuardRule");
 }
+
+#[test]
+fn shadowed_non_lead_is_temporarily_retained_for_direct_need_human_followup_and_exits_afterward() {
+    use crate::domain::message::Message;
+    use crate::domain::orchestration::routing_rules::{
+        detect_active_hop1_prior_speaker_id, detect_hop1_prior_context,
+    };
+    use serde_json::Map;
+
+    let mut design_lead = mk_member("ag_7", "设计小芳", "creative");
+    design_lead.is_role_lead = true;
+    let mut design_cc = mk_member("ag_10", "设计师cc", "creative");
+    design_cc.is_role_lead = false;
+    let mut rev_lead = mk_member("ag_3", "审核专家", "review");
+    rev_lead.is_role_lead = true;
+    let mut dev_lead = mk_member("ag_4", "开发专家", "execution");
+    dev_lead.is_role_lead = true;
+
+    let room = mk_room(&[
+        design_lead.clone(),
+        design_cc.clone(),
+        rev_lead.clone(),
+        dev_lead.clone(),
+    ]);
+
+    let mk_msg = |id: i64, stype: &str, sid: &str, sname: &str, content: &str, meta: Map<String, Value>| Message {
+        id,
+        room_id: "r1".into(),
+        sender_type: stype.into(),
+        sender_id: sid.into(),
+        sender_name: sname.into(),
+        content: content.into(),
+        attachments: vec![],
+        mentions: vec![],
+        meta,
+        created_at: id as f64,
+    };
+
+    // 1. User @设计师cc -> 设计师cc asks NEED_HUMAN -> User replies "按照b" without @
+    let mut cc_meta = Map::new();
+    cc_meta.insert("handoff_status".into(), json!("NEED_HUMAN"));
+    cc_meta.insert("summary".into(), json!("给出 A/B 两种分歧对照方案待拍板"));
+    let msgs_reply_to_cc = vec![
+        mk_msg(588, "user", "user", "我", "@设计师cc 能不能做成 diff", Map::new()),
+        mk_msg(589, "agent", "ag_10", "设计师cc", "需要你拍板：\n1. 用哪种形式？（B）\n【结论: NEED_HUMAN】", cc_meta),
+        mk_msg(590, "user", "user", "我", "按照b", Map::new()),
+    ];
+
+    let active_prior = detect_active_hop1_prior_speaker_id(
+        &msgs_reply_to_cc,
+        &room,
+        &HashSet::new(),
+        1,
+        &[],
+        &[],
+    );
+    assert_eq!(active_prior.as_deref(), Some("ag_10"));
+
+    let AdminPreOutcome::Proceed(ctx) = run_admin_pre_pipeline(&AdminPreInput {
+        room: &room,
+        last_speakers: &[],
+        reroute_hints: &[],
+        excluded_ids: &HashSet::new(),
+        active_prior_speaker_id: active_prior.as_deref(),
+        hop: 1,
+        session_id: "",
+    }) else {
+        panic!("expected Proceed");
+    };
+    let cand_ids: Vec<&str> = ctx.candidates.iter().map(|m| m.agent.id.as_str()).collect();
+    assert!(cand_ids.contains(&"ag_10"), "active non-lead must be retained on Hop 1: {cand_ids:?}");
+    assert!(cand_ids.contains(&"ag_7") && cand_ids.contains(&"ag_3") && cand_ids.contains(&"ag_4"));
+
+    // Prior context is preserved with ag_10 awaiting user confirmation -> follow_up routes straight to ag_10!
+    let prior_ctx = detect_hop1_prior_context(&msgs_reply_to_cc, &room, &ctx.all_eligible, 1, &[]);
+    assert_eq!(prior_ctx.prior_speaker_id, "ag_10");
+    assert!(prior_ctx.prior_awaiting_user);
+
+    let dec_followup = run_hop1(
+        &room,
+        &ctx.all_eligible,
+        r#"{"intent":"follow_up","agents":["审核专家"]}"#,
+        "按照b",
+        &prior_ctx,
+    );
+    assert_eq!(dec_followup.next_ids, vec!["ag_10".to_string()]);
+
+    // Even while ag_10 is temporarily in Hop-1 pool, broadcast & empty-agent creative intent wake Role Leads only
+    let dec_bcast = run_hop1(
+        &room,
+        &ctx.all_eligible,
+        r#"{"intent":"broadcast","agents":[]}"#,
+        "大家怎么看",
+        &prior_ctx,
+    );
+    assert!(!dec_bcast.next_ids.contains(&"ag_10".to_string()), "broadcast must not wake shadowed non-lead");
+
+    let dec_new_creative = run_hop1(
+        &room,
+        &ctx.all_eligible,
+        r#"{"intent":"creative","agents":[]}"#,
+        "另起一个全新登录页设计",
+        &prior_ctx,
+    );
+    assert_eq!(dec_new_creative.next_ids, vec!["ag_7".to_string()]);
+
+    // 2. Automatically exits on Hop 2+ relay
+    let active_hop2 = detect_active_hop1_prior_speaker_id(
+        &msgs_reply_to_cc,
+        &room,
+        &HashSet::new(),
+        2,
+        &["设计师cc".into()],
+        &[],
+    );
+    assert_eq!(active_hop2, None);
+    let AdminPreOutcome::Proceed(ctx_hop2) = run_admin_pre_pipeline(&AdminPreInput {
+        room: &room,
+        last_speakers: &["设计师cc".into()],
+        reroute_hints: &[],
+        excluded_ids: &HashSet::new(),
+        active_prior_speaker_id: Some("ag_10"),
+        hop: 2,
+        session_id: "",
+    }) else {
+        panic!("expected Proceed");
+    };
+    assert!(
+        ctx_hop2.candidates.iter().all(|m| m.agent.id != "ag_10"),
+        "non-lead must exit candidate pool on Hop 2+"
+    );
+
+    // 3. Automatically exits once another speaker (e.g. 开发专家) speaks
+    let mut msgs_after_dev = msgs_reply_to_cc;
+    msgs_after_dev.push(mk_msg(591, "agent", "ag_4", "开发专家", "表结构已确认", Map::new()));
+    msgs_after_dev.push(mk_msg(592, "user", "user", "我", "继续", Map::new()));
+    let active_after_dev = detect_active_hop1_prior_speaker_id(
+        &msgs_after_dev,
+        &room,
+        &HashSet::new(),
+        1,
+        &[],
+        &[],
+    );
+    assert_eq!(active_after_dev.as_deref(), Some("ag_4"));
+    let AdminPreOutcome::Proceed(ctx_after_dev) = run_admin_pre_pipeline(&AdminPreInput {
+        room: &room,
+        last_speakers: &[],
+        reroute_hints: &[],
+        excluded_ids: &HashSet::new(),
+        active_prior_speaker_id: active_after_dev.as_deref(),
+        hop: 1,
+        session_id: "",
+    }) else {
+        panic!("expected Proceed");
+    };
+    assert!(
+        ctx_after_dev.candidates.iter().all(|m| m.agent.id != "ag_10"),
+        "non-lead must exit candidate pool once another member spoke"
+    );
+}

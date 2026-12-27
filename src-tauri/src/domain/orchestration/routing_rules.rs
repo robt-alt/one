@@ -302,6 +302,48 @@ pub fn member_short_aliases(m: &RoomMember) -> Vec<String> {
     aliases
 }
 
+/// Detect whether the immediately preceding Hop-1 turn before a new user message was a direct
+/// 1-on-1 conversation or `NEED_HUMAN` pause with a specific room member (including a shadowed
+/// non-lead explicitly woken by the user via `@`).
+///
+/// Strictly scoped to Hop 1 with no `last_speakers` and no `reroute_hints`: as soon as the
+/// conversation advances to Hop 2+, another speaker replies, or `relay_paused` occurs, any
+/// shadowed non-lead automatically drops back out of the main-group candidate pool.
+pub fn detect_active_hop1_prior_speaker_id(
+    recent_messages: &[Message],
+    room: &Room,
+    excluded_ids: &HashSet<String>,
+    hop: i32,
+    last_speakers: &[String],
+    reroute_hints: &[RerouteHint],
+) -> Option<String> {
+    if hop != 1 || !last_speakers.is_empty() || !reroute_hints.is_empty() {
+        return None;
+    }
+    let admin_id = room.admin_agent_id.trim();
+    let non_admin_members: Vec<RoomMember> = room
+        .members
+        .iter()
+        .filter(|m| m.agent.id != admin_id && !excluded_ids.contains(&m.agent.id))
+        .cloned()
+        .collect();
+    if non_admin_members.is_empty() {
+        return None;
+    }
+    let prior = detect_hop1_prior_context(
+        recent_messages,
+        room,
+        &non_admin_members,
+        hop,
+        last_speakers,
+    );
+    if prior.has_prior_speaker() {
+        Some(prior.prior_speaker_id)
+    } else {
+        None
+    }
+}
+
 /// Resolve structured Hop-1 prior context from `recent_messages`:
 /// - Stops scanning backwards at any `relay_paused` boundary or prior `user` message;
 /// - Skips `system`, `is_reroute`, `is_error`, and `is_admin_intervention` noise messages;
