@@ -47,8 +47,9 @@ fn split_targets(raw: &str) -> Vec<String> {
     out
 }
 
-/// Extract the last canonical `[HANDOFF: to=...|task=...|provided=...|docs=...]` directive
-/// outside Markdown code blocks.
+/// Extract and merge all canonical `[HANDOFF: to=...|task=...|provided=...|docs=...]` directives
+/// outside Markdown code blocks (preserving recipient order without letting a second line clobber
+/// an earlier recipient).
 pub fn extract_handoff_card_directive(text: &str) -> Option<HandoffCardDirective> {
     let cleaned = strip_code(text);
     let mut found: Option<HandoffCardDirective> = None;
@@ -104,12 +105,61 @@ pub fn extract_handoff_card_directive(text: &str) -> Option<HandoffCardDirective
         }
 
         if !to_raw.is_empty() && !task.is_empty() {
-            found = Some(HandoffCardDirective {
-                to_raw,
-                task,
-                provided,
-                room_doc_ids,
-            });
+            if let Some(ref mut existing) = found {
+                let new_targets: Vec<String> = to_raw
+                    .iter()
+                    .filter(|t| !existing.to_raw.contains(*t))
+                    .cloned()
+                    .collect();
+                if !new_targets.is_empty() {
+                    let prefix_existing = if existing.task.starts_with('@') {
+                        existing.task.clone()
+                    } else {
+                        let p = existing
+                            .to_raw
+                            .iter()
+                            .map(|t| format!("@{t}"))
+                            .collect::<Vec<_>>()
+                            .join("、");
+                        format!("{p}：{}", existing.task)
+                    };
+                    let prefix_new = if task.starts_with('@') {
+                        task.clone()
+                    } else {
+                        let p = to_raw
+                            .iter()
+                            .map(|t| format!("@{t}"))
+                            .collect::<Vec<_>>()
+                            .join("、");
+                        format!("{p}：{task}")
+                    };
+                    existing.task = format!("{prefix_existing}；{prefix_new}");
+                    for t in new_targets {
+                        if existing.to_raw.len() < 3 {
+                            existing.to_raw.push(t);
+                        }
+                    }
+                } else {
+                    existing.task = task;
+                }
+                for item in provided {
+                    if existing.provided.len() < 6 && !existing.provided.contains(&item) {
+                        existing.provided.push(item);
+                    }
+                }
+                for did in room_doc_ids {
+                    if existing.room_doc_ids.len() < 6 && !existing.room_doc_ids.contains(&did) {
+                        existing.room_doc_ids.push(did);
+                    }
+                }
+            } else {
+                found = Some(HandoffCardDirective {
+                    to_raw,
+                    task,
+                    provided,
+                    room_doc_ids,
+                });
+            }
         }
     }
 

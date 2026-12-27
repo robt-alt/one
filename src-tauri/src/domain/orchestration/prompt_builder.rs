@@ -453,6 +453,38 @@ pub fn build_sequential_commentary_section(
     }
 }
 
+/// Format a concise sequential-handoff alignment cue for subsequent recipients (`idx >= 1`) of a
+/// multi-target Handoff Card so they focus on their own assigned scope while staying aligned with
+/// earlier wave teammates rather than treating the turn as pure commentary.
+pub fn build_sequential_handoff_section(
+    prior_speakers: &[String],
+    locale: PromptLocale,
+) -> String {
+    let clean: Vec<&str> = prior_speakers
+        .iter()
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if clean.is_empty() {
+        return String::new();
+    }
+    match locale {
+        PromptLocale::ZhCn => {
+            let names = clean.join("、");
+            format!(
+                "【顺次交接提示】同波次交接成员「{names}」已先行发言（见上方最新消息）。请聚焦完成上方交接任务卡分配给你的职责，与对方已定口径保持衔接，无需重复对方已完成的工作。"
+            )
+        }
+        PromptLocale::EnUs => {
+            let names = clean.join(", ");
+            format!(
+                "[Sequential Handoff Note] {names} from this handoff wave already replied above. Focus on executing your own assigned scope from the Handoff Card while staying aligned with their output, without duplicating their work."
+            )
+        }
+    }
+}
+
 /// Render the pinned incoming Handoff Task Card + auto-linked room document full text(s)
 /// so the receiving agent combines the card, linked docs, and chat context to start immediately.
 pub fn build_incoming_handoff_section(

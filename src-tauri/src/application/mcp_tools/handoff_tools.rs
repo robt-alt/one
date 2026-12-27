@@ -11,7 +11,9 @@ use crate::shared::text::take_chars;
 
 const MAX_HANDOFF_TARGETS: usize = 3;
 const MAX_HANDOFF_PROVIDED_ITEMS: usize = 4;
+const MAX_MERGED_HANDOFF_PROVIDED_ITEMS: usize = 6;
 const MAX_HANDOFF_DOCS: usize = 4;
+const MAX_MERGED_HANDOFF_DOCS: usize = 6;
 
 /// Lightweight structured task handoff tool (`handoff_to_member`).
 /// Validates targets strictly against members of `scope.room_id`, auto-links room documents
@@ -171,39 +173,65 @@ impl HandoffToolGroup {
 
         let card = HandoffCard {
             to_agent_ids,
-            to_names: to_names.clone(),
-            task: task.clone(),
+            to_names,
+            task,
             provided,
-            room_docs: room_docs.clone(),
+            room_docs,
         };
-        effects.handoff_card = Some(card);
+        let was_merged = if let Some(existing) = effects.handoff_card.as_mut() {
+            existing.merge(
+                card,
+                MAX_HANDOFF_TARGETS,
+                MAX_MERGED_HANDOFF_PROVIDED_ITEMS,
+                MAX_MERGED_HANDOFF_DOCS,
+            )?;
+            true
+        } else {
+            effects.handoff_card = Some(card);
+            false
+        };
+
+        let active_card = effects
+            .handoff_card
+            .as_ref()
+            .expect("handoff card was just stored");
 
         tracing::info!(
-            "[mcp:handoff_to_member] room={} from={} to={:?} docs={} task=\"{}\"",
+            "[mcp:handoff_to_member] room={} from={} merged={} to={:?} docs={} task=\"{}\"",
             scope.room_id,
             scope.agent_id,
-            to_names,
-            room_docs.len(),
-            task
+            was_merged,
+            active_card.to_names,
+            active_card.room_docs.len(),
+            active_card.task
         );
 
-        let targets_str = to_names
+        let targets_str = active_card
+            .to_names
             .iter()
             .map(|n| format!("@{n}"))
             .collect::<Vec<_>>()
             .join(", ");
-        let docs_note = if room_docs.is_empty() {
+        let docs_note = if active_card.room_docs.is_empty() {
             String::new()
         } else {
-            let ids = room_docs
+            let ids = active_card
+                .room_docs
                 .iter()
                 .map(|d| format!("#{} v{}", d.id, d.version))
                 .collect::<Vec<_>>()
                 .join(", ");
             format!(" Auto-linked room doc(s): {ids} (their latest content will be delivered automatically with the card).")
         };
+        let verb = if was_merged {
+            "Merged into this turn's Handoff Card (now targeting"
+        } else {
+            "Prepared Handoff Card for"
+        };
+        let close = if was_merged { ")" } else { "" };
         Ok(format!(
-            "Prepared Handoff Card for {targets_str} (task: \"{task}\").{docs_note} You do NOT need to write a separate `交接: @...` line; finish with a concise reply."
+            "{verb} {targets_str}{close} (task: \"{}\").{docs_note} You do NOT need to write a separate `交接: @...` line; finish with a concise reply.",
+            active_card.task
         ))
     }
 }

@@ -102,6 +102,15 @@ fn parses_canonical_handoff_card_directives_with_docs() {
     assert_eq!(parsed_multi.to_raw, vec!["ag_3", "ag_4"]);
     assert_eq!(parsed_multi.task, "Review auth contract");
     assert_eq!(parsed_multi.room_doc_ids, vec![4]);
+
+    let two_lines = "审查完成。\n\
+        [HANDOFF: to=@ag_7|task=按 #40 出四屏原型|provided=不阻塞出图|docs=#40]\n\
+        [HANDOFF: to=@ag_2|task=升版 #36 至 v2.1|provided=2 项 P1 裁定|docs=#36,#41]";
+    let parsed_merged = extract_handoff_card_directive(two_lines).expect("merged handoff parsed");
+    assert_eq!(parsed_merged.to_raw, vec!["ag_7", "ag_2"]);
+    assert!(parsed_merged.task.contains("@ag_7：按 #40 出四屏原型"));
+    assert!(parsed_merged.task.contains("@ag_2：升版 #36 至 v2.1"));
+    assert_eq!(parsed_merged.room_doc_ids, vec![40, 36, 41]);
 }
 
 #[test]

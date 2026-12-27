@@ -39,7 +39,8 @@ use crate::domain::orchestration::loop_detector::{extract_trace_nodes, TurnTrace
 use crate::domain::orchestration::prompt_builder::{
     build_cloned_dm_prompt, build_fetched_docs_prompt, build_fetched_room_docs_prompt,
     build_fetched_topics_prompt, build_incoming_handoff_section, build_room_doc_toc_lines,
-    build_sequential_commentary_section, build_turn_prompt_with_memory,
+    build_sequential_commentary_section, build_sequential_handoff_section,
+    build_turn_prompt_with_memory,
     compute_static_context_fingerprints, format_role_huddle_status_section, GoalTurnPolicy,
     HANDOFF_AUTO_LINK_BUDGET_CHARS, HANDOFF_AUTO_LINK_MAX_DOCS,
 };
@@ -98,6 +99,7 @@ impl OrchestratorService {
         hop: i32,
         trace_id: Option<i64>,
         parent_msg_id: Option<i64>,
+        handoff_source_msg_id: Option<i64>,
         triggered_by_id: String,
         triggered_by_name: String,
         admin_managed: bool,
@@ -111,6 +113,7 @@ impl OrchestratorService {
             hop,
             trace_id,
             parent_msg_id,
+            handoff_source_msg_id,
             triggered_by_id,
             triggered_by_name,
             admin_managed,
@@ -130,6 +133,7 @@ impl OrchestratorService {
         hop: i32,
         trace_id: Option<i64>,
         parent_msg_id: Option<i64>,
+        handoff_source_msg_id: Option<i64>,
         _triggered_by_id: String,
         triggered_by_name: String,
         admin_managed: bool,
@@ -534,6 +538,7 @@ impl OrchestratorService {
 
         let mut next_context_fingerprints: Option<ContextFingerprints> = None;
         let mut auto_linked_room_docs: Vec<(i64, String, i64, bool)> = Vec::new();
+        let mut has_incoming_handoff = false;
         let mut prompt = if is_cloned_dm {
             let is_native_cont = is_resume || !fork_from_session_id.is_empty();
             let imported_hist = if is_native_cont {
@@ -667,7 +672,8 @@ impl OrchestratorService {
                 None
             };
             let incoming_handoff_section = if is_group_chat {
-                parent_msg_id
+                handoff_source_msg_id
+                    .or(parent_msg_id)
                     .and_then(|pid| msg_repo.get(pid).ok().flatten())
                     .filter(|pm| pm.room_id == room_id)
                     .and_then(|pm| {
@@ -742,6 +748,7 @@ impl OrchestratorService {
             } else {
                 None
             };
+            has_incoming_handoff = incoming_handoff_section.is_some();
             let mcp_tool_catalog = mcp_lease
                 .as_ref()
                 .map(|lease| lease.tool_catalog())
@@ -800,7 +807,11 @@ impl OrchestratorService {
             prompt.push_str(work_ctx_block);
         }
         if let Some(ref leads) = sequential_prior_speakers {
-            let cue = build_sequential_commentary_section(leads, prompt_locale);
+            let cue = if has_incoming_handoff {
+                build_sequential_handoff_section(leads, prompt_locale)
+            } else {
+                build_sequential_commentary_section(leads, prompt_locale)
+            };
             if !cue.is_empty() {
                 prompt.push_str("\n\n");
                 prompt.push_str(&cue);

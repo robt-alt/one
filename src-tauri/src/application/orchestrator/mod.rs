@@ -427,6 +427,7 @@ impl OrchestratorService {
                     hop,
                     trace_id,
                     parent_id,
+                    parent_id,
                     "user".to_string(),
                     triggered_by_name,
                     admin_managed,
@@ -916,6 +917,11 @@ impl OrchestratorService {
             let trig_name = triggered_by_name.to_string();
             let (_, locale) = self.state.build_local_provider_ctx();
             let abort_handle = spawn_background(async move {
+                let wave_origin_msg_id = parent_msg_id;
+                let wave_has_handoff_card = wave_origin_msg_id
+                    .and_then(|pid| MessageRepo::new(svc.state.db.clone()).get(pid).ok().flatten())
+                    .map(|m| m.room_id == rid && m.meta.get("handoff_card").is_some())
+                    .unwrap_or(false);
                 let mut prior_speakers: Vec<String> = Vec::new();
                 let mut current_parent_msg_id = parent_msg_id;
                 let mut halted = false;
@@ -942,7 +948,8 @@ impl OrchestratorService {
                     } else {
                         Some(prior_speakers.clone())
                     };
-                    let effective_trig_name = if prior_speakers.is_empty() {
+                    let effective_trig_name = if prior_speakers.is_empty() || wave_has_handoff_card
+                    {
                         trig_name.clone()
                     } else {
                         match locale {
@@ -958,6 +965,7 @@ impl OrchestratorService {
                             hop,
                             trace_id,
                             current_parent_msg_id,
+                            wave_origin_msg_id,
                             trig_id.clone(),
                             effective_trig_name,
                             admin_managed,
@@ -995,6 +1003,7 @@ impl OrchestratorService {
                         aid,
                         hop,
                         trace_id,
+                        parent_msg_id,
                         parent_msg_id,
                         trig_id,
                         trig_name,

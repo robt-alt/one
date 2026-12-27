@@ -276,6 +276,13 @@ fn sequential_commentary_section_renders_bilingual_anti_repetition_directive() {
     assert!(en.contains("[Relay Commentary]"));
     assert!(en.contains("Designer, Planner"));
     assert!(en.contains("Do NOT repeat"));
+
+    let zh_handoff = build_sequential_handoff_section(&["设计小芳".into()], PromptLocale::ZhCn);
+    assert!(zh_handoff.contains("【顺次交接提示】"));
+    assert!(zh_handoff.contains("交接任务卡分配给你的职责"));
+    let en_handoff = build_sequential_handoff_section(&["Designer".into()], PromptLocale::EnUs);
+    assert!(en_handoff.contains("[Sequential Handoff Note]"));
+    assert!(en_handoff.contains("Handoff Card"));
 }
 
 #[test]
