@@ -227,6 +227,28 @@ fn zero_wordlist_intent_resolution_covers_all_orthogonal_intents_and_regressions
     );
     assert_eq!(dec_multi_rev.next_ids, vec!["ag_7".to_string(), "ag_2".to_string()]);
 
+    // Multi-named SVO cross-field conflict reconciliation: user names both 审核专家 (review)
+    // and 方案专家 (planning), model sets `intent=review` but accidentally picks object `ag_2` ->
+    // deterministic metadata reconciliation selects the literally named `review` member (`ag_3`).
+    let dec_svo_reconcile = run_hop1(
+        &room,
+        &members,
+        r#"{"intent":"review","agents":["ag_2"]}"#,
+        "审核专家看看方案专家写的架构图有没有问题",
+        &Hop1PriorContext::default(),
+    );
+    assert_eq!(dec_svo_reconcile.next_ids, vec!["ag_3".to_string()]);
+
+    // Single-named cross-role ask is NEVER overridden by intent (only one member named in text)
+    let dec_single_cross = run_hop1(
+        &room,
+        &members,
+        r#"{"intent":"planning","agents":["ag_9"]}"#,
+        "开心果聊聊这个方案你怎么看",
+        &Hop1PriorContext::default(),
+    );
+    assert_eq!(dec_single_cross.next_ids, vec!["ag_9".to_string()]);
+
     // Pending multi-member handoff via explicit `confirm_handoff` preserves lead-first order
     let prior_design_lead_handoff = Hop1PriorContext {
         prior_speaker_id: "ag_4".into(),

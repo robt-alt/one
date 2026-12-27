@@ -17,22 +17,36 @@ fn hop1_intent_rules_expose_orthogonal_axes_only_when_context_present() {
     assert!(p_fu < p_ch && p_ch < p_bc && p_bc < p_ot && p_ot < p_pl);
     assert!(rules_zh_handoff.lines().last().unwrap().contains("\"no_reply\""));
 
-    // Multi-step sequential turn (zh-CN): broadcast before worker roles, then follow_up, no_reply (no `others`)
+    // Multi-step sequential turn (zh-CN): `follow_up` first, then worker roles, then `broadcast`, `no_reply` strictly last (no `others`)
     let rules_zh_steps =
         build_hop1_intent_rules(&roles, true, false, true, false, PromptLocale::ZhCn);
-    assert!(rules_zh_steps.starts_with("   - \"broadcast\""));
-    assert!(rules_zh_steps.contains("\"planning\""));
-    assert!(rules_zh_steps.contains("\"follow_up\""));
+    assert!(rules_zh_steps.starts_with("   - \"follow_up\""));
+    assert!(
+        rules_zh_steps.find("\"follow_up\"").unwrap()
+            < rules_zh_steps.find("\"planning\"").unwrap()
+    );
+    assert!(
+        rules_zh_steps.find("\"creative\"").unwrap()
+            < rules_zh_steps.find("\"broadcast\"").unwrap()
+    );
+    assert!(
+        rules_zh_steps.find("\"broadcast\"").unwrap()
+            < rules_zh_steps.find("\"no_reply\"").unwrap()
+    );
     assert!(!rules_zh_steps.contains("\"others\""));
     assert!(rules_zh_steps.lines().last().unwrap().contains("\"no_reply\""));
 
-    // Fresh room (zh-CN): omits follow_up, confirm_handoff, others
+    // Fresh room (zh-CN): omits follow_up, confirm_handoff, others; worker roles before `broadcast` -> `no_reply`
     let rules_zh_fresh =
         build_hop1_intent_rules(&roles, true, false, false, false, PromptLocale::ZhCn);
     assert!(!rules_zh_fresh.contains("\"follow_up\""));
     assert!(!rules_zh_fresh.contains("\"confirm_handoff\""));
     assert!(!rules_zh_fresh.contains("\"others\""));
-    assert!(rules_zh_fresh.starts_with("   - \"broadcast\""));
+    assert!(rules_zh_fresh.starts_with("   - \"planning\""));
+    assert!(
+        rules_zh_fresh.find("\"creative\"").unwrap()
+            < rules_zh_fresh.find("\"broadcast\"").unwrap()
+    );
     assert!(rules_zh_fresh.lines().last().unwrap().contains("\"no_reply\""));
 
     // English parity (en-US)
@@ -51,8 +65,15 @@ fn hop1_intent_rules_expose_orthogonal_axes_only_when_context_present() {
 
     let rules_en_steps =
         build_hop1_intent_rules(&roles, true, false, true, false, PromptLocale::EnUs);
-    assert!(rules_en_steps.starts_with("   - \"broadcast\""));
-    assert!(rules_en_steps.contains("\"follow_up\""));
+    assert!(rules_en_steps.starts_with("   - \"follow_up\""));
+    assert!(
+        rules_en_steps.find("\"follow_up\"").unwrap()
+            < rules_en_steps.find("\"planning\"").unwrap()
+    );
+    assert!(
+        rules_en_steps.find("\"creative\"").unwrap()
+            < rules_en_steps.find("\"broadcast\"").unwrap()
+    );
     assert!(!rules_en_steps.contains("\"others\""));
 
     // Without pending handoff, `follow_up` covers agreeing/confirming/picking options;

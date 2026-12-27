@@ -704,11 +704,44 @@ impl AdminPostRule for IntentResolutionGuardRule {
             return apply_targets(decision, &[], "intent=no_reply");
         }
 
-        // 2. Grounded literal member names present in the model's selected `agents`
+        // 2. Grounded literal member names present in the model's selected `agents`.
+        //    When the user's message literally mentions >= 2 distinct eligible members (e.g. SVO
+        //    "Reviewer check Architect's diagram") and `agents` picked a member whose role conflicts
+        //    with a canonical worker-role `intent`, reconcile to the literally named member(s)
+        //    matching `intent` (preserving single-member cross-role asks & multi-member asks).
         if !named_with_pos.is_empty() {
             named_with_pos.sort_by_key(|(pos, _)| *pos);
             let named_in_agents: Vec<&RoomMember> =
                 named_with_pos.into_iter().map(|(_, m)| m).collect();
+            if is_canonical_worker_role(intent.as_str())
+                && !named_in_agents
+                    .iter()
+                    .any(|m| normalize_role_key(&m.agent.title) == intent)
+            {
+                let mut all_named_in_text: Vec<(usize, &RoomMember)> = input
+                    .all_eligible
+                    .iter()
+                    .filter_map(|m| {
+                        member_literal_mention_pos(m, input.all_eligible, input.round_root_text)
+                            .map(|pos| (pos, m))
+                    })
+                    .collect();
+                if all_named_in_text.len() >= 2 {
+                    all_named_in_text.sort_by_key(|(pos, _)| *pos);
+                    let intent_matched_named: Vec<&RoomMember> = all_named_in_text
+                        .into_iter()
+                        .map(|(_, m)| m)
+                        .filter(|m| normalize_role_key(&m.agent.title) == intent)
+                        .collect();
+                    if !intent_matched_named.is_empty() {
+                        return apply_targets(
+                            decision,
+                            &intent_matched_named,
+                            "grounded_multi_named_intent_reconcile",
+                        );
+                    }
+                }
+            }
             return apply_targets(decision, &named_in_agents, "grounded_named_agents");
         }
 

@@ -679,6 +679,11 @@ pub fn build_hop1_intent_rules(
                                 .to_string(),
                         );
                     }
+                } else if has_prior_turn_steps {
+                    lines.push(
+                        "   - \"follow_up\"：延续【上轮协作进展】中的在办事项继续推进、补充条件、追问或修改（agents 选对应负责成员）"
+                            .to_string(),
+                    );
                 }
                 if has_pending_handoff {
                     lines.push(
@@ -686,11 +691,11 @@ pub fn build_hop1_intent_rules(
                             .to_string(),
                     );
                 }
-                lines.push(
-                    "   - \"broadcast\"：面向全群所有人打招呼、报到/自我介绍，或请大家一起发表看法"
-                        .to_string(),
-                );
                 if has_prior_speaker {
+                    lines.push(
+                        "   - \"broadcast\"：面向全群所有人打招呼、报到/自我介绍，或请大家一起发表看法"
+                            .to_string(),
+                    );
                     lines.push(
                         "   - \"others\"：征询除【上轮发言者】或被排除者之外的其余专业成员意见（含「其他人/别人怎么看」）"
                             .to_string(),
@@ -701,9 +706,9 @@ pub fn build_hop1_intent_rules(
                 lines.push(format!("   - \"{rk}\"：{}", hop1_role_routing_hint(rk, locale)));
             }
             if include_non_task {
-                if !has_prior_speaker && has_prior_turn_steps {
+                if !has_prior_speaker {
                     lines.push(
-                        "   - \"follow_up\"：延续【上轮协作进展】中的在办事项继续推进、补充条件、追问或修改（agents 选对应负责成员）"
+                        "   - \"broadcast\"：面向全群所有人打招呼、报到/自我介绍，或请大家一起发表看法"
                             .to_string(),
                     );
                 }
@@ -724,6 +729,11 @@ pub fn build_hop1_intent_rules(
                                 .to_string(),
                         );
                     }
+                } else if has_prior_turn_steps {
+                    lines.push(
+                        "   - \"follow_up\": continuing, clarifying, or revising work from [Prior Collaboration Progress] (pick the responsible member in agents)"
+                            .to_string(),
+                    );
                 }
                 if has_pending_handoff {
                     lines.push(
@@ -731,11 +741,11 @@ pub fn build_hop1_intent_rules(
                             .to_string(),
                     );
                 }
-                lines.push(
-                    "   - \"broadcast\": greeting the whole group, roll-call/introductions, or asking everyone for input"
-                        .to_string(),
-                );
                 if has_prior_speaker {
+                    lines.push(
+                        "   - \"broadcast\": greeting the whole group, roll-call/introductions, or asking everyone for input"
+                            .to_string(),
+                    );
                     lines.push(
                         "   - \"others\": asking remaining specialists other than [Prior Speaker] (e.g. \"what do others think\" or excluding someone)"
                             .to_string(),
@@ -746,9 +756,9 @@ pub fn build_hop1_intent_rules(
                 lines.push(format!("   - \"{rk}\": {}", hop1_role_routing_hint(rk, locale)));
             }
             if include_non_task {
-                if !has_prior_speaker && has_prior_turn_steps {
+                if !has_prior_speaker {
                     lines.push(
-                        "   - \"follow_up\": continuing, clarifying, or revising work from [Prior Collaboration Progress] (pick the responsible member in agents)"
+                        "   - \"broadcast\": greeting the whole group, roll-call/introductions, or asking everyone for input"
                             .to_string(),
                     );
                 }
