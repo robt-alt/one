@@ -1,9 +1,11 @@
 use serde_json::{json, Map, Value};
 
+use crate::domain::doc_diff::{format_versioned_doc_read, DocReadMode, DocRevision};
 use crate::domain::journal::{local_iso_week_key, select_tiered_journals_for_recall};
 use crate::domain::message::Message;
 use crate::domain::orchestration::prompt_templates::PromptLocale;
 use crate::domain::orchestration::unread_minutes::format_message_header;
+use crate::domain::project_doc::ProjectDoc;
 use crate::infra::mcp::{
     McpToolAnnotations, McpToolSpec, McpTurnEffects, McpTurnScope, PlatformToolGroup,
 };
@@ -67,6 +69,7 @@ impl KnowledgeToolGroup {
         &self,
         args: &Map<String, Value>,
         scope: &McpTurnScope,
+        effects: &McpTurnEffects,
     ) -> Result<String, String> {
         if scope.root_workspace_id.trim().is_empty() {
             return Err("This chat is not bound to a Project Space.".to_string());
@@ -84,14 +87,17 @@ impl KnowledgeToolGroup {
             .into_iter()
             .filter(|d| !d.is_folder())
             .map(|d| {
-                json!({
+                let read_ver = effective_project_doc_read_version(d.id, scope, effects);
+                let mut row = json!({
                     "id": d.id,
                     "title": d.title,
                     "category": d.category,
                     "version": d.version,
                     "summary": d.summary,
                     "source_room_name": d.source_room_name,
-                })
+                });
+                attach_project_doc_read_status(&mut row, d.version, read_ver);
+                row
             })
             .collect();
         Ok(serde_json::to_string_pretty(&json!({ "docs": rows })).unwrap_or_else(|_| "[]".into()))
@@ -110,16 +116,31 @@ impl KnowledgeToolGroup {
         if doc_ids.is_empty() {
             return Err("Provide `doc_ids` (array of positive integer document IDs).".to_string());
         }
+        let read_mode = DocReadMode::from_str_lossy(args.get("mode").and_then(|v| v.as_str()));
+        let explicit_since = args
+            .get("since_version")
+            .and_then(|v| v.as_i64())
+            .filter(|&v| v > 0);
         let repo = ProjectDocRepo::new(self.db.clone());
         let mut sections = Vec::new();
         for did in doc_ids {
             match repo.get_published_in_root(&scope.root_workspace_id, did) {
                 Ok(Some(doc)) if !doc.is_folder() => {
+                    let prior_ver = effective_project_doc_read_version(doc.id, scope, effects);
                     effects.push_fetched_doc(doc.id, doc.title.clone(), doc.version);
-                    let body = take_chars(doc.content.trim(), MAX_DOC_CONTENT_CHARS);
-                    sections.push(format!(
-                        "=== Project Doc #{} (v{} · {}) : {} ===\n{}",
-                        doc.id, doc.version, doc.category, doc.title, body
+                    let latest = project_doc_to_revision(&doc);
+                    sections.push(format_versioned_doc_read(
+                        "Project Doc",
+                        &latest,
+                        prior_ver,
+                        explicit_since,
+                        read_mode,
+                        MAX_DOC_CONTENT_CHARS,
+                        |v| {
+                            repo.get_revision_in_root(&scope.root_workspace_id, doc.id, v)
+                                .ok()
+                                .flatten()
+                        },
                     ));
                 }
                 _ => {
@@ -477,7 +498,7 @@ impl PlatformToolGroup for KnowledgeToolGroup {
         if scope.allow_project_docs && !scope.root_workspace_id.trim().is_empty() {
             tools.push(McpToolSpec {
                 name: "list_project_docs",
-                description: "List design documents, contracts, and notes stored in the current Project Space.",
+                description: "List Project Space documents with your per-session read_status (read_latest / outdated / unread). Skip re-reading read_latest docs unless your memory was compacted.",
                 input_schema: json!({
                     "type": "object",
                     "properties": {
@@ -491,7 +512,7 @@ impl PlatformToolGroup for KnowledgeToolGroup {
             });
             tools.push(McpToolSpec {
                 name: "read_project_doc",
-                description: "Read the full markdown content of 1-5 documents from the current Project Space by document ID.",
+                description: "Read 1-5 Project Space documents by ID (version-aware: unread returns full Markdown; previously read at an older version returns a compact unified diff unless mode='full').",
                 input_schema: json!({
                     "type": "object",
                     "properties": {
@@ -499,6 +520,15 @@ impl PlatformToolGroup for KnowledgeToolGroup {
                             "type": "array",
                             "items": { "type": "integer" },
                             "description": "List of Project Space document IDs to read (1-5)."
+                        },
+                        "mode": {
+                            "type": "string",
+                            "enum": ["auto", "diff", "full"],
+                            "description": "Optional delivery mode (default 'auto': full text if unread, compact diff if previously read at an older version, brief unchanged notice if already at latest). Pass 'full' to reload full text."
+                        },
+                        "since_version": {
+                            "type": "integer",
+                            "description": "Optional base version number to diff against (defaults to your last-read version in this session)."
                         }
                     },
                     "required": ["doc_ids"]
@@ -633,7 +663,7 @@ impl PlatformToolGroup for KnowledgeToolGroup {
     ) -> Option<Result<String, String>> {
         match tool_name {
             "propose_learning" => Some(self.handle_propose_learning(args, effects)),
-            "list_project_docs" => Some(self.handle_list_project_docs(args, scope)),
+            "list_project_docs" => Some(self.handle_list_project_docs(args, scope, effects)),
             "read_project_doc" => Some(self.handle_read_project_doc(args, scope, effects)),
             "fetch_room_topic" => Some(self.handle_fetch_room_topic(args, scope, effects)),
             "search_room_history" => Some(self.handle_search_room_history(args, scope)),
@@ -642,6 +672,48 @@ impl PlatformToolGroup for KnowledgeToolGroup {
             "read_journal" => Some(self.handle_read_journal(args, scope)),
             _ => None,
         }
+    }
+}
+
+fn project_doc_to_revision(doc: &ProjectDoc) -> DocRevision {
+    DocRevision {
+        doc_id: doc.id,
+        version: doc.version,
+        title: doc.title.clone(),
+        category: doc.category.clone(),
+        summary: doc.summary.clone(),
+        content: doc.content.clone(),
+        author_name: doc.author_name.clone(),
+        created_at: doc.updated_at,
+    }
+}
+
+fn effective_project_doc_read_version(
+    doc_id: i64,
+    scope: &McpTurnScope,
+    effects: &McpTurnEffects,
+) -> Option<i64> {
+    let mut ver = scope.read_project_doc_versions.get(&doc_id).copied();
+    for (fid, _, fver) in &effects.fetched_docs {
+        if *fid == doc_id {
+            ver = Some(ver.map_or(*fver, |v| v.max(*fver)));
+        }
+    }
+    ver.filter(|&v| v > 0)
+}
+
+fn attach_project_doc_read_status(row: &mut Value, doc_version: i64, read_version: Option<i64>) {
+    let Some(obj) = row.as_object_mut() else {
+        return;
+    };
+    let status = match read_version {
+        Some(rv) if rv >= doc_version => "read_latest",
+        Some(_) => "outdated",
+        None => "unread",
+    };
+    obj.insert("read_status".to_string(), json!(status));
+    if let Some(rv) = read_version {
+        obj.insert("your_read_version".to_string(), json!(rv));
     }
 }
 

@@ -15,6 +15,7 @@ use crate::domain::activity::{
     MAX_LIVE_EXECUTION_STEPS,
 };
 use crate::domain::agent::{normalize_role_key, role_label_zh};
+use crate::domain::doc_diff::{compute_doc_diff, DocDiffOutcome, DocRevision};
 use crate::domain::handoff::{HandoffCard, HandoffDocRef};
 use crate::domain::journal::{
     build_huddle_shared_journals_section, build_journal_handover_section, local_iso_week_key,
@@ -500,6 +501,7 @@ impl OrchestratorService {
             },
             workspace_read_root,
             read_room_doc_versions: prev_fp.read_room_doc_versions.clone(),
+            read_project_doc_versions: prev_fp.read_project_doc_versions.clone(),
             ..Default::default()
         });
         local_ctx.platform_mcp = mcp_lease.as_ref().map(|lease| lease.mount().clone());
@@ -697,6 +699,7 @@ impl OrchestratorService {
             if is_resume {
                 curr_fp.seen_room_doc_versions = prev_fp.seen_room_doc_versions.clone();
                 curr_fp.read_room_doc_versions = prev_fp.read_room_doc_versions.clone();
+                curr_fp.read_project_doc_versions = prev_fp.read_project_doc_versions.clone();
             }
             for d in &room_docs {
                 curr_fp.mark_room_doc_seen(d.id, d.version);
@@ -1074,7 +1077,32 @@ impl OrchestratorService {
                 let mut missing_docs = Vec::new();
                 for did in req_doc_ids {
                     match doc_repo.get_published_in_root(&root_ws_id, did).ok().flatten() {
-                        Some(doc) if !doc.is_folder() || !doc.content.trim().is_empty() => {
+                        Some(mut doc) if !doc.is_folder() || !doc.content.trim().is_empty() => {
+                            if is_resume {
+                                if let Some(&prior_v) = prev_fp.read_project_doc_versions.get(&doc.id) {
+                                    if prior_v > 0 && prior_v < doc.version {
+                                        if let Ok(Some(old_rev)) =
+                                            doc_repo.get_revision_in_root(&root_ws_id, doc.id, prior_v)
+                                        {
+                                            let latest = DocRevision {
+                                                doc_id: doc.id,
+                                                version: doc.version,
+                                                title: doc.title.clone(),
+                                                category: doc.category.clone(),
+                                                summary: doc.summary.clone(),
+                                                content: doc.content.clone(),
+                                                author_name: doc.author_name.clone(),
+                                                created_at: doc.updated_at,
+                                            };
+                                            if let Some(diff_body) =
+                                                render_fallback_diff_body(&old_rev, &latest, prior_v)
+                                            {
+                                                doc.content = diff_body;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             fetched_docs_used.push((doc.id, doc.title.clone(), doc.version));
                             fetched_docs.push(doc);
                         }
@@ -1095,7 +1123,32 @@ impl OrchestratorService {
                 let mut missing_rdocs = Vec::new();
                 for did in req_room_doc_ids {
                     match room_doc_repo.get_in_room(&room_id, did).ok().flatten() {
-                        Some(doc) => {
+                        Some(mut doc) => {
+                            if is_resume {
+                                if let Some(&prior_v) = prev_fp.read_room_doc_versions.get(&doc.id) {
+                                    if prior_v > 0 && prior_v < doc.version {
+                                        if let Ok(Some(old_rev)) =
+                                            room_doc_repo.get_revision_in_room(&room_id, doc.id, prior_v)
+                                        {
+                                            let latest = DocRevision {
+                                                doc_id: doc.id,
+                                                version: doc.version,
+                                                title: doc.title.clone(),
+                                                category: doc.category.clone(),
+                                                summary: doc.summary.clone(),
+                                                content: doc.content.clone(),
+                                                author_name: doc.author_name.clone(),
+                                                created_at: doc.updated_at,
+                                            };
+                                            if let Some(diff_body) =
+                                                render_fallback_diff_body(&old_rev, &latest, prior_v)
+                                            {
+                                                doc.content = diff_body;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             fetched_room_docs_used.push((doc.id, doc.title.clone(), doc.version));
                             fetched_rdocs.push(doc);
                         }
@@ -2056,6 +2109,9 @@ impl OrchestratorService {
                 fp.mark_room_doc_read(wd.id, wd.version);
                 fp.mark_room_doc_seen(wd.id, wd.version);
             }
+            for (doc_id, _, doc_ver) in &fetched_docs_used {
+                fp.mark_project_doc_read(*doc_id, *doc_ver);
+            }
             let _ = room_repo.save_context_fingerprints(&room_id, &agent_id, fp);
         }
 
@@ -2629,6 +2685,50 @@ impl OrchestratorService {
                     );
                 }
             }
+        }
+    }
+}
+
+/// Format a compact unified diff body for non-MCP `[READ_DOC]` / `[READ_ROOM_DOC]` fallback
+/// requests when the resumed session already read `prior_version < latest.version`.
+/// Returns `None` when the rewrite is large (so the caller delivers the full text cleanly).
+fn render_fallback_diff_body(
+    old_rev: &DocRevision,
+    latest: &DocRevision,
+    prior_version: i64,
+) -> Option<String> {
+    let full_chars = latest.content.trim().chars().count();
+    match compute_doc_diff(old_rev, latest) {
+        DocDiffOutcome::NoContentChange { metadata_notes } => {
+            let meta = if metadata_notes.is_empty() {
+                String::new()
+            } else {
+                format!("\n{}", metadata_notes.join("\n"))
+            };
+            Some(format!(
+                "[正文自 v{prior_version} 起无变化，仅元数据/版本号更新]{meta}"
+            ))
+        }
+        DocDiffOutcome::TooLarge => None,
+        DocDiffOutcome::UnifiedDiff {
+            metadata_notes,
+            hunks_text,
+            added_lines,
+            removed_lines,
+        } => {
+            let diff_chars = hunks_text.chars().count();
+            if full_chars < 400 || (diff_chars as f64) > (full_chars as f64) * 0.72 {
+                return None;
+            }
+            let mut parts = vec![format!(
+                "[仅展示自你上次已读 v{prior_version} → v{} 的增量变更（+{added_lines}/-{removed_lines} 行）]",
+                latest.version
+            )];
+            if !metadata_notes.is_empty() {
+                parts.push(metadata_notes.join("\n"));
+            }
+            parts.push(hunks_text);
+            Some(parts.join("\n"))
         }
     }
 }

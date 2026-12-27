@@ -347,6 +347,21 @@ impl Database {
             CREATE INDEX IF NOT EXISTS idx_project_docs_root
                 ON project_docs(root_workspace_id, updated_at DESC);
 
+            CREATE TABLE IF NOT EXISTS project_doc_revisions (
+                doc_id INTEGER NOT NULL,
+                version INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                category TEXT NOT NULL DEFAULT 'design',
+                summary TEXT NOT NULL DEFAULT '',
+                content TEXT NOT NULL DEFAULT '',
+                author_name TEXT NOT NULL DEFAULT '',
+                created_at REAL NOT NULL,
+                PRIMARY KEY (doc_id, version),
+                FOREIGN KEY (doc_id) REFERENCES project_docs(id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS idx_project_doc_revisions_doc
+                ON project_doc_revisions(doc_id, version DESC);
+
             CREATE TABLE IF NOT EXISTS room_docs (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 room_id TEXT NOT NULL,
@@ -367,6 +382,22 @@ impl Database {
             );
             CREATE INDEX IF NOT EXISTS idx_room_docs_room
                 ON room_docs(room_id, updated_at DESC);
+
+            CREATE TABLE IF NOT EXISTS room_doc_revisions (
+                doc_id INTEGER NOT NULL,
+                version INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                category TEXT NOT NULL DEFAULT 'design',
+                summary TEXT NOT NULL DEFAULT '',
+                content TEXT NOT NULL DEFAULT '',
+                author_agent_id TEXT NOT NULL DEFAULT '',
+                author_name TEXT NOT NULL DEFAULT '',
+                created_at REAL NOT NULL,
+                PRIMARY KEY (doc_id, version),
+                FOREIGN KEY (doc_id) REFERENCES room_docs(id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS idx_room_doc_revisions_doc
+                ON room_doc_revisions(doc_id, version DESC);
 
             CREATE TABLE IF NOT EXISTS work_orders (
                 id TEXT PRIMARY KEY,
@@ -549,6 +580,31 @@ impl Database {
         )?;
 
         // Safe incremental column migrations for imported legacy SQLite databases.
+        // Idempotent baseline revision backfill so pre-existing docs immediately have a
+        // current-version snapshot for future `vN -> vN+1` diffs.
+        let _ = conn.execute(
+            r#"
+            INSERT OR IGNORE INTO room_doc_revisions (
+                doc_id, version, title, category, summary, content, author_agent_id, author_name, created_at
+            )
+            SELECT id, version, title, category, summary, content, author_agent_id, author_name, updated_at
+            FROM room_docs
+            WHERE version > 0
+            "#,
+            [],
+        );
+        let _ = conn.execute(
+            r#"
+            INSERT OR IGNORE INTO project_doc_revisions (
+                doc_id, version, title, category, summary, content, author_name, created_at
+            )
+            SELECT id, version, title, category, summary, content, author_name, updated_at
+            FROM project_docs
+            WHERE node_type != 'folder' AND status = 'published' AND version > 0
+            "#,
+            [],
+        );
+
         let agent_cols = Self::table_columns(&conn, "agents")?;
         if !agent_cols.contains("reasoning_effort") {
             conn.execute("ALTER TABLE agents ADD COLUMN reasoning_effort TEXT NOT NULL DEFAULT ''", [])?;

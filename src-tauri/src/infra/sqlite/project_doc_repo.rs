@@ -1,5 +1,6 @@
 use rusqlite::{params, OptionalExtension, Row};
 
+use crate::domain::doc_diff::DocRevision;
 use crate::domain::project_doc::{
     normalize_doc_category, normalize_doc_node_type, normalize_doc_status, CreateProjectDocInput,
     ProjectDoc, UpdateProjectDocInput,
@@ -321,7 +322,27 @@ impl ProjectDocRepo {
                     ts
                 ],
             )?;
-            conn.last_insert_rowid()
+            let inserted_id = conn.last_insert_rowid();
+            if !is_folder && !is_draft_create && initial_version > 0 {
+                conn.execute(
+                    r#"
+                    INSERT OR REPLACE INTO project_doc_revisions (
+                        doc_id, version, title, category, summary, content, author_name, created_at
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                    "#,
+                    params![
+                        inserted_id,
+                        initial_version,
+                        title,
+                        category,
+                        summary,
+                        published_content,
+                        input.author_name.trim(),
+                        ts
+                    ],
+                )?;
+            }
+            inserted_id
         };
         Ok(self.get(doc_id)?.expect("project doc just inserted"))
     }
@@ -586,6 +607,25 @@ impl ProjectDocRepo {
         let ts = now_epoch();
         {
             let conn = self.db.lock();
+            if !was_draft_only && existing.version > 0 {
+                conn.execute(
+                    r#"
+                    INSERT OR IGNORE INTO project_doc_revisions (
+                        doc_id, version, title, category, summary, content, author_name, created_at
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                    "#,
+                    params![
+                        doc_id,
+                        existing.version,
+                        existing.title,
+                        existing.category,
+                        existing.summary,
+                        existing.content,
+                        existing.author_name,
+                        existing.updated_at
+                    ],
+                )?;
+            }
             conn.execute(
                 r#"
                 UPDATE project_docs
@@ -620,6 +660,25 @@ impl ProjectDocRepo {
                     doc_id
                 ],
             )?;
+            if next_version > 0 {
+                conn.execute(
+                    r#"
+                    INSERT OR REPLACE INTO project_doc_revisions (
+                        doc_id, version, title, category, summary, content, author_name, created_at
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                    "#,
+                    params![
+                        doc_id,
+                        next_version,
+                        next_title,
+                        next_category,
+                        next_summary,
+                        next_content,
+                        existing.author_name,
+                        ts
+                    ],
+                )?;
+            }
         }
         self.get(doc_id)
     }
@@ -753,6 +812,25 @@ impl ProjectDocRepo {
 
         {
             let conn = self.db.lock();
+            if !is_folder && !existing.is_draft_only() && existing.version > 0 {
+                conn.execute(
+                    r#"
+                    INSERT OR IGNORE INTO project_doc_revisions (
+                        doc_id, version, title, category, summary, content, author_name, created_at
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                    "#,
+                    params![
+                        doc_id,
+                        existing.version,
+                        existing.title,
+                        existing.category,
+                        existing.summary,
+                        existing.content,
+                        existing.author_name,
+                        existing.updated_at
+                    ],
+                )?;
+            }
             conn.execute(
                 r#"
                 UPDATE project_docs
@@ -778,8 +856,105 @@ impl ProjectDocRepo {
                     doc_id
                 ],
             )?;
+            if !is_folder && !existing.is_draft_only() && next_version > 0 {
+                conn.execute(
+                    r#"
+                    INSERT OR REPLACE INTO project_doc_revisions (
+                        doc_id, version, title, category, summary, content, author_name, created_at
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                    "#,
+                    params![
+                        doc_id,
+                        next_version,
+                        next_title,
+                        next_category,
+                        next_summary,
+                        next_content,
+                        next_author,
+                        ts
+                    ],
+                )?;
+            }
         }
         self.get(doc_id)
+    }
+
+    /// Fetch a stored version snapshot strictly scoped to `root_workspace_id` and published docs.
+    pub fn get_revision_in_root(
+        &self,
+        root_workspace_id: &str,
+        doc_id: i64,
+        version: i64,
+    ) -> AppResult<Option<DocRevision>> {
+        if doc_id <= 0 || version <= 0 {
+            return Ok(None);
+        }
+        let conn = self.db.lock();
+        let row = conn
+            .query_row(
+                r#"
+                SELECT r.doc_id, r.version, r.title, r.category, r.summary, r.content, r.author_name, r.created_at
+                FROM project_doc_revisions r
+                INNER JOIN project_docs d ON d.id = r.doc_id
+                WHERE r.doc_id = ?1 AND r.version = ?2
+                  AND d.root_workspace_id = ?3
+                  AND d.node_type != 'folder'
+                  AND d.status = 'published'
+                "#,
+                params![doc_id, version, root_workspace_id],
+                |row| {
+                    Ok(DocRevision {
+                        doc_id: row.get("doc_id")?,
+                        version: row.get("version")?,
+                        title: row.get("title")?,
+                        category: row.get("category")?,
+                        summary: row.get("summary")?,
+                        content: row.get("content")?,
+                        author_name: row.get("author_name").unwrap_or_default(),
+                        created_at: row.get("created_at")?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    /// List stored version snapshots for a published Project Space doc (newest first).
+    pub fn list_revisions_in_root(
+        &self,
+        root_workspace_id: &str,
+        doc_id: i64,
+        limit: usize,
+    ) -> AppResult<Vec<DocRevision>> {
+        let conn = self.db.lock();
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT r.doc_id, r.version, r.title, r.category, r.summary, r.content, r.author_name, r.created_at
+            FROM project_doc_revisions r
+            INNER JOIN project_docs d ON d.id = r.doc_id
+            WHERE r.doc_id = ?1
+              AND d.root_workspace_id = ?2
+              AND d.node_type != 'folder'
+              AND d.status = 'published'
+            ORDER BY r.version DESC
+            LIMIT ?3
+            "#,
+        )?;
+        let rows = stmt
+            .query_map(params![doc_id, root_workspace_id, limit as i64], |row| {
+                Ok(DocRevision {
+                    doc_id: row.get("doc_id")?,
+                    version: row.get("version")?,
+                    title: row.get("title")?,
+                    category: row.get("category")?,
+                    summary: row.get("summary")?,
+                    content: row.get("content")?,
+                    author_name: row.get("author_name").unwrap_or_default(),
+                    created_at: row.get("created_at")?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
     }
 
     pub fn delete(&self, doc_id: i64) -> AppResult<bool> {
@@ -795,6 +970,12 @@ impl ProjectDocRepo {
             params![existing.parent_id, ts, doc_id],
         )?;
         let n = conn.execute("DELETE FROM project_docs WHERE id = ?1", params![doc_id])?;
+        if n > 0 {
+            let _ = conn.execute(
+                "DELETE FROM project_doc_revisions WHERE doc_id = ?1",
+                params![doc_id],
+            );
+        }
         Ok(n > 0)
     }
 }

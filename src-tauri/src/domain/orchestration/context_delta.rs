@@ -38,6 +38,10 @@ pub struct ContextFingerprints {
     /// (`doc_id -> version`), surfaced in `list_room_docs` and prompt pointers to prevent redundant reads.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub read_room_doc_versions: HashMap<i64, i64>,
+    /// Project Space document versions actually read by this agent in its current live session
+    /// (`doc_id -> version`), enabling `read_project_doc` version-based diffs.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub read_project_doc_versions: HashMap<i64, i64>,
 }
 
 impl ContextFingerprints {
@@ -73,6 +77,21 @@ impl ContextFingerprints {
             return;
         }
         self.read_room_doc_versions
+            .entry(doc_id)
+            .and_modify(|prev| {
+                if version > *prev {
+                    *prev = version;
+                }
+            })
+            .or_insert(version);
+    }
+
+    /// Monotonically record that this session read Project Space document `doc_id` at `version`.
+    pub fn mark_project_doc_read(&mut self, doc_id: i64, version: i64) {
+        if doc_id <= 0 || version <= 0 {
+            return;
+        }
+        self.read_project_doc_versions
             .entry(doc_id)
             .and_modify(|prev| {
                 if version > *prev {

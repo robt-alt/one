@@ -457,6 +457,7 @@ pub fn compute_static_context_fingerprints(
         mcp_tools: String::new(),
         seen_room_doc_versions: HashMap::new(),
         read_room_doc_versions: HashMap::new(),
+        read_project_doc_versions: HashMap::new(),
     }
 }
 

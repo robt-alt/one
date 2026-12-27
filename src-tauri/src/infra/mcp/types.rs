@@ -128,6 +128,9 @@ pub struct McpTurnScope {
     /// Room document versions already read or authored by this agent in its current live session
     /// (`doc_id -> version`), surfaced in `list_room_docs` so agents avoid re-reading cached docs.
     pub read_room_doc_versions: HashMap<i64, i64>,
+    /// Project Space document versions already read by this agent in its current live session
+    /// (`doc_id -> version`), enabling `list_project_docs` read status and `read_project_doc` diffs.
+    pub read_project_doc_versions: HashMap<i64, i64>,
 }
 
 /// User-confirmable memory suggestion proposed via `propose_learning` (never auto-persisted).
@@ -213,7 +216,16 @@ impl McpTurnEffects {
     }
 
     pub fn push_fetched_doc(&mut self, id: i64, title: String, version: i64) {
-        if !self.fetched_docs.iter().any(|(existing, _, _)| *existing == id) {
+        if let Some(existing) = self
+            .fetched_docs
+            .iter_mut()
+            .find(|(existing, _, _)| *existing == id)
+        {
+            if version >= existing.2 {
+                existing.1 = title;
+                existing.2 = version;
+            }
+        } else {
             self.fetched_docs.push((id, title, version));
         }
     }

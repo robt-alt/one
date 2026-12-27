@@ -140,3 +140,115 @@ fn mcp_search_room_history_and_fetch_message_range_are_room_isolated() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn project_doc_revisions_and_versioned_diff_reads_work_and_isolate_roots() {
+    use crate::domain::project_doc::{CreateProjectDocInput, UpdateProjectDocInput};
+    use std::collections::HashMap;
+
+    let dir = std::env::temp_dir().join(format!(
+        "one-mcp-project-doc-diff-test-{}",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = Database::open(&dir.join("test.sqlite3")).unwrap();
+    let pdoc_repo = ProjectDocRepo::new(db.clone());
+
+    let pad_a = "## 1. 总体架构\n".to_string()
+        + &"本节描述不变的核心分层与模块职责说明，保证 diff 足够紧凑。\n".repeat(12);
+    let pad_b = "## 3. 部署规范\n".to_string()
+        + &"本节描述跨平台打包发布与回滚要求，保持稳定。\n".repeat(12);
+    let v1_body = format!("{pad_a}\n## 2. 鉴权规则\n- 旧规则：静态 token\n\n{pad_b}");
+    let v2_body = format!("{pad_a}\n## 2. 鉴权规则\n- 新规则：短期 JWT + 轮换刷新\n\n{pad_b}");
+
+    let doc = pdoc_repo
+        .create(
+            "ws_root_a",
+            "ws_root_a",
+            "Project A",
+            &CreateProjectDocInput {
+                workspace_id: "ws_root_a".into(),
+                parent_id: None,
+                node_type: "doc".into(),
+                title: "系统架构规范".into(),
+                category: "design".into(),
+                summary: "初版规范".into(),
+                content: v1_body,
+                source_room_id: String::new(),
+                source_room_name: String::new(),
+                source_msg_id: None,
+                author_name: "方案专家".into(),
+            },
+        )
+        .unwrap();
+    let doc_v2 = pdoc_repo
+        .update(
+            doc.id,
+            &UpdateProjectDocInput {
+                summary: Some("升级鉴权".into()),
+                content: Some(v2_body.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(doc_v2.version, 2);
+
+    // Revision isolation across root workspaces
+    assert!(pdoc_repo.get_revision_in_root("ws_root_a", doc.id, 1).unwrap().is_some());
+    assert!(pdoc_repo.get_revision_in_root("ws_root_a", doc.id, 2).unwrap().is_some());
+    assert!(pdoc_repo.get_revision_in_root("ws_root_b", doc.id, 1).unwrap().is_none());
+
+    let group = KnowledgeToolGroup::new(db.clone());
+    let mut read_versions = HashMap::new();
+    read_versions.insert(doc.id, 1);
+    let scope = McpTurnScope {
+        room_id: "rm_1".into(),
+        root_workspace_id: "ws_root_a".into(),
+        allow_project_docs: true,
+        read_project_doc_versions: read_versions,
+        ..Default::default()
+    };
+
+    // list_project_docs exposes outdated read_status
+    let mut effects = McpTurnEffects::default();
+    let list_raw = group
+        .call_tool("list_project_docs", &Map::new(), &scope, &mut effects)
+        .unwrap()
+        .unwrap();
+    let list_json: Value = serde_json::from_str(&list_raw).unwrap();
+    assert_eq!(list_json["docs"][0]["read_status"], "outdated");
+    assert_eq!(list_json["docs"][0]["your_read_version"], 1);
+
+    // read_project_doc returns compact v1 -> v2 diff
+    let mut read_args = Map::new();
+    read_args.insert("doc_ids".into(), json!([doc.id]));
+    let diff_out = group
+        .call_tool("read_project_doc", &read_args, &scope, &mut effects)
+        .unwrap()
+        .unwrap();
+    assert!(diff_out.contains("Diff v1 → v2"), "diff_out={diff_out}");
+    assert!(diff_out.contains("## 2. 鉴权规则"), "diff_out={diff_out}");
+    assert!(diff_out.contains("短期 JWT + 轮换刷新"), "diff_out={diff_out}");
+    assert!(diff_out.chars().count() < v2_body.chars().count() / 2);
+
+    // Same turn list_project_docs now reports read_latest at v2
+    let list_raw2 = group
+        .call_tool("list_project_docs", &Map::new(), &scope, &mut effects)
+        .unwrap()
+        .unwrap();
+    let list_json2: Value = serde_json::from_str(&list_raw2).unwrap();
+    assert_eq!(list_json2["docs"][0]["read_status"], "read_latest");
+    assert_eq!(list_json2["docs"][0]["your_read_version"], 2);
+
+    // Explicit mode="full" returns complete text
+    let mut full_args = read_args;
+    full_args.insert("mode".into(), json!("full"));
+    let full_out = group
+        .call_tool("read_project_doc", &full_args, &scope, &mut effects)
+        .unwrap()
+        .unwrap();
+    assert!(full_out.contains("本节描述不变的核心分层"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

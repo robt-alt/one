@@ -1,5 +1,6 @@
 pub mod activity;
 pub mod agent;
+pub mod doc_diff;
 pub mod handoff;
 pub mod harness;
 pub mod journal;

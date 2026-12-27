@@ -65,7 +65,7 @@ fn room_doc_mcp_tools_create_read_update_and_enforce_room_isolation() {
     let doc_id = effects.written_room_docs[0].id;
     assert_eq!(effects.written_room_docs[0].action, "created");
 
-    // 2. List and Read in Room 1
+    // 2. List and Read in Room 1 (use a fresh unread reader to verify full v1 content)
     let list_out = group
         .call_tool("list_room_docs", &Map::new(), &scope1, &mut effects)
         .unwrap()
@@ -74,12 +74,13 @@ fn room_doc_mcp_tools_create_read_update_and_enforce_room_isolation() {
 
     let mut read_args = Map::new();
     read_args.insert("doc_ids".to_string(), json!([doc_id]));
+    let mut reader_effects = McpTurnEffects::default();
     let read_out = group
-        .call_tool("read_room_doc", &read_args, &scope1, &mut effects)
+        .call_tool("read_room_doc", &read_args, &scope1, &mut reader_effects)
         .unwrap()
         .unwrap();
     assert!(read_out.contains("第一版正文"));
-    assert_eq!(effects.fetched_room_docs.len(), 1);
+    assert_eq!(reader_effects.fetched_room_docs.len(), 1);
 
     // 3. Revise in-place to v2 in Room 1
     let mut effects2 = McpTurnEffects::default();
@@ -279,6 +280,169 @@ fn list_room_docs_exposes_per_session_read_status_and_same_turn_reads_or_writes(
     assert_eq!(find_doc2(doc_stale.id)["your_read_version"], 2);
     assert_eq!(find_doc2(new_doc_id)["read_status"], "read_latest");
     assert_eq!(find_doc2(new_doc_id)["your_read_version"], 1);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn read_room_doc_returns_full_for_unread_and_version_diff_for_previously_read_docs() {
+    use std::collections::HashMap;
+
+    let dir = std::env::temp_dir().join(format!(
+        "one-mcp-room-doc-version-diff-test-{}",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = Database::open(&dir.join("test.sqlite3")).unwrap();
+    let room_repo = RoomRepo::new(db.clone());
+    let rdoc_repo = RoomDocRepo::new(db.clone());
+
+    let r1 = room_repo
+        .create(&NewRoomRecord {
+            name: "核心产品群".into(),
+            kind: "group".into(),
+            workspace_id: "ws_default".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let r2 = room_repo
+        .create(&NewRoomRecord {
+            name: "他群".into(),
+            kind: "group".into(),
+            workspace_id: "ws_default".into(),
+            ..Default::default()
+        })
+        .unwrap();
+
+    let head = "## 1. 架构总览\n".to_string()
+        + &"本段为固定架构基线说明，用于验证增量 diff 不会重复传输未修改段落。\n".repeat(12);
+    let tail = "## 3. 兼容边界\n".to_string()
+        + &"本段为固定兼容约束，升级版本期间保持完全一致。\n".repeat(12);
+    let v1_content = format!("{head}\n## 2. 接口鉴权\n- 旧策略：明文 token\n\n{tail}");
+    let v2_content = format!("{head}\n## 2. 接口鉴权\n- 新策略：Ed25519 签名 + 5 分钟防重放窗口\n\n{tail}");
+    let v3_content = format!("{head}\n## 2. 接口鉴权\n- 终版策略：Ed25519 签名 + 2 分钟防重放窗口 + 设备绑定\n\n{tail}");
+
+    let doc = rdoc_repo
+        .create(
+            &r1.id,
+            &CreateRoomDocInput {
+                title: "接口契约".into(),
+                category: "contract".into(),
+                summary: "v1 初版".into(),
+                content: v1_content.clone(),
+                author_agent_id: "ag_arch".into(),
+                author_name: "方案专家".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let doc = rdoc_repo
+        .update(
+            &r1.id,
+            doc.id,
+            &UpdateRoomDocInput {
+                summary: Some("v2 加防重放".into()),
+                content: Some(v2_content.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(doc.version, 2);
+
+    // Revisions are strictly isolated to r1
+    assert!(rdoc_repo.get_revision_in_room(&r1.id, doc.id, 1).unwrap().is_some());
+    assert!(rdoc_repo.get_revision_in_room(&r1.id, doc.id, 2).unwrap().is_some());
+    assert!(rdoc_repo.get_revision_in_room(&r2.id, doc.id, 1).unwrap().is_none());
+    assert_eq!(rdoc_repo.list_revisions_in_room(&r1.id, doc.id, 10).unwrap().len(), 2);
+
+    let group = RoomDocToolGroup::new(db.clone(), Arc::new(TestNoopEventBus));
+
+    // 1. Unread agent receives full v2 content
+    let unread_scope = McpTurnScope {
+        room_id: r1.id.clone(),
+        agent_id: "ag_new".into(),
+        agent_name: "新成员".into(),
+        is_group_chat: true,
+        allow_room_docs: true,
+        ..Default::default()
+    };
+    let mut read_args = Map::new();
+    read_args.insert("doc_ids".into(), json!([doc.id]));
+    let mut unread_effects = McpTurnEffects::default();
+    let full_out = group
+        .call_tool("read_room_doc", &read_args, &unread_scope, &mut unread_effects)
+        .unwrap()
+        .unwrap();
+    assert!(full_out.contains("=== Room Doc #"));
+    assert!(full_out.contains("本段为固定架构基线说明"));
+    assert!(full_out.contains("Ed25519 签名 + 5 分钟防重放窗口"));
+
+    // 2. Agent who already read v1 receives ONLY a compact v1 -> v2 diff
+    let mut read_versions = HashMap::new();
+    read_versions.insert(doc.id, 1);
+    let cached_scope = McpTurnScope {
+        room_id: r1.id.clone(),
+        agent_id: "ag_rev".into(),
+        agent_name: "审核专家".into(),
+        is_group_chat: true,
+        allow_room_docs: true,
+        read_room_doc_versions: read_versions,
+        ..Default::default()
+    };
+    let mut diff_effects = McpTurnEffects::default();
+    let diff_out = group
+        .call_tool("read_room_doc", &read_args, &cached_scope, &mut diff_effects)
+        .unwrap()
+        .unwrap();
+    assert!(diff_out.contains("Diff v1 → v2"), "diff_out={diff_out}");
+    assert!(diff_out.contains("## 2. 接口鉴权"), "diff_out={diff_out}");
+    assert!(diff_out.contains("-- 旧策略：明文 token"), "diff_out={diff_out}");
+    assert!(diff_out.contains("+- 新策略：Ed25519 签名 + 5 分钟防重放窗口"), "diff_out={diff_out}");
+    assert!(diff_out.chars().count() < v2_content.chars().count() / 2);
+
+    // 3. Re-reading in the same turn (now already at latest v2) returns concise unchanged notice
+    let unchanged_out = group
+        .call_tool("read_room_doc", &read_args, &cached_scope, &mut diff_effects)
+        .unwrap()
+        .unwrap();
+    assert!(unchanged_out.contains("Unchanged since v2"), "unchanged_out={unchanged_out}");
+
+    // 4. Passing mode="full" forces full content reload even when already at latest v2
+    let mut full_args = read_args.clone();
+    full_args.insert("mode".into(), json!("full"));
+    let forced_out = group
+        .call_tool("read_room_doc", &full_args, &cached_scope, &mut diff_effects)
+        .unwrap()
+        .unwrap();
+    assert!(forced_out.contains("本段为固定架构基线说明"));
+
+    // 5. Updating to v3 and calling with explicit `since_version: 1` returns direct v1 -> v3 diff
+    let doc_v3 = rdoc_repo
+        .update(
+            &r1.id,
+            doc.id,
+            &UpdateRoomDocInput {
+                content: Some(v3_content),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(doc_v3.version, 3);
+    let mut v1_to_v3_args = read_args.clone();
+    v1_to_v3_args.insert("since_version".into(), json!(1));
+    let mut v3_effects = McpTurnEffects::default();
+    let v1_to_v3_out = group
+        .call_tool("read_room_doc", &v1_to_v3_args, &unread_scope, &mut v3_effects)
+        .unwrap()
+        .unwrap();
+    assert!(v1_to_v3_out.contains("Diff v1 → v3"), "v1_to_v3_out={v1_to_v3_out}");
+    assert!(v1_to_v3_out.contains("2 分钟防重放窗口 + 设备绑定"), "v1_to_v3_out={v1_to_v3_out}");
+
+    // 6. Deleting the room doc removes its stored revisions cleanly
+    assert!(rdoc_repo.delete(&r1.id, doc.id).unwrap());
+    assert!(rdoc_repo.list_revisions_in_room(&r1.id, doc.id, 10).unwrap().is_empty());
 
     let _ = std::fs::remove_dir_all(&dir);
 }

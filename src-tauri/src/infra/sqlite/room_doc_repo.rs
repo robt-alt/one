@@ -1,5 +1,6 @@
 use rusqlite::{params, OptionalExtension, Row};
 
+use crate::domain::doc_diff::DocRevision;
 use crate::domain::project_doc::normalize_doc_category;
 use crate::domain::room_doc::{
     normalize_room_doc_relation, CreateRoomDocInput, RoomDoc, UpdateRoomDocInput,
@@ -175,7 +176,26 @@ impl RoomDocRepo {
                     ts
                 ],
             )?;
-            conn.last_insert_rowid()
+            let inserted_id = conn.last_insert_rowid();
+            conn.execute(
+                r#"
+                INSERT OR REPLACE INTO room_doc_revisions (
+                    doc_id, version, title, category, summary, content,
+                    author_agent_id, author_name, created_at
+                ) VALUES (?1, 1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                "#,
+                params![
+                    inserted_id,
+                    title,
+                    category,
+                    summary,
+                    content,
+                    input.author_agent_id.trim(),
+                    input.author_name.trim(),
+                    ts
+                ],
+            )?;
+            inserted_id
         };
         Ok(self.get(doc_id)?.expect("room doc just inserted"))
     }
@@ -266,6 +286,28 @@ impl RoomDocRepo {
             } else {
                 String::new()
             };
+            // Preserve existing version snapshot before overwriting (defensive if DB pre-dated revisions)
+            if existing.version > 0 {
+                conn.execute(
+                    r#"
+                    INSERT OR IGNORE INTO room_doc_revisions (
+                        doc_id, version, title, category, summary, content,
+                        author_agent_id, author_name, created_at
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                    "#,
+                    params![
+                        doc_id,
+                        existing.version,
+                        existing.title,
+                        existing.category,
+                        existing.summary,
+                        existing.content,
+                        existing.author_agent_id,
+                        existing.author_name,
+                        existing.updated_at
+                    ],
+                )?;
+            }
             conn.execute(
                 r#"
                 UPDATE room_docs
@@ -296,8 +338,101 @@ impl RoomDocRepo {
                     room_id
                 ],
             )?;
+            if next_version > 0 {
+                conn.execute(
+                    r#"
+                    INSERT OR REPLACE INTO room_doc_revisions (
+                        doc_id, version, title, category, summary, content,
+                        author_agent_id, author_name, created_at
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                    "#,
+                    params![
+                        doc_id,
+                        next_version,
+                        next_title,
+                        next_category,
+                        next_summary,
+                        next_content,
+                        next_author_id,
+                        next_author_name,
+                        ts
+                    ],
+                )?;
+            }
         }
         self.get_in_room(room_id, doc_id)
+    }
+
+    /// Fetch a stored version snapshot strictly scoped to `room_id`.
+    pub fn get_revision_in_room(
+        &self,
+        room_id: &str,
+        doc_id: i64,
+        version: i64,
+    ) -> AppResult<Option<DocRevision>> {
+        if doc_id <= 0 || version <= 0 {
+            return Ok(None);
+        }
+        let conn = self.db.lock();
+        let row = conn
+            .query_row(
+                r#"
+                SELECT r.doc_id, r.version, r.title, r.category, r.summary, r.content, r.author_name, r.created_at
+                FROM room_doc_revisions r
+                INNER JOIN room_docs d ON d.id = r.doc_id
+                WHERE r.doc_id = ?1 AND r.version = ?2 AND d.room_id = ?3
+                "#,
+                params![doc_id, version, room_id],
+                |row| {
+                    Ok(DocRevision {
+                        doc_id: row.get("doc_id")?,
+                        version: row.get("version")?,
+                        title: row.get("title")?,
+                        category: row.get("category")?,
+                        summary: row.get("summary")?,
+                        content: row.get("content")?,
+                        author_name: row.get("author_name").unwrap_or_default(),
+                        created_at: row.get("created_at")?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    /// List stored version snapshots for a room doc (newest first), strictly scoped to `room_id`.
+    pub fn list_revisions_in_room(
+        &self,
+        room_id: &str,
+        doc_id: i64,
+        limit: usize,
+    ) -> AppResult<Vec<DocRevision>> {
+        let conn = self.db.lock();
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT r.doc_id, r.version, r.title, r.category, r.summary, r.content, r.author_name, r.created_at
+            FROM room_doc_revisions r
+            INNER JOIN room_docs d ON d.id = r.doc_id
+            WHERE r.doc_id = ?1 AND d.room_id = ?2
+            ORDER BY r.version DESC
+            LIMIT ?3
+            "#,
+        )?;
+        let rows = stmt
+            .query_map(params![doc_id, room_id, limit as i64], |row| {
+                Ok(DocRevision {
+                    doc_id: row.get("doc_id")?,
+                    version: row.get("version")?,
+                    title: row.get("title")?,
+                    category: row.get("category")?,
+                    summary: row.get("summary")?,
+                    content: row.get("content")?,
+                    author_name: row.get("author_name").unwrap_or_default(),
+                    created_at: row.get("created_at")?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
     }
 
     pub fn bind_source_msg_id(&self, room_id: &str, doc_ids: &[i64], msg_id: i64) -> AppResult<()> {
@@ -366,6 +501,12 @@ impl RoomDocRepo {
             "DELETE FROM room_docs WHERE id = ?1 AND room_id = ?2",
             params![doc_id, room_id],
         )?;
+        if n > 0 {
+            let _ = conn.execute(
+                "DELETE FROM room_doc_revisions WHERE doc_id = ?1",
+                params![doc_id],
+            );
+        }
         Ok(n > 0)
     }
 }

@@ -2,8 +2,10 @@ use serde_json::{json, Map, Value};
 use std::sync::Arc;
 
 use crate::domain::agent::normalize_role_key;
+use crate::domain::doc_diff::{format_versioned_doc_read, DocReadMode, DocRevision};
 use crate::domain::room_doc::{
-    infer_room_doc_relation, normalize_room_doc_relation, CreateRoomDocInput, UpdateRoomDocInput,
+    infer_room_doc_relation, normalize_room_doc_relation, CreateRoomDocInput, RoomDoc,
+    UpdateRoomDocInput,
 };
 use crate::infra::mcp::{
     McpToolAnnotations, McpToolSpec, McpTurnEffects, McpTurnScope, McpWrittenRoomDoc,
@@ -11,7 +13,6 @@ use crate::infra::mcp::{
 };
 use crate::infra::sqlite::{room_doc_repo::RoomDocRepo, room_repo::RoomRepo, Database};
 use crate::shared::events::{DomainEvent, EventBus};
-use crate::shared::text::take_chars;
 
 const MAX_READ_ROOM_DOCS_PER_CALL: usize = 5;
 const MAX_ROOM_DOC_CONTENT_CHARS: usize = 16_000;
@@ -177,6 +178,11 @@ impl RoomDocToolGroup {
                 "Provide `doc_ids` (array of positive integer room document IDs).".to_string(),
             );
         }
+        let read_mode = DocReadMode::from_str_lossy(args.get("mode").and_then(|v| v.as_str()));
+        let explicit_since = args
+            .get("since_version")
+            .and_then(|v| v.as_i64())
+            .filter(|&v| v > 0);
         let huddle_turn = Self::is_huddle_turn(scope);
         let repo = RoomDocRepo::new(self.db.clone());
         let mut sections = Vec::new();
@@ -185,16 +191,17 @@ impl RoomDocToolGroup {
                 // First check huddle-local working drafts (strictly owned by this huddle).
                 if scope.allow_huddle_working_docs {
                     if let Ok(Some(doc)) = repo.get_in_room(&scope.room_id, did) {
+                        let prior_ver = effective_read_version(doc.id, scope, effects);
                         effects.push_fetched_room_doc(doc.id, doc.title.clone(), doc.version);
-                        let body = take_chars(doc.content.trim(), MAX_ROOM_DOC_CONTENT_CHARS);
-                        let author_note = if doc.author_name.trim().is_empty() {
-                            String::new()
-                        } else {
-                            format!(" · by {}", doc.author_name.trim())
-                        };
-                        sections.push(format!(
-                            "=== Huddle Working Doc #{} (v{} · {}{}) : {} ===\n{}",
-                            doc.id, doc.version, doc.category, author_note, doc.title, body
+                        let latest = room_doc_to_revision(&doc);
+                        sections.push(format_versioned_doc_read(
+                            "Huddle Working Doc",
+                            &latest,
+                            prior_ver,
+                            explicit_since,
+                            read_mode,
+                            MAX_ROOM_DOC_CONTENT_CHARS,
+                            |v| repo.get_revision_in_room(&scope.room_id, doc.id, v).ok().flatten(),
                         ));
                         continue;
                     }
@@ -208,16 +215,21 @@ impl RoomDocToolGroup {
                 }
                 match repo.get_in_room(&scope.parent_room_id, did) {
                     Ok(Some(doc)) => {
+                        let prior_ver = effective_read_version(doc.id, scope, effects);
                         effects.push_fetched_room_doc(doc.id, doc.title.clone(), doc.version);
-                        let body = take_chars(doc.content.trim(), MAX_ROOM_DOC_CONTENT_CHARS);
-                        let author_note = if doc.author_name.trim().is_empty() {
-                            String::new()
-                        } else {
-                            format!(" · by {}", doc.author_name.trim())
-                        };
-                        sections.push(format!(
-                            "=== Main-Group Doc #{} (Read-Only · v{} · {}{}) : {} ===\n{}",
-                            doc.id, doc.version, doc.category, author_note, doc.title, body
+                        let latest = room_doc_to_revision(&doc);
+                        sections.push(format_versioned_doc_read(
+                            "Main-Group Doc (Read-Only)",
+                            &latest,
+                            prior_ver,
+                            explicit_since,
+                            read_mode,
+                            MAX_ROOM_DOC_CONTENT_CHARS,
+                            |v| {
+                                repo.get_revision_in_room(&scope.parent_room_id, doc.id, v)
+                                    .ok()
+                                    .flatten()
+                            },
                         ));
                     }
                     _ => {
@@ -229,16 +241,17 @@ impl RoomDocToolGroup {
             } else {
                 match repo.get_in_room(&scope.room_id, did) {
                     Ok(Some(doc)) => {
+                        let prior_ver = effective_read_version(doc.id, scope, effects);
                         effects.push_fetched_room_doc(doc.id, doc.title.clone(), doc.version);
-                        let body = take_chars(doc.content.trim(), MAX_ROOM_DOC_CONTENT_CHARS);
-                        let author_note = if doc.author_name.trim().is_empty() {
-                            String::new()
-                        } else {
-                            format!(" · by {}", doc.author_name.trim())
-                        };
-                        sections.push(format!(
-                            "=== Room Doc #{} (v{} · {}{}) : {} ===\n{}",
-                            doc.id, doc.version, doc.category, author_note, doc.title, body
+                        let latest = room_doc_to_revision(&doc);
+                        sections.push(format_versioned_doc_read(
+                            "Room Doc",
+                            &latest,
+                            prior_ver,
+                            explicit_since,
+                            read_mode,
+                            MAX_ROOM_DOC_CONTENT_CHARS,
+                            |v| repo.get_revision_in_room(&scope.room_id, doc.id, v).ok().flatten(),
                         ));
                     }
                     _ => {
@@ -470,9 +483,9 @@ impl PlatformToolGroup for RoomDocToolGroup {
             tools.push(McpToolSpec {
                 name: "read_room_doc",
                 description: if huddle_turn {
-                    "Read full content of 1-5 huddle working drafts or Lead-authorized main-group documents (on-demand pass-by-reference)."
+                    "Read 1-5 huddle working drafts or Lead-authorized main-group docs (version-aware: unread returns full text; previously read returns compact diff since your last-read version unless mode='full')."
                 } else {
-                    "Read the full Markdown content of 1-5 room-scoped documents strictly inside the current group chat by document ID."
+                    "Read 1-5 room-scoped documents by ID (version-aware: unread returns full Markdown; previously read at an older version returns a compact unified diff unless mode='full')."
                 },
                 input_schema: json!({
                     "type": "object",
@@ -481,6 +494,15 @@ impl PlatformToolGroup for RoomDocToolGroup {
                             "type": "array",
                             "items": { "type": "integer" },
                             "description": "List of authorized document IDs to read (1-5)."
+                        },
+                        "mode": {
+                            "type": "string",
+                            "enum": ["auto", "diff", "full"],
+                            "description": "Optional delivery mode (default 'auto': full text if unread, compact diff if you already read an earlier version, brief unchanged notice if already at latest). Pass 'full' to force full content."
+                        },
+                        "since_version": {
+                            "type": "integer",
+                            "description": "Optional base version number to diff against (defaults to your last-read version in this session)."
                         }
                     },
                     "required": ["doc_ids"]
@@ -551,6 +573,19 @@ impl PlatformToolGroup for RoomDocToolGroup {
             "write_room_doc" => Some(self.handle_write_room_doc(args, scope, effects)),
             _ => None,
         }
+    }
+}
+
+fn room_doc_to_revision(doc: &RoomDoc) -> DocRevision {
+    DocRevision {
+        doc_id: doc.id,
+        version: doc.version,
+        title: doc.title.clone(),
+        category: doc.category.clone(),
+        summary: doc.summary.clone(),
+        content: doc.content.clone(),
+        author_name: doc.author_name.clone(),
+        created_at: doc.updated_at,
     }
 }
 
