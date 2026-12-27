@@ -475,7 +475,6 @@ pub(crate) fn process_agent_reply_with_goal_policy(
                     .into_iter()
                     .map(|item| render_member_key_mentions(&item, &fresh_room.members))
                     .collect();
-                auto_link_handoff_room_docs(&mut card, mcp_effects);
                 mentioned_ids = card.to_agent_ids.clone();
                 handoff_targets = card
                     .to_agent_ids
@@ -753,38 +752,6 @@ fn resolve_room_doc_ref(
         title: d.title.clone(),
         version: d.version,
     })
-}
-
-/// Deterministically auto-link room documents onto every Handoff Card:
-/// 1. Any room doc created/updated in this turn is ALWAYS attached (and version-refreshed).
-/// 2. If the card still has no room docs, attach up to 2 room docs read in this turn (e.g., review passes).
-fn auto_link_handoff_room_docs(card: &mut HandoffCard, mcp_effects: &McpTurnEffects) {
-    const MAX_CARD_DOCS: usize = 4;
-
-    for wd in &mcp_effects.written_room_docs {
-        if let Some(existing) = card.room_docs.iter_mut().find(|d| d.id == wd.id) {
-            existing.title = wd.title.clone();
-            existing.version = wd.version;
-        } else if card.room_docs.len() < MAX_CARD_DOCS {
-            card.room_docs.push(HandoffDocRef {
-                id: wd.id,
-                title: wd.title.clone(),
-                version: wd.version,
-            });
-        }
-    }
-
-    if card.room_docs.is_empty() {
-        for (id, title, version) in mcp_effects.fetched_room_docs.iter().take(2) {
-            if !card.room_docs.iter().any(|d| d.id == *id) {
-                card.room_docs.push(HandoffDocRef {
-                    id: *id,
-                    title: title.clone(),
-                    version: *version,
-                });
-            }
-        }
-    }
 }
 
 fn clean_next_hint_for_task(next_hint: &str) -> String {

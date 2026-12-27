@@ -6,7 +6,7 @@ use crate::infra::sqlite::agent_repo::AgentRepo;
 use crate::infra::sqlite::room_repo::NewRoomRecord;
 
 #[test]
-fn handoff_mcp_tool_validates_teammates_auto_links_written_docs_and_isolates_rooms() {
+fn handoff_mcp_tool_validates_teammates_stays_lean_without_auto_linking_and_isolates_rooms() {
     let dir =
         std::env::temp_dir().join(format!("one-mcp-handoff-test-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -56,6 +56,18 @@ fn handoff_mcp_tool_validates_teammates_auto_links_written_docs_and_isolates_roo
         })
         .unwrap();
 
+    let same_room_doc = rdoc_repo
+        .create(
+            &r1.id,
+            &CreateRoomDocInput {
+                title: "本群设计方案".to_string(),
+                category: "design".to_string(),
+                summary: "可选指针测试".to_string(),
+                content: "# Same Room".to_string(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
     let other_doc = rdoc_repo
         .create(
             &r2.id,
@@ -107,7 +119,7 @@ fn handoff_mcp_tool_validates_teammates_auto_links_written_docs_and_isolates_roo
         .unwrap()
         .is_err());
 
-    // Valid handoff to 审核专家 auto-links written doc #42 and strictly ignores Room 2's doc
+    // Valid handoff to 审核专家 does NOT auto-attach written doc #42 and strictly ignores Room 2's doc
     let mut ok_args = Map::new();
     ok_args.insert("to_members".to_string(), json!(["@审核专家"]));
     ok_args.insert("task".to_string(), json!("评审协议边界与 nonce 防重放设计"));
@@ -124,8 +136,25 @@ fn handoff_mcp_tool_validates_teammates_auto_links_written_docs_and_isolates_roo
     assert_eq!(card.to_names, vec!["审核专家"]);
     assert_eq!(card.task, "评审协议边界与 nonce 防重放设计");
     assert_eq!(card.provided.len(), 2);
-    assert_eq!(card.room_docs.len(), 1);
-    assert_eq!(card.room_docs[0].id, 42);
+    assert!(
+        card.room_docs.is_empty(),
+        "handoff must stay lean without auto-attaching written docs or leaking other room docs"
+    );
+
+    // Explicit same-room doc pointer in `room_doc_ids` is honored as pointer-only
+    let mut ptr_effects = McpTurnEffects::default();
+    let mut ptr_args = Map::new();
+    ptr_args.insert("to_members".to_string(), json!([rev.id.clone()]));
+    ptr_args.insert("task".to_string(), json!("复核指定文档"));
+    ptr_args.insert("room_doc_ids".to_string(), json!([same_room_doc.id]));
+    let ptr_res = group
+        .call_tool("handoff_to_member", &ptr_args, &scope, &mut ptr_effects)
+        .unwrap()
+        .expect("explicit pointer handoff succeeds");
+    assert!(ptr_res.contains("pointer-only"), "ptr_res={ptr_res}");
+    let ptr_card = ptr_effects.handoff_card.expect("pointer card recorded");
+    assert_eq!(ptr_card.room_docs.len(), 1);
+    assert_eq!(ptr_card.room_docs[0].id, same_room_doc.id);
 
     // Key-based handoff (`@ag_x` / `ag_x`) resolves identically regardless of language.
     let mut key_effects = McpTurnEffects::default();

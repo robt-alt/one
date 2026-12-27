@@ -476,6 +476,34 @@ fn find_advertised_model_id(models_obj: &Value, wanted: &str) -> Option<String> 
     Some(wanted_trim.to_string())
 }
 
+/// Select preferred ACP mode IDs for `(provider_id, sandbox_mode)`.
+/// For `agy` under `ReadOnly`, avoid `"plan"` because AGY's plan mode injects a ~3,700-char
+/// `/plan` Implementation Plan template on every turn; `"default"` ("Ask before edits and
+/// commands") paired with One's ACP readonly permission handler deterministically rejects all
+/// file edits and shell commands without prompt bloat.
+fn acp_mode_candidates(provider_id: &str, sandbox_mode: &str) -> &'static [&'static str] {
+    match RuntimePermissionMode::from_str_lossy(sandbox_mode) {
+        RuntimePermissionMode::ReadOnly => {
+            if provider_id.eq_ignore_ascii_case("agy") {
+                &["read_only", "readonly", "read-only", "default"]
+            } else {
+                &["plan", "read_only", "readonly", "read-only"]
+            }
+        }
+        RuntimePermissionMode::Supervised => &["default", "ask", "supervised", "standard"],
+        RuntimePermissionMode::SandboxAskEscalation => {
+            &["accept_edits", "acceptedits", "accept-edits", "code", "default"]
+        }
+        RuntimePermissionMode::FullAuto => &[
+            "bypass_permissions",
+            "bypasspermissions",
+            "yolo",
+            "auto",
+            "full_auto",
+        ],
+    }
+}
+
 /// Best-effort post-session negotiation for mode, model, and thinking effort via standard ACP RPCs
 /// (`session/set_config_option`, `session/set_mode`, `session/set_model`).
 /// Only invokes methods matching what the server advertised (or explicit model selection for AGY),
@@ -512,25 +540,8 @@ async fn negotiate_acp_session_options(
         .or_else(|| session_meta.get("config_options"))
         .and_then(|v| v.as_array());
 
-    // 1. Mode alignment (ReadOnly -> plan/readonly without forcing `dont_ask` which hard-errors
-    //    on web/MCP tools before ACP permission callbacks, Supervised -> default/ask,
-    //    Safe -> accept_edits/default, FullAuto -> auto/yolo)
-    let mode_candidates: &[&str] = match RuntimePermissionMode::from_str_lossy(cfg.sandbox_mode) {
-        RuntimePermissionMode::ReadOnly => {
-            &["plan", "read_only", "readonly", "read-only"]
-        }
-        RuntimePermissionMode::Supervised => &["default", "ask", "supervised", "standard"],
-        RuntimePermissionMode::SandboxAskEscalation => {
-            &["accept_edits", "acceptedits", "accept-edits", "code", "default"]
-        }
-        RuntimePermissionMode::FullAuto => &[
-            "bypass_permissions",
-            "bypasspermissions",
-            "yolo",
-            "auto",
-            "full_auto",
-        ],
-    };
+    // 1. Mode alignment (see `acp_mode_candidates` for per-provider ReadOnly strategy)
+    let mode_candidates = acp_mode_candidates(cfg.provider_id, cfg.sandbox_mode);
     let mut mode_set = false;
     if let Some(opts) = config_opts {
         if let Some(mode_opt) = opts.iter().find(|o| {
@@ -1458,3 +1469,7 @@ async fn run_acp_turn_once(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "acp_client_tests.rs"]
+mod tests;

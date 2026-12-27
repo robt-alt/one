@@ -4,6 +4,8 @@
 //! doc index, shared memories, shared skills) so resumed sessions skip unchanged blocks and only
 //! re-inject sections that actually changed since the agent's last turn.
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -26,6 +28,16 @@ pub struct ContextFingerprints {
     pub milestones: String,
     #[serde(default)]
     pub topics: String,
+    #[serde(default)]
+    pub mcp_tools: String,
+    /// Room document versions already surfaced in this agent's current live session TOC
+    /// (`doc_id -> version`), enabling true incremental TOC diffs on resumed turns.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub seen_room_doc_versions: HashMap<i64, i64>,
+    /// Room document versions actually read or authored by this agent in its current live session
+    /// (`doc_id -> version`), surfaced in `list_room_docs` and prompt pointers to prevent redundant reads.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub read_room_doc_versions: HashMap<i64, i64>,
 }
 
 impl ContextFingerprints {
@@ -38,6 +50,36 @@ impl ContextFingerprints {
 
     pub fn to_json(&self) -> String {
         serde_json::to_string(self).unwrap_or_else(|_| "{}".to_string())
+    }
+
+    /// Monotonically record that this session has seen `doc_id` at `version` in its room-doc index.
+    pub fn mark_room_doc_seen(&mut self, doc_id: i64, version: i64) {
+        if doc_id <= 0 || version <= 0 {
+            return;
+        }
+        self.seen_room_doc_versions
+            .entry(doc_id)
+            .and_modify(|prev| {
+                if version > *prev {
+                    *prev = version;
+                }
+            })
+            .or_insert(version);
+    }
+
+    /// Monotonically record that this session read or authored `doc_id` at `version`.
+    pub fn mark_room_doc_read(&mut self, doc_id: i64, version: i64) {
+        if doc_id <= 0 || version <= 0 {
+            return;
+        }
+        self.read_room_doc_versions
+            .entry(doc_id)
+            .and_modify(|prev| {
+                if version > *prev {
+                    *prev = version;
+                }
+            })
+            .or_insert(version);
     }
 }
 
@@ -62,6 +104,7 @@ pub struct ContextDeltaFlags {
     pub updated_milestones: bool,
     pub include_topics: bool,
     pub updated_topics: bool,
+    pub include_mcp_tools: bool,
 }
 
 impl Default for ContextDeltaFlags {
@@ -91,6 +134,7 @@ impl ContextDeltaFlags {
             updated_milestones: false,
             include_topics: true,
             updated_topics: false,
+            include_mcp_tools: true,
         }
     }
 }
@@ -138,6 +182,7 @@ pub fn compute_context_delta(
             updated_milestones: false,
             include_topics: !curr.topics.is_empty(),
             updated_topics: false,
+            include_mcp_tools: true,
         };
     }
 
@@ -163,6 +208,7 @@ pub fn compute_context_delta(
         (true, true)
     };
     let (include_topics, updated_topics) = check(&prev.topics, &curr.topics);
+    let (include_mcp_tools, _) = check(&prev.mcp_tools, &curr.mcp_tools);
 
     ContextDeltaFlags {
         include_roster,
@@ -183,6 +229,7 @@ pub fn compute_context_delta(
         updated_milestones,
         include_topics,
         updated_topics,
+        include_mcp_tools,
     }
 }
 

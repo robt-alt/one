@@ -38,15 +38,16 @@ use crate::domain::orchestration::directives::{
 use crate::domain::orchestration::loop_detector::{extract_trace_nodes, TurnTraceNode};
 use crate::domain::orchestration::prompt_builder::{
     build_cloned_dm_prompt, build_fetched_docs_prompt, build_fetched_room_docs_prompt,
-    build_fetched_topics_prompt, build_incoming_handoff_section, build_room_doc_toc_lines,
-    build_sequential_commentary_section, build_sequential_handoff_section,
-    build_turn_prompt_with_memory,
-    compute_static_context_fingerprints, format_role_huddle_status_section, GoalTurnPolicy,
-    HANDOFF_AUTO_LINK_BUDGET_CHARS, HANDOFF_AUTO_LINK_MAX_DOCS,
+    build_fetched_topics_prompt, build_incoming_handoff_section_with_read_state,
+    build_room_doc_toc_lines, build_sequential_commentary_section,
+    build_sequential_handoff_section, build_turn_prompt_with_memory,
+    compute_static_context_fingerprints, fingerprint_mcp_tool_catalog,
+    format_role_huddle_status_section, GoalTurnPolicy, RoomDocPromptView,
 };
 use crate::domain::orchestration::prompt_templates::{render_template, PromptId, PromptLocale};
 use crate::domain::room_doc::{
-    infer_room_doc_relation, normalize_room_doc_relation, CreateRoomDocInput, UpdateRoomDocInput,
+    infer_room_doc_relation, normalize_room_doc_relation, CreateRoomDocInput, RoomDoc,
+    UpdateRoomDocInput,
 };
 use crate::domain::orchestration::routing_pipeline::{
     evaluate_relay_routing, trace_has_unapproved_write_permission, RelayAction, RelayContext,
@@ -442,6 +443,14 @@ impl OrchestratorService {
             String::new()
         };
 
+        let prev_fp = if is_resume && !is_cloned_dm {
+            room_repo
+                .get_context_fingerprints(&room_id, &agent_id)
+                .unwrap_or_default()
+        } else {
+            ContextFingerprints::default()
+        };
+
         let mcp_lease = self.state.register_platform_mcp_turn(McpTurnScope {
             turn_key: turn_key.clone(),
             room_id: room_id.clone(),
@@ -487,6 +496,7 @@ impl OrchestratorService {
                 Vec::new()
             },
             workspace_read_root,
+            read_room_doc_versions: prev_fp.read_room_doc_versions.clone(),
             ..Default::default()
         });
         local_ctx.platform_mcp = mcp_lease.as_ref().map(|lease| lease.mount().clone());
@@ -537,7 +547,6 @@ impl OrchestratorService {
         let active_work_order_id = active_room_work.as_ref().map(|(oid, _)| oid.clone());
 
         let mut next_context_fingerprints: Option<ContextFingerprints> = None;
-        let mut auto_linked_room_docs: Vec<(i64, String, i64, bool)> = Vec::new();
         let mut has_incoming_handoff = false;
         let mut prompt = if is_cloned_dm {
             let is_native_cont = is_resume || !fork_from_session_id.is_empty();
@@ -603,10 +612,11 @@ impl OrchestratorService {
                 "{}",
                 unread_plan.trace.format_log(&room_id, &agent_id, current_seq)
             );
-            let prev_fp = room_repo
-                .get_context_fingerprints(&room_id, &agent_id)
-                .unwrap_or_default();
-            let curr_fp = compute_static_context_fingerprints(
+            let mcp_tool_catalog = mcp_lease
+                .as_ref()
+                .map(|lease| lease.tool_catalog())
+                .unwrap_or(&[]);
+            let mut curr_fp = compute_static_context_fingerprints(
                 &room,
                 &agent,
                 &project_docs,
@@ -617,7 +627,32 @@ impl OrchestratorService {
                 &topic_index,
                 prompt_locale,
             );
+            curr_fp.mcp_tools = if has_platform_mcp {
+                fingerprint_mcp_tool_catalog(mcp_tool_catalog)
+            } else {
+                String::new()
+            };
+            if is_resume {
+                curr_fp.seen_room_doc_versions = prev_fp.seen_room_doc_versions.clone();
+                curr_fp.read_room_doc_versions = prev_fp.read_room_doc_versions.clone();
+            }
+            for d in &room_docs {
+                curr_fp.mark_room_doc_seen(d.id, d.version);
+            }
             let delta_flags = compute_context_delta(&prev_fp, &curr_fp, is_resume);
+            let (prompt_room_docs, is_incremental_room_docs): (Vec<RoomDoc>, bool) =
+                if is_resume && !room.is_huddle() && !prev_fp.seen_room_doc_versions.is_empty() {
+                    let changed: Vec<RoomDoc> = room_docs
+                        .iter()
+                        .filter(|d| {
+                            prev_fp.seen_room_doc_versions.get(&d.id).copied() != Some(d.version)
+                        })
+                        .cloned()
+                        .collect();
+                    (changed, true)
+                } else {
+                    (room_docs.clone(), false)
+                };
             next_context_fingerprints = Some(curr_fp);
 
             let milestone_section = if milestones.is_empty() {
@@ -684,37 +719,13 @@ impl OrchestratorService {
                         if !card.is_valid() || !card.targets_agent(&agent_id) {
                             return None;
                         }
-                        let mut inlined_docs = Vec::new();
-                        let mut extra_doc_refs = Vec::new();
-                        let mut remaining_chars = HANDOFF_AUTO_LINK_BUDGET_CHARS;
+                        // Pointer-only handoff delivery: never auto-inline document bodies;
+                        // refresh explicit doc pointers from SQLite and annotate with the
+                        // receiver's per-session read status so cached docs are skipped cleanly.
+                        let mut pointer_doc_refs = Vec::new();
                         for doc_ref in &card.room_docs {
-                            let Some(mut doc) = room_doc_repo
-                                .get_in_room(&room_id, doc_ref.id)
-                                .ok()
-                                .flatten()
-                            else {
-                                continue;
-                            };
-                            if inlined_docs.len() < HANDOFF_AUTO_LINK_MAX_DOCS
-                                && remaining_chars >= 600
-                            {
-                                let content_len = doc.content.chars().count();
-                                let truncated = content_len > remaining_chars;
-                                if truncated {
-                                    doc.content = take_chars(&doc.content, remaining_chars);
-                                    remaining_chars = 0;
-                                } else {
-                                    remaining_chars = remaining_chars.saturating_sub(content_len);
-                                }
-                                auto_linked_room_docs.push((
-                                    doc.id,
-                                    doc.title.clone(),
-                                    doc.version,
-                                    truncated,
-                                ));
-                                inlined_docs.push((doc, truncated));
-                            } else {
-                                extra_doc_refs.push(HandoffDocRef {
+                            if let Ok(Some(doc)) = room_doc_repo.get_in_room(&room_id, doc_ref.id) {
+                                pointer_doc_refs.push(HandoffDocRef {
                                     id: doc.id,
                                     title: doc.title,
                                     version: doc.version,
@@ -722,25 +733,22 @@ impl OrchestratorService {
                             }
                         }
                         tracing::info!(
-                            "[handoff:auto_link] room={} from={} to={} inlined_docs={} extra_docs={}",
+                            "[handoff:deliver] room={} from={} to={} pointer_docs={}",
                             room_id,
                             pm.sender_name,
                             display_name,
-                            inlined_docs.len(),
-                            extra_doc_refs.len()
+                            pointer_doc_refs.len()
                         );
-                        if let Some(ref lease) = mcp_lease {
-                            let seeded: Vec<(i64, String, i64)> = auto_linked_room_docs
-                                .iter()
-                                .map(|(id, title, ver, _)| (*id, title.clone(), *ver))
-                                .collect();
-                            lease.seed_fetched_room_docs(&seeded);
-                        }
-                        Some(build_incoming_handoff_section(
+                        Some(build_incoming_handoff_section_with_read_state(
                             &pm.sender_name,
                             &card,
-                            &inlined_docs,
-                            &extra_doc_refs,
+                            &[],
+                            &pointer_doc_refs,
+                            if is_resume {
+                                Some(&prev_fp.read_room_doc_versions)
+                            } else {
+                                None
+                            },
                             has_platform_mcp,
                             prompt_locale,
                         ))
@@ -749,10 +757,6 @@ impl OrchestratorService {
                 None
             };
             has_incoming_handoff = incoming_handoff_section.is_some();
-            let mcp_tool_catalog = mcp_lease
-                .as_ref()
-                .map(|lease| lease.tool_catalog())
-                .unwrap_or(&[]);
             let mut lead_status_lines: Vec<String> = Vec::new();
             if let Some(huddle_status_line) =
                 format_role_huddle_status_section(latest_role_huddle.as_ref(), prompt_locale)
@@ -783,7 +787,15 @@ impl OrchestratorService {
                 &topic_index,
                 &root_ws_name,
                 &project_docs,
-                &room_docs,
+                RoomDocPromptView {
+                    docs: &prompt_room_docs,
+                    read_versions: if is_resume {
+                        Some(&prev_fp.read_room_doc_versions)
+                    } else {
+                        None
+                    },
+                    is_incremental: is_incremental_room_docs,
+                },
                 &resolved_refs,
                 &memories,
                 &skills,
@@ -955,11 +967,7 @@ impl OrchestratorService {
         let mut fetched_docs_used: Vec<(i64, String, i64)> = Vec::new();
         let mut already_fetched_docs: HashSet<i64> = HashSet::new();
         let mut fetched_room_docs_used: Vec<(i64, String, i64)> = Vec::new();
-        let mut already_fetched_room_docs: HashSet<i64> = auto_linked_room_docs
-            .iter()
-            .filter(|(_, _, _, truncated)| !*truncated)
-            .map(|(id, _, _, _)| *id)
-            .collect();
+        let mut already_fetched_room_docs: HashSet<i64> = HashSet::new();
         for fetch_round in 0..2 {
             if !result.error.is_empty() && result.text.is_empty() {
                 break;
@@ -1197,9 +1205,6 @@ impl OrchestratorService {
 
         // Consume the turn lease and collect all structured side effects executed via One Platform MCP.
         let mut mcp_effects = mcp_lease.map(|lease| lease.finish()).unwrap_or_default();
-        for (doc_id, doc_title, doc_ver, _) in &auto_linked_room_docs {
-            mcp_effects.push_fetched_room_doc(*doc_id, doc_title.clone(), *doc_ver);
-        }
         for (doc_id, doc_title, doc_ver) in &fetched_room_docs_used {
             mcp_effects.push_fetched_room_doc(*doc_id, doc_title.clone(), *doc_ver);
         }
@@ -2031,7 +2036,15 @@ impl OrchestratorService {
         if is_group_chat {
             let _ = room_repo.touch_member_activity(&room_id, &agent_id, now_epoch());
         }
-        if let Some(ref fp) = next_context_fingerprints {
+        if let Some(ref mut fp) = next_context_fingerprints {
+            for (doc_id, _, doc_ver) in &mcp_effects.fetched_room_docs {
+                fp.mark_room_doc_read(*doc_id, *doc_ver);
+                fp.mark_room_doc_seen(*doc_id, *doc_ver);
+            }
+            for wd in &mcp_effects.written_room_docs {
+                fp.mark_room_doc_read(wd.id, wd.version);
+                fp.mark_room_doc_seen(wd.id, wd.version);
+            }
             let _ = room_repo.save_context_fingerprints(&room_id, &agent_id, fp);
         }
 

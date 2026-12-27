@@ -72,6 +72,7 @@ impl RoomDocToolGroup {
         &self,
         args: &Map<String, Value>,
         scope: &McpTurnScope,
+        effects: &McpTurnEffects,
     ) -> Result<String, String> {
         if !Self::can_read_room_docs(scope) {
             return Err("Room documents are not available in this turn.".to_string());
@@ -94,7 +95,8 @@ impl RoomDocToolGroup {
                     .list_by_room(&scope.room_id, limit)
                     .map_err(|e| format!("Failed to list huddle working documents: {}", e.detail))?;
                 for d in local_docs {
-                    rows.push(json!({
+                    let read_ver = effective_read_version(d.id, scope, effects);
+                    let mut row = json!({
                         "id": d.id,
                         "title": d.title,
                         "category": d.category,
@@ -105,13 +107,16 @@ impl RoomDocToolGroup {
                         "relation": d.relation,
                         "origin": "huddle",
                         "read_only": false,
-                    }));
+                    });
+                    attach_read_status(&mut row, d.version, read_ver);
+                    rows.push(row);
                 }
             }
             // 2. Main-group documents explicitly authorized read-only by the Role Lead.
             for &did in scope.huddle_allowed_room_doc_ids.iter().take(limit) {
                 if let Ok(Some(d)) = repo.get_in_room(&scope.parent_room_id, did) {
-                    rows.push(json!({
+                    let read_ver = effective_read_version(d.id, scope, effects);
+                    let mut row = json!({
                         "id": d.id,
                         "title": d.title,
                         "category": d.category,
@@ -122,7 +127,9 @@ impl RoomDocToolGroup {
                         "relation": d.relation,
                         "origin": "main_group",
                         "read_only": true,
-                    }));
+                    });
+                    attach_read_status(&mut row, d.version, read_ver);
+                    rows.push(row);
                 }
             }
         } else {
@@ -131,7 +138,8 @@ impl RoomDocToolGroup {
                 .map_err(|e| format!("Failed to list room documents: {}", e.detail))?;
             for d in docs {
                 let has_unpromoted_updates = d.has_unpromoted_updates();
-                rows.push(json!({
+                let read_ver = effective_read_version(d.id, scope, effects);
+                let mut row = json!({
                     "id": d.id,
                     "title": d.title,
                     "category": d.category,
@@ -143,7 +151,9 @@ impl RoomDocToolGroup {
                     "promoted_project_doc_id": d.promoted_project_doc_id,
                     "has_unpromoted_updates": has_unpromoted_updates,
                     "read_only": false,
-                }));
+                });
+                attach_read_status(&mut row, d.version, read_ver);
+                rows.push(row);
             }
         }
         Ok(serde_json::to_string_pretty(&json!({ "docs": rows })).unwrap_or_else(|_| "[]".into()))
@@ -442,9 +452,9 @@ impl PlatformToolGroup for RoomDocToolGroup {
             tools.push(McpToolSpec {
                 name: "list_room_docs",
                 description: if huddle_turn {
-                    "List huddle-local working drafts (read/write) and Lead-authorized main-group documents (read-only) available in this huddle."
+                    "List huddle-local working drafts (read/write) and Lead-authorized main-group documents (read-only) with your per-session read_status (read_latest / outdated / unread). Skip calling read_room_doc on read_latest docs unless your memory was compacted."
                 } else {
-                    "List room-scoped collaborative documents (plans, designs, contracts, reports) created in the current group chat."
+                    "List room-scoped collaborative documents with your per-session read_status (read_latest / outdated / unread). Skip calling read_room_doc on read_latest docs unless you need to refresh after memory compaction."
                 },
                 input_schema: json!({
                     "type": "object",
@@ -536,11 +546,45 @@ impl PlatformToolGroup for RoomDocToolGroup {
         effects: &mut McpTurnEffects,
     ) -> Option<Result<String, String>> {
         match tool_name {
-            "list_room_docs" => Some(self.handle_list_room_docs(args, scope)),
+            "list_room_docs" => Some(self.handle_list_room_docs(args, scope, effects)),
             "read_room_doc" => Some(self.handle_read_room_doc(args, scope, effects)),
             "write_room_doc" => Some(self.handle_write_room_doc(args, scope, effects)),
             _ => None,
         }
+    }
+}
+
+fn effective_read_version(
+    doc_id: i64,
+    scope: &McpTurnScope,
+    effects: &McpTurnEffects,
+) -> Option<i64> {
+    let mut ver = scope.read_room_doc_versions.get(&doc_id).copied();
+    for (fid, _, fver) in &effects.fetched_room_docs {
+        if *fid == doc_id {
+            ver = Some(ver.map_or(*fver, |v| v.max(*fver)));
+        }
+    }
+    for wd in &effects.written_room_docs {
+        if wd.id == doc_id {
+            ver = Some(ver.map_or(wd.version, |v| v.max(wd.version)));
+        }
+    }
+    ver.filter(|&v| v > 0)
+}
+
+fn attach_read_status(row: &mut Value, doc_version: i64, read_version: Option<i64>) {
+    let Some(obj) = row.as_object_mut() else {
+        return;
+    };
+    let status = match read_version {
+        Some(rv) if rv >= doc_version => "read_latest",
+        Some(_) => "outdated",
+        None => "unread",
+    };
+    obj.insert("read_status".to_string(), json!(status));
+    if let Some(rv) = read_version {
+        obj.insert("your_read_version".to_string(), json!(rv));
     }
 }
 

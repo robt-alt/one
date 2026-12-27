@@ -377,3 +377,183 @@ fn main_group_roster_marks_shadowed_non_leads_as_huddle_only_bilingually() {
     assert!(en.contains("@ag_2 方案专家 (Planning & Strategy, Lead)"), "en={en}");
     assert!(en.contains("@ag_6 方案老李 (Planning & Strategy, huddle-only)"), "en={en}");
 }
+
+#[test]
+fn pointer_only_handoff_and_incremental_room_doc_toc_render_read_badges_bilingually() {
+    let card = HandoffCard {
+        to_agent_ids: vec!["ag_design".to_string()],
+        to_names: vec!["设计师cc".to_string()],
+        task: "按最新规格调整状态角标".to_string(),
+        provided: vec!["评审结论已落盘".to_string()],
+        room_docs: vec![],
+    };
+    let pointers = vec![
+        HandoffDocRef {
+            id: 39,
+            title: "四屏规格".to_string(),
+            version: 2,
+        },
+        HandoffDocRef {
+            id: 36,
+            title: "存储契约".to_string(),
+            version: 3,
+        },
+        HandoffDocRef {
+            id: 42,
+            title: "验收报告".to_string(),
+            version: 1,
+        },
+    ];
+    let mut read_versions = HashMap::new();
+    read_versions.insert(39, 2); // read latest
+    read_versions.insert(36, 2); // outdated (v2 -> v3)
+
+    let zh = build_incoming_handoff_section_with_read_state(
+        "审核专家",
+        &card,
+        &[],
+        &pointers,
+        Some(&read_versions),
+        true,
+        PromptLocale::ZhCn,
+    );
+    assert!(!zh.contains("自动联动的群内文档正文"), "zh={zh}");
+    assert!(zh.contains("关联群文档（按需调阅"), "zh={zh}");
+    assert!(zh.contains("群文档 #39《四屏规格》v2（你已读最新"), "zh={zh}");
+    assert!(zh.contains("群文档 #36《存储契约》v3（你曾读 v2→现 v3"), "zh={zh}");
+    assert!(zh.contains("群文档 #42《验收报告》v1（未读"), "zh={zh}");
+
+    let en = build_incoming_handoff_section_with_read_state(
+        "Reviewer",
+        &card,
+        &[],
+        &pointers,
+        Some(&read_versions),
+        true,
+        PromptLocale::EnUs,
+    );
+    assert!(!en.contains("[Auto-Linked Room Document Content"), "en={en}");
+    assert!(en.contains("you read latest"), "en={en}");
+    assert!(en.contains("you read v2→v3"), "en={en}");
+    assert!(en.contains("unread"), "en={en}");
+
+    // Incremental room-doc TOC + MCP tool manifest delta gating on resume
+    let updated_doc = RoomDoc {
+        id: 36,
+        room_id: "rm_main".to_string(),
+        title: "存储契约".to_string(),
+        category: "contract".to_string(),
+        summary: "补齐两项 P1 字段".to_string(),
+        content: "# Contract".to_string(),
+        author_agent_id: "ag_plan".to_string(),
+        author_name: "方案专家".to_string(),
+        source_msg_id: None,
+        parent_doc_id: None,
+        relation: String::new(),
+        version: 3,
+        promoted_project_doc_id: None,
+        promoted_version: 0,
+        created_at: 0.0,
+        updated_at: 0.0,
+    };
+    let agent = Agent {
+        id: "ag_design".into(),
+        name: "设计师cc".into(),
+        title: "creative".into(),
+        personality: String::new(),
+        avatar_emoji: "🎨".into(),
+        avatar_color: "#2563eb".into(),
+        provider: "claude".into(),
+        model: String::new(),
+        reasoning_effort: String::new(),
+        role_prompt: String::new(),
+        default_cwd: String::new(),
+        sandbox_mode: "readonly".into(),
+        enabled_skills: vec![],
+        node_id: String::new(),
+        created_at: 0.0,
+        updated_at: 0.0,
+    };
+    let room: Room = serde_json::from_value(serde_json::json!({
+        "id": "rm_main",
+        "name": "产品群",
+        "kind": "group",
+        "cwd": "",
+        "workspace_id": "ws_1",
+        "auto_relay": true,
+        "max_hops": 6,
+        "pinned": false,
+        "blackboard": "",
+        "active_goal": "",
+        "active_goal_since_msg_id": 0,
+        "user_nickname": "",
+        "avatar_emoji": "",
+        "avatar_color": "",
+        "avatar_url": "",
+        "admin_enabled": false,
+        "admin_agent_id": "",
+        "admin_provider": "",
+        "admin_model": "",
+        "admin_effort": "",
+        "source_kind": "",
+        "source_session_id": "",
+        "last_read_msg_id": 0,
+        "unread_count": 0,
+        "dissolved_at": null,
+        "parent_room_id": "",
+        "parent_msg_id": null,
+        "huddle_role_key": "",
+        "huddle_lead_agent_id": "",
+        "huddle_status": "",
+        "huddle_context_scope": {},
+        "paused": false,
+        "message_count": 0,
+        "created_at": 0.0,
+        "updated_at": 0.0,
+        "members": [],
+        "admin_agent": null,
+        "last_message": null
+    }))
+    .unwrap();
+    let tools = vec![("list_room_docs".to_string(), "List docs".to_string())];
+    let mut delta = ContextDeltaFlags::include_all();
+    delta.include_roster = false;
+    delta.include_mcp_tools = false;
+    delta.updated_room_docs = true;
+
+    let prompt_zh = build_turn_prompt_with_memory(
+        &agent,
+        &room,
+        &[],
+        &[],
+        "Proj",
+        &[],
+        RoomDocPromptView {
+            docs: std::slice::from_ref(&updated_doc),
+            read_versions: Some(&read_versions),
+            is_incremental: true,
+        },
+        &[],
+        &[],
+        &[],
+        true,
+        2,
+        6,
+        true,
+        PromptLocale::ZhCn,
+        None,
+        None,
+        None,
+        None,
+        delta,
+        GoalTurnPolicy::default(),
+        &tools,
+        None,
+    );
+    assert!(prompt_zh.contains("【本群内文档增量更新"), "prompt_zh={prompt_zh}");
+    assert!(prompt_zh.contains("你曾读v2→现v3"), "prompt_zh={prompt_zh}");
+    assert!(
+        !prompt_zh.contains("本回合可用工具"),
+        "unchanged MCP tool catalog must be omitted on resume: {prompt_zh}"
+    );
+}

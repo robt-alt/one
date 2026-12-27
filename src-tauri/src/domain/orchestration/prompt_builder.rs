@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use crate::domain::agent::{normalize_role_key, role_label, Agent};
 use crate::domain::handoff::{HandoffCard, HandoffDocRef};
 use crate::domain::message::{Attachment, Message, TopicIndexItem};
@@ -246,7 +248,36 @@ fn build_project_doc_toc_lines(project_docs: &[ProjectDoc], locale: PromptLocale
     out
 }
 
+/// Format a concise per-session read-state badge for a room document TOC line.
+/// When `show_unread` is `false` (e.g. fresh session TOC where every doc is unread),
+/// unread documents omit any badge to keep the initial index clean.
+pub fn format_room_doc_read_badge(
+    doc_version: i64,
+    read_version: Option<i64>,
+    show_unread: bool,
+    locale: PromptLocale,
+) -> String {
+    match (read_version.filter(|&v| v > 0), locale) {
+        (Some(rv), PromptLocale::ZhCn) if rv >= doc_version => "｜你已读最新".to_string(),
+        (Some(rv), PromptLocale::ZhCn) => format!("｜你曾读v{rv}→现v{doc_version}"),
+        (None, PromptLocale::ZhCn) if show_unread => "｜未读".to_string(),
+        (Some(rv), PromptLocale::EnUs) if rv >= doc_version => " | you read latest".to_string(),
+        (Some(rv), PromptLocale::EnUs) => format!(" | you read v{rv}→v{doc_version}"),
+        (None, PromptLocale::EnUs) if show_unread => " | unread".to_string(),
+        _ => String::new(),
+    }
+}
+
 pub fn build_room_doc_toc_lines(room_docs: &[RoomDoc], locale: PromptLocale) -> Vec<String> {
+    build_room_doc_toc_lines_with_read_state(room_docs, None, false, locale)
+}
+
+pub fn build_room_doc_toc_lines_with_read_state(
+    room_docs: &[RoomDoc],
+    read_versions: Option<&HashMap<i64, i64>>,
+    show_unread: bool,
+    locale: PromptLocale,
+) -> Vec<String> {
     room_docs
         .iter()
         .map(|d| {
@@ -266,6 +297,16 @@ pub fn build_room_doc_toc_lines(room_docs: &[RoomDoc], locale: PromptLocale) -> 
                     (PromptLocale::EnUs, _) => format!(" | derived from #{pid}"),
                 })
                 .unwrap_or_default();
+            let read_badge = read_versions
+                .map(|rv_map| {
+                    format_room_doc_read_badge(
+                        d.version,
+                        rv_map.get(&d.id).copied(),
+                        show_unread,
+                        locale,
+                    )
+                })
+                .unwrap_or_default();
             let sum_part = if d.summary.trim().is_empty() {
                 String::new()
             } else {
@@ -282,8 +323,8 @@ pub fn build_room_doc_toc_lines(room_docs: &[RoomDoc], locale: PromptLocale) -> 
                         format!("｜@{author}")
                     };
                     format!(
-                        "- [群文档 #{}｜{}｜v{}{}{}] {}{}",
-                        d.id, cat_label, d.version, by, lineage_part, d.title, sum_part
+                        "- [群文档 #{}｜{}｜v{}{}{}{}] {}{}",
+                        d.id, cat_label, d.version, by, lineage_part, read_badge, d.title, sum_part
                     )
                 }
                 PromptLocale::EnUs => {
@@ -293,8 +334,8 @@ pub fn build_room_doc_toc_lines(room_docs: &[RoomDoc], locale: PromptLocale) -> 
                         format!(" | @{author}")
                     };
                     format!(
-                        "- [Room Doc #{} | {} | v{}{}{}] {}{}",
-                        d.id, cat_label, d.version, by, lineage_part, d.title, sum_part
+                        "- [Room Doc #{} | {} | v{}{}{}{}] {}{}",
+                        d.id, cat_label, d.version, by, lineage_part, read_badge, d.title, sum_part
                     )
                 }
             }
@@ -413,13 +454,25 @@ pub fn compute_static_context_fingerprints(
         skills: fingerprint_text(&skill_blob),
         milestones: fingerprint_text(&ms_blob),
         topics: fingerprint_text(&topics_blob),
+        mcp_tools: String::new(),
+        seen_room_doc_versions: HashMap::new(),
+        read_room_doc_versions: HashMap::new(),
     }
 }
 
-/// Maximum number of room documents automatically inlined with an incoming Handoff Card.
-pub const HANDOFF_AUTO_LINK_MAX_DOCS: usize = 2;
-/// Maximum total character budget for auto-inlined room documents attached to a Handoff Card.
-pub const HANDOFF_AUTO_LINK_BUDGET_CHARS: usize = 12_000;
+/// Deterministic fingerprint for the live per-turn MCP tool catalog so resumed turns
+/// only re-emit the tool list when available capabilities actually change.
+pub fn fingerprint_mcp_tool_catalog(tools: &[(String, String)]) -> String {
+    if tools.is_empty() {
+        return String::new();
+    }
+    let joined = tools
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .collect::<Vec<_>>()
+        .join(",");
+    fingerprint_text(&joined)
+}
 
 /// Format a concise relay-commentary directive appended for sequential commentators (`idx >= 1`)
 /// in a main-group multi-speaker wave so they directly respond to the lead speaker's reply
@@ -485,13 +538,34 @@ pub fn build_sequential_handoff_section(
     }
 }
 
-/// Render the pinned incoming Handoff Task Card + auto-linked room document full text(s)
-/// so the receiving agent combines the card, linked docs, and chat context to start immediately.
+/// Render the pinned incoming Handoff Task Card (+ optional doc pointers / preloaded docs).
 pub fn build_incoming_handoff_section(
     from_name: &str,
     card: &HandoffCard,
     inlined_docs: &[(RoomDoc, bool)],
     extra_doc_refs: &[HandoffDocRef],
+    has_platform_mcp: bool,
+    locale: PromptLocale,
+) -> String {
+    build_incoming_handoff_section_with_read_state(
+        from_name,
+        card,
+        inlined_docs,
+        extra_doc_refs,
+        None,
+        has_platform_mcp,
+        locale,
+    )
+}
+
+/// Render the pinned incoming Handoff Task Card with per-session read-state badges on
+/// referenced room document pointers so receivers can skip re-reading docs already in cache.
+pub fn build_incoming_handoff_section_with_read_state(
+    from_name: &str,
+    card: &HandoffCard,
+    inlined_docs: &[(RoomDoc, bool)],
+    extra_doc_refs: &[HandoffDocRef],
+    read_versions: Option<&HashMap<i64, i64>>,
     has_platform_mcp: bool,
     locale: PromptLocale,
 ) -> String {
@@ -593,25 +667,76 @@ pub fn build_incoming_handoff_section(
 
     if !extra_doc_refs.is_empty() {
         lines.push(String::new());
-        lines.push(match locale {
-            PromptLocale::ZhCn => "- 其他关联群文档（按需调阅）：".to_string(),
-            PromptLocale::EnUs => "- Additional linked room docs (on demand):".to_string(),
+        let pointer_only = inlined_docs.is_empty();
+        lines.push(match (locale, pointer_only) {
+            (PromptLocale::ZhCn, true) => {
+                "- 关联群文档（按需调阅；标注“你已读最新”的文档已在当前会话缓存，无需重复读）："
+                    .to_string()
+            }
+            (PromptLocale::ZhCn, false) => "- 其他关联群文档（按需调阅）：".to_string(),
+            (PromptLocale::EnUs, true) => {
+                "- Referenced room docs (read on demand; skip docs marked \"you read latest\"):".to_string()
+            }
+            (PromptLocale::EnUs, false) => "- Additional linked room docs (on demand):".to_string(),
         });
         for d in extra_doc_refs {
-            let hint = match (locale, has_platform_mcp) {
-                (PromptLocale::ZhCn, true) => format!(
+            let read_ver = read_versions
+                .and_then(|m| m.get(&d.id).copied())
+                .filter(|&v| v > 0);
+            let hint = match (locale, has_platform_mcp, pointer_only, read_ver) {
+                (PromptLocale::ZhCn, _, true, Some(rv)) if rv >= d.version => format!(
+                    "  · 群文档 #{}《{}》v{}（你已读最新，当前会话已有缓存，无需重复调阅）",
+                    d.id, d.title, d.version
+                ),
+                (PromptLocale::ZhCn, true, true, Some(rv)) => format!(
+                    "  · 群文档 #{}《{}》v{}（你曾读 v{}→现 v{}，如需核对变更可通过 One 平台 MCP 查阅）",
+                    d.id, d.title, d.version, rv, d.version
+                ),
+                (PromptLocale::ZhCn, false, true, Some(rv)) => format!(
+                    "  · 群文档 #{}《{}》v{}（你曾读 v{}→现 v{}，如需核对变更请输出 `[READ_ROOM_DOC: #{}]`）",
+                    d.id, d.title, d.version, rv, d.version, d.id
+                ),
+                (PromptLocale::ZhCn, true, true, None) => format!(
+                    "  · 群文档 #{}《{}》v{}（未读，按需通过 One 平台 MCP 查阅全文）",
+                    d.id, d.title, d.version
+                ),
+                (PromptLocale::ZhCn, false, true, None) => format!(
+                    "  · 群文档 #{}《{}》v{}（未读，按需输出 `[READ_ROOM_DOC: #{}]`）",
+                    d.id, d.title, d.version, d.id
+                ),
+                (PromptLocale::ZhCn, true, false, _) => format!(
                     "  · 群文档 #{}《{}》v{}（可通过 One 平台 MCP 查阅全文）",
                     d.id, d.title, d.version
                 ),
-                (PromptLocale::ZhCn, false) => format!(
+                (PromptLocale::ZhCn, false, false, _) => format!(
                     "  · 群文档 #{}《{}》v{}（输出 `[READ_ROOM_DOC: #{}]`）",
                     d.id, d.title, d.version, d.id
                 ),
-                (PromptLocale::EnUs, true) => format!(
+                (PromptLocale::EnUs, _, true, Some(rv)) if rv >= d.version => format!(
+                    "  · Room Doc #{} \"{}\" v{} (you read latest — already in this session, skip re-reading)",
+                    d.id, d.title, d.version
+                ),
+                (PromptLocale::EnUs, true, true, Some(rv)) => format!(
+                    "  · Room Doc #{} \"{}\" v{} (you read v{}→v{} — read via One Platform MCP if needed)",
+                    d.id, d.title, d.version, rv, d.version
+                ),
+                (PromptLocale::EnUs, false, true, Some(rv)) => format!(
+                    "  · Room Doc #{} \"{}\" v{} (you read v{}→v{} — output `[READ_ROOM_DOC: #{}]` if needed)",
+                    d.id, d.title, d.version, rv, d.version, d.id
+                ),
+                (PromptLocale::EnUs, true, true, None) => format!(
+                    "  · Room Doc #{} \"{}\" v{} (unread — read on demand via One Platform MCP)",
+                    d.id, d.title, d.version
+                ),
+                (PromptLocale::EnUs, false, true, None) => format!(
+                    "  · Room Doc #{} \"{}\" v{} (unread — output `[READ_ROOM_DOC: #{}]` on demand)",
+                    d.id, d.title, d.version, d.id
+                ),
+                (PromptLocale::EnUs, true, false, _) => format!(
                     "  · Room Doc #{} \"{}\" v{} (readable via One Platform MCP)",
                     d.id, d.title, d.version
                 ),
-                (PromptLocale::EnUs, false) => format!(
+                (PromptLocale::EnUs, false, false, _) => format!(
                     "  · Room Doc #{} \"{}\" v{} (output `[READ_ROOM_DOC: #{}]`)",
                     d.id, d.title, d.version, d.id
                 ),
@@ -853,6 +978,15 @@ pub fn format_agent_calibration_section(
     Some(line)
 }
 
+/// View over room documents rendered into a turn prompt, supporting per-session read badges
+/// and true incremental TOC updates on resumed turns.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RoomDocPromptView<'a> {
+    pub docs: &'a [RoomDoc],
+    pub read_versions: Option<&'a HashMap<i64, i64>>,
+    pub is_incremental: bool,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn build_turn_prompt(
     agent: &Agent,
@@ -877,7 +1011,7 @@ pub fn build_turn_prompt(
         topic_index,
         root_project_name,
         project_docs,
-        &[],
+        RoomDocPromptView::default(),
         resolved_refs,
         memories,
         skills,
@@ -905,7 +1039,7 @@ pub fn build_turn_prompt_with_memory(
     topic_index: &[TopicIndexItem],
     root_project_name: &str,
     project_docs: &[ProjectDoc],
-    room_docs: &[RoomDoc],
+    room_doc_view: RoomDocPromptView<'_>,
     resolved_refs: &[ResolvedReferenceBlock],
     memories: &[Memory],
     skills: &[Skill],
@@ -1056,16 +1190,16 @@ pub fn build_turn_prompt_with_memory(
         let handoff_rule = if room.kind == "group" && !room.is_huddle() {
             match (locale, has_platform_mcp) {
                 (PromptLocale::ZhCn, true) => format!(
-                    "  - 正文普通 `@key` 不唤醒对方；点名或写 `[NEXT:]` 时一律用成员 key（如 `@ag_1`，严禁翻译成员名，界面自动显示真实名称）。仅在当前方案/产物已成型且不缺「{user_label}」关键前提时，通过 One 平台 MCP 的正式交接工具指定目标成员 key（如 `\"ag_1\"`）生成轻量交接任务卡（只写要干什么 + 提供了什么，本轮写入的群文档会自动联动附带；勿再手写 `交接: @成员`）。大群交接仅限各职责主骨干（标注“仅小群”的非主骨干队友请走内部小群协作，勿在大群直接交接）。"
+                    "  - 正文普通 `@key` 不唤醒对方；点名或写 `[NEXT:]` 时一律用成员 key（如 `@ag_1`，严禁翻译成员名，界面自动显示真实名称）。仅在当前方案/产物已成型且不缺「{user_label}」关键前提时，通过 One 平台 MCP 的正式交接工具指定目标成员 key（如 `\"ag_1\"`）生成轻量交接任务卡（只写要干什么 + 关键结论；系统不再自动灌入文档正文，无需附带文档或仅在确需指明重点文档时传文档编号，接收方按需查阅即可；勿再手写 `交接: @成员`）。大群交接仅限各职责主骨干（标注“仅小群”的非主骨干队友请走内部小群协作，勿在大群直接交接）。"
                 ),
                 (PromptLocale::EnUs, true) => format!(
-                    "  - Inline `@key` does not wake members; ALWAYS reference teammates by their ASCII member key (e.g. `@ag_1`, never translate names—UI renders display names automatically). ONLY when your deliverable is ready and no blocking \"{user_label}\" inputs are missing, use One Platform MCP's handoff tool with target member key(s) (e.g. `\"ag_1\"`) to emit a lightweight Handoff Card (what to do + what you provided; room docs written this turn are auto-linked—do not emit a redundant `交接: @Member` line). Main-group handoffs may target Role Leads only (collaborate with \"huddle-only\" non-lead teammates inside a Role Huddle, never hand off to them in the main group)."
+                    "  - Inline `@key` does not wake members; ALWAYS reference teammates by their ASCII member key (e.g. `@ag_1`, never translate names—UI renders display names automatically). ONLY when your deliverable is ready and no blocking \"{user_label}\" inputs are missing, use One Platform MCP's handoff tool with target member key(s) (e.g. `\"ag_1\"`) to emit a lightweight Handoff Card (what to do + key conclusions; doc contents are NOT auto-inlined—omit doc IDs or pass only critical doc pointers so receivers read on demand; do not emit a redundant `交接: @Member` line). Main-group handoffs may target Role Leads only (collaborate with \"huddle-only\" non-lead teammates inside a Role Huddle, never hand off to them in the main group)."
                 ),
                 (PromptLocale::ZhCn, false) => format!(
-                    "  - 正文普通 `@key` 不唤醒对方；点名或写 `[NEXT:]` 时一律用成员 key（如 `@ag_1`，严禁翻译成员名，界面自动显示真实名称）。仅在当前方案/产物已成型且不缺「{user_label}」关键前提时，文末单独一行写 `[HANDOFF: to=@ag_x|task=一句话说明要干什么|provided=分号分隔已提供项|docs=#编号(可选)]` 正式交接（本轮写入的群文档会自动联动并渲染为交接任务卡；大群交接仅限各职责主骨干，标注“仅小群”的队友勿在大群直接交接）。"
+                    "  - 正文普通 `@key` 不唤醒对方；点名或写 `[NEXT:]` 时一律用成员 key（如 `@ag_1`，严禁翻译成员名，界面自动显示真实名称）。仅在当前方案/产物已成型且不缺「{user_label}」关键前提时，文末单独一行写 `[HANDOFF: to=@ag_x|task=一句话说明要干什么|provided=分号分隔已提供项|docs=#编号(可选)]` 正式交接（系统不再自动灌入文档正文，接收方按需调阅；仅确需指明重点文档时附 `docs=#编号`；大群交接仅限各职责主骨干，标注“仅小群”的队友勿在大群直接交接）。"
                 ),
                 (PromptLocale::EnUs, false) => format!(
-                    "  - Inline `@key` does not wake members; ALWAYS reference teammates by their ASCII member key (e.g. `@ag_1`, never translate names—UI renders display names automatically). ONLY when your deliverable is ready and no blocking \"{user_label}\" inputs are missing, emit a standalone `[HANDOFF: to=@ag_x|task=concise next step|provided=item1;item2|docs=#1(optional)]` line (room docs written this turn are auto-linked as a Handoff Card; main-group handoffs may target Role Leads only, never \"huddle-only\" non-leads)."
+                    "  - Inline `@key` does not wake members; ALWAYS reference teammates by their ASCII member key (e.g. `@ag_1`, never translate names—UI renders display names automatically). ONLY when your deliverable is ready and no blocking \"{user_label}\" inputs are missing, emit a standalone `[HANDOFF: to=@ag_x|task=concise next step|provided=item1;item2|docs=#1(optional)]` line (doc contents are NOT auto-inlined—receivers read on demand; include `docs=#1` only if critical; main-group handoffs may target Role Leads only, never \"huddle-only\" non-leads)."
                 ),
             }
         } else {
@@ -1262,10 +1396,10 @@ pub fn build_turn_prompt_with_memory(
         };
         let handoff_rule = if room.kind == "group" && !room.is_huddle() && room.auto_relay {
             match (locale, has_platform_mcp) {
-                (PromptLocale::ZhCn, true) => " 提及队友一律用成员 key（如 `@ag_1`，勿翻译名字）；需正式交接下一棒且不缺用户前提时，通过 One 平台 MCP 交接工具指定目标主骨干 key（本轮群文档自动联动；标注“仅小群”的非主骨干队友请走内部小群协作，勿在大群直接交接）。".to_string(),
-                (PromptLocale::EnUs, true) => " Always mention teammates by member key (e.g. `@ag_1`, never translate names); to hand off when no user blockers remain, use One Platform MCP's handoff tool targeting Role Leads only (room docs auto-linked; collaborate with \"huddle-only\" non-leads inside a Role Huddle).".to_string(),
-                (PromptLocale::ZhCn, false) => " 提及队友一律用成员 key（如 `@ag_1`，勿翻译名字）；需正式交接下一棒且不缺用户前提时，文末附 `[HANDOFF: to=@ag_x|task=...|provided=...|docs=#编号]`（仅限各职责主骨干，本轮群文档自动联动）。".to_string(),
-                (PromptLocale::EnUs, false) => " Always mention teammates by member key (e.g. `@ag_1`, never translate names); to hand off when no user blockers remain, end with `[HANDOFF: to=@ag_x|task=...|provided=...|docs=#id]` (Role Leads only; room docs auto-linked).".to_string(),
+                (PromptLocale::ZhCn, true) => " 提及队友一律用成员 key（如 `@ag_1`，勿翻译名字）；需正式交接下一棒且不缺用户前提时，通过 One 平台 MCP 交接工具指定目标主骨干 key（保持轻量，不自动灌入文档正文，接收方按需查文档；标注“仅小群”的非主骨干队友请走内部小群协作，勿在大群直接交接）。".to_string(),
+                (PromptLocale::EnUs, true) => " Always mention teammates by member key (e.g. `@ag_1`, never translate names); to hand off when no user blockers remain, use One Platform MCP's handoff tool targeting Role Leads only (keep it lean—doc bodies are not auto-inlined and receivers read on demand; collaborate with \"huddle-only\" non-leads inside a Role Huddle).".to_string(),
+                (PromptLocale::ZhCn, false) => " 提及队友一律用成员 key（如 `@ag_1`，勿翻译名字）；需正式交接下一棒且不缺用户前提时，文末附 `[HANDOFF: to=@ag_x|task=...|provided=...|docs=#编号]`（仅限各职责主骨干；系统不自动灌入文档正文，接收方按需查文档）。".to_string(),
+                (PromptLocale::EnUs, false) => " Always mention teammates by member key (e.g. `@ag_1`, never translate names); to hand off when no user blockers remain, end with `[HANDOFF: to=@ag_x|task=...|provided=...|docs=#id]` (Role Leads only; doc bodies are not auto-inlined—receivers read on demand).".to_string(),
             }
         } else {
             String::new()
@@ -1296,7 +1430,7 @@ pub fn build_turn_prompt_with_memory(
                 ),
             };
             sections.push(huddle_resume_line);
-            if has_platform_mcp {
+            if has_platform_mcp && delta.include_mcp_tools {
                 if let Some(manifest) =
                     format_platform_mcp_tool_manifest("one", mcp_tool_catalog, true, locale)
                 {
@@ -1317,10 +1451,12 @@ pub fn build_turn_prompt_with_memory(
                 ],
             ));
             if has_platform_mcp {
-                if let Some(manifest) =
-                    format_platform_mcp_tool_manifest("one", mcp_tool_catalog, true, locale)
-                {
-                    sections.push(manifest);
+                if delta.include_mcp_tools {
+                    if let Some(manifest) =
+                        format_platform_mcp_tool_manifest("one", mcp_tool_catalog, true, locale)
+                    {
+                        sections.push(manifest);
+                    }
                 }
                 if let Some(resume_huddle_note) =
                     format_role_lead_huddle_guidance(room, &agent.id, true, locale)
@@ -1466,7 +1602,12 @@ pub fn build_turn_prompt_with_memory(
     }
 
     let room_doc_lines = if room.kind == "group" && delta.include_room_docs {
-        build_room_doc_toc_lines(room_docs, locale)
+        build_room_doc_toc_lines_with_read_state(
+            room_doc_view.docs,
+            room_doc_view.read_versions,
+            is_resume,
+            locale,
+        )
     } else {
         Vec::new()
     };
@@ -1474,26 +1615,38 @@ pub fn build_turn_prompt_with_memory(
         let upd_zh = if delta.updated_room_docs { "｜已更新" } else { "" };
         let upd_en = if delta.updated_room_docs { " | Updated" } else { "" };
         if room.is_huddle() {
-            let local_docs: Vec<RoomDoc> = room_docs
+            let local_docs: Vec<RoomDoc> = room_doc_view
+                .docs
                 .iter()
                 .filter(|d| d.room_id == room.id)
                 .cloned()
                 .collect();
-            let shared_docs: Vec<RoomDoc> = room_docs
+            let shared_docs: Vec<RoomDoc> = room_doc_view
+                .docs
                 .iter()
                 .filter(|d| d.room_id != room.id)
                 .cloned()
                 .collect();
             let mut huddle_doc_blocks = Vec::new();
             if !local_docs.is_empty() {
-                let lines = build_room_doc_toc_lines(&local_docs, PromptLocale::EnUs);
+                let lines = build_room_doc_toc_lines_with_read_state(
+                    &local_docs,
+                    room_doc_view.read_versions,
+                    is_resume,
+                    PromptLocale::EnUs,
+                );
                 huddle_doc_blocks.push(format!(
                     "[HUDDLE_WORKING_DOCS (read/write, pass-by-reference{upd_en})]\n{}",
                     lines.join("\n")
                 ));
             }
             if !shared_docs.is_empty() {
-                let lines = build_room_doc_toc_lines(&shared_docs, PromptLocale::EnUs);
+                let lines = build_room_doc_toc_lines_with_read_state(
+                    &shared_docs,
+                    room_doc_view.read_versions,
+                    is_resume,
+                    PromptLocale::EnUs,
+                );
                 huddle_doc_blocks.push(format!(
                     "[LEAD_SHARED_MAIN_DOCS (strictly read-only{upd_en})]\n{}",
                     lines.join("\n")
@@ -1501,22 +1654,45 @@ pub fn build_turn_prompt_with_memory(
             }
             if !huddle_doc_blocks.is_empty() {
                 let footer = if has_platform_mcp {
-                    "Fetch full doc by ID on demand via One Platform MCP; write/revise ONLY huddle working docs (main-group docs are read-only)."
+                    "Fetch full doc by ID on demand via One Platform MCP (skip docs marked \"you read latest\"); write/revise ONLY huddle working docs (main-group docs are read-only)."
                 } else {
                     "Main-group docs are read-only."
                 };
                 sections.push(format!("{}\n{footer}", huddle_doc_blocks.join("\n\n")));
             }
+        } else if room_doc_view.is_incremental {
+            match (locale, has_platform_mcp) {
+                (PromptLocale::ZhCn, true) => sections.push(format!(
+                    "【本群内文档增量更新（仅列新增/升版；其余旧文档见前文或通过 list_room_docs 查看）】\n{}\n\
+                    仅当本轮任务确需核对正文时再通过 One 平台 MCP 按编号调阅；标注“你已读最新”的文档已在当前会话记忆中，无需重复读取。",
+                    room_doc_lines.join("\n")
+                )),
+                (PromptLocale::EnUs, true) => sections.push(format!(
+                    "[Room Document Updates (Incremental — new/updated only; see earlier TOC or call list_room_docs for others)]\n{}\n\
+                    Read full text via One Platform MCP only if needed for this turn; skip docs marked \"you read latest\".",
+                    room_doc_lines.join("\n")
+                )),
+                (PromptLocale::ZhCn, false) => sections.push(format!(
+                    "【本群内文档增量更新（仅列新增/升版；其余旧文档见前文）】\n{}\n\
+                    如需查阅正文请**仅输出一行** `[READ_ROOM_DOC: #文档编号]`；标注“你已读最新”的文档无需重复读取。",
+                    room_doc_lines.join("\n")
+                )),
+                (PromptLocale::EnUs, false) => sections.push(format!(
+                    "[Room Document Updates (Incremental — new/updated only)]\n{}\n\
+                    To read full text, output **only one line** `[READ_ROOM_DOC: #ID]`; skip docs marked \"you read latest\".",
+                    room_doc_lines.join("\n")
+                )),
+            }
         } else {
             match (locale, has_platform_mcp) {
                 (PromptLocale::ZhCn, true) => sections.push(format!(
                     "【本群内文档目录（仅本群可见｜按需调阅{upd_zh}）】\n{}\n\
-                    如需全文或原位修订已有群文档，请通过 One 平台 MCP 对应的群文档工具按编号操作。",
+                    如需全文或原位修订已有群文档，请通过 One 平台 MCP 对应的群文档工具按编号操作；标注“你已读最新”的文档已在当前会话记忆中，无需重复读取。",
                     room_doc_lines.join("\n")
                 )),
                 (PromptLocale::EnUs, true) => sections.push(format!(
                     "[Room Document Index (Room-Scoped | On-Demand{upd_en})]\n{}\n\
-                    Read full text or revise an existing room doc in place by ID via One Platform MCP.",
+                    Read full text or revise an existing room doc in place by ID via One Platform MCP; skip docs marked \"you read latest\".",
                     room_doc_lines.join("\n")
                 )),
                 (PromptLocale::ZhCn, false) => sections.push(format!(

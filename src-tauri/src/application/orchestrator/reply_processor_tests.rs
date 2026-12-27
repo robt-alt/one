@@ -90,12 +90,12 @@ fn setup_room_fixture() -> (std::path::PathBuf, Database, Agent, Agent, Room) {
 }
 
 #[test]
-fn handoff_card_auto_links_written_and_fetched_docs_and_respects_need_human() {
+fn handoff_card_stays_lean_without_auto_dragging_docs_and_respects_need_human() {
     let (dir, db, arch, rev, room) = setup_room_fixture();
     let agent_repo = AgentRepo::new(db.clone());
     let room_repo = RoomRepo::new(db.clone());
 
-    // Case 1: MCP HandoffCard auto-links written room doc and strips redundant `交接: @审核专家`
+    // Case 1: MCP HandoffCard stays lean (does NOT auto-drag written room docs) and strips redundant `交接: @审核专家`
     let mut mcp_effects = McpTurnEffects::default();
     mcp_effects.push_written_room_doc(McpWrittenRoomDoc {
         id: 7,
@@ -138,9 +138,10 @@ fn handoff_card_auto_links_written_and_fetched_docs_and_respects_need_human() {
     assert_eq!(p1.mentioned_ids, vec![rev.id.clone()]);
     assert!(!p1.clean_reply.contains("交接:"));
     let card1 = p1.handoff_card.expect("handoff card present");
-    assert_eq!(card1.room_docs.len(), 1);
-    assert_eq!(card1.room_docs[0].id, 7);
-    assert_eq!(card1.room_docs[0].version, 2);
+    assert!(
+        card1.room_docs.is_empty(),
+        "written room docs must not be forcibly auto-attached to handoff cards"
+    );
     assert!(p1.meta.get("handoff_card").is_some());
 
     // Case 2: Non-MCP `[HANDOFF: ...]` only (no prose) synthesizes clean bubble and binds room doc
@@ -191,7 +192,7 @@ fn handoff_card_auto_links_written_and_fetched_docs_and_respects_need_human() {
     assert_eq!(card2.room_docs[0].id, 9);
     assert_eq!(card2.room_docs[0].version, 3);
 
-    // Case 3: Legacy standalone `交接: @审核专家` auto-synthesizes card & auto-links fetched doc
+    // Case 3: Legacy standalone `交接: @审核专家` auto-synthesizes card without auto-dragging fetched docs
     let mut fetched_effects = McpTurnEffects::default();
     fetched_effects.push_fetched_room_doc(9, "接收数据分层模型".to_string(), 3);
     let p3 = process_agent_reply_with_goal_policy(
@@ -218,8 +219,10 @@ fn handoff_card_auto_links_written_and_fetched_docs_and_respects_need_human() {
     );
     let card3 = p3.handoff_card.expect("legacy handoff synthesized");
     assert_eq!(card3.task, "复核异常重试逻辑");
-    assert_eq!(card3.room_docs.len(), 1);
-    assert_eq!(card3.room_docs[0].id, 9);
+    assert!(
+        card3.room_docs.is_empty(),
+        "fetched room docs must not be forcibly dragged into legacy handoff cards"
+    );
 
     // Case 4: Hard Priority #1 — NEED_HUMAN clears any conflicting handoff card & mentions
     let p4 = process_agent_reply_with_goal_policy(

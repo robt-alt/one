@@ -144,3 +144,141 @@ fn room_doc_mcp_tools_create_read_update_and_enforce_room_isolation() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn list_room_docs_exposes_per_session_read_status_and_same_turn_reads_or_writes() {
+    use std::collections::HashMap;
+
+    let dir = std::env::temp_dir().join(format!(
+        "one-mcp-room-doc-read-status-test-{}",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = Database::open(&dir.join("test.sqlite3")).unwrap();
+    let room_repo = RoomRepo::new(db.clone());
+    let rdoc_repo = RoomDocRepo::new(db.clone());
+
+    let room = room_repo
+        .create(&NewRoomRecord {
+            name: "核心产品群".to_string(),
+            kind: "group".to_string(),
+            workspace_id: "ws_default".to_string(),
+            ..Default::default()
+        })
+        .unwrap();
+
+    let doc_cached = rdoc_repo
+        .create(
+            &room.id,
+            &CreateRoomDocInput {
+                title: "已读最新规格".into(),
+                category: "design".into(),
+                summary: "v1".into(),
+                content: "# Cached".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let doc_stale = rdoc_repo
+        .create(
+            &room.id,
+            &CreateRoomDocInput {
+                title: "已升版契约".into(),
+                category: "contract".into(),
+                summary: "v1".into(),
+                content: "# Stale v1".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let doc_stale = rdoc_repo
+        .update(
+            &room.id,
+            doc_stale.id,
+            &UpdateRoomDocInput {
+                content: Some("# Stale v2".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+    let doc_unread = rdoc_repo
+        .create(
+            &room.id,
+            &CreateRoomDocInput {
+                title: "未读新文档".into(),
+                category: "note".into(),
+                summary: "v1".into(),
+                content: "# Unread".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    let mut read_versions = HashMap::new();
+    read_versions.insert(doc_cached.id, 1);
+    read_versions.insert(doc_stale.id, 1);
+
+    let group = RoomDocToolGroup::new(db.clone(), Arc::new(TestNoopEventBus));
+    let scope = McpTurnScope {
+        room_id: room.id.clone(),
+        agent_id: "ag_design".into(),
+        agent_name: "设计师cc".into(),
+        is_group_chat: true,
+        allow_room_docs: true,
+        read_room_doc_versions: read_versions,
+        ..Default::default()
+    };
+
+    let mut effects = McpTurnEffects::default();
+    let raw = group
+        .call_tool("list_room_docs", &Map::new(), &scope, &mut effects)
+        .unwrap()
+        .unwrap();
+    let parsed: Value = serde_json::from_str(&raw).unwrap();
+    let docs = parsed["docs"].as_array().unwrap();
+    let find_doc = |id: i64| docs.iter().find(|d| d["id"].as_i64() == Some(id)).unwrap();
+
+    assert_eq!(find_doc(doc_cached.id)["read_status"], "read_latest");
+    assert_eq!(find_doc(doc_cached.id)["your_read_version"], 1);
+
+    assert_eq!(find_doc(doc_stale.id)["read_status"], "outdated");
+    assert_eq!(find_doc(doc_stale.id)["your_read_version"], 1);
+    assert_eq!(find_doc(doc_stale.id)["version"], 2);
+
+    assert_eq!(find_doc(doc_unread.id)["read_status"], "unread");
+    assert!(find_doc(doc_unread.id).get("your_read_version").is_none());
+
+    // Reading doc_stale v2 in this turn immediately upgrades its status to read_latest
+    let mut read_args = Map::new();
+    read_args.insert("doc_ids".into(), json!([doc_stale.id]));
+    group
+        .call_tool("read_room_doc", &read_args, &scope, &mut effects)
+        .unwrap()
+        .unwrap();
+
+    // Authoring a brand-new doc in this turn immediately marks it read_latest
+    let mut write_args = Map::new();
+    write_args.insert("title".into(), json!("本轮新建草案"));
+    write_args.insert("content".into(), json!("# Draft"));
+    group
+        .call_tool("write_room_doc", &write_args, &scope, &mut effects)
+        .unwrap()
+        .unwrap();
+    let new_doc_id = effects.written_room_docs[0].id;
+
+    let raw2 = group
+        .call_tool("list_room_docs", &Map::new(), &scope, &mut effects)
+        .unwrap()
+        .unwrap();
+    let parsed2: Value = serde_json::from_str(&raw2).unwrap();
+    let docs2 = parsed2["docs"].as_array().unwrap();
+    let find_doc2 = |id: i64| docs2.iter().find(|d| d["id"].as_i64() == Some(id)).unwrap();
+
+    assert_eq!(find_doc2(doc_stale.id)["read_status"], "read_latest");
+    assert_eq!(find_doc2(doc_stale.id)["your_read_version"], 2);
+    assert_eq!(find_doc2(new_doc_id)["read_status"], "read_latest");
+    assert_eq!(find_doc2(new_doc_id)["your_read_version"], 1);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

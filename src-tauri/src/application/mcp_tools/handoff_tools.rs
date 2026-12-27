@@ -16,9 +16,9 @@ const MAX_HANDOFF_DOCS: usize = 4;
 const MAX_MERGED_HANDOFF_DOCS: usize = 6;
 
 /// Lightweight structured task handoff tool (`handoff_to_member`).
-/// Validates targets strictly against members of `scope.room_id`, auto-links room documents
-/// created/updated during the current turn, and records `effects.handoff_card` so the next
-/// teammate receives the card + auto-loaded room doc(s) alongside chat context.
+/// Validates targets strictly against members of `scope.room_id` and records `effects.handoff_card`
+/// as a concise task pointer (documents are never auto-attached or auto-inlined; receivers inspect
+/// room docs on demand with per-session read-state tracking).
 pub struct HandoffToolGroup {
     db: Database,
 }
@@ -157,19 +157,6 @@ impl HandoffToolGroup {
                 }
             }
         }
-        // Auto-link any room docs written/revised earlier in this same turn.
-        for wd in &effects.written_room_docs {
-            if room_docs.len() >= MAX_HANDOFF_DOCS {
-                break;
-            }
-            if !room_docs.iter().any(|d| d.id == wd.id) {
-                room_docs.push(HandoffDocRef {
-                    id: wd.id,
-                    title: wd.title.clone(),
-                    version: wd.version,
-                });
-            }
-        }
 
         let card = HandoffCard {
             to_agent_ids,
@@ -221,7 +208,7 @@ impl HandoffToolGroup {
                 .map(|d| format!("#{} v{}", d.id, d.version))
                 .collect::<Vec<_>>()
                 .join(", ");
-            format!(" Auto-linked room doc(s): {ids} (their latest content will be delivered automatically with the card).")
+            format!(" Referenced room doc pointer(s): {ids} (pointer-only; receivers read on demand if not already cached).")
         };
         let verb = if was_merged {
             "Merged into this turn's Handoff Card (now targeting"
@@ -243,7 +230,7 @@ impl PlatformToolGroup for HandoffToolGroup {
         }
         vec![McpToolSpec {
             name: "handoff_to_member",
-            description: "Formally hand off the next step to 1-3 Role Leads in this main group chat with a lightweight Task Card (what to do + what you provided + auto-linked room docs). Main-group handoffs may target Role Leads only—never hand off to non-lead teammates (use `open_role_huddle` for same-role collaboration or hand off to another role's Lead). ONLY call when your deliverable/proposal is ready and NO blocking user confirmation is missing (never combine with NEED_HUMAN).",
+            description: "Formally hand off the next step to 1-3 Role Leads in this main group chat with a lightweight Task Card (what to do + concise summary of what you provided; doc bodies are NOT auto-inlined so receivers read room docs on demand). Main-group handoffs may target Role Leads only—never hand off to non-lead teammates (use `open_role_huddle` for same-role collaboration or hand off to another role's Lead). ONLY call when your deliverable/proposal is ready and NO blocking user confirmation is missing (never combine with NEED_HUMAN).",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -264,7 +251,7 @@ impl PlatformToolGroup for HandoffToolGroup {
                     "room_doc_ids": {
                         "type": "array",
                         "items": { "type": "integer" },
-                        "description": "Optional room document IDs to attach (any docs written in this turn are auto-linked)."
+                        "description": "Optional room document IDs to include as lightweight pointers (omit in most cases; docs are NOT auto-linked or auto-inlined—receivers read docs on demand)."
                     }
                 },
                 "required": ["to_members", "task"]
