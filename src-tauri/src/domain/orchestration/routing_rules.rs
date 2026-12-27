@@ -413,6 +413,11 @@ pub fn detect_hop1_prior_context(
             continue;
         }
         if m.sender_type == "user" {
+            if latest_agent_msg.is_none() {
+                // Skip consecutive unanswered user messages (e.g. rapid multi-part follow-ups or
+                // retries after a `no_reply` turn) so the preceding active agent stays visible.
+                continue;
+            }
             prev_user_id = Some(m.id);
             break;
         }

@@ -322,3 +322,55 @@ fn long_non_need_human_reply_with_nested_option_list_exposes_prior_closing_tail(
         ctx.prior_closing_tail
     );
 }
+
+#[test]
+fn detect_hop1_prior_context_skips_consecutive_unanswered_user_messages_but_honors_pause() {
+    let members = vec![
+        mk_member("ag_2", "方案专家", "planning"),
+        mk_member("ag_7", "设计小芳", "creative"),
+    ];
+    let room = mk_room(&members);
+
+    // Exact #756 -> #757 -> #759 -> #761 topology: consecutive unanswered user messages
+    // must NOT blind Hop-1 routing from seeing `ag_7` as the preceding active speaker.
+    let msgs_consecutive = vec![
+        mk_msg(
+            756,
+            "agent",
+            "ag_7",
+            "设计小芳",
+            "已完成定稿原型落图并完成3轮看图精修验收。",
+            json!({ "summary": "已完成定稿原型落图并完成3轮看图精修验收" }),
+        ),
+        mk_msg(757, "user", "user", "我", "这种长条太重了可以做成Toast", json!({})),
+        mk_msg(759, "user", "user", "我", "这种长条太重了可以做成Toast", json!({})),
+        mk_msg(761, "user", "user", "我", "这种长条太重了可以做成Toast", json!({})),
+    ];
+    let ctx = detect_hop1_prior_context(&msgs_consecutive, &room, &members, 1, &[]);
+    assert_eq!(ctx.prior_speaker_id, "ag_7");
+    assert_eq!(ctx.prior_speaker_name, "设计小芳");
+
+    // Explicit `relay_paused` boundary between prior agent and user retries MUST still break cleanly.
+    let msgs_paused = vec![
+        mk_msg(
+            756,
+            "agent",
+            "ag_7",
+            "设计小芳",
+            "已完成定稿原型落图。",
+            json!({ "summary": "已完成定稿原型落图" }),
+        ),
+        mk_msg(
+            758,
+            "system",
+            "system",
+            "系统",
+            "已暂停",
+            json!({ "sys_code": "relay_paused" }),
+        ),
+        mk_msg(759, "user", "user", "我", "第一条", json!({})),
+        mk_msg(761, "user", "user", "我", "第二条", json!({})),
+    ];
+    let ctx_paused = detect_hop1_prior_context(&msgs_paused, &room, &members, 1, &[]);
+    assert!(!ctx_paused.has_prior_speaker());
+}
