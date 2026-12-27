@@ -128,6 +128,7 @@ impl Database {
                 status TEXT NOT NULL DEFAULT 'idle',
                 last_error TEXT NOT NULL DEFAULT '',
                 context_fingerprints_json TEXT NOT NULL DEFAULT '{}',
+                session_usage_json TEXT NOT NULL DEFAULT '{}',
                 last_activity_at REAL NOT NULL DEFAULT 0,
                 last_reported_msg_id INTEGER NOT NULL DEFAULT 0,
                 updated_at REAL NOT NULL,
@@ -684,6 +685,12 @@ impl Database {
         if !sess_cols.contains("context_fingerprints_json") {
             conn.execute(
                 "ALTER TABLE room_sessions ADD COLUMN context_fingerprints_json TEXT NOT NULL DEFAULT '{}'",
+                [],
+            )?;
+        }
+        if !sess_cols.contains("session_usage_json") {
+            conn.execute(
+                "ALTER TABLE room_sessions ADD COLUMN session_usage_json TEXT NOT NULL DEFAULT '{}'",
                 [],
             )?;
         }

@@ -5,6 +5,7 @@ use crate::domain::activity::{
     now_epoch_ms, path_basename, strip_shell_wrapper, summarize_step_for_activity,
     upsert_execution_step, ExecutionStep, StepKind, StepStatus, MAX_LIVE_EXECUTION_STEPS,
 };
+use crate::domain::usage::{SessionUsage, TurnUsage};
 use crate::infra::providers::output_parser::extract_content_text;
 use crate::infra::providers::stream_decoder::format_clean_tool_title;
 use crate::shared::text::take_chars;
@@ -34,6 +35,14 @@ pub struct CodexAppServerBuffer {
     pub turn_completed: bool,
     pub turn_status: String,
     pub turn_error: String,
+    /// Normalized usage captured from `thread/tokenUsage/updated` notifications during this turn.
+    pub usage: Option<TurnUsage>,
+    token_usage_calls: u32,
+    turn_uncached_in: u64,
+    turn_cache_read: u64,
+    turn_cache_write: u64,
+    turn_out: u64,
+    turn_reasoning: u64,
     reasoning_items_with_summary: HashSet<String>,
     /// Cached `(file_paths, diff_preview)` indexed by `fileChange` item ID so subsequent
     /// `item/fileChange/requestApproval` server requests (which carry only `itemId`) can
@@ -265,6 +274,103 @@ impl CodexAppServerBuffer {
                     }
                 }
                 self.activity.clear();
+            }
+            "thread/tokenUsage/updated" => {
+                if let Some(tu) = params.get("tokenUsage") {
+                    let unpack = |obj: &Value| -> (u64, u64, u64, u64, u64) {
+                        let raw_in = obj
+                            .get("inputTokens")
+                            .or_else(|| obj.get("input_tokens"))
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(0);
+                        let cr = obj
+                            .get("cachedInputTokens")
+                            .or_else(|| obj.get("cached_input_tokens"))
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(0);
+                        let cw = obj
+                            .get("cacheWriteInputTokens")
+                            .or_else(|| obj.get("cache_write_input_tokens"))
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(0);
+                        let out = obj
+                            .get("outputTokens")
+                            .or_else(|| obj.get("output_tokens"))
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(0);
+                        let reason = obj
+                            .get("reasoningOutputTokens")
+                            .or_else(|| obj.get("reasoning_output_tokens"))
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(0);
+                        let uncached = raw_in.saturating_sub(cr).saturating_sub(cw);
+                        (uncached, cr, cw, out.max(reason), reason)
+                    };
+                    let cw_win = tu
+                        .get("modelContextWindow")
+                        .or_else(|| tu.get("model_context_window"))
+                        .and_then(|v| v.as_u64())
+                        .filter(|&w| w > 0);
+                    let last = tu.get("last").map(unpack).unwrap_or((0, 0, 0, 0, 0));
+                    let total = tu.get("total").map(unpack).unwrap_or((0, 0, 0, 0, 0));
+                    if last.0 > 0 || last.1 > 0 || last.3 > 0 {
+                        self.token_usage_calls = self.token_usage_calls.saturating_add(1);
+                        self.turn_uncached_in = self.turn_uncached_in.saturating_add(last.0);
+                        self.turn_cache_read = self.turn_cache_read.saturating_add(last.1);
+                        self.turn_cache_write = self.turn_cache_write.saturating_add(last.2);
+                        self.turn_out = self.turn_out.saturating_add(last.3);
+                        self.turn_reasoning = self.turn_reasoning.saturating_add(last.4);
+                    }
+                    let mut u = TurnUsage {
+                        provider: "codex".to_string(),
+                        model: String::new(),
+                        calls: self.token_usage_calls.max(1),
+                        latest_input_tokens: last.0,
+                        latest_cache_read_tokens: last.1,
+                        latest_cache_write_tokens: last.2,
+                        latest_output_tokens: last.3,
+                        latest_reasoning_tokens: last.4,
+                        input_tokens: self.turn_uncached_in,
+                        cache_read_tokens: self.turn_cache_read,
+                        cache_write_tokens: self.turn_cache_write,
+                        output_tokens: self.turn_out,
+                        reasoning_tokens: self.turn_reasoning,
+                        context_window: cw_win,
+                        context_usage_ratio: None,
+                        duration_ms: 0,
+                        ttft_ms: None,
+                        cost_usd: None,
+                        credits: None,
+                        session: if total.0 > 0 || total.1 > 0 || total.3 > 0 {
+                            Some(SessionUsage {
+                                model: String::new(),
+                                turns: 0,
+                                calls: 0,
+                                input_tokens: total.0,
+                                cache_read_tokens: total.1,
+                                cache_write_tokens: total.2,
+                                output_tokens: total.3,
+                                reasoning_tokens: total.4,
+                                latest_input_tokens: last.0,
+                                latest_cache_read_tokens: last.1,
+                                latest_cache_write_tokens: last.2,
+                                latest_output_tokens: last.3,
+                                latest_reasoning_tokens: last.4,
+                                context_window: cw_win,
+                                context_usage_ratio: None,
+                                cost_usd: 0.0,
+                                credits: 0.0,
+                                updated_at: 0.0,
+                            })
+                        } else {
+                            None
+                        },
+                    };
+                    u.normalize();
+                    if !u.is_empty() {
+                        self.usage = Some(u);
+                    }
+                }
             }
             "error" => {
                 let will_retry = params

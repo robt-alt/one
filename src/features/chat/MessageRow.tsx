@@ -9,6 +9,7 @@ import { MessageActionChips, type MessageActionItem } from "@/features/chat/Mess
 import { RelayTraceStrip } from "@/features/chat/RelayTraceStrip";
 import { RoomDocCards } from "@/features/chat/RoomDocCards";
 import { ThinkingBlock } from "@/features/chat/ThinkingBlock";
+import { UsageMetaPill, parseTurnUsage } from "@/features/chat/UsageTelemetryPopover";
 import { ReferenceChipBar } from "@/shared/mentions/ReferenceChipBar";
 import { ipc } from "@/shared/api/ipcClient";
 import { FEATURE_FLAGS } from "@/shared/config/features";
@@ -237,6 +238,7 @@ export const MessageRow: React.FC<MessageRowProps> = memo(
       member?.provider ||
       (typeof m.meta?.provider === "string" ? m.meta.provider : "");
     const durationMs = typeof m.meta?.duration_ms === "number" ? m.meta.duration_ms : null;
+    const turnUsage = !isUser ? parseTurnUsage(m.meta?.usage) : null;
     const isError = Boolean(m.meta?.is_error);
     const isIntervention = Boolean(m.meta?.is_admin_intervention);
     const isReroute = Boolean(m.meta?.is_reroute);
@@ -392,6 +394,7 @@ export const MessageRow: React.FC<MessageRowProps> = memo(
             {durationMs !== null && (
               <span>{t("chat:message.duration", { sec: (durationMs / 1000).toFixed(1) })}</span>
             )}
+            {turnUsage && <UsageMetaPill usage={turnUsage} />}
           </div>
 
           <div

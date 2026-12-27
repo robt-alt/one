@@ -392,6 +392,7 @@ pub async fn execute_cli_invocation_with_decoder(
                 error_params: serde_json::json!({ "provider": provider_id, "seconds": timeout_secs }),
                 denied_actions,
                 activity_steps: decoder.steps().to_vec(),
+                usage: None,
             };
         }
     };

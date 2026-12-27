@@ -19,6 +19,7 @@ pub mod room_doc;
 pub mod runtime_interaction;
 pub mod settings;
 pub mod updater;
+pub mod usage;
 pub mod vault;
 pub mod work;
 pub mod workspace;

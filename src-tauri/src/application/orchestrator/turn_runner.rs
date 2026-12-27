@@ -25,6 +25,7 @@ use crate::domain::message::attach_sys_msg;
 use crate::domain::milestone::{
     active_phase_start_msg_id, build_milestone_context_section, current_phase_seq,
 };
+use crate::domain::usage::SessionUsage;
 use crate::domain::work::ReworkWorkOrderInput;
 use crate::domain::reference::{extract_message_references, MessageReference};
 use crate::domain::orchestration::context_delta::{
@@ -35,6 +36,9 @@ use crate::domain::orchestration::directives::{
     extract_read_doc_ids, extract_read_room_doc_ids, extract_room_doc_directives,
     has_streaming_room_doc_block, render_member_key_mentions, sanitize_stream_preview,
     strip_self_directives_allow_empty,
+};
+use crate::domain::orchestration::huddle_memory_capsule::{
+    build_huddle_parent_memory_capsule, HuddleParentMemoryCapsuleInput,
 };
 use crate::domain::orchestration::loop_detector::{extract_trace_nodes, TurnTraceNode};
 use crate::domain::orchestration::prompt_builder::{
@@ -180,6 +184,7 @@ impl OrchestratorService {
                 turn_count: 0,
                 status: "idle".to_string(),
                 last_error: String::new(),
+                session_usage: None,
             });
         let mut provider_session_id = sess.provider_session_id.clone();
         let fork_from_session_id = sess.fork_from_session_id.clone();
@@ -754,12 +759,60 @@ impl OrchestratorService {
                         }
                     }
                 }
-                build_huddle_shared_journals_section(
+                let shared_section = build_huddle_shared_journals_section(
                     &shared_journals,
                     &room.huddle_context_scope.room_doc_ids,
                     has_platform_mcp,
                     prompt_locale,
-                )
+                );
+
+                // Clean-session Parent-Room Memory Capsule: replaces expensive parent session
+                // forking with a compact read-only alignment digest (parent goal, blackboard,
+                // recent milestones, active-phase decisions, and this member's own parent Stage
+                // Reports) injected once on the participant's first huddle turn.
+                let parent_capsule = if !room.parent_room_id.trim().is_empty() {
+                    let parent_room = room_repo.get(&room.parent_room_id).ok().flatten();
+                    let parent_milestones = milestone_repo
+                        .list_by_room(&room.parent_room_id)
+                        .unwrap_or_default();
+                    let parent_active_start = active_phase_start_msg_id(&parent_milestones);
+                    let parent_active_messages = msg_repo
+                        .list_recent_visible_after(&room.parent_room_id, parent_active_start, 40)
+                        .unwrap_or_default();
+                    let self_raw_journals = journal_repo
+                        .list_recent_for_member(&room.parent_room_id, &agent_id, 12)
+                        .unwrap_or_default();
+                    let current_week = local_iso_week_key(now_epoch());
+                    let self_parent_journals =
+                        select_tiered_journals_for_recall(&self_raw_journals, &current_week, 2);
+                    let lead_shared_ids: Vec<String> =
+                        shared_journals.iter().map(|j| j.id.clone()).collect();
+                    build_huddle_parent_memory_capsule(&HuddleParentMemoryCapsuleInput {
+                        parent_active_goal: parent_room
+                            .as_ref()
+                            .map(|r| r.active_goal.as_str())
+                            .unwrap_or(""),
+                        parent_blackboard: parent_room
+                            .as_ref()
+                            .map(|r| r.blackboard.as_str())
+                            .unwrap_or(""),
+                        parent_milestones: &parent_milestones,
+                        parent_active_messages: &parent_active_messages,
+                        self_parent_journals: &self_parent_journals,
+                        lead_shared_journal_ids: &lead_shared_ids,
+                        allowed_room_doc_ids: &room.huddle_context_scope.room_doc_ids,
+                        has_platform_mcp,
+                    })
+                } else {
+                    None
+                };
+
+                match (parent_capsule, shared_section) {
+                    (Some(c), Some(s)) => Some(format!("{c}\n\n{s}")),
+                    (Some(c), None) => Some(c),
+                    (None, Some(s)) => Some(s),
+                    (None, None) => None,
+                }
             } else if !is_resume && is_group_chat {
                 let raw_journals = JournalRepo::new(self.state.db.clone())
                     .list_recent_for_member(&room_id, &agent_id, 20)
@@ -1518,6 +1571,18 @@ impl OrchestratorService {
             emeta.insert("avatar_color".to_string(), json!(agent.avatar_color));
             emeta.insert("title".to_string(), json!(agent.title));
             emeta.insert("duration_ms".to_string(), json!(duration_ms));
+            if let Some(mut turn_usage) = result.usage.clone() {
+                turn_usage.duration_ms = duration_ms.max(0) as u64;
+                let mut sess_usage = if !is_resume && fork_from_session_id.is_empty() {
+                    SessionUsage::default()
+                } else {
+                    room_repo.get_session_usage(&room_id, &agent_id).unwrap_or_default()
+                };
+                sess_usage.merge_turn(&turn_usage, now_epoch());
+                let _ = room_repo.save_session_usage(&room_id, &agent_id, &sess_usage);
+                turn_usage.session = Some(sess_usage);
+                emeta.insert("usage".to_string(), json!(turn_usage));
+            }
             if !turn_steps.is_empty() {
                 let now = now_epoch_ms();
                 for s in &mut turn_steps {
@@ -1971,6 +2036,18 @@ impl OrchestratorService {
                 "activity_steps".to_string(),
                 json!(compact_steps_for_storage(&turn_steps)),
             );
+        }
+        if let Some(mut turn_usage) = result.usage.clone() {
+            turn_usage.duration_ms = duration_ms.max(0) as u64;
+            let mut sess_usage = if !is_resume && fork_from_session_id.is_empty() {
+                SessionUsage::default()
+            } else {
+                room_repo.get_session_usage(&room_id, &agent_id).unwrap_or_default()
+            };
+            sess_usage.merge_turn(&turn_usage, now_epoch());
+            let _ = room_repo.save_session_usage(&room_id, &agent_id, &sess_usage);
+            turn_usage.session = Some(sess_usage);
+            processed.meta.insert("usage".to_string(), json!(turn_usage));
         }
 
         let replaced_existing = replace_msg_id.is_some();

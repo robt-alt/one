@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use crate::domain::agent::{normalize_role_key, role_label, Agent};
+use crate::domain::doc_outline::count_doc_sections;
 use crate::domain::handoff::{HandoffCard, HandoffDocRef};
 use crate::domain::message::{Attachment, Message, TopicIndexItem};
 use crate::domain::milestone::RoomMilestone;
@@ -268,6 +269,25 @@ pub fn format_room_doc_read_badge(
     }
 }
 
+fn format_doc_size_badge(content: &str, locale: PromptLocale) -> String {
+    let chars = content.chars().count();
+    let sections = count_doc_sections(content);
+    if chars < 1_500 && sections < 3 {
+        return String::new();
+    }
+    let size_str = if chars >= 1_000 {
+        format!("{:.1}k", (chars as f64) / 1000.0)
+    } else {
+        chars.to_string()
+    };
+    match (locale, sections > 0) {
+        (PromptLocale::ZhCn, true) => format!("｜{size_str}字·{sections}节"),
+        (PromptLocale::ZhCn, false) => format!("｜{size_str}字"),
+        (PromptLocale::EnUs, true) => format!(" | {size_str}c·{sections}s"),
+        (PromptLocale::EnUs, false) => format!(" | {size_str}c"),
+    }
+}
+
 pub fn build_room_doc_toc_lines(room_docs: &[RoomDoc], locale: PromptLocale) -> Vec<String> {
     build_room_doc_toc_lines_with_read_state(room_docs, None, false, locale)
 }
@@ -297,6 +317,7 @@ pub fn build_room_doc_toc_lines_with_read_state(
                     (PromptLocale::EnUs, _) => format!(" | derived from #{pid}"),
                 })
                 .unwrap_or_default();
+            let size_badge = format_doc_size_badge(&d.content, locale);
             let read_badge = read_versions
                 .map(|rv_map| {
                     format_room_doc_read_badge(
@@ -323,8 +344,8 @@ pub fn build_room_doc_toc_lines_with_read_state(
                         format!("｜@{author}")
                     };
                     format!(
-                        "- [群文档 #{}｜{}｜v{}{}{}{}] {}{}",
-                        d.id, cat_label, d.version, by, lineage_part, read_badge, d.title, sum_part
+                        "- [群文档 #{}｜{}｜v{}{}{}{}{}] {}{}",
+                        d.id, cat_label, d.version, by, lineage_part, size_badge, read_badge, d.title, sum_part
                     )
                 }
                 PromptLocale::EnUs => {
@@ -334,8 +355,8 @@ pub fn build_room_doc_toc_lines_with_read_state(
                         format!(" | @{author}")
                     };
                     format!(
-                        "- [Room Doc #{} | {} | v{}{}{}{}] {}{}",
-                        d.id, cat_label, d.version, by, lineage_part, read_badge, d.title, sum_part
+                        "- [Room Doc #{} | {} | v{}{}{}{}{}] {}{}",
+                        d.id, cat_label, d.version, by, lineage_part, size_badge, read_badge, d.title, sum_part
                     )
                 }
             }
@@ -1577,12 +1598,12 @@ pub fn build_turn_prompt_with_memory(
         match (locale, has_platform_mcp) {
             (PromptLocale::ZhCn, true) => sections.push(format!(
                 "【本项目空间文档目录（根项目：{proj_label}{upd_zh}）】\n{}\n\
-                如需文档正文请通过 One 平台 MCP 按编号调阅项目文档；若正式回复依据了其中文档，末尾另起行附 `[CITE_DOC: #文档编号]`。",
+                如需文档正文请通过 One 平台 MCP 按编号调阅项目文档（长文档优先用 `mode=\"outline\"` 看目录再用 `sections=[...]` 按章挑读，避免直接拉整篇）；若正式回复依据了其中文档，末尾另起行附 `[CITE_DOC: #文档编号]`。",
                 doc_lines.join("\n")
             )),
             (PromptLocale::EnUs, true) => sections.push(format!(
                 "[Project Space Document Index (Root Project: {proj_label}{upd_en})]\n{}\n\
-                Fetch full text by doc ID via One Platform MCP when needed; append `[CITE_DOC: #ID]` on a final line if your reply relies on any listed doc.",
+                Fetch docs by ID via One Platform MCP when needed (for large docs, call `mode=\"outline\"` first then `sections=[...]` instead of `mode=\"full\"`); append `[CITE_DOC: #ID]` on a final line if your reply relies on any listed doc.",
                 doc_lines.join("\n")
             )),
             (PromptLocale::ZhCn, false) => sections.push(format!(
@@ -1655,7 +1676,7 @@ pub fn build_turn_prompt_with_memory(
             }
             if !huddle_doc_blocks.is_empty() {
                 let footer = if has_platform_mcp {
-                    "Fetch full doc by ID on demand via One Platform MCP (skip docs marked \"you read latest\"); write/revise ONLY huddle working docs (main-group docs are read-only)."
+                    "Fetch docs on demand via One Platform MCP (skip docs marked \"you read latest\"); for large/multi-section docs, call `read_room_doc(mode=\"outline\")` first and then read only needed chapters via `sections=[...]` instead of `mode=\"full\"`; write/revise ONLY huddle working docs (main-group docs are read-only)."
                 } else {
                     "Main-group docs are read-only."
                 };
@@ -1665,12 +1686,12 @@ pub fn build_turn_prompt_with_memory(
             match (locale, has_platform_mcp) {
                 (PromptLocale::ZhCn, true) => sections.push(format!(
                     "【本群内文档增量更新（仅列新增/升版；其余旧文档见前文或通过 list_room_docs 查看）】\n{}\n\
-                    仅当本轮任务确需核对正文时再通过 One 平台 MCP 按编号调阅；标注“你已读最新”的文档已在当前会话记忆中，无需重复读取。",
+                    仅当本轮任务确需核对正文时再通过 One 平台 MCP 按编号调阅（长文档优先用 `mode=\"outline\"` 看目录再用 `sections=[...]` 按章挑读，勿动辄 `mode=\"full\"` 拉整篇）；标注“你已读最新”的文档已在当前会话记忆中，无需重复读取。",
                     room_doc_lines.join("\n")
                 )),
                 (PromptLocale::EnUs, true) => sections.push(format!(
                     "[Room Document Updates (Incremental — new/updated only; see earlier TOC or call list_room_docs for others)]\n{}\n\
-                    Read full text via One Platform MCP only if needed for this turn; skip docs marked \"you read latest\".",
+                    Read via One Platform MCP only if needed for this turn (for large docs, call `mode=\"outline\"` first then `sections=[...]` instead of `mode=\"full\"`); skip docs marked \"you read latest\".",
                     room_doc_lines.join("\n")
                 )),
                 (PromptLocale::ZhCn, false) => sections.push(format!(
@@ -1688,12 +1709,12 @@ pub fn build_turn_prompt_with_memory(
             match (locale, has_platform_mcp) {
                 (PromptLocale::ZhCn, true) => sections.push(format!(
                     "【本群内文档目录（仅本群可见｜按需调阅{upd_zh}）】\n{}\n\
-                    如需全文或原位修订已有群文档，请通过 One 平台 MCP 对应的群文档工具按编号操作；标注“你已读最新”的文档已在当前会话记忆中，无需重复读取。",
+                    如需正文或原位修订已有群文档，请通过 One 平台 MCP 对应的群文档工具按编号操作（长文档优先用 `mode=\"outline\"` 看目录再用 `sections=[...]` 按章挑读，勿动辄 `mode=\"full\"` 拉整篇）；标注“你已读最新”的文档已在当前会话记忆中，无需重复读取。",
                     room_doc_lines.join("\n")
                 )),
                 (PromptLocale::EnUs, true) => sections.push(format!(
                     "[Room Document Index (Room-Scoped | On-Demand{upd_en})]\n{}\n\
-                    Read full text or revise an existing room doc in place by ID via One Platform MCP; skip docs marked \"you read latest\".",
+                    Read or revise an existing room doc in place by ID via One Platform MCP (for large docs, call `mode=\"outline\"` first then `sections=[...]` instead of `mode=\"full\"`); skip docs marked \"you read latest\".",
                     room_doc_lines.join("\n")
                 )),
                 (PromptLocale::ZhCn, false) => sections.push(format!(

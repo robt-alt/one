@@ -7,6 +7,7 @@ import type {
   Message,
 } from "@/shared/types/domain";
 import { ChevronRightIcon } from "@/shared/ui/Icons";
+import { formatCompactTokens, parseTurnUsage } from "@/features/chat/UsageTelemetryPopover";
 
 interface RelayTraceStripProps {
   traceSteps: Message[];
@@ -45,10 +46,12 @@ export const RelayTraceStrip: React.FC<RelayTraceStripProps> = ({
   const totalCount = traceSteps.length + liveAgents.length + (liveAdmin ? 1 : 0);
   const isLive = liveAgents.length > 0 || Boolean(liveAdmin);
 
-  const { uniqueEmojis, totalDurationMs } = useMemo(() => {
+  const { uniqueEmojis, totalDurationMs, totalNewTokens, totalCredits } = useMemo(() => {
     const emojis: string[] = [];
     const seen = new Set<string>();
     let durationSum = 0;
+    let newTokSum = 0;
+    let creditsSum = 0;
 
     for (const step of traceSteps) {
       const emoji =
@@ -62,6 +65,11 @@ export const RelayTraceStrip: React.FC<RelayTraceStripProps> = ({
       if (typeof step.meta?.duration_ms === "number" && step.meta.duration_ms > 0) {
         durationSum += step.meta.duration_ms;
       }
+      const u = parseTurnUsage(step.meta?.usage);
+      if (u) {
+        newTokSum += u.input_tokens + u.cache_write_tokens + u.output_tokens;
+        if (u.credits && u.credits > 0) creditsSum += u.credits;
+      }
     }
     for (const live of liveAgents) {
       if (!seen.has(live.agent_id)) {
@@ -74,7 +82,12 @@ export const RelayTraceStrip: React.FC<RelayTraceStripProps> = ({
       if (emojis.length < 4) emojis.push(liveAdmin.avatar_emoji || "👑");
     }
 
-    return { uniqueEmojis: emojis, totalDurationMs: durationSum };
+    return {
+      uniqueEmojis: emojis,
+      totalDurationMs: durationSum,
+      totalNewTokens: newTokSum,
+      totalCredits: creditsSum,
+    };
   }, [traceSteps, liveAgents, liveAdmin]);
 
   if (totalCount === 0) return null;
@@ -129,6 +142,17 @@ export const RelayTraceStrip: React.FC<RelayTraceStripProps> = ({
           <>
             <span className="trace-sep">·</span>
             <span className="trace-total-dur">{durationLabel}</span>
+          </>
+        )}
+
+        {!isLive && (totalNewTokens > 0 || totalCredits > 0) && (
+          <>
+            <span className="trace-sep">·</span>
+            <span className="trace-total-dur">
+              {totalNewTokens > 0
+                ? `+${formatCompactTokens(totalNewTokens)}`
+                : `${totalCredits.toFixed(2)} cr`}
+            </span>
           </>
         )}
 

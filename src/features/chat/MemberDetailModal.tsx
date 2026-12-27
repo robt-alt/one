@@ -6,6 +6,7 @@ import { ipc } from "@/shared/api/ipcClient";
 import { useImeInput } from "@/shared/hooks/useImeInput";
 import { AgentAvatar } from "@/shared/ui/Avatar";
 import { Modal } from "@/shared/ui/Modal";
+import { UsageTelemetryCard } from "@/features/chat/UsageTelemetryPopover";
 import { getAgentRoleLabel, normalizeAgentRoleKey } from "@/shared/utils/agentRoles";
 
 interface MemberDetailModalProps {
@@ -339,6 +340,11 @@ export const MemberDetailModal: React.FC<MemberDetailModalProps> = ({
           </button>
         </div>
       </div>
+      {member.session?.session_usage && (
+        <div style={{ marginTop: 10 }}>
+          <UsageTelemetryCard sessionUsage={member.session.session_usage} compact />
+        </div>
+      )}
     </Modal>
   );
 };

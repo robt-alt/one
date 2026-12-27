@@ -130,6 +130,7 @@ fn explicit_handoff_fast_path_blocks_shadowed_non_leads_in_main_group_only() {
                 turn_count: 0,
                 status: "idle".into(),
                 last_error: String::new(),
+                session_usage: None,
             },
         }
     };

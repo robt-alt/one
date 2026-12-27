@@ -852,6 +852,7 @@ async fn run_codex_app_server_turn_once(
                         error_params: json!({ "provider": "codex", "seconds": cfg.timeout_secs }),
                         denied_actions: buf.denied_actions,
                         activity_steps: buf.steps,
+                        usage: None,
                     },
                     false,
                 ),
@@ -996,6 +997,7 @@ async fn run_codex_app_server_turn_once(
                     error_params: json!({ "provider": "codex", "seconds": cfg.timeout_secs }),
                     denied_actions: buf.denied_actions,
                     activity_steps: buf.steps,
+                    usage: buf.usage,
                 },
                 false,
             )
@@ -1114,6 +1116,7 @@ async fn run_codex_app_server_turn_once(
                     error: String::new(),
                     denied_actions: buf.denied_actions,
                     activity_steps: buf.steps,
+                    usage: buf.usage,
                     ..Default::default()
                 },
                 false,

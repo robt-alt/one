@@ -1,6 +1,7 @@
 pub mod admin_prompt_builder;
 pub mod context_delta;
 pub mod directives;
+pub mod huddle_memory_capsule;
 pub mod loop_detector;
 pub mod memory_scorer;
 pub mod prompt_builder;

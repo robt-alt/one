@@ -17,6 +17,7 @@ pub mod runtime_pool;
 pub mod session_cleanup;
 pub(crate) mod stdio_rpc;
 pub mod stream_decoder;
+pub mod usage_collector;
 
 use std::collections::HashMap;
 use std::path::PathBuf;

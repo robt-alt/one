@@ -9,6 +9,7 @@ use crate::domain::orchestration::directives::{
     extract_handoff_status, extract_next_hint, extract_reply_summary, render_member_key_mentions,
     strip_self_directives,
 };
+use crate::domain::orchestration::huddle_memory_capsule::build_huddle_synth_parent_header;
 use crate::domain::orchestration::prompt_builder::build_huddle_synthesize_prompt;
 use crate::domain::orchestration::prompt_templates::PromptLocale;
 use crate::domain::room::{
@@ -580,28 +581,11 @@ impl OrchestratorService {
             ..Default::default()
         })?;
 
-        // Depart with memory (all CLIs): for any huddle participant that already has an active
-        // live session in the parent room (e.g. Role Leads & cross-role teammates), seed
-        // `fork_from_session_id` so their ephemeral huddle session forks directly from parent-room
-        // alignment while staying isolated from the parent session and getting reaped on dissolve.
-        for mid in &member_ids {
-            if let Some(parent_sid) = parent
-                .members
-                .iter()
-                .find(|m| m.agent.id == *mid)
-                .map(|m| m.session.provider_session_id.trim())
-                .filter(|s| !s.is_empty())
-            {
-                let _ = room_repo.update_session(
-                    &huddle.id,
-                    mid,
-                    &SessionPatch {
-                        fork_from_session_id: Some(parent_sid.to_string()),
-                        ..Default::default()
-                    },
-                );
-            }
-        }
+        // Clean-session huddle start (NO `fork_from_session_id`): forking a long-lived parent CLI
+        // session cold-prefills 200k-500k parent tokens with zero KV-cache hit per participant.
+        // Instead, each participant receives a compact read-only Parent-Room Memory Capsule
+        // (parent goal, blackboard, milestones, active-phase decisions, and personal Stage Reports)
+        // plus Lead-authorized read-only docs/ranges on their first huddle turn.
 
         let mut participants_json = Vec::new();
         participants_json.push(json!({
@@ -1367,18 +1351,29 @@ impl OrchestratorService {
                 let mut readonly_lead = lead.clone();
                 readonly_lead.sandbox_mode = "readonly".to_string();
                 let room_repo = RoomRepo::new(self.state.db.clone());
-                let synth_fork_sid = if !huddle.parent_room_id.trim().is_empty() {
-                    room_repo
-                        .get_session(&huddle.parent_room_id, &lead.id)
-                        .ok()
-                        .map(|s| s.provider_session_id.trim().to_string())
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or_default()
+                // Run synthesis on a clean disposable session (no parent session fork) with a
+                // compact parent goal/blackboard anchor prepended when available.
+                let synth_input_with_parent = if !huddle.parent_room_id.trim().is_empty() {
+                    if let Ok(Some(parent)) = room_repo.get(&huddle.parent_room_id) {
+                        if let Some(hdr) =
+                            build_huddle_synth_parent_header(&parent.active_goal, &parent.blackboard)
+                        {
+                            format!("{hdr}\n\n{synth_input}")
+                        } else {
+                            synth_input.clone()
+                        }
+                    } else {
+                        synth_input.clone()
+                    }
                 } else {
-                    String::new()
+                    synth_input.clone()
                 };
-                let synth_prompt =
-                    build_huddle_synthesize_prompt(&huddle.name, lead_name, &synth_input, locale);
+                let synth_prompt = build_huddle_synthesize_prompt(
+                    &huddle.name,
+                    lead_name,
+                    &synth_input_with_parent,
+                    locale,
+                );
                 emit_parent_status("thinking");
                 let turn = run_provider_turn(
                     &readonly_lead.provider,
@@ -1386,7 +1381,7 @@ impl OrchestratorService {
                     huddle,
                     &synth_prompt,
                     "",
-                    &synth_fork_sid,
+                    "",
                     &[],
                     HUDDLE_SYNTHESIS_TIMEOUT_SECS,
                     Some(&local_ctx),
@@ -1399,12 +1394,9 @@ impl OrchestratorService {
                 // strictly protecting live parent-room and active room sessions.
                 let synth_sid = turn.session_id.trim().to_string();
                 if !synth_sid.is_empty() {
-                    let mut protected = room_repo
+                    let protected = room_repo
                         .list_known_provider_session_ids()
                         .unwrap_or_default();
-                    if !synth_fork_sid.is_empty() {
-                        protected.insert(synth_fork_sid);
-                    }
                     let fallback_ws = default_workspace_dir();
                     let settings = SettingsRepo::new(self.state.db.clone())
                         .get(&fallback_ws)

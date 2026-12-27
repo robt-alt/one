@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 use crate::domain::activity::ExecutionStep;
+use crate::domain::usage::TurnUsage;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ProviderCapabilities {
@@ -154,6 +155,9 @@ pub struct ProviderTurnResult {
     pub denied_actions: Vec<String>,
     /// Normalized provider-agnostic execution steps collected during this turn.
     pub activity_steps: Vec<ExecutionStep>,
+    /// Optional provider-normalized token/cache/latency/session telemetry collected for this turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<TurnUsage>,
 }
 
 impl ProviderTurnResult {

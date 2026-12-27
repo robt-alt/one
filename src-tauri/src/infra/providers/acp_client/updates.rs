@@ -22,6 +22,10 @@ pub struct AcpTurnBuffer {
     /// Safety fallback preserving the most recent non-empty pre-tool text if the agent
     /// ends its turn immediately after a tool call without emitting trailing text.
     prev_segment_text: String,
+    /// Optional ACP `usage_update` telemetry fields reported during the turn.
+    pub context_used: Option<u64>,
+    pub context_size: Option<u64>,
+    pub cost_usd: Option<f64>,
 }
 
 impl AcpTurnBuffer {
@@ -130,6 +134,23 @@ pub fn apply_acp_session_update(params: &Value, buf: &mut AcpTurnBuffer) -> bool
             if buf.raw_text.trim().is_empty() && buf.activity != "planning" {
                 buf.activity = "planning".to_string();
                 return true;
+            }
+            false
+        }
+        "usage_update" => {
+            if let Some(used) = update.get("used").and_then(|v| v.as_u64()).filter(|&n| n > 0) {
+                buf.context_used = Some(used);
+            }
+            if let Some(size) = update.get("size").and_then(|v| v.as_u64()).filter(|&n| n > 0) {
+                buf.context_size = Some(size);
+            }
+            if let Some(cost) = update
+                .get("cost")
+                .and_then(|c| c.get("amount"))
+                .and_then(|v| v.as_f64())
+                .filter(|&c| c.is_finite() && c >= 0.0)
+            {
+                buf.cost_usd = Some(cost);
             }
             false
         }

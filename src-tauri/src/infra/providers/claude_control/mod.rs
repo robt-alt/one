@@ -29,6 +29,7 @@ use crate::infra::providers::stdio_rpc::{
     append_raw_line, write_json_line, ActiveTimeoutBudget, BufferedLineStream, StdioReadErr,
 };
 use crate::infra::providers::stream_decoder::{DefaultCliStreamDecoder, StreamEventDecoder};
+use crate::infra::providers::usage_collector::parse_claude_stream_usage;
 use crate::infra::providers::{StreamCallback, StreamProgress};
 use crate::shared::text::take_chars;
 
@@ -595,6 +596,7 @@ async fn run_claude_control_turn_once(
                             error_params: json!({ "provider": "claude", "seconds": cfg.timeout_secs }),
                             denied_actions,
                             activity_steps: steps,
+                            usage: None,
                         },
                         false,
                     )
@@ -914,6 +916,7 @@ async fn run_claude_control_turn_once(
                     error_params: json!({ "provider": "claude", "seconds": cfg.timeout_secs }),
                     denied_actions,
                     activity_steps: steps,
+                    usage: None,
                 },
                 false,
             )
@@ -973,6 +976,7 @@ async fn run_claude_control_turn_once(
                         retry_warm,
                     );
                 }
+                let wire_usage = parse_claude_stream_usage(&raw_stdout);
                 return (
                     ProviderTurnResult {
                         text: final_text,
@@ -984,6 +988,7 @@ async fn run_claude_control_turn_once(
                         error: String::new(),
                         denied_actions,
                         activity_steps: steps,
+                        usage: wire_usage,
                         ..Default::default()
                     },
                     false,
@@ -1037,6 +1042,7 @@ async fn run_claude_control_turn_once(
                 stderr
             };
 
+            let wire_usage = parse_claude_stream_usage(&raw_stdout);
             (
                 ProviderTurnResult {
                     text: final_text,
@@ -1048,6 +1054,7 @@ async fn run_claude_control_turn_once(
                     error: String::new(),
                     denied_actions,
                     activity_steps: steps,
+                    usage: wire_usage,
                     ..Default::default()
                 },
                 false,

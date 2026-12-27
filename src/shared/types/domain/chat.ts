@@ -22,12 +22,57 @@ export interface Agent {
   updated_at: number;
 }
 
+export interface SessionUsage {
+  model?: string;
+  turns: number;
+  calls: number;
+  input_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  output_tokens: number;
+  reasoning_tokens: number;
+  latest_input_tokens: number;
+  latest_cache_read_tokens: number;
+  latest_cache_write_tokens: number;
+  latest_output_tokens: number;
+  latest_reasoning_tokens: number;
+  context_window?: number | null;
+  context_usage_ratio?: number | null;
+  cost_usd: number;
+  credits: number;
+  updated_at: number;
+}
+
+export interface TurnUsage {
+  provider?: string;
+  model?: string;
+  calls: number;
+  latest_input_tokens: number;
+  latest_cache_read_tokens: number;
+  latest_cache_write_tokens: number;
+  latest_output_tokens: number;
+  latest_reasoning_tokens: number;
+  input_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  output_tokens: number;
+  reasoning_tokens: number;
+  context_window?: number | null;
+  context_usage_ratio?: number | null;
+  duration_ms: number;
+  ttft_ms?: number | null;
+  cost_usd?: number | null;
+  credits?: number | null;
+  session?: SessionUsage | null;
+}
+
 export interface RoomSession {
   provider_session_id: string;
   fork_from_session_id: string;
   turn_count: number;
   status: string;
   last_error: string;
+  session_usage?: SessionUsage | null;
 }
 
 export interface RoomMember extends Agent {

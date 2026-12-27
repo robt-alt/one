@@ -27,6 +27,7 @@ use crate::infra::providers::stdio_rpc::{
     append_raw_line, format_rpc_error, write_json_line, ActiveTimeoutBudget, BufferedLineStream,
     StdioReadErr,
 };
+use crate::infra::providers::usage_collector::parse_acp_wire_usage;
 use crate::infra::providers::{StreamCallback, StreamProgress};
 
 pub use interactions::{select_permission_outcome, select_permission_outcome_with_mcp};
@@ -1213,6 +1214,7 @@ async fn run_acp_turn_once(
                         error_params: json!({ "provider": cfg.provider_id, "seconds": cfg.timeout_secs }),
                         denied_actions: buf.denied_actions,
                         activity_steps: buf.steps,
+                        usage: None,
                     },
                     AcpRetrySignal::None,
                 ),
@@ -1318,6 +1320,7 @@ async fn run_acp_turn_once(
                     error_params: json!({ "provider": cfg.provider_id, "seconds": cfg.timeout_secs }),
                     denied_actions: buf.denied_actions,
                     activity_steps: buf.steps,
+                    usage: None,
                 },
                 AcpRetrySignal::None,
             )
@@ -1404,6 +1407,13 @@ async fn run_acp_turn_once(
                 teardown_acp_runtime(rt, false).await
             };
 
+            let wire_usage = parse_acp_wire_usage(
+                cfg.provider_id,
+                &prompt_res,
+                buf.context_used,
+                buf.context_size,
+                buf.cost_usd,
+            );
             (
                 ProviderTurnResult {
                     text: clean_text,
@@ -1415,6 +1425,7 @@ async fn run_acp_turn_once(
                     error: String::new(),
                     denied_actions: buf.denied_actions,
                     activity_steps: buf.steps,
+                    usage: wire_usage,
                     ..Default::default()
                 },
                 AcpRetrySignal::None,

@@ -317,6 +317,7 @@ fn main_group_roster_marks_shadowed_non_leads_as_huddle_only_bilingually() {
                 turn_count: 0,
                 status: "idle".into(),
                 last_error: String::new(),
+                session_usage: None,
             },
         }
     };
@@ -553,7 +554,72 @@ fn pointer_only_handoff_and_incremental_room_doc_toc_render_read_badges_bilingua
     assert!(prompt_zh.contains("【本群内文档增量更新"), "prompt_zh={prompt_zh}");
     assert!(prompt_zh.contains("你曾读v2→现v3"), "prompt_zh={prompt_zh}");
     assert!(
+        prompt_zh.contains("mode=\"outline\""),
+        "incremental TOC should remind agents to inspect outline first: {prompt_zh}"
+    );
+    assert!(
         !prompt_zh.contains("本回合可用工具"),
         "unchanged MCP tool catalog must be omitted on resume: {prompt_zh}"
+    );
+}
+
+#[test]
+fn room_doc_toc_shows_size_and_section_badges_only_for_large_or_structured_docs() {
+    let short_doc = RoomDoc {
+        id: 1,
+        room_id: "rm_1".into(),
+        title: "短备忘".into(),
+        category: "note".into(),
+        summary: "简短记录".into(),
+        content: "# 概述\n几行短内容".into(),
+        author_agent_id: "ag_1".into(),
+        author_name: "小芳".into(),
+        source_msg_id: None,
+        parent_doc_id: None,
+        relation: String::new(),
+        version: 1,
+        promoted_project_doc_id: None,
+        promoted_version: 0,
+        created_at: 0.0,
+        updated_at: 0.0,
+    };
+    let large_doc = RoomDoc {
+        id: 36,
+        room_id: "rm_1".into(),
+        title: "完整契约".into(),
+        category: "contract".into(),
+        summary: "结构化长文档".into(),
+        content: format!(
+            "# 1 背景\n{}\n## 2 数据表\n{}\n## 3 接口\n{}\n",
+            "正文段落".repeat(160),
+            "字段说明".repeat(160),
+            "接口约束".repeat(160),
+        ),
+        author_agent_id: "ag_2".into(),
+        author_name: "方案老李".into(),
+        source_msg_id: None,
+        parent_doc_id: None,
+        relation: String::new(),
+        version: 3,
+        promoted_project_doc_id: None,
+        promoted_version: 0,
+        created_at: 0.0,
+        updated_at: 0.0,
+    };
+
+    let zh_lines = build_room_doc_toc_lines(&[short_doc.clone(), large_doc.clone()], PromptLocale::ZhCn);
+    assert!(!zh_lines[0].contains("字"), "short doc should omit size badge: {}", zh_lines[0]);
+    assert!(
+        zh_lines[1].contains("k字·3节"),
+        "large structured doc should expose size+section badge: {}",
+        zh_lines[1]
+    );
+
+    let en_lines = build_room_doc_toc_lines(&[short_doc, large_doc], PromptLocale::EnUs);
+    assert!(!en_lines[0].contains("c·"), "short EN doc should omit size badge: {}", en_lines[0]);
+    assert!(
+        en_lines[1].contains("kc·3s"),
+        "large structured EN doc should expose size+section badge: {}",
+        en_lines[1]
     );
 }

@@ -3,6 +3,7 @@ use std::collections::HashMap;
 
 use crate::domain::agent::{normalize_role_key, Agent};
 use crate::domain::message::Message;
+use crate::domain::usage::SessionUsage;
 
 /// Maximum number of non-admin members sharing the same normalized role in a main group.
 pub const MAX_MEMBERS_PER_ROLE: usize = 4;
@@ -11,13 +12,15 @@ pub const CROSS_ROLE_HUDDLE_KEY: &str = "cross_role";
 /// Maximum number of invited participants (excluding the chairing Role Lead) in a huddle.
 pub const MAX_HUDDLE_INVITEES: usize = 4;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RoomSession {
     pub provider_session_id: String,
     pub fork_from_session_id: String,
     pub turn_count: i64,
     pub status: String,
     pub last_error: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_usage: Option<SessionUsage>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

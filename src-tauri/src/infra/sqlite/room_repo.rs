@@ -6,6 +6,7 @@ use crate::domain::orchestration::context_delta::ContextFingerprints;
 use crate::domain::room::{
     HuddleContextScope, Room, RoomMember, RoomSession, UpdateRoomInput,
 };
+use crate::domain::usage::SessionUsage;
 use crate::infra::sqlite::db::Database;
 use crate::shared::error::AppResult;
 use crate::shared::id::uid;
@@ -87,7 +88,8 @@ impl RoomRepo {
                 COALESCE(rs.fork_from_session_id, '') AS fork_from_session_id,
                 COALESCE(rs.turn_count, 0) AS turn_count,
                 COALESCE(rs.status, 'idle') AS session_status,
-                COALESCE(rs.last_error, '') AS last_error
+                COALESCE(rs.last_error, '') AS last_error,
+                COALESCE(rs.session_usage_json, '{}') AS session_usage_json
             FROM room_members rm
             JOIN agents a ON a.id = rm.agent_id
             LEFT JOIN room_sessions rs ON rs.room_id = rm.room_id AND rs.agent_id = rm.agent_id
@@ -118,6 +120,10 @@ impl RoomRepo {
                         turn_count: mr.get("turn_count")?,
                         status: mr.get("session_status")?,
                         last_error: mr.get("last_error")?,
+                        session_usage: mr
+                            .get::<_, String>("session_usage_json")
+                            .ok()
+                            .and_then(|raw| SessionUsage::from_json_lossy(&raw)),
                     },
                 })
             })?
@@ -980,17 +986,20 @@ impl RoomRepo {
         let row = conn
             .query_row(
                 r#"
-                SELECT provider_session_id, fork_from_session_id, turn_count, status, last_error
+                SELECT provider_session_id, fork_from_session_id, turn_count, status, last_error,
+                       COALESCE(session_usage_json, '{}')
                 FROM room_sessions WHERE room_id = ?1 AND agent_id = ?2
                 "#,
                 params![room_id, agent_id],
                 |r| {
+                    let usage_raw: String = r.get(5).unwrap_or_default();
                     Ok(RoomSession {
                         provider_session_id: r.get(0)?,
                         fork_from_session_id: r.get(1)?,
                         turn_count: r.get(2)?,
                         status: r.get(3)?,
                         last_error: r.get(4)?,
+                        session_usage: SessionUsage::from_json_lossy(&usage_raw),
                     })
                 },
             )
@@ -1001,6 +1010,7 @@ impl RoomRepo {
             turn_count: 0,
             status: "idle".to_string(),
             last_error: String::new(),
+            session_usage: None,
         }))
     }
 
@@ -1074,7 +1084,8 @@ impl RoomRepo {
                 ..Default::default()
             },
         )?;
-        self.save_context_fingerprints(room_id, agent_id, &ContextFingerprints::default())
+        self.save_context_fingerprints(room_id, agent_id, &ContextFingerprints::default())?;
+        self.save_session_usage(room_id, agent_id, &SessionUsage::default())
     }
 
     /// Start a fresh lightweight CLI session for every non-admin room member upon milestone split,
@@ -1098,6 +1109,7 @@ impl RoomRepo {
                 status = 'idle',
                 last_error = '',
                 context_fingerprints_json = '{}',
+                session_usage_json = '{}',
                 updated_at = ?1
             WHERE room_id = ?2
               AND (?3 = '' OR agent_id != ?3)
@@ -1243,6 +1255,7 @@ impl RoomRepo {
                 status = 'idle',
                 last_error = '',
                 context_fingerprints_json = '{}',
+                session_usage_json = '{}',
                 updated_at = ?1
             WHERE room_id = ?2 AND agent_id = ?3
             "#,
@@ -1274,6 +1287,45 @@ impl RoomRepo {
             .as_deref()
             .map(ContextFingerprints::from_json_lossy)
             .unwrap_or_default())
+    }
+
+    pub fn get_session_usage(&self, room_id: &str, agent_id: &str) -> AppResult<SessionUsage> {
+        let conn = self.db.lock();
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT COALESCE(session_usage_json, '{}') FROM room_sessions WHERE room_id = ?1 AND agent_id = ?2",
+                params![room_id, agent_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(raw
+            .as_deref()
+            .and_then(SessionUsage::from_json_lossy)
+            .unwrap_or_default())
+    }
+
+    pub fn save_session_usage(
+        &self,
+        room_id: &str,
+        agent_id: &str,
+        usage: &SessionUsage,
+    ) -> AppResult<()> {
+        let ts = now_epoch();
+        let json = usage.to_json();
+        let conn = self.db.lock();
+        conn.execute(
+            r#"
+            INSERT INTO room_sessions (
+                room_id, agent_id, provider_session_id, fork_from_session_id,
+                turn_count, status, last_error, session_usage_json, updated_at
+            ) VALUES (?1, ?2, '', '', 0, 'idle', '', ?3, ?4)
+            ON CONFLICT(room_id, agent_id) DO UPDATE SET
+                session_usage_json = excluded.session_usage_json,
+                updated_at = excluded.updated_at
+            "#,
+            params![room_id, agent_id, json, ts],
+        )?;
+        Ok(())
     }
 
     pub fn save_context_fingerprints(
