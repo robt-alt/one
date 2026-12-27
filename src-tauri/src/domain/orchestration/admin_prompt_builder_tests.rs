@@ -45,17 +45,17 @@ fn hop1_intent_rules_expose_orthogonal_axes_only_when_context_present() {
     assert!(rules_en_steps.contains("\"follow_up\""));
     assert!(!rules_en_steps.contains("\"others\""));
 
-    // Without pending handoff, `follow_up` covers picking/confirming prior speaker's options;
+    // Without pending handoff, `follow_up` covers agreeing/confirming/picking options;
     // with pending handoff, `follow_up` stays strictly orthogonal to `confirm_handoff`.
     let rules_zh_await =
         build_hop1_intent_rules(&roles, true, true, false, false, PromptLocale::ZhCn);
-    assert!(rules_zh_await.contains("拍板选定其选项/同意推进"));
-    assert!(!rules_zh_handoff.contains("拍板选定其选项/同意推进"));
+    assert!(rules_zh_await.contains("同意、确认、选选项"));
+    assert!(!rules_zh_handoff.contains("同意、确认、选选项"));
 
     let rules_en_await =
         build_hop1_intent_rules(&roles, true, true, false, false, PromptLocale::EnUs);
-    assert!(rules_en_await.contains("picking their offered option/approving to proceed"));
-    assert!(!rules_en_handoff.contains("picking their offered option/approving to proceed"));
+    assert!(rules_en_await.contains("agreeing, confirming, picking an option"));
+    assert!(!rules_en_handoff.contains("agreeing, confirming, picking an option"));
 }
 
 #[test]
@@ -65,12 +65,13 @@ fn format_hop1_prior_block_surfaces_awaiting_user_tail_unless_pending_handoff_ex
         prior_speaker_name: "设计小芳".into(),
         prior_summary: "刚拉上方案、设计几位主骨干重盘产品心智".into(),
         prior_awaiting_user: true,
-        prior_awaiting_tail: "请拍板：1. 先画 3 张核心主屏吗？（推荐：先出 3 张）".into(),
+        prior_awaiting_tail: "请拍板两个小问题：1. 先画 3 张核心主屏吗？（推荐：先出 3 张）".into(),
         ..Default::default()
     };
     let zh = format_hop1_prior_block(&awaiting_self, PromptLocale::ZhCn);
-    assert!(zh.contains("【上轮待用户拍板】ag_7(设计小芳) 正在等你确认：请拍板：1. 先画 3 张核心主屏吗？"));
+    assert!(zh.contains("【上轮待用户拍板】ag_7(设计小芳) 正在等你确认：请拍板两个小问题：1. 先画 3 张核心主屏吗？"));
     assert!(!zh.contains("刚拉上方案"));
+    assert!(zh.ends_with('\n') && !zh.ends_with("\n\n"));
 
     let en = format_hop1_prior_block(&awaiting_self, PromptLocale::EnUs);
     assert!(en.contains("[Awaiting User Decision] ag_7(设计小芳) is waiting for your confirmation:"));
@@ -102,4 +103,72 @@ fn format_hop1_prior_block_surfaces_awaiting_user_tail_unless_pending_handoff_ex
     };
     let zh_long = format_hop1_prior_block(&long_prior, PromptLocale::ZhCn);
     assert!(zh_long.contains("【上轮发言者】ag_7(设计小芳)：把发问题卡收成对话里的结构化形态｜末尾：第 1 步拍板"));
+}
+
+#[test]
+fn hop1_user_templates_place_roster_before_prior_speaker_adjacent_to_current_user_message() {
+    let prior = Hop1PriorContext {
+        prior_speaker_id: "ag_7".into(),
+        prior_speaker_name: "设计小芳".into(),
+        prior_summary: "已发起工单绘制 v8.1 进展看板双图".into(),
+        ..Default::default()
+    };
+    for (locale, id, roster_key, roster_hdr, prior_hdr, msg_hdr) in [
+        (
+            PromptLocale::ZhCn,
+            PromptId::AdminLocalHop1User,
+            "roster",
+            "【候选成员（用 key 选择）】",
+            "【上轮发言者】ag_7(设计小芳)",
+            "【当前用户消息】可以",
+        ),
+        (
+            PromptLocale::EnUs,
+            PromptId::AdminLocalHop1User,
+            "roster",
+            "[Candidates (pick by key)]",
+            "[Prior Speaker] ag_7(设计小芳)",
+            "[Current User Message] ok",
+        ),
+        (
+            PromptLocale::ZhCn,
+            PromptId::AdminCoarseHop1User,
+            "role_summary",
+            "【本群职责分工摘要】",
+            "【上轮发言者】ag_7(设计小芳)",
+            "【当前用户消息】可以",
+        ),
+        (
+            PromptLocale::EnUs,
+            PromptId::AdminCoarseHop1User,
+            "role_summary",
+            "[Available Roles Summary]",
+            "[Prior Speaker] ag_7(设计小芳)",
+            "[Current User Message] ok",
+        ),
+    ] {
+        let hist = format_hop1_prior_block(&prior, locale);
+        let root_text = if locale == PromptLocale::ZhCn { "可以" } else { "ok" };
+        let rendered = render_template(
+            id,
+            locale,
+            &[
+                ("history_block", &hist),
+                (roster_key, "- ag_2 | planning"),
+                ("extra_blocks", ""),
+                ("root_text", root_text),
+            ],
+        );
+        let p_roster = rendered.find(roster_hdr).expect("roster header missing");
+        let p_prior = rendered.find(prior_hdr).expect("prior header missing");
+        let p_msg = rendered.find(msg_hdr).expect("current user message missing");
+        assert!(
+            p_roster < p_prior && p_prior < p_msg,
+            "expected roster < prior < user_msg in {id:?} ({locale:?}):\n{rendered}"
+        );
+        assert!(
+            rendered.contains(&format!("{hist}{msg_hdr}")),
+            "prior speaker block should sit directly adjacent to current user message:\n{rendered}"
+        );
+    }
 }

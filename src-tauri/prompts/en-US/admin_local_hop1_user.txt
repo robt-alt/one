@@ -1,5 +1,5 @@
-{{history_block}}[Candidates (pick by key)]
+[Candidates (pick by key)]
 {{roster}}
 
-{{extra_blocks}}[Current User Message] {{root_text}}
+{{history_block}}{{extra_blocks}}[Current User Message] {{root_text}}
 Output JSON:

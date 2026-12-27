@@ -1,5 +1,5 @@
-{{history_block}}[Available Roles Summary]
+[Available Roles Summary]
 {{role_summary}}
 
-{{extra_blocks}}[Current User Message] {{root_text}}
+{{history_block}}{{extra_blocks}}[Current User Message] {{root_text}}
 Output JSON:

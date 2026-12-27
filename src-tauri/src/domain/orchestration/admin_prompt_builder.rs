@@ -239,7 +239,7 @@ pub fn format_hop1_prior_block(prior_ctx: &Hop1PriorContext, locale: PromptLocal
     if parts.is_empty() {
         String::new()
     } else {
-        format!("{}\n\n", parts.join("\n"))
+        format!("{}\n", parts.join("\n"))
     }
 }
 
@@ -517,38 +517,28 @@ pub fn build_admin_prompt(
 /// from direct follow-up pushback aimed at `[Prior Speaker]`.
 fn hop1_role_routing_hint(role_key: &str, locale: PromptLocale) -> &'static str {
     match (locale, role_key) {
-        (PromptLocale::ZhCn, "planning") => {
-            "新派架构设计、方案规划、模块边界或技术选型任务（不动手改代码）"
-        }
-        (PromptLocale::ZhCn, "execution") => {
-            "新派动手写代码、写脚本、修bug、改文件或跑命令落地任务"
-        }
-        (PromptLocale::ZhCn, "review") => {
-            "请专职评审角色审查方案或代码、排查漏洞风险或给出验收结论（不是直接反问刚发言者）"
-        }
-        (PromptLocale::ZhCn, "research") => "新派事实调研、查证数据或对比资料任务",
-        (PromptLocale::ZhCn, "creative") => "新派交互原型、视觉设计、文案或创意表达任务",
-        (PromptLocale::ZhCn, "companion") => {
-            "纯情绪陪伴、讲笑话、闲聊吐槽或加油打气（无专业工作任务）"
-        }
+        (PromptLocale::ZhCn, "planning") => "明确要求架构设计、产品方案规划或里程碑排期",
+        (PromptLocale::ZhCn, "execution") => "明确要求动手写代码、写脚本、修 bug、改文件或跑命令",
+        (PromptLocale::ZhCn, "review") => "明确请审查者审计代码/方案、查漏洞风险或把关验收",
+        (PromptLocale::ZhCn, "research") => "明确要求事实调研、查证数据或对比资料",
+        (PromptLocale::ZhCn, "creative") => "明确要求交互原型、视觉设计、文案或创意表达",
+        (PromptLocale::ZhCn, "companion") => "纯情绪陪伴、讲笑话或闲聊打气",
         (PromptLocale::EnUs, "planning") => {
-            "assigning a new architecture, planning, module boundary, or tech choice task (no coding)"
+            "explicitly asking for architecture, product planning, scoping, or milestones"
         }
         (PromptLocale::EnUs, "execution") => {
-            "assigning a new hands-on coding, scripting, bug-fixing, or file-editing task"
+            "explicitly asking to write code/scripts, fix bugs, edit files, or run commands"
         }
         (PromptLocale::EnUs, "review") => {
-            "asking a dedicated reviewer to audit a plan/code, find bugs/risks, or sign off (NOT pushing back directly on the prior speaker)"
+            "explicitly asking a reviewer to audit code/plans, find risks, or sign off"
         }
         (PromptLocale::EnUs, "research") => {
-            "assigning a new fact-checking or comparative research task"
+            "explicitly asking for fact-checking, data lookup, or comparative research"
         }
         (PromptLocale::EnUs, "creative") => {
-            "assigning a new UX, visual design, copywriting, or creative task"
+            "explicitly asking for UX prototypes, visual design, copywriting, or creative work"
         }
-        (PromptLocale::EnUs, "companion") => {
-            "pure emotional support, jokes, or casual banter with no specialist task"
-        }
+        (PromptLocale::EnUs, "companion") => "pure emotional support, jokes, or casual banter",
         _ => role_routing_hint(role_key, locale),
     }
 }
@@ -568,12 +558,12 @@ pub fn build_hop1_intent_rules(
             if include_non_task && has_prior_speaker {
                 if has_pending_handoff {
                     lines.push(
-                        "   - \"follow_up\"：直接回应【上轮发言者】（追问、质疑/反问其输出异常或不满、补充信息、要求其解释/修改/继续）"
+                        "   - \"follow_up\"：回应【上轮发言者】（追问、质疑、补充或让其先修改）"
                             .to_string(),
                     );
                 } else {
                     lines.push(
-                        "   - \"follow_up\"：直接回应【上轮发言者/待拍板者】（拍板选定其选项/同意推进、回答提问、追问、反问质疑或补充修改）"
+                        "   - \"follow_up\"：顺着【上轮发言者】继续对话（同意、确认、选选项、追问、质疑或对上轮内容提修改意见）"
                             .to_string(),
                     );
                 }
@@ -590,35 +580,33 @@ pub fn build_hop1_intent_rules(
                 }
                 if has_pending_handoff {
                     lines.push(
-                        "   - \"confirm_handoff\"：用户给出了上轮所问的决定/选择（如选定方案/语言/方向或同意推进），转交【待确认交接建议】；若用户在反问或质疑则选 follow_up"
+                        "   - \"confirm_handoff\"：拍板同意或选定选项，交由【待确认交接建议】推进"
                             .to_string(),
                     );
                 }
                 lines.push(
-                    "   - \"broadcast\"：向全群所有人打招呼问好、全员报到/介绍，或请所有人一起发表看法"
+                    "   - \"broadcast\"：面向全群所有人打招呼、报到/自我介绍，或请大家一起发表看法"
                         .to_string(),
                 );
                 if has_prior_speaker {
                     lines.push(
-                        "   - \"others\"：明确排除【上轮发言者】，征询其余专业成员意见"
+                        "   - \"others\"：明确排除【上轮发言者】，只问其余成员看法"
                             .to_string(),
                     );
                 }
-                lines.push(
-                    "   - \"no_reply\"：纯致谢/纯收到无新请求，或暂停/不用回复".to_string(),
-                );
+                lines.push("   - \"no_reply\"：暂停或不用回复".to_string());
             }
         }
         PromptLocale::EnUs => {
             if include_non_task && has_prior_speaker {
                 if has_pending_handoff {
                     lines.push(
-                        "   - \"follow_up\": replying directly to [Prior Speaker] (follow-up question, questioning/pushing back on their broken/incomplete reply, adding context, asking to explain/revise/continue)"
+                        "   - \"follow_up\": replying to [Prior Speaker] (follow-up question, pushback, clarification, or asking them to revise first)"
                             .to_string(),
                     );
                 } else {
                     lines.push(
-                        "   - \"follow_up\": replying directly to [Prior Speaker / Awaiting Decision] (picking their offered option/approving to proceed, answering their question, follow-up, pushback, or revising)"
+                        "   - \"follow_up\": continuing with [Prior Speaker] (agreeing, confirming, picking an option, follow-up, pushback, or requesting tweaks to their reply)"
                             .to_string(),
                     );
                 }
@@ -635,12 +623,12 @@ pub fn build_hop1_intent_rules(
                 }
                 if has_pending_handoff {
                     lines.push(
-                        "   - \"confirm_handoff\": user gave the requested decision/choice (e.g. picked an option/language or approved proceeding) to hand off to [Pending Handoff]; use follow_up if questioning/asking"
+                        "   - \"confirm_handoff\": approving or choosing an option to hand off to [Pending Handoff]"
                             .to_string(),
                     );
                 }
                 lines.push(
-                    "   - \"broadcast\": greeting the whole group, introductions, or asking everyone for input"
+                    "   - \"broadcast\": greeting the whole group, roll-call/introductions, or asking everyone for input"
                         .to_string(),
                 );
                 if has_prior_speaker {
@@ -649,10 +637,7 @@ pub fn build_hop1_intent_rules(
                             .to_string(),
                     );
                 }
-                lines.push(
-                    "   - \"no_reply\": bare thanks/ack with no request, or pause/no reply"
-                        .to_string(),
-                );
+                lines.push("   - \"no_reply\": pause or no reply needed".to_string());
             }
         }
     }

@@ -1,5 +1,5 @@
-{{history_block}}【候选成员（用 key 选择）】
+【候选成员（用 key 选择）】
 {{roster}}
 
-{{extra_blocks}}【当前用户消息】{{root_text}}
+{{history_block}}{{extra_blocks}}【当前用户消息】{{root_text}}
 输出 JSON：

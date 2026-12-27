@@ -1,5 +1,5 @@
-{{history_block}}【本群职责分工摘要】
+【本群职责分工摘要】
 {{role_summary}}
 
-{{extra_blocks}}【当前用户消息】{{root_text}}
+{{history_block}}{{extra_blocks}}【当前用户消息】{{root_text}}
 输出 JSON：
