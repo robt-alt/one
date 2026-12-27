@@ -98,6 +98,9 @@ pub struct AdminDecision {
     /// `<worker_role>`, `confirm_handoff`, `broadcast`, `others`, `no_reply`).
     /// Empty for Hop 2+ (`action`) and non-schema CLI admin prompts.
     pub declared_intent: String,
+    /// Raw resolved candidate IDs parsed from `agents`/`next` prior to `no_reply` suppression,
+    /// allowing downstream structural guards to detect contradictory `no_reply` + literal addressee.
+    pub raw_agent_ids: Vec<String>,
     /// Name of the final rule in the routing chain that produced or overrode this decision.
     pub matched_rule: String,
     /// Ordered step-by-step evaluation trace of every rule node run for this hop.
@@ -751,30 +754,38 @@ pub fn parse_admin_decision(
         name_display.insert(m.agent.id.clone(), disp);
     }
 
+    let mut raw_agent_ids = Vec::new();
+    let mut raw_seen = HashSet::new();
+    if let Some(arr) = payload
+        .get("agents")
+        .or_else(|| payload.get("next"))
+        .and_then(|v| v.as_array())
+    {
+        for item in arr {
+            if let Some(raw) = item.as_str() {
+                let trimmed = raw.trim().trim_start_matches('@');
+                let matched = by_key_or_name.get(trimmed).or_else(|| {
+                    let stripped = trimmed.trim_matches(['[', ']', '(', ')', '（', '）']);
+                    by_key_or_name.get(stripped)
+                });
+                if let Some(aid) = matched {
+                    if raw_seen.insert(aid.clone()) {
+                        raw_agent_ids.push(aid.clone());
+                    }
+                }
+            }
+        }
+    }
+
     let mut next_ids = Vec::new();
     let mut next_names = Vec::new();
     let mut seen = HashSet::new();
-    if action != "done" {
-        let selected_arr = payload
-            .get("agents")
-            .or_else(|| payload.get("next"))
-            .and_then(|v| v.as_array());
-        if let Some(arr) = selected_arr {
-            for item in arr {
-                if let Some(raw) = item.as_str() {
-                    let trimmed = raw.trim().trim_start_matches('@');
-                    let matched = by_key_or_name.get(trimmed).or_else(|| {
-                        let stripped = trimmed.trim_matches(['[', ']', '(', ')', '（', '）']);
-                        by_key_or_name.get(stripped)
-                    });
-                    if let Some(aid) = matched {
-                        if seen.insert(aid.clone()) {
-                            next_ids.push(aid.clone());
-                            if let Some(disp) = name_display.get(aid) {
-                                next_names.push(disp.clone());
-                            }
-                        }
-                    }
+    if action != "done" && declared_intent != "no_reply" {
+        for aid in &raw_agent_ids {
+            if seen.insert(aid.clone()) {
+                next_ids.push(aid.clone());
+                if let Some(disp) = name_display.get(aid) {
+                    next_names.push(disp.clone());
                 }
             }
         }
@@ -807,6 +818,7 @@ pub fn parse_admin_decision(
         session_id,
         session_refreshed,
         declared_intent,
+        raw_agent_ids,
         ..Default::default()
     }
 }

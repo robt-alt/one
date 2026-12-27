@@ -676,8 +676,12 @@ impl AdminPostRule for IntentResolutionGuardRule {
 
         // Grounded literal member names present in the model's selected `agents`,
         // ordered by earliest appearance in the user's message so the first-named leads.
-        let mut named_with_pos: Vec<(usize, &RoomMember)> = decision
-            .next_ids
+        let candidate_selected_ids: &[String] = if intent == "no_reply" && decision.next_ids.is_empty() {
+            &decision.raw_agent_ids
+        } else {
+            &decision.next_ids
+        };
+        let mut named_with_pos: Vec<(usize, &RoomMember)> = candidate_selected_ids
             .iter()
             .filter_map(|id| by_id.get(id.as_str()).copied())
             .filter_map(|m| {
