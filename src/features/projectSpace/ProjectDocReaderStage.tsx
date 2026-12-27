@@ -7,7 +7,9 @@ import { DocOutlineNav } from "@/features/projectSpace/editor/DocOutlineNav";
 import { extractOutlineFromMarkdown } from "@/features/projectSpace/editor/docOutline";
 import type { DocOutlineHeading } from "@/features/projectSpace/editor/types";
 import { ProjectSpaceChildGrid } from "@/features/projectSpace/ProjectSpaceChildGrid";
+import { ipc } from "@/shared/api/ipcClient";
 import type { ProjectDoc, Room } from "@/shared/types/domain";
+import { DocDiffPanel } from "@/shared/ui/DocDiffPanel";
 import { ChatRailIcon, OutlineIcon } from "@/shared/ui/Icons";
 import { MarkdownView } from "@/shared/ui/MarkdownView";
 import {
@@ -59,7 +61,16 @@ export const ProjectDocReaderStage: React.FC<ProjectDocReaderStageProps> = ({
 }) => {
   const { t } = useTranslation(["projectSpace", "common", "chat"]);
   const [readActiveHeadingIdx, setReadActiveHeadingIdx] = useState(0);
+  const [diffMode, setDiffMode] = useState(false);
   const readPaperRef = useRef<HTMLDivElement>(null);
+
+  const canViewDiff = doc.version > 1;
+
+  const listProjRevs = useCallback(() => ipc.listProjectDocRevisions(doc.id), [doc.id]);
+  const loadProjDiff = useCallback(
+    (fromVer: number, toVer: number) => ipc.diffProjectDocRevisions(doc.id, fromVer, toVer),
+    [doc.id]
+  );
 
   const sourceRoom = doc.source_room_id
     ? rooms.find((r) => r.id === doc.source_room_id) || null
@@ -71,6 +82,7 @@ export const ProjectDocReaderStage: React.FC<ProjectDocReaderStageProps> = ({
 
   useEffect(() => {
     setReadActiveHeadingIdx(0);
+    setDiffMode(false);
     if (readPaperRef.current) {
       readPaperRef.current.scrollTop = 0;
     }
@@ -114,10 +126,22 @@ export const ProjectDocReaderStage: React.FC<ProjectDocReaderStageProps> = ({
       <div className="pdoc-stage-topbar">
         <div className="pdoc-stage-topbar-left">
           {breadcrumb}
-          <span className="pinline-status-pill">
-            {t("projectSpace:docIdBadge", { id: doc.id })} ·{" "}
-            {t("projectSpace:versionBadge", { version: doc.version })}
-          </span>
+          {canViewDiff ? (
+            <button
+              type="button"
+              className={`pinline-status-pill is-clickable ${diffMode ? "is-active-diff" : ""}`}
+              title={t("chat:roomDocs.diff.toggleTip")}
+              onClick={() => setDiffMode((v) => !v)}
+            >
+              {t("projectSpace:docIdBadge", { id: doc.id })} ·{" "}
+              {t("projectSpace:versionBadge", { version: doc.version })}
+            </button>
+          ) : (
+            <span className="pinline-status-pill">
+              {t("projectSpace:docIdBadge", { id: doc.id })} ·{" "}
+              {t("projectSpace:versionBadge", { version: doc.version })}
+            </span>
+          )}
           {doc.has_draft && (
             <button
               type="button"
@@ -137,6 +161,16 @@ export const ProjectDocReaderStage: React.FC<ProjectDocReaderStageProps> = ({
         </div>
 
         <div className="pdoc-stage-topbar-right">
+          {canViewDiff && (
+            <button
+              type="button"
+              className={`pdoc-topbar-ghost-btn ${diffMode ? "is-active" : ""}`}
+              title={t("chat:roomDocs.diff.toggleTip")}
+              onClick={() => setDiffMode((v) => !v)}
+            >
+              {diffMode ? t("chat:roomDocs.diff.backToBody") : t("chat:roomDocs.diff.compareBtn")}
+            </button>
+          )}
           <button
             type="button"
             className="pdoc-topbar-ghost-btn"
@@ -257,7 +291,15 @@ export const ProjectDocReaderStage: React.FC<ProjectDocReaderStageProps> = ({
             )}
 
             <div className="pdoc-paper-body">
-              {doc.content.trim() ? (
+              {diffMode && canViewDiff ? (
+                <DocDiffPanel
+                  docId={doc.id}
+                  currentVersion={doc.version}
+                  listRevisions={listProjRevs}
+                  loadDiff={loadProjDiff}
+                  onClose={() => setDiffMode(false)}
+                />
+              ) : doc.content.trim() ? (
                 <MarkdownView content={doc.content} />
               ) : (
                 <button

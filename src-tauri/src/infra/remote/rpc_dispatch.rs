@@ -183,6 +183,20 @@ pub async fn dispatch(
             let svc = services.project_docs.clone();
             to_val(run_blocking(move || svc.delete(doc_id)).await?)
         }
+        "cmd_list_project_doc_revisions" => {
+            let doc_id = req_i64(&args, "docId", "doc_id")?;
+            let svc = services.project_docs.clone();
+            to_val(run_blocking(move || svc.list_revisions(doc_id)).await?)
+        }
+        "cmd_diff_project_doc_revisions" => {
+            let doc_id = req_i64(&args, "docId", "doc_id")?;
+            let from_version = req_i64(&args, "fromVersion", "from_version")?;
+            let to_version = req_i64(&args, "toVersion", "to_version")?;
+            let svc = services.project_docs.clone();
+            to_val(
+                run_blocking(move || svc.diff_revisions(doc_id, from_version, to_version)).await?,
+            )
+        }
 
         // Room Docs
         "cmd_list_room_docs" => {
@@ -217,6 +231,25 @@ pub async fn dispatch(
             to_val(
                 run_blocking(move || svc.promote_to_project_space(&room_id, doc_id, &input))
                     .await?,
+            )
+        }
+        "cmd_list_room_doc_revisions" => {
+            let room_id = req_str(&args, "roomId", "room_id")?;
+            let doc_id = req_i64(&args, "docId", "doc_id")?;
+            let svc = services.room_docs.clone();
+            to_val(run_blocking(move || svc.list_revisions(&room_id, doc_id)).await?)
+        }
+        "cmd_diff_room_doc_revisions" => {
+            let room_id = req_str(&args, "roomId", "room_id")?;
+            let doc_id = req_i64(&args, "docId", "doc_id")?;
+            let from_version = req_i64(&args, "fromVersion", "from_version")?;
+            let to_version = req_i64(&args, "toVersion", "to_version")?;
+            let svc = services.room_docs.clone();
+            to_val(
+                run_blocking(move || {
+                    svc.diff_revisions(&room_id, doc_id, from_version, to_version)
+                })
+                .await?,
             )
         }
 

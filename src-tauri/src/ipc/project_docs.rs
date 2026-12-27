@@ -1,6 +1,7 @@
 use tauri::State;
 
 use crate::application::AppServices;
+use crate::domain::doc_diff::{DocRevisionSummary, DocStructuredDiff};
 use crate::domain::project_doc::{CreateProjectDocInput, ProjectDoc, UpdateProjectDocInput};
 use crate::ipc::run_blocking;
 use crate::shared::error::AppResult;
@@ -82,4 +83,24 @@ pub async fn cmd_delete_project_doc(
 ) -> AppResult<bool> {
     let svc = services.project_docs.clone();
     run_blocking(move || svc.delete(doc_id)).await
+}
+
+#[tauri::command]
+pub async fn cmd_list_project_doc_revisions(
+    services: State<'_, AppServices>,
+    doc_id: i64,
+) -> AppResult<Vec<DocRevisionSummary>> {
+    let svc = services.project_docs.clone();
+    run_blocking(move || svc.list_revisions(doc_id)).await
+}
+
+#[tauri::command]
+pub async fn cmd_diff_project_doc_revisions(
+    services: State<'_, AppServices>,
+    doc_id: i64,
+    from_version: i64,
+    to_version: i64,
+) -> AppResult<DocStructuredDiff> {
+    let svc = services.project_docs.clone();
+    run_blocking(move || svc.diff_revisions(doc_id, from_version, to_version)).await
 }

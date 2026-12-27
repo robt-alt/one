@@ -1,5 +1,8 @@
 use std::sync::Arc;
 
+use crate::domain::doc_diff::{
+    compute_structured_doc_diff, DocRevision, DocRevisionSummary, DocStructuredDiff,
+};
 use crate::domain::project_doc::{CreateProjectDocInput, ProjectDoc, UpdateProjectDocInput};
 use crate::infra::sqlite::{
     project_doc_repo::ProjectDocRepo, room_doc_repo::RoomDocRepo, workspace_repo::WorkspaceRepo,
@@ -156,6 +159,64 @@ impl ProjectDocService {
             }
         }
         Ok(true)
+    }
+
+    pub fn list_revisions(&self, doc_id: i64) -> AppResult<Vec<DocRevisionSummary>> {
+        let Some(doc) = self.doc_repo.get(doc_id)? else {
+            return Err(AppError::not_found("project_doc.not_found"));
+        };
+        let mut revisions = self
+            .doc_repo
+            .list_revisions_in_root(&doc.root_workspace_id, doc_id, 50)?;
+        if !revisions.iter().any(|r| r.version == doc.version) {
+            revisions.push(project_doc_to_revision(&doc));
+        }
+        revisions.sort_by(|a, b| b.version.cmp(&a.version));
+        Ok(revisions.iter().map(DocRevision::to_summary).collect())
+    }
+
+    pub fn diff_revisions(
+        &self,
+        doc_id: i64,
+        from_version: i64,
+        to_version: i64,
+    ) -> AppResult<DocStructuredDiff> {
+        let Some(doc) = self.doc_repo.get(doc_id)? else {
+            return Err(AppError::not_found("project_doc.not_found"));
+        };
+        let old_rev = self
+            .resolve_revision(&doc, from_version)?
+            .ok_or_else(|| AppError::not_found("project_doc.revision_not_found"))?;
+        let new_rev = self
+            .resolve_revision(&doc, to_version)?
+            .ok_or_else(|| AppError::not_found("project_doc.revision_not_found"))?;
+        Ok(compute_structured_doc_diff(&old_rev, &new_rev))
+    }
+
+    fn resolve_revision(&self, doc: &ProjectDoc, version: i64) -> AppResult<Option<DocRevision>> {
+        if let Some(rev) =
+            self.doc_repo
+                .get_revision_in_root(&doc.root_workspace_id, doc.id, version)?
+        {
+            return Ok(Some(rev));
+        }
+        if version == doc.version {
+            return Ok(Some(project_doc_to_revision(doc)));
+        }
+        Ok(None)
+    }
+}
+
+fn project_doc_to_revision(doc: &ProjectDoc) -> DocRevision {
+    DocRevision {
+        doc_id: doc.id,
+        version: doc.version,
+        title: doc.title.clone(),
+        category: doc.category.clone(),
+        summary: doc.summary.clone(),
+        content: doc.content.clone(),
+        author_name: doc.author_name.clone(),
+        created_at: doc.updated_at,
     }
 }
 

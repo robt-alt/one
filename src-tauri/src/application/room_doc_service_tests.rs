@@ -257,3 +257,98 @@ fn legacy_room_docs_table_without_lineage_columns_migrates_cleanly() {
     assert!(docs[0].parent_doc_id.is_none());
     assert!(docs[0].relation.is_empty());
 }
+
+#[test]
+fn room_doc_and_project_doc_list_and_diff_revisions_cleanly() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(&dir.path().join("test_diff.sqlite3")).unwrap();
+    let bus: Arc<dyn EventBus> = Arc::new(NoopBus);
+    let project_docs = ProjectDocService::new(db.clone(), bus.clone());
+    let room_docs = RoomDocService::new(db.clone(), project_docs.clone(), bus);
+
+    let room = RoomRepo::new(db.clone())
+        .create(&NewRoomRecord {
+            name: "规范群".to_string(),
+            kind: "group".to_string(),
+            cwd: "/tmp".to_string(),
+            workspace_id: String::new(),
+            member_ids: vec![],
+            auto_relay: true,
+            admin_enabled: false,
+            ..Default::default()
+        })
+        .unwrap();
+
+    let v1 = room_docs
+        .create(
+            &room.id,
+            &CreateRoomDocInput {
+                title: "UI 设计规范".to_string(),
+                category: "design".to_string(),
+                summary: "v1 初版".to_string(),
+                content: "## 1. 布局\n- 左侧 220px 导航\n- 顶部提醒条\n".to_string(),
+                author_agent_id: "ag_ui".to_string(),
+                author_name: "设计小芳".to_string(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let promoted = room_docs
+        .promote_to_project_space(
+            &room.id,
+            v1.id,
+            &PromoteRoomDocInput {
+                workspace_id: String::new(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    let v2 = room_docs
+        .update(
+            &room.id,
+            v1.id,
+            &UpdateRoomDocInput {
+                summary: Some("v2 升级 52px 窄轨".to_string()),
+                content: Some("## 1. 布局\n- 左侧 52px 窄轨\n- 右下角 Toast\n".to_string()),
+                author_name: Some("设计小芳".to_string()),
+                bump_version: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(v2.version, 2);
+
+    let revs = room_docs.list_revisions(&room.id, v1.id).unwrap();
+    assert_eq!(revs.len(), 2);
+    assert_eq!(revs[0].version, 2);
+    assert_eq!(revs[1].version, 1);
+
+    let diff = room_docs.diff_revisions(&room.id, v1.id, 1, 2).unwrap();
+    assert_eq!(diff.status, "diff");
+    assert_eq!(diff.added_lines, 2);
+    assert_eq!(diff.removed_lines, 2);
+    assert_eq!(diff.meta_changes.len(), 1);
+    assert_eq!(diff.meta_changes[0].field, "summary");
+
+    // Sync update to project doc -> project doc now has v1 and v2 revisions as well.
+    let synced = room_docs
+        .promote_to_project_space(
+            &room.id,
+            v1.id,
+            &PromoteRoomDocInput {
+                workspace_id: promoted.project_doc.root_workspace_id.clone(),
+                target_project_doc_id: Some(promoted.project_doc.id),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let p_revs = project_docs.list_revisions(synced.project_doc.id).unwrap();
+    assert_eq!(p_revs.len(), 2);
+    let p_diff = project_docs
+        .diff_revisions(synced.project_doc.id, 1, 2)
+        .unwrap();
+    assert_eq!(p_diff.status, "diff");
+    assert_eq!(p_diff.added_lines, 2);
+    assert_eq!(p_diff.removed_lines, 2);
+}

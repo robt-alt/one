@@ -545,6 +545,25 @@
       "listBtn": "群文档（{{count}}）",
       "notFound": "该群内文档已不存在或已被删除"
     },
+    "diff": {
+      "title": "版本变更对比",
+      "compareBtn": "对比变更",
+      "backToBody": "返回正文",
+      "toggleTip": "查看历史版本的新旧变更对比（Diff）",
+      "pendingSyncTip": "点击对比上次同步版本与当前最新版之间的差异",
+      "latestTag": "最新",
+      "syncedTag": "上次同步",
+      "metaChangesTitle": "元信息变更",
+      "fieldTitle": "标题",
+      "fieldCategory": "分类",
+      "fieldSummary": "摘要",
+      "noHistory": "当前文档暂无更早的历史版本快照可供对比。",
+      "noContentChange": "所选两个版本的正文内容完全一致。",
+      "tooLargeNotice": "这两个版本之间正文重写幅度较大，无法按行折叠对比。",
+      "showFallback": "展开新旧原文对照",
+      "hideFallback": "收起新旧原文",
+      "loadFailed": "加载版本差异失败"
+    },
     "promote": {
       "modalTitle": "存入项目空间",
       "syncModalTitle": "同步更新到项目空间",

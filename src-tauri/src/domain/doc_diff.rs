@@ -11,8 +11,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::shared::text::take_chars;
 
-/// Maximum edit distance explored by Myers diff before falling back to full document delivery.
+/// Maximum edit distance explored by Myers diff before falling back to full document delivery
+/// in agent token-saving mode.
 const MAX_MYERS_EDIT_DISTANCE: usize = 400;
+/// Higher edit distance budget for interactive human UI diff inspection so large spec rewrites
+/// still produce exact line-by-line hunks.
+const UI_MAX_MYERS_EDIT_DISTANCE: usize = 2000;
 /// Lines of surrounding context kept above and below each diff hunk.
 const DIFF_CONTEXT_LINES: usize = 3;
 /// Documents shorter than this threshold are delivered in full in `Auto` mode since a diff
@@ -34,6 +38,83 @@ pub struct DocRevision {
     pub content: String,
     pub author_name: String,
     pub created_at: f64,
+}
+
+/// Lightweight version list entry for UI revision selectors (omits full Markdown body).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DocRevisionSummary {
+    pub doc_id: i64,
+    pub version: i64,
+    pub title: String,
+    pub category: String,
+    pub summary: String,
+    pub author_name: String,
+    pub created_at: f64,
+    pub char_count: usize,
+}
+
+impl DocRevision {
+    pub fn to_summary(&self) -> DocRevisionSummary {
+        DocRevisionSummary {
+            doc_id: self.doc_id,
+            version: self.version,
+            title: self.title.clone(),
+            category: self.category.clone(),
+            summary: self.summary.clone(),
+            author_name: self.author_name.clone(),
+            created_at: self.created_at,
+            char_count: self.content.chars().filter(|c| !c.is_whitespace()).count(),
+        }
+    }
+}
+
+/// Structured metadata change between two document revisions (title / category / summary).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DocDiffMetaChange {
+    pub field: String,
+    pub old_value: String,
+    pub new_value: String,
+}
+
+/// Single rendered line inside a structured diff hunk.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DocDiffLine {
+    /// `"context" | "add" | "del"`
+    pub kind: String,
+    pub old_line: Option<usize>,
+    pub new_line: Option<usize>,
+    pub text: String,
+}
+
+/// Contiguous unified diff hunk with optional nearest Markdown heading anchor.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DocDiffHunk {
+    pub old_start: usize,
+    pub old_count: usize,
+    pub new_start: usize,
+    pub new_count: usize,
+    pub heading: Option<String>,
+    pub lines: Vec<DocDiffLine>,
+}
+
+/// Structured version diff payload consumed by frontend document readers.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DocStructuredDiff {
+    pub doc_id: i64,
+    pub from_version: i64,
+    pub to_version: i64,
+    pub from_author: String,
+    pub to_author: String,
+    pub from_created_at: f64,
+    pub to_created_at: f64,
+    pub meta_changes: Vec<DocDiffMetaChange>,
+    /// `"unchanged" | "diff" | "too_large"`
+    pub status: String,
+    pub added_lines: usize,
+    pub removed_lines: usize,
+    pub hunks: Vec<DocDiffHunk>,
+    pub fallback_old_content: Option<String>,
+    pub fallback_new_content: Option<String>,
 }
 
 /// Requested delivery mode for `read_room_doc` / `read_project_doc`.
@@ -102,6 +183,14 @@ fn normalize_lines(text: &str) -> Vec<String> {
 /// after stripping identical leading/trailing lines. Returns `None` if edit distance exceeds
 /// `MAX_MYERS_EDIT_DISTANCE`.
 pub(crate) fn compute_edit_ops(old_lines: &[String], new_lines: &[String]) -> Option<Vec<EditOp>> {
+    compute_edit_ops_with_limit(old_lines, new_lines, MAX_MYERS_EDIT_DISTANCE)
+}
+
+fn compute_edit_ops_with_limit(
+    old_lines: &[String],
+    new_lines: &[String],
+    max_edit_distance: usize,
+) -> Option<Vec<EditOp>> {
     let old_len = old_lines.len();
     let new_len = new_lines.len();
 
@@ -137,7 +226,7 @@ pub(crate) fn compute_edit_ops(old_lines: &[String], new_lines: &[String]) -> Op
             ops.push(EditOp::Delete(prefix + i));
         }
     } else {
-        let max_d = (n + m).min(MAX_MYERS_EDIT_DISTANCE);
+        let max_d = (n + m).min(max_edit_distance);
         let offset = max_d as isize;
         let mut v = vec![0usize; 2 * max_d + 1];
         let mut trace: Vec<Vec<usize>> = Vec::with_capacity(max_d + 1);
@@ -376,6 +465,177 @@ pub fn compute_doc_diff(old_rev: &DocRevision, new_rev: &DocRevision) -> DocDiff
         added_lines: total_added,
         removed_lines: total_removed,
     }
+}
+
+/// Compute a structured diff between two document revisions for frontend visual diff rendering.
+pub fn compute_structured_doc_diff(old_rev: &DocRevision, new_rev: &DocRevision) -> DocStructuredDiff {
+    let mut meta_changes = Vec::new();
+    if old_rev.title.trim() != new_rev.title.trim() {
+        meta_changes.push(DocDiffMetaChange {
+            field: "title".to_string(),
+            old_value: old_rev.title.trim().to_string(),
+            new_value: new_rev.title.trim().to_string(),
+        });
+    }
+    if old_rev.category.trim() != new_rev.category.trim() {
+        meta_changes.push(DocDiffMetaChange {
+            field: "category".to_string(),
+            old_value: old_rev.category.trim().to_string(),
+            new_value: new_rev.category.trim().to_string(),
+        });
+    }
+    if old_rev.summary.trim() != new_rev.summary.trim() {
+        meta_changes.push(DocDiffMetaChange {
+            field: "summary".to_string(),
+            old_value: old_rev.summary.trim().to_string(),
+            new_value: new_rev.summary.trim().to_string(),
+        });
+    }
+
+    let base_result = |status: &str| DocStructuredDiff {
+        doc_id: new_rev.doc_id,
+        from_version: old_rev.version,
+        to_version: new_rev.version,
+        from_author: old_rev.author_name.clone(),
+        to_author: new_rev.author_name.clone(),
+        from_created_at: old_rev.created_at,
+        to_created_at: new_rev.created_at,
+        meta_changes: meta_changes.clone(),
+        status: status.to_string(),
+        added_lines: 0,
+        removed_lines: 0,
+        hunks: Vec::new(),
+        fallback_old_content: None,
+        fallback_new_content: None,
+    };
+
+    let old_lines = normalize_lines(old_rev.content.trim());
+    let new_lines = normalize_lines(new_rev.content.trim());
+    if old_lines == new_lines {
+        return base_result("unchanged");
+    }
+
+    let Some(ops) = compute_edit_ops_with_limit(&old_lines, &new_lines, UI_MAX_MYERS_EDIT_DISTANCE)
+    else {
+        let mut out = base_result("too_large");
+        out.removed_lines = old_lines.len();
+        out.added_lines = new_lines.len();
+        out.fallback_old_content = Some(old_rev.content.clone());
+        out.fallback_new_content = Some(new_rev.content.clone());
+        return out;
+    };
+
+    let mut change_ranges: Vec<(usize, usize)> = Vec::new();
+    let mut i = 0usize;
+    while i < ops.len() {
+        if matches!(ops[i], EditOp::Equal(_, _)) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < ops.len() && !matches!(ops[i], EditOp::Equal(_, _)) {
+            i += 1;
+        }
+        let end = i;
+        if let Some(last) = change_ranges.last_mut() {
+            if start <= last.1 + DIFF_CONTEXT_LINES * 2 {
+                last.1 = end;
+            } else {
+                change_ranges.push((start, end));
+            }
+        } else {
+            change_ranges.push((start, end));
+        }
+    }
+
+    if change_ranges.is_empty() {
+        return base_result("unchanged");
+    }
+
+    let mut hunks: Vec<DocDiffHunk> = Vec::with_capacity(change_ranges.len());
+    let mut total_added = 0usize;
+    let mut total_removed = 0usize;
+
+    for (chg_start, chg_end) in change_ranges {
+        let h_start = chg_start.saturating_sub(DIFF_CONTEXT_LINES);
+        let h_end = (chg_end + DIFF_CONTEXT_LINES).min(ops.len());
+        let slice = &ops[h_start..h_end];
+
+        let mut old_start: Option<usize> = None;
+        let mut new_start: Option<usize> = None;
+        let mut old_count = 0usize;
+        let mut new_count = 0usize;
+        let mut lines: Vec<DocDiffLine> = Vec::with_capacity(slice.len());
+
+        for &op in slice {
+            match op {
+                EditOp::Equal(oi, ni) => {
+                    if old_start.is_none() {
+                        old_start = Some(oi + 1);
+                    }
+                    if new_start.is_none() {
+                        new_start = Some(ni + 1);
+                    }
+                    old_count += 1;
+                    new_count += 1;
+                    lines.push(DocDiffLine {
+                        kind: "context".to_string(),
+                        old_line: Some(oi + 1),
+                        new_line: Some(ni + 1),
+                        text: new_lines[ni].clone(),
+                    });
+                }
+                EditOp::Delete(oi) => {
+                    if old_start.is_none() {
+                        old_start = Some(oi + 1);
+                    }
+                    old_count += 1;
+                    total_removed += 1;
+                    lines.push(DocDiffLine {
+                        kind: "del".to_string(),
+                        old_line: Some(oi + 1),
+                        new_line: None,
+                        text: old_lines[oi].clone(),
+                    });
+                }
+                EditOp::Insert(ni) => {
+                    if new_start.is_none() {
+                        new_start = Some(ni + 1);
+                    }
+                    new_count += 1;
+                    total_added += 1;
+                    lines.push(DocDiffLine {
+                        kind: "add".to_string(),
+                        old_line: None,
+                        new_line: Some(ni + 1),
+                        text: new_lines[ni].clone(),
+                    });
+                }
+            }
+        }
+
+        let heading = new_start
+            .and_then(|ln| nearest_markdown_heading(&new_lines, ln.saturating_sub(1)))
+            .or_else(|| {
+                old_start.and_then(|ln| nearest_markdown_heading(&old_lines, ln.saturating_sub(1)))
+            })
+            .map(|h| take_chars(h, 80));
+
+        hunks.push(DocDiffHunk {
+            old_start: old_start.unwrap_or(0),
+            old_count,
+            new_start: new_start.unwrap_or(0),
+            new_count,
+            heading,
+            lines,
+        });
+    }
+
+    let mut out = base_result("diff");
+    out.added_lines = total_added;
+    out.removed_lines = total_removed;
+    out.hunks = hunks;
+    out
 }
 
 /// Format a document read response applying version-aware diff delivery:

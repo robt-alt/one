@@ -72,6 +72,56 @@ export interface PromoteRoomDocResult {
   project_doc: ProjectDoc;
 }
 
+export interface DocRevisionSummary {
+  doc_id: number;
+  version: number;
+  title: string;
+  category: string;
+  summary: string;
+  author_name: string;
+  created_at: number;
+  char_count: number;
+}
+
+export interface DocDiffMetaChange {
+  field: "title" | "category" | "summary" | string;
+  old_value: string;
+  new_value: string;
+}
+
+export interface DocDiffLine {
+  kind: "context" | "add" | "del" | string;
+  old_line: number | null;
+  new_line: number | null;
+  text: string;
+}
+
+export interface DocDiffHunk {
+  old_start: number;
+  old_count: number;
+  new_start: number;
+  new_count: number;
+  heading: string | null;
+  lines: DocDiffLine[];
+}
+
+export interface DocStructuredDiff {
+  doc_id: number;
+  from_version: number;
+  to_version: number;
+  from_author: string;
+  to_author: string;
+  from_created_at: number;
+  to_created_at: number;
+  meta_changes: DocDiffMetaChange[];
+  status: "unchanged" | "diff" | "too_large" | string;
+  added_lines: number;
+  removed_lines: number;
+  hunks: DocDiffHunk[];
+  fallback_old_content: string | null;
+  fallback_new_content: string | null;
+}
+
 export interface RoomDocDockTarget {
   roomId: string;
   docId: number;

@@ -1,6 +1,7 @@
 use tauri::State;
 
 use crate::application::AppServices;
+use crate::domain::doc_diff::{DocRevisionSummary, DocStructuredDiff};
 use crate::domain::room_doc::{
     CreateRoomDocInput, PromoteRoomDocInput, PromoteRoomDocResult, RoomDoc, UpdateRoomDocInput,
 };
@@ -56,4 +57,26 @@ pub async fn cmd_promote_room_doc(
 ) -> AppResult<PromoteRoomDocResult> {
     let svc = services.room_docs.clone();
     run_blocking(move || svc.promote_to_project_space(&room_id, doc_id, &input)).await
+}
+
+#[tauri::command]
+pub async fn cmd_list_room_doc_revisions(
+    services: State<'_, AppServices>,
+    room_id: String,
+    doc_id: i64,
+) -> AppResult<Vec<DocRevisionSummary>> {
+    let svc = services.room_docs.clone();
+    run_blocking(move || svc.list_revisions(&room_id, doc_id)).await
+}
+
+#[tauri::command]
+pub async fn cmd_diff_room_doc_revisions(
+    services: State<'_, AppServices>,
+    room_id: String,
+    doc_id: i64,
+    from_version: i64,
+    to_version: i64,
+) -> AppResult<DocStructuredDiff> {
+    let svc = services.room_docs.clone();
+    run_blocking(move || svc.diff_revisions(&room_id, doc_id, from_version, to_version)).await
 }

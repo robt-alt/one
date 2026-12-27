@@ -1,6 +1,9 @@
 use std::sync::Arc;
 
 use crate::application::project_doc_service::ProjectDocService;
+use crate::domain::doc_diff::{
+    compute_structured_doc_diff, DocRevision, DocRevisionSummary, DocStructuredDiff,
+};
 use crate::domain::project_doc::{CreateProjectDocInput, UpdateProjectDocInput};
 use crate::domain::room_doc::{
     CreateRoomDocInput, PromoteRoomDocInput, PromoteRoomDocResult, RoomDoc, UpdateRoomDocInput,
@@ -40,6 +43,96 @@ impl RoomDocService {
 
     pub fn get(&self, room_id: &str, doc_id: i64) -> AppResult<Option<RoomDoc>> {
         self.doc_repo.get_in_room(room_id, doc_id)
+    }
+
+    pub fn list_revisions(
+        &self,
+        room_id: &str,
+        doc_id: i64,
+    ) -> AppResult<Vec<DocRevisionSummary>> {
+        let Some(doc) = self.doc_repo.get_in_room(room_id, doc_id)? else {
+            return Err(AppError::not_found("room_doc.not_found"));
+        };
+        let mut revisions = self.doc_repo.list_revisions_in_room(room_id, doc_id, 50)?;
+        if !revisions.iter().any(|r| r.version == doc.version) {
+            revisions.push(room_doc_to_revision(&doc));
+        }
+        // Defensive fallback for legacy promoted docs whose baseline snapshot pre-dated
+        // `room_doc_revisions`: surface the linked Project Space copy at `promoted_version`.
+        if let Some(pid) = doc.promoted_project_doc_id {
+            if doc.promoted_version > 0
+                && doc.promoted_version < doc.version
+                && !revisions.iter().any(|r| r.version == doc.promoted_version)
+            {
+                if let Ok(Some(pdoc)) = self.project_doc_repo.get(pid) {
+                    revisions.push(DocRevision {
+                        doc_id: doc.id,
+                        version: doc.promoted_version,
+                        title: pdoc.title,
+                        category: pdoc.category,
+                        summary: pdoc.summary,
+                        content: pdoc.content,
+                        author_name: pdoc.author_name,
+                        created_at: pdoc.updated_at,
+                    });
+                }
+            }
+        }
+        revisions.sort_by(|a, b| b.version.cmp(&a.version));
+        Ok(revisions.iter().map(DocRevision::to_summary).collect())
+    }
+
+    pub fn diff_revisions(
+        &self,
+        room_id: &str,
+        doc_id: i64,
+        from_version: i64,
+        to_version: i64,
+    ) -> AppResult<DocStructuredDiff> {
+        let Some(doc) = self.doc_repo.get_in_room(room_id, doc_id)? else {
+            return Err(AppError::not_found("room_doc.not_found"));
+        };
+        let old_rev = self
+            .resolve_revision(room_id, &doc, from_version)?
+            .ok_or_else(|| AppError::not_found("room_doc.revision_not_found"))?;
+        let new_rev = self
+            .resolve_revision(room_id, &doc, to_version)?
+            .ok_or_else(|| AppError::not_found("room_doc.revision_not_found"))?;
+        Ok(compute_structured_doc_diff(&old_rev, &new_rev))
+    }
+
+    fn resolve_revision(
+        &self,
+        room_id: &str,
+        doc: &RoomDoc,
+        version: i64,
+    ) -> AppResult<Option<DocRevision>> {
+        if let Some(rev) = self
+            .doc_repo
+            .get_revision_in_room(room_id, doc.id, version)?
+        {
+            return Ok(Some(rev));
+        }
+        if version == doc.version {
+            return Ok(Some(room_doc_to_revision(doc)));
+        }
+        if let Some(pid) = doc.promoted_project_doc_id {
+            if version == doc.promoted_version {
+                if let Some(pdoc) = self.project_doc_repo.get(pid)? {
+                    return Ok(Some(DocRevision {
+                        doc_id: doc.id,
+                        version,
+                        title: pdoc.title,
+                        category: pdoc.category,
+                        summary: pdoc.summary,
+                        content: pdoc.content,
+                        author_name: pdoc.author_name,
+                        created_at: pdoc.updated_at,
+                    }));
+                }
+            }
+        }
+        Ok(None)
     }
 
     pub fn create(&self, room_id: &str, input: &CreateRoomDocInput) -> AppResult<RoomDoc> {
@@ -198,6 +291,19 @@ impl RoomDocService {
             docs,
         });
         Ok(())
+    }
+}
+
+fn room_doc_to_revision(doc: &RoomDoc) -> DocRevision {
+    DocRevision {
+        doc_id: doc.id,
+        version: doc.version,
+        title: doc.title.clone(),
+        category: doc.category.clone(),
+        summary: doc.summary.clone(),
+        content: doc.content.clone(),
+        author_name: doc.author_name.clone(),
+        created_at: doc.updated_at,
     }
 }
 

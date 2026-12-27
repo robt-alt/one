@@ -18,6 +18,7 @@ import type { DocOutlineHeading } from "@/features/projectSpace/editor/types";
 import { ipc } from "@/shared/api/ipcClient";
 import type { ProjectDocCategory, Room, RoomDoc } from "@/shared/types/domain";
 import { CopyButton } from "@/shared/ui/CopyButton";
+import { DocDiffPanel } from "@/shared/ui/DocDiffPanel";
 import {
   BookOpenIcon,
   ChatRailIcon,
@@ -432,6 +433,7 @@ export const RoomDocDock: React.FC<RoomDocDockProps> = ({ room, docId, onCollaps
 
   const [showList, setShowList] = useState(false);
   const [editing, setEditing] = useState(false);
+  const [diffMode, setDiffMode] = useState(false);
   const [loading, setLoading] = useState(false);
   const [editingLineage, setEditingLineage] = useState(false);
   const [savingLineage, setSavingLineage] = useState(false);
@@ -459,11 +461,22 @@ export const RoomDocDock: React.FC<RoomDocDockProps> = ({ room, docId, onCollaps
 
   useEffect(() => {
     setShowList(false);
+    setDiffMode(false);
     setEditingLineage(false);
     setEditing(Boolean(doc && !doc.content.trim() && !isDissolved));
     // Reset only when switching to another doc ID.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [docId, room.id]);
+
+  const listRoomRevs = useCallback(
+    () => ipc.listRoomDocRevisions(room.id, docId),
+    [room.id, docId]
+  );
+  const loadRoomDiff = useCallback(
+    (fromVer: number, toVer: number) =>
+      ipc.diffRoomDocRevisions(room.id, docId, fromVer, toVer),
+    [room.id, docId]
+  );
 
   const handleUpdateLineage = async (
     nextParentId: number | null,
@@ -556,6 +569,14 @@ export const RoomDocDock: React.FC<RoomDocDockProps> = ({ room, docId, onCollaps
   const isPromotedSynced = Boolean(
     doc && doc.promoted_project_doc_id !== null && !hasUnpromotedUpdates
   );
+  const canViewDiff = Boolean(doc && doc.version > 1);
+
+  const toggleDiffMode = () => {
+    if (!canViewDiff) return;
+    setShowList(false);
+    setEditing(false);
+    setDiffMode((v) => !v);
+  };
 
   return (
     <div className="pspace-dock">
@@ -563,24 +584,50 @@ export const RoomDocDock: React.FC<RoomDocDockProps> = ({ room, docId, onCollaps
         <div className="pspace-drawer-title" title={doc?.title || t("chat:roomDocs.dock.headerTitle")}>
           <FileTextIcon size={15} />
           <h3>{t("chat:roomDocs.dock.headerTitle")}</h3>
-          {doc && <span className="pspace-meta-chip">v{doc.version}</span>}
-          {doc && (
-            <span
-              className={`msg-room-doc-status ${
-                hasUnpromotedUpdates
-                  ? "is-stale"
+          {doc &&
+            (canViewDiff ? (
+              <button
+                type="button"
+                className={`pspace-meta-chip is-clickable ${diffMode ? "is-active" : ""}`}
+                title={t("chat:roomDocs.diff.toggleTip")}
+                onClick={toggleDiffMode}
+              >
+                v{doc.version}
+              </button>
+            ) : (
+              <span className="pspace-meta-chip">v{doc.version}</span>
+            ))}
+          {doc &&
+            (hasUnpromotedUpdates && canViewDiff ? (
+              <button
+                type="button"
+                className={`msg-room-doc-status is-stale is-clickable ${diffMode ? "is-active" : ""}`}
+                title={t("chat:roomDocs.diff.pendingSyncTip")}
+                onClick={() => {
+                  setShowList(false);
+                  setEditing(false);
+                  setDiffMode(true);
+                }}
+              >
+                {t("chat:roomDocs.statusPendingSync")}
+              </button>
+            ) : (
+              <span
+                className={`msg-room-doc-status ${
+                  hasUnpromotedUpdates
+                    ? "is-stale"
+                    : isPromotedSynced
+                      ? "is-promoted"
+                      : "is-room-only"
+                }`}
+              >
+                {hasUnpromotedUpdates
+                  ? t("chat:roomDocs.statusPendingSync")
                   : isPromotedSynced
-                    ? "is-promoted"
-                    : "is-room-only"
-              }`}
-            >
-              {hasUnpromotedUpdates
-                ? t("chat:roomDocs.statusPendingSync")
-                : isPromotedSynced
-                  ? t("chat:roomDocs.statusPromoted")
-                  : t("chat:roomDocs.statusRoomOnly")}
-            </span>
-          )}
+                    ? t("chat:roomDocs.statusPromoted")
+                    : t("chat:roomDocs.statusRoomOnly")}
+              </span>
+            ))}
         </div>
 
         <div className="pspace-dock-head-acts">
@@ -684,12 +731,25 @@ export const RoomDocDock: React.FC<RoomDocDockProps> = ({ room, docId, onCollaps
                 )}
               </div>
               <div className="rdoc-dock-bar-right">
+                {canViewDiff && (
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${diffMode ? "is-active-diff" : ""}`}
+                    title={t("chat:roomDocs.diff.toggleTip")}
+                    onClick={toggleDiffMode}
+                  >
+                    {diffMode ? t("chat:roomDocs.diff.backToBody") : t("chat:roomDocs.diff.compareBtn")}
+                  </button>
+                )}
                 <CopyButton text={doc.content} className="btn btn-sm" />
                 {!isDissolved && (
                   <button
                     type="button"
                     className="btn btn-sm"
-                    onClick={() => setEditing(true)}
+                    onClick={() => {
+                      setDiffMode(false);
+                      setEditing(true);
+                    }}
                   >
                     {t("common:actions.edit")}
                   </button>
@@ -856,13 +916,30 @@ export const RoomDocDock: React.FC<RoomDocDockProps> = ({ room, docId, onCollaps
                 </div>
               )}
 
-              {doc.summary && (
-                <div className="rdoc-dock-summary-box">{doc.summary}</div>
-              )}
+              {diffMode && canViewDiff ? (
+                <DocDiffPanel
+                  docId={doc.id}
+                  currentVersion={doc.version}
+                  defaultFromVersion={hasUnpromotedUpdates ? doc.promoted_version : null}
+                  promotedVersion={
+                    doc.promoted_project_doc_id !== null ? doc.promoted_version : null
+                  }
+                  listRevisions={listRoomRevs}
+                  loadDiff={loadRoomDiff}
+                  onClose={() => setDiffMode(false)}
+                  compact
+                />
+              ) : (
+                <>
+                  {doc.summary && (
+                    <div className="rdoc-dock-summary-box">{doc.summary}</div>
+                  )}
 
-              <div className="rdoc-dock-markdown">
-                <MarkdownView content={doc.content} baseCwd={room.cwd} />
-              </div>
+                  <div className="rdoc-dock-markdown">
+                    <MarkdownView content={doc.content} baseCwd={room.cwd} />
+                  </div>
+                </>
+              )}
             </div>
           </div>
         )}

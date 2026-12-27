@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
@@ -13,6 +13,7 @@ import type {
   ProjectDocNodeType,
   Room,
 } from "@/shared/types/domain";
+import { DocDiffPanel } from "@/shared/ui/DocDiffPanel";
 import {
   BookOpenIcon,
   ChatRailIcon,
@@ -65,6 +66,7 @@ export const ProjectSpaceDock: React.FC<ProjectSpaceDockProps> = ({ room, onColl
   const [catFilter, setCatFilter] = useState<"all" | ProjectDocCategory>("all");
   const [editingDocId, setEditingDocId] = useState<number | null>(null);
   const [justCreatedDocId, setJustCreatedDocId] = useState<number | null>(null);
+  const [diffMode, setDiffMode] = useState(false);
   const creatingDocRef = useRef(false);
   const [dockShowToc, setDockShowToc] = useState(false);
 
@@ -96,12 +98,26 @@ export const ProjectSpaceDock: React.FC<ProjectSpaceDockProps> = ({ room, onColl
       setEditingDocId(null);
       setJustCreatedDocId(null);
     }
+    setDiffMode(false);
   }, [viewingDoc?.id, editingDocId]);
 
   useEffect(() => {
     setEditingDocId(null);
     setJustCreatedDocId(null);
+    setDiffMode(false);
   }, [rootId]);
+
+  const viewingDocId = viewingDoc?.id ?? 0;
+  const canViewDiff = Boolean(viewingDoc && !isDocFolder(viewingDoc) && viewingDoc.version > 1);
+  const listViewingRevs = useCallback(
+    () => ipc.listProjectDocRevisions(viewingDocId),
+    [viewingDocId]
+  );
+  const loadViewingDiff = useCallback(
+    (fromVer: number, toVer: number) =>
+      ipc.diffProjectDocRevisions(viewingDocId, fromVer, toVer),
+    [viewingDocId]
+  );
   const viewingSourceRoom = viewingDoc?.source_room_id
     ? rooms.find((r) => r.id === viewingDoc.source_room_id) || null
     : null;
@@ -288,10 +304,25 @@ export const ProjectSpaceDock: React.FC<ProjectSpaceDockProps> = ({ room, onColl
                     ← {t("projectSpace:outline.title")}（{readableCount}）
                   </button>
                   <div style={{ display: "inline-flex", gap: 6 }}>
+                    {canViewDiff && (
+                      <button
+                        type="button"
+                        className={`btn btn-sm ${diffMode ? "is-active-diff" : ""}`}
+                        title={t("chat:roomDocs.diff.toggleTip")}
+                        onClick={() => setDiffMode((v) => !v)}
+                      >
+                        {diffMode
+                          ? t("chat:roomDocs.diff.backToBody")
+                          : t("chat:roomDocs.diff.compareBtn")}
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="btn btn-sm"
-                      onClick={() => setEditingDocId(viewingDoc.id)}
+                      onClick={() => {
+                        setDiffMode(false);
+                        setEditingDocId(viewingDoc.id);
+                      }}
                     >
                       {t("common:actions.edit")}
                     </button>
@@ -402,9 +433,20 @@ export const ProjectSpaceDock: React.FC<ProjectSpaceDockProps> = ({ room, onColl
                   <span className="pspace-meta-chip">
                     {t("projectSpace:docIdBadge", { id: viewingDoc.id })}
                   </span>
-                  <span className="pspace-meta-chip">
-                    {t("projectSpace:versionBadge", { version: viewingDoc.version })}
-                  </span>
+                  {canViewDiff ? (
+                    <button
+                      type="button"
+                      className={`pspace-meta-chip is-clickable ${diffMode ? "is-active" : ""}`}
+                      title={t("chat:roomDocs.diff.toggleTip")}
+                      onClick={() => setDiffMode((v) => !v)}
+                    >
+                      {t("projectSpace:versionBadge", { version: viewingDoc.version })}
+                    </button>
+                  ) : (
+                    <span className="pspace-meta-chip">
+                      {t("projectSpace:versionBadge", { version: viewingDoc.version })}
+                    </span>
+                  )}
                   {viewingDoc.has_draft && (
                     <button
                       type="button"
@@ -489,7 +531,16 @@ export const ProjectSpaceDock: React.FC<ProjectSpaceDockProps> = ({ room, onColl
                 )}
 
                 <div className="pspace-drawer-md">
-                  {viewingDoc.content.trim() ? (
+                  {diffMode && canViewDiff ? (
+                    <DocDiffPanel
+                      docId={viewingDoc.id}
+                      currentVersion={viewingDoc.version}
+                      listRevisions={listViewingRevs}
+                      loadDiff={loadViewingDiff}
+                      onClose={() => setDiffMode(false)}
+                      compact
+                    />
+                  ) : viewingDoc.content.trim() ? (
                     <MarkdownView content={viewingDoc.content} />
                   ) : (
                     <button

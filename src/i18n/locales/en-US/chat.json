@@ -545,6 +545,25 @@
       "listBtn": "Room Docs ({{count}})",
       "notFound": "This room document no longer exists."
     },
+    "diff": {
+      "title": "Version Diff",
+      "compareBtn": "Diff",
+      "backToBody": "Back to Doc",
+      "toggleTip": "Compare changes between document versions (Diff)",
+      "pendingSyncTip": "Compare changes since the last synced version",
+      "latestTag": "Latest",
+      "syncedTag": "Synced",
+      "metaChangesTitle": "Metadata Changes",
+      "fieldTitle": "Title",
+      "fieldCategory": "Category",
+      "fieldSummary": "Summary",
+      "noHistory": "No earlier version snapshot is available to compare yet.",
+      "noContentChange": "Body content is identical between these two versions.",
+      "tooLargeNotice": "The rewrite between these versions is too large for a compact line diff.",
+      "showFallback": "Show Raw Old & New Text",
+      "hideFallback": "Hide Raw Text",
+      "loadFailed": "Failed to load version diff"
+    },
     "promote": {
       "modalTitle": "Save to Project Space",
       "syncModalTitle": "Sync Update to Project Space",

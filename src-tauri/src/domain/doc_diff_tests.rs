@@ -172,3 +172,40 @@ fn format_versioned_doc_read_delivers_full_diff_unchanged_and_fallbacks_cleanly(
     assert!(missing_snap.contains("Version snapshot v1 unavailable"), "missing_snap={missing_snap}");
     assert!(missing_snap.contains("新规则：后端确定性写入"));
 }
+
+#[test]
+fn compute_structured_doc_diff_returns_hunks_line_numbers_and_meta_changes() {
+    let r1 = rev(
+        1,
+        "UI 规范 v1",
+        "初版窄轨设计",
+        "## 1. 导航栏\n- 左侧 220px 固定栏\n- 顶部提示条\n\n## 2. 配色\n- 浅灰背景\n",
+    );
+    let r2 = rev(
+        2,
+        "UI 规范 v2",
+        "升级 52px 窄轨 + 248px 浮层",
+        "## 1. 导航栏\n- 左侧 52px 常驻窄轨\n- 悬停弹出 248px 浮层\n- 右下角 Toast 提示\n\n## 2. 配色\n- 浅灰背景\n",
+    );
+
+    let diff = compute_structured_doc_diff(&r1, &r2);
+    assert_eq!(diff.status, "diff");
+    assert_eq!(diff.from_version, 1);
+    assert_eq!(diff.to_version, 2);
+    assert_eq!(diff.meta_changes.len(), 2);
+    assert_eq!(diff.meta_changes[0].field, "title");
+    assert_eq!(diff.meta_changes[1].field, "summary");
+    assert_eq!(diff.removed_lines, 2);
+    assert_eq!(diff.added_lines, 3);
+    assert_eq!(diff.hunks.len(), 1);
+    assert_eq!(diff.hunks[0].heading.as_deref(), Some("## 1. 导航栏"));
+    assert!(diff.hunks[0].lines.iter().any(|l| l.kind == "del" && l.old_line == Some(2)));
+    assert!(diff.hunks[0].lines.iter().any(|l| l.kind == "add" && l.new_line == Some(2)));
+
+    // Identical content with title-only update -> status = unchanged, meta_changes populated
+    let r1_meta = rev(2, "UI 规范 v1.1", "初版窄轨设计", &r1.content);
+    let meta_only = compute_structured_doc_diff(&r1, &r1_meta);
+    assert_eq!(meta_only.status, "unchanged");
+    assert!(meta_only.hunks.is_empty());
+    assert_eq!(meta_only.meta_changes.len(), 1);
+}

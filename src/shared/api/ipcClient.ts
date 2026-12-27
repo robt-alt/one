@@ -19,6 +19,8 @@ import type {
   CreateWorkOrderInput,
   DeliverWorkOrderInput,
   DissolveRoomResult,
+  DocRevisionSummary,
+  DocStructuredDiff,
   DownloadTaskState,
   DriverDetectionInfo,
   HarnessConversation,
@@ -741,6 +743,14 @@ export const ipc = {
   discardProjectDocDraft: (docId: number) =>
     call<ProjectDoc | null>("cmd_discard_project_doc_draft", { docId }),
   deleteProjectDoc: (docId: number) => call<boolean>("cmd_delete_project_doc", { docId }),
+  listProjectDocRevisions: (docId: number) =>
+    call<DocRevisionSummary[]>("cmd_list_project_doc_revisions", { docId }),
+  diffProjectDocRevisions: (docId: number, fromVersion: number, toVersion: number) =>
+    call<DocStructuredDiff>("cmd_diff_project_doc_revisions", {
+      docId,
+      fromVersion,
+      toVersion,
+    }),
 
   // Room-Scoped Collaborative Documents (strictly isolated to room until user confirms promotion)
   listRoomDocs: (roomId: string, limit = 100) =>
@@ -789,6 +799,20 @@ export const ipc = {
       author_name?: string;
     }
   ) => call<PromoteRoomDocResult>("cmd_promote_room_doc", { roomId, docId, input }),
+  listRoomDocRevisions: (roomId: string, docId: number) =>
+    call<DocRevisionSummary[]>("cmd_list_room_doc_revisions", { roomId, docId }),
+  diffRoomDocRevisions: (
+    roomId: string,
+    docId: number,
+    fromVersion: number,
+    toVersion: number
+  ) =>
+    call<DocStructuredDiff>("cmd_diff_room_doc_revisions", {
+      roomId,
+      docId,
+      fromVersion,
+      toVersion,
+    }),
 
   // Agents
   listAgents: () => call<Agent[]>("cmd_list_agents"),
