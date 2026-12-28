@@ -52,6 +52,9 @@ export const RoomSettingsDrawer: React.FC<RoomSettingsDrawerProps> = ({ room, on
     getCustomRoomNickname(room.user_nickname, globalNickname)
   );
   const [autoRelay, setAutoRelay] = useState(room.auto_relay);
+  const [chatMode, setChatMode] = useState<"chief" | "group">(
+    room.chat_mode === "chief" ? "chief" : "group"
+  );
   const [maxHops, setMaxHops] = useState(room.max_hops > 0 ? String(room.max_hops) : "");
   const [pinned, setPinned] = useState(room.pinned);
   const [adminEnabled, setAdminEnabled] = useState(room.admin_enabled);
@@ -69,6 +72,7 @@ export const RoomSettingsDrawer: React.FC<RoomSettingsDrawerProps> = ({ room, on
     setBlackboard(room.blackboard);
     setUserNickname(getCustomRoomNickname(room.user_nickname, globalNickname));
     setAutoRelay(room.auto_relay);
+    setChatMode(room.chat_mode === "chief" ? "chief" : "group");
     setMaxHops(room.max_hops > 0 ? String(room.max_hops) : "");
     setPinned(room.pinned);
     setAdminEnabled(room.admin_enabled);
@@ -169,6 +173,7 @@ export const RoomSettingsDrawer: React.FC<RoomSettingsDrawerProps> = ({ room, on
         pinned,
         admin_enabled: adminEnabled,
         admin_agent_id: adminAgentId,
+        chat_mode: chatMode,
         avatar_emoji: avatarEmoji,
         avatar_url: avatarUrl,
       });
@@ -571,6 +576,19 @@ export const RoomSettingsDrawer: React.FC<RoomSettingsDrawerProps> = ({ room, on
           {room.kind === "group" && (
             <div className="drawer-block">
               <div className="drawer-label">{t("chat:drawer.collabAndAdmin")}</div>
+              {!room.parent_room_id && (
+                <div className="field">
+                  <label className="field-label-text">{t("chat:chief.modeLabel")}</label>
+                  <Select
+                    value={chatMode}
+                    onChange={(v) => setChatMode(v === "chief" ? "chief" : "group")}
+                    options={[
+                      { value: "chief", label: t("chat:chief.modeChiefOption") },
+                      { value: "group", label: t("chat:chief.modeGroupOption") },
+                    ]}
+                  />
+                </div>
+              )}
               <label className="inline-check">
                 <input
                   type="checkbox"

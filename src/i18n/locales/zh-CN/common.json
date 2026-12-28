@@ -13,6 +13,8 @@
     "mobileMainNav": "主导航"
   },
   "shell": {
+    "navBack": "后退（⌘[）",
+    "navForward": "前进（⌘]）",
     "globalSearch": "搜索（Cmd K）",
     "globalSearchPlaceholder": "搜索任务、文档、会话或智能体…",
     "pinFlyout": "固定侧栏",
@@ -67,7 +69,15 @@
     "sidePlaceholder": "搜索群聊或好友…",
     "contactsPlaceholder": "搜索好友名称、职责或底座…",
     "vaultPlaceholder": "搜索经验标题、内容或技能…",
-    "emptyMatch": "未找到匹配内容"
+    "emptyMatch": "未找到匹配内容",
+    "paletteQuick": "快捷入口",
+    "paletteNewChief": "新建主管对话",
+    "paletteNewChiefDesc": "回到通用工作台，直接交代主管推进事项",
+    "paletteNewTaskDesc": "创建跨智能体协作工单并跟踪交付",
+    "paletteRecentChats": "最近对话",
+    "paletteActiveTasks": "进行中的任务",
+    "paletteLessonsAndSkills": "经验与技能",
+    "paletteHintNav": "↑ ↓ 选择 · Enter 打开 · ESC 关闭"
   },
   "sandbox": {
     "readonly": "只读审查",

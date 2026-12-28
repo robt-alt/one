@@ -4,9 +4,16 @@ import type { AppState } from "@/app/store/types";
 const COLLAPSED_WS_KEY = "agent_chat_collapsed_ws";
 const DISMISSED_DOC_CITE_KEY = "agent_chat_dismissed_doc_cites";
 const LAST_ACTIVE_ROOM_KEY = "agent_chat_last_active_room";
-const PINNED_FLYOUT_TABS_KEY = "one_pinned_flyout_tabs";
-const DEFAULT_PINNED_FLYOUT_TABS: NavTab[] = ["messages", "contacts"];
-const VALID_FLYOUT_TABS = new Set<NavTab>(["work", "projectSpace", "contacts", "messages", "apps"]);
+const PINNED_FLYOUT_TABS_KEY = "one_pinned_flyout_tabs_v2";
+const DEFAULT_PINNED_FLYOUT_TABS: NavTab[] = [];
+const VALID_FLYOUT_TABS = new Set<NavTab>([
+  "work",
+  "projectSpace",
+  "contacts",
+  "messages",
+  "apps",
+  "settings",
+]);
 
 const MAX_CACHED_ROOMS = 12;
 const MAX_CACHED_MESSAGES_PER_ROOM = 200;

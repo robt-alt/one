@@ -6,7 +6,8 @@ use std::sync::Arc;
 use crate::domain::agent::{normalize_role_key, role_label_zh};
 use crate::domain::message::{attach_sys_msg, sys_meta, Message, TopicIndexItem};
 use crate::domain::room::{
-    CreateRoomInput, DissolveRoomResult, Room, UpdateRoomInput, MAX_MEMBERS_PER_ROLE,
+    normalize_chat_mode, CreateRoomInput, DissolveRoomResult, Room, UpdateRoomInput,
+    MAX_MEMBERS_PER_ROLE,
 };
 use crate::infra::providers::adapter::ProbeContext;
 use crate::infra::providers::registry::find_adapter;
@@ -142,6 +143,12 @@ impl RoomService {
             settings.default_workspace.clone()
         };
         let is_group = input.kind == "group";
+        let resolved_chat_mode = if is_group {
+            normalize_chat_mode(input.chat_mode.as_deref().unwrap_or("group"))
+        } else {
+            "group"
+        };
+        let is_chief = resolved_chat_mode == "chief";
         let chosen_admin_id = input
             .admin_agent_id
             .clone()
@@ -154,6 +161,21 @@ impl RoomService {
             });
 
         let mut member_ids = input.member_ids.clone();
+        if is_chief && member_ids.is_empty() {
+            // Auto-assemble the Chief's underlying specialist roster up to the per-role cap.
+            let mut auto_role_counts: HashMap<&'static str, usize> = HashMap::new();
+            for ag in self.agent_repo.list()? {
+                if !chosen_admin_id.is_empty() && ag.id == chosen_admin_id {
+                    continue;
+                }
+                let rk = normalize_role_key(&ag.title);
+                let cnt = auto_role_counts.entry(rk).or_insert(0);
+                if *cnt < MAX_MEMBERS_PER_ROLE {
+                    *cnt += 1;
+                    member_ids.push(ag.id);
+                }
+            }
+        }
         if is_group
             && !chosen_admin_id.is_empty()
             && !member_ids.iter().any(|id| id == &chosen_admin_id)
@@ -205,12 +227,17 @@ impl RoomService {
         let mut room = self.room_repo.create(&NewRoomRecord {
             name: input.name.clone(),
             kind: input.kind.clone(),
+            chat_mode: resolved_chat_mode.to_string(),
             cwd: room_cwd,
             workspace_id: target_ws.id,
             member_ids,
-            auto_relay: input
-                .auto_relay
-                .unwrap_or(if is_group { settings.default_auto_relay } else { false }),
+            auto_relay: input.auto_relay.unwrap_or(if is_chief {
+                true
+            } else if is_group {
+                settings.default_auto_relay
+            } else {
+                false
+            }),
             max_hops: input
                 .max_hops
                 .unwrap_or(if is_group { settings.default_max_hops } else { 1 }),
@@ -224,9 +251,13 @@ impl RoomService {
             avatar_emoji: input.avatar_emoji.clone(),
             avatar_color: input.avatar_color.clone(),
             avatar_url: input.avatar_url.clone(),
-            admin_enabled: input
-                .admin_enabled
-                .unwrap_or(if is_group { settings.default_admin_enabled } else { false }),
+            admin_enabled: input.admin_enabled.unwrap_or(if is_chief {
+                true
+            } else if is_group {
+                settings.default_admin_enabled
+            } else {
+                false
+            }),
             admin_agent_id: chosen_admin_id,
             admin_provider: input
                 .admin_provider
@@ -246,7 +277,7 @@ impl RoomService {
             ..Default::default()
         })?;
 
-        if room.kind == "group" {
+        if room.kind == "group" && !is_chief {
             let names = room
                 .members
                 .iter()

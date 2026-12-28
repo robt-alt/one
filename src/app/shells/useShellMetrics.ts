@@ -24,6 +24,7 @@ export function useShellMetrics() {
   const workDeliveryDrawerOpen = useAppStore((s) => s.workDeliveryDrawerOpen);
   const settingsDrawerOpen = useAppStore((s) => s.settingsDrawerOpen);
   const memoryDrawerOpen = useAppStore((s) => s.memoryDrawerOpen);
+  const pulseDrawerOpen = useAppStore((s) => s.pulseDrawerOpen);
   const pinnedFlyoutTabs = useAppStore((s) => s.pinnedFlyoutTabs);
   const leftSidebarOverrideOpen = useAppStore((s) => s.leftSidebarOverrideOpen);
 
@@ -93,7 +94,8 @@ export function useShellMetrics() {
   const showWorkDetailModal = tab === "messages" && workDeliveryDrawerOpen && Boolean(activeRoom);
 
   // Global Max-2-Column Law: opening any right drawer automatically folds the left side panel.
-  const hasRightDrawerOpen = tab === "messages" && (settingsDrawerOpen || memoryDrawerOpen);
+  const hasRightDrawerOpen =
+    tab === "messages" && (settingsDrawerOpen || memoryDrawerOpen || pulseDrawerOpen);
   const tabSupportsSidePanel = tab === "messages" || tab === "contacts" || tab === "vault";
   const isSidePanelPinned =
     tab === "vault" || (tabSupportsSidePanel && pinnedFlyoutTabs.includes(tab));
@@ -101,7 +103,9 @@ export function useShellMetrics() {
     !showLeftDock && hasRightDrawerOpen && !leftSidebarOverrideOpen;
   const showDesktopSidePanel =
     showLeftDock || (isSidePanelPinned && !shouldAutoCollapseSidePanel) || (tabSupportsSidePanel && leftSidebarOverrideOpen);
-  const showReopenSideBtn = !showDesktopSidePanel && (tab === "messages" || tab === "contacts");
+  // Only show the inline reopen button when a pinned sidebar was temporarily auto-collapsed by a right drawer.
+  const showReopenSideBtn =
+    !showDesktopSidePanel && isSidePanelPinned && shouldAutoCollapseSidePanel && (tab === "messages" || tab === "contacts");
 
   const activeRoomRootWs = useMemo(
     () => (activeRoom ? resolveRootWorkspace(workspaces, activeRoom.workspace_id) : null),

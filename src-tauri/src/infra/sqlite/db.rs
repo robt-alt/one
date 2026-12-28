@@ -75,6 +75,7 @@ impl Database {
                 id TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
                 kind TEXT NOT NULL DEFAULT 'group',
+                chat_mode TEXT NOT NULL DEFAULT 'group',
                 cwd TEXT NOT NULL DEFAULT '',
                 auto_relay INTEGER NOT NULL DEFAULT 0,
                 max_hops INTEGER NOT NULL DEFAULT 0,
@@ -673,6 +674,12 @@ impl Database {
         }
         if !room_cols.contains("dissolved_at") {
             conn.execute("ALTER TABLE rooms ADD COLUMN dissolved_at REAL", [])?;
+        }
+        if !room_cols.contains("chat_mode") {
+            conn.execute(
+                "ALTER TABLE rooms ADD COLUMN chat_mode TEXT NOT NULL DEFAULT 'group'",
+                [],
+            )?;
         }
 
         let sess_cols = Self::table_columns(&conn, "room_sessions")?;

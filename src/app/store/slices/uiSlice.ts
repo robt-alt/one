@@ -34,8 +34,16 @@ export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
   teamSubView: "agents",
   knowledgeSubView: "docs",
   knowledgeExpRootFilter: null,
+  settingsNav: "general",
+  appsMode: "installed",
+  appsMarketplaceType: "featured",
+  appsMarketplaceScene: "all",
+  appsMarketplaceQuery: "",
   settingsDrawerOpen: false,
   memoryDrawerOpen: false,
+  pulseDrawerOpen: false,
+  pulseDrawerTab: "approvals",
+  newChatWorkspaceId: null,
   memoryDrawerTab: "milestones",
   milestonePrefill: null,
   pinnedFlyoutTabs: loadPinnedFlyoutTabs(),
@@ -82,6 +90,7 @@ export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
       if (tab !== "messages") {
         patch.settingsDrawerOpen = false;
         patch.memoryDrawerOpen = false;
+        patch.pulseDrawerOpen = false;
         patch.milestonePrefill = null;
         patch.projectSpaceDrawerOpen = false;
         patch.workDeliveryDrawerOpen = false;
@@ -157,6 +166,7 @@ export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
       mobileView: "list",
       settingsDrawerOpen: false,
       memoryDrawerOpen: false,
+      pulseDrawerOpen: false,
       milestonePrefill: null,
       projectSpaceDrawerOpen: false,
       workDeliveryDrawerOpen: false,
@@ -173,16 +183,49 @@ export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
       activeProjectSpaceRootId:
         knowledgeSubView === "experiences" ? null : s.activeProjectSpaceRootId,
     })),
+  setSettingsNav: (settingsNav) => set({ tab: "settings", settingsNav }),
   setSearchQuery: (q) => set({ searchQuery: q }),
   setSettingsDrawerOpen: (open) =>
     set((s) => ({
       settingsDrawerOpen: open,
       memoryDrawerOpen: open ? false : s.memoryDrawerOpen,
+      pulseDrawerOpen: open ? false : s.pulseDrawerOpen,
       leftSidebarOverrideOpen: false,
     })),
+  setPulseDrawerOpen: (open) =>
+    set((s) => ({
+      pulseDrawerOpen: open,
+      settingsDrawerOpen: open ? false : s.settingsDrawerOpen,
+      memoryDrawerOpen: open ? false : s.memoryDrawerOpen,
+      leftSidebarOverrideOpen: false,
+    })),
+  openPulseDrawer: (tab) =>
+    set((s) => ({
+      pulseDrawerOpen: true,
+      pulseDrawerTab: tab ?? s.pulseDrawerTab,
+      settingsDrawerOpen: false,
+      memoryDrawerOpen: false,
+      leftSidebarOverrideOpen: false,
+    })),
+  startNewChiefChat: (workspaceId = null) =>
+    set({
+      tab: "messages",
+      activeRoomId: null,
+      messages: [],
+      newChatWorkspaceId: workspaceId,
+      mobileView: "detail",
+      settingsDrawerOpen: false,
+      memoryDrawerOpen: false,
+      pulseDrawerOpen: false,
+      roomDocDockTarget: null,
+      projectSpaceDrawerOpen: false,
+      workDeliveryDrawerOpen: false,
+      leftSidebarOverrideOpen: false,
+    }),
   openMemoryDrawer: (tab, prefill = null) =>
     set((s) => ({
       settingsDrawerOpen: false,
+      pulseDrawerOpen: false,
       memoryDrawerOpen: true,
       memoryDrawerTab: tab ?? s.memoryDrawerTab,
       milestonePrefill: prefill,
@@ -238,6 +281,12 @@ export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
       mobileView: "detail",
       leftSidebarOverrideOpen: false,
     }),
+  setAppsMode: (appsMode) => set({ appsMode }),
+  setAppsMarketplaceType: (appsMarketplaceType) =>
+    set({ tab: "apps", appsMode: "marketplace", appsMarketplaceType }),
+  setAppsMarketplaceScene: (appsMarketplaceScene) =>
+    set({ tab: "apps", appsMode: "marketplace", appsMarketplaceScene }),
+  setAppsMarketplaceQuery: (appsMarketplaceQuery) => set({ appsMarketplaceQuery }),
   openProviderSetup: (providerId) =>
     set({
       tab: "contacts",

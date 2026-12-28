@@ -1,0 +1,317 @@
+/* ============================================================================
+ * Unified Motion System (Linear / macOS Crisp Spring-Damped Choreography)
+ * Single-responsibility stylesheet for view transitions, panel slides,
+ * popover reveals, and tactile micro-interactions across One.
+ * ========================================================================== */
+
+@keyframes oneViewIn {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes oneTabFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes oneTabIndicatorIn {
+  from {
+    opacity: 0.4;
+    transform: scaleX(0.45);
+  }
+  to {
+    opacity: 1;
+    transform: scaleX(1);
+  }
+}
+
+@keyframes oneDockSlideInRight {
+  from {
+    opacity: 0;
+    transform: translateX(18px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes oneDockSlideInLeft {
+  from {
+    opacity: 0;
+    transform: translateX(-14px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes oneFlyoutPop {
+  from {
+    opacity: 0;
+    transform: translateX(-8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes onePopoverUp {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes oneAccordionDown {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes oneComposerLift {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes oneBackdropFade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes oneModalPop {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes oneToastSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* 1. Shell-Level Automatic View Transitions (applies to ALL current & future pages) */
+.main-stage > :not(.side-reopen-btn),
+.chief-home-stage,
+.messages-inner,
+.one-view-enter {
+  animation: oneViewIn 190ms var(--ease-out-expo);
+}
+
+.chat-composer-overlay {
+  animation: oneComposerLift 210ms var(--ease-out-expo);
+}
+
+/* 2. Docked Sidebars, Right Inspector & Tab Content */
+.pulse-dock.is-mobile-overlay {
+  animation: oneDockSlideInRight var(--dur-panel) var(--ease-out-expo);
+}
+
+.pulse-tab-pane,
+.one-tab-pane {
+  animation: oneTabFadeIn var(--dur-fast) var(--ease-out-expo);
+}
+
+.pulse-tab-btn.active::after,
+[role="tab"][aria-selected="true"]::after {
+  transform-origin: center;
+  animation: oneTabIndicatorIn 190ms var(--ease-out-expo);
+}
+
+.side-panel,
+.set2-sidebar,
+.apps-mkt-sidebar {
+  animation: oneDockSlideInLeft 200ms var(--ease-out-expo);
+}
+
+.rail-flyout {
+  transform-origin: left center;
+  animation: oneFlyoutPop 190ms var(--ease-out-expo);
+}
+
+/* 3. Modals, Drawers, Popovers & Accordions (all shared overlays inherit automatically) */
+.modal-backdrop,
+.drawer-backdrop {
+  animation: oneBackdropFade 160ms var(--ease-standard);
+}
+
+.modal-backdrop {
+  backdrop-filter: blur(2px);
+  -webkit-backdrop-filter: blur(2px);
+}
+
+.modal-card {
+  animation: oneModalPop var(--dur-panel) var(--ease-out-expo);
+}
+
+.settings-drawer {
+  animation: oneDockSlideInRight var(--dur-panel) var(--ease-out-expo);
+}
+
+.mention-menu,
+.chief-doc-popover,
+.one-popover-up {
+  transform-origin: bottom left;
+  animation: onePopoverUp var(--dur-fast) var(--ease-out-expo);
+}
+
+.chief-details-panel,
+.one-accordion-down {
+  animation: oneAccordionDown 180ms var(--ease-out-expo);
+}
+
+.toast {
+  animation: oneToastSlideUp 200ms var(--ease-out-expo);
+}
+
+/* 4. Tactile Press & Subtle Spring Micro-Interactions (shared controls inherit automatically) */
+.btn,
+.icon-btn,
+.icon-only-btn,
+.ui-select-trigger,
+[role="tab"],
+.rail-btn,
+.topbar-nav-btn,
+.topbar-search-btn,
+.side-reopen-btn,
+.side-header-pin-btn,
+.chat-v2-pill-btn,
+.chat-v2-icon-btn,
+.composer-send-arrow,
+.composer-pill-tool,
+.pulse-link-btn {
+  transition:
+    background var(--dur-micro) var(--ease-standard),
+    border-color var(--dur-micro) var(--ease-standard),
+    color var(--dur-micro) var(--ease-standard),
+    box-shadow var(--dur-fast) var(--ease-standard),
+    opacity var(--dur-micro) var(--ease-standard),
+    transform var(--dur-micro) var(--ease-out-expo);
+}
+
+.btn:active:not(:disabled),
+.icon-btn:active:not(:disabled),
+.icon-only-btn:active:not(:disabled),
+.rail-btn:active:not(:disabled),
+.topbar-nav-btn:active:not(:disabled),
+.side-reopen-btn:active:not(:disabled),
+.side-header-pin-btn:active:not(:disabled),
+.chat-v2-pill-btn:active:not(:disabled),
+.chat-v2-icon-btn:active:not(:disabled),
+.composer-send-arrow:active:not(:disabled),
+.composer-pill-tool:active:not(:disabled),
+.pulse-link-btn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.topbar-search-btn:active,
+.ui-select-trigger:active:not(:disabled) {
+  transform: scale(0.99);
+}
+
+.item-card,
+.pulse-card,
+.chief-briefing-row,
+.msg-room-doc-card,
+.ws-room-v2,
+.rail-flyout-nav-item,
+.apps-card,
+.apps-detected-card,
+.kb-exp-card {
+  transition:
+    background var(--dur-micro) var(--ease-standard),
+    border-color var(--dur-micro) var(--ease-standard),
+    color var(--dur-micro) var(--ease-standard),
+    box-shadow var(--dur-fast) var(--ease-standard),
+    transform var(--dur-fast) var(--ease-out-expo);
+}
+
+.pulse-card:hover {
+  border-color: var(--border-strong);
+  box-shadow: 0 3px 12px rgba(23, 25, 28, 0.05);
+}
+
+.chief-briefing-row:active,
+.ws-room-v2:active,
+.rail-flyout-nav-item:active {
+  transform: scale(0.992);
+}
+
+/* 5. Respect System Reduced-Motion Accessibility Preference */
+@media (prefers-reduced-motion: reduce) {
+  .main-stage > :not(.side-reopen-btn),
+  .chief-home-stage,
+  .messages-inner,
+  .one-view-enter,
+  .chat-composer-overlay,
+  .pulse-dock.is-mobile-overlay,
+  .pulse-tab-pane,
+  .one-tab-pane,
+  .pulse-tab-btn.active::after,
+  [role="tab"][aria-selected="true"]::after,
+  .side-panel,
+  .set2-sidebar,
+  .apps-mkt-sidebar,
+  .rail-flyout,
+  .modal-backdrop,
+  .modal-card,
+  .settings-drawer,
+  .mention-menu,
+  .chief-doc-popover,
+  .one-popover-up,
+  .chief-details-panel,
+  .one-accordion-down,
+  .toast {
+    animation: none !important;
+  }
+
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+  }
+}

@@ -1,7 +1,9 @@
-import { useCallback, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
 import { useTranslation } from "react-i18next";
 import { DesktopRailFlyout } from "@/app/shells/DesktopRailFlyout";
+import { GlobalSearchModal } from "@/app/shells/GlobalSearchModal";
+import { useNavigationHistory } from "@/app/shells/useNavigationHistory";
 import { useRailHoverFlyout } from "@/app/shells/useRailHoverFlyout";
 import { useShellMetrics } from "@/app/shells/useShellMetrics";
 import { useAppStore } from "@/app/store";
@@ -20,7 +22,6 @@ import { PlatformSettingsView } from "@/features/settings/PlatformSettingsView";
 import { TaskCenterButton } from "@/features/tasks/TaskCenter";
 import { VaultSideList } from "@/features/vault/VaultSideList";
 import { VaultView } from "@/features/vault/VaultView";
-import { WorkFloatingProgressBar } from "@/features/work/WorkFloatingProgressBar";
 import { WorkHubView } from "@/features/work/WorkHubView";
 import { WorkOrderDetailModal } from "@/features/work/WorkOrderDetailModal";
 import { WorkspaceTree } from "@/features/workspaces/WorkspaceTree";
@@ -32,14 +33,16 @@ import type { NavTab } from "@/shared/types/domain";
 import { UserAvatar } from "@/shared/ui/Avatar";
 import {
   AppsRailIcon,
+  ArrowLeftIcon,
+  ArrowRightIcon,
   BookOpenIcon,
   ChatRailIcon,
-  ChevronRightIcon,
   ContactsRailIcon,
   LinkIcon,
   SearchIcon,
   SettingsRailIcon,
   SidebarToggleIcon,
+  SquarePenIcon,
   TasksCircleRailIcon,
 } from "@/shared/ui/Icons";
 
@@ -64,7 +67,6 @@ export const DesktopShell: React.FC = () => {
   const setSearchQuery = useAppStore((s) => s.setSearchQuery);
   const openModal = useAppStore((s) => s.openModal);
   const openRemoteSetup = useAppStore((s) => s.openRemoteSetup);
-  const openProjectSpaceDrawer = useAppStore((s) => s.openProjectSpaceDrawer);
   const closeProjectSpaceDrawer = useAppStore((s) => s.closeProjectSpaceDrawer);
   const closeRoomDocDock = useAppStore((s) => s.closeRoomDocDock);
   const goBackLocalFileDock = useAppStore((s) => s.goBackLocalFileDock);
@@ -72,15 +74,29 @@ export const DesktopShell: React.FC = () => {
   const closeWorkDeliveryDock = useAppStore((s) => s.closeWorkDeliveryDock);
   const toggleFlyoutPinned = useAppStore((s) => s.toggleFlyoutPinned);
   const setLeftSidebarOverrideOpen = useAppStore((s) => s.setLeftSidebarOverrideOpen);
+  const startNewChiefChat = useAppStore((s) => s.startNewChiefChat);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
+
+  // Sync in-memory pinned flyout state across HMR upgrades so newly unpinned defaults apply immediately.
+  useEffect(() => {
+    try {
+      if (!localStorage.getItem("one_pinned_flyout_tabs_v2")) {
+        const cur = useAppStore.getState().pinnedFlyoutTabs;
+        if (cur.length > 0) {
+          useAppStore.setState({ pinnedFlyoutTabs: [], leftSidebarOverrideOpen: false });
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
 
   const metrics = useShellMetrics();
   const {
     tab,
     totalUnread,
     activeRoom,
-    activeRoomHasProject,
     pendingWorkbenchInteractions,
     pendingChatInteractions,
     pendingMemoriesCount,
@@ -94,19 +110,25 @@ export const DesktopShell: React.FC = () => {
     shouldAutoCollapseSidePanel,
     showDesktopSidePanel,
     showReopenSideBtn,
-    activeRoomRootWs,
-    rememberedDoc,
     selectedSpaceRootId,
   } = metrics;
 
   // Suppress redundant hover flyout only when that exact tab's sidebar is currently docked on screen.
   const suppressedFlyoutTabs = useMemo<NavTab[]>(() => {
+    if (tab === "settings" && metrics.pinnedFlyoutTabs.includes("settings")) {
+      return ["settings"];
+    }
+    if (tab === "apps" && metrics.pinnedFlyoutTabs.includes("apps")) {
+      return ["apps"];
+    }
     if (!showDesktopSidePanel || showLeftDock) return [];
     if (tab === "messages" || tab === "contacts") return [tab];
     return [];
-  }, [showDesktopSidePanel, showLeftDock, tab]);
+  }, [showDesktopSidePanel, showLeftDock, tab, metrics.pinnedFlyoutTabs]);
 
   const flyout = useRailHoverFlyout(suppressedFlyoutTabs);
+  const navHistory = useNavigationHistory();
+  const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
 
   const sidebar = useResizablePane({
     storageKey: "one_sidebar_width",
@@ -141,16 +163,9 @@ export const DesktopShell: React.FC = () => {
   const { closeNow } = flyout;
   const handleGlobalSearchClick = useCallback(() => {
     closeNow();
-    if (tab !== "messages" && tab !== "contacts" && tab !== "vault") {
-      setTab("messages");
-    }
-    if (!showDesktopSidePanel) {
-      setLeftSidebarOverrideOpen(true);
-    }
-    window.requestAnimationFrame(() => {
-      searchInputRef.current?.focus();
-    });
-  }, [closeNow, tab, setTab, showDesktopSidePanel, setLeftSidebarOverrideOpen]);
+    setLeftSidebarOverrideOpen(false);
+    setGlobalSearchOpen((open) => !open);
+  }, [closeNow, setLeftSidebarOverrideOpen]);
 
   useGlobalShortcut("k", handleGlobalSearchClick, {
     mod: true,
@@ -179,6 +194,35 @@ export const DesktopShell: React.FC = () => {
   return (
     <div className="app-shell">
       <header className="app-topbar" data-tauri-drag-region>
+        <div className="topbar-nav-history" role="group" aria-label={t("common:nav.mobileMainNav")}>
+          <button
+            type="button"
+            className="topbar-nav-btn"
+            title={t("common:shell.navBack")}
+            aria-label={t("common:shell.navBack")}
+            disabled={!navHistory.canGoBack}
+            onClick={() => {
+              flyout.closeNow();
+              navHistory.goBack();
+            }}
+          >
+            <ArrowLeftIcon size={15} />
+          </button>
+          <button
+            type="button"
+            className="topbar-nav-btn"
+            title={t("common:shell.navForward")}
+            aria-label={t("common:shell.navForward")}
+            disabled={!navHistory.canGoForward}
+            onClick={() => {
+              flyout.closeNow();
+              navHistory.goForward();
+            }}
+          >
+            <ArrowRightIcon size={15} />
+          </button>
+        </div>
+
         <button
           type="button"
           className="topbar-search-btn"
@@ -323,13 +367,17 @@ export const DesktopShell: React.FC = () => {
 
         <button
           type="button"
-          className={`rail-btn rail-btn-icon ${tab === "settings" ? "active" : ""}`}
+          className={`rail-btn rail-btn-icon ${tab === "settings" ? "active" : ""} ${
+            flyout.hoveredTab === "settings" ? "is-flyout-open" : ""
+          }`}
           title={
             hasAppUpdateBadge && appUpdateState?.latest_version
               ? t("nav.settingsUpdateAvailable", { version: `v${appUpdateState.latest_version}` })
               : t("nav.settings")
           }
           aria-label={t("nav.settings")}
+          onMouseEnter={() => flyout.openForTab("settings")}
+          onMouseLeave={flyout.scheduleClose}
           onClick={() => handleRailClick("settings")}
         >
           <SettingsRailIcon size={18} />
@@ -396,16 +444,7 @@ export const DesktopShell: React.FC = () => {
           <div className="side-header" data-tauri-drag-region>
             <h2>{sideTitle}</h2>
             <div className="side-actions">
-              {tab === "messages" && (
-                <button
-                  type="button"
-                  className="icon-btn"
-                  onClick={() => openModal({ type: "importHarness" })}
-                >
-                  {t("actions.import")}
-                </button>
-              )}
-              {(tab === "messages" || tab === "contacts") && (
+              {tab === "contacts" && (
                 <button
                   type="button"
                   className="icon-btn"
@@ -418,11 +457,13 @@ export const DesktopShell: React.FC = () => {
               {tab === "messages" && (
                 <button
                   type="button"
-                  className="icon-btn primary-tint"
+                  className="side-header-pin-btn"
                   data-tour="new-group-btn"
-                  onClick={() => openModal({ type: "createGroup" })}
+                  title={t("chat:chiefHome.newChatBtnTip")}
+                  aria-label={t("chat:chiefHome.newChatBtnTip")}
+                  onClick={() => startNewChiefChat(null)}
                 >
-                  + {t("common:actions.newGroup")}
+                  <SquarePenIcon size={14.5} />
                 </button>
               )}
               {(tab === "messages" || tab === "contacts") && (
@@ -433,7 +474,7 @@ export const DesktopShell: React.FC = () => {
                   aria-label={t("common:shell.collapseSidebar")}
                   onClick={handleCollapseSidePanel}
                 >
-                  <SidebarToggleIcon size={14} />
+                  <SidebarToggleIcon size={14.5} />
                 </button>
               )}
             </div>
@@ -462,6 +503,17 @@ export const DesktopShell: React.FC = () => {
             {tab === "contacts" && <ContactsSideList />}
             {FEATURE_FLAGS.VAULT_ENABLED && tab === "vault" && <VaultSideList />}
           </div>
+          {tab === "messages" && (
+            <div className="side-footer-bar">
+              <button
+                type="button"
+                className="side-footer-link"
+                onClick={() => openModal({ type: "importHarness" })}
+              >
+                {t("chat:chiefHome.sidebarFooterHint")}
+              </button>
+            </div>
+          )}
         </div>
 
         <div
@@ -472,7 +524,7 @@ export const DesktopShell: React.FC = () => {
         />
       </aside>
 
-      <main className="main-stage">
+      <main className={`main-stage ${showReopenSideBtn ? "has-reopen-btn" : ""}`}>
         {showReopenSideBtn && (
           <button
             type="button"
@@ -489,40 +541,6 @@ export const DesktopShell: React.FC = () => {
           </button>
         )}
 
-        {tab === "messages" && activeRoomHasProject && (
-          <button
-            type="button"
-            className={`pspace-edge-tab ${showLeftDock ? "is-open" : ""} ${
-              !showLeftDock && rememberedDoc ? "has-doc" : ""
-            }`}
-            title={
-              showLeftDock
-                ? t("projectSpace:dock.collapseTip")
-                : rememberedDoc
-                  ? t("projectSpace:dock.expandDocTip", { title: rememberedDoc.title })
-                  : t("projectSpace:dock.expandSpaceTip", {
-                      name: activeRoomRootWs?.name || t("common:labels.defaultWorkspace"),
-                    })
-            }
-            onClick={() => {
-              if (showFileDock) closeLocalFileDock();
-              else if (showRoomDocDock) closeRoomDocDock();
-              else if (showSpaceDock) closeProjectSpaceDrawer();
-              else openProjectSpaceDrawer(null);
-            }}
-          >
-            {showLeftDock ? (
-              <ChevronRightIcon size={12} className="pspace-flip-left" />
-            ) : (
-              <>
-                {rememberedDoc && <span className="pspace-edge-dot" aria-hidden="true" />}
-                <BookOpenIcon size={13} />
-                <span className="pspace-edge-label">{t("projectSpace:dock.edgeLabel")}</span>
-              </>
-            )}
-          </button>
-        )}
-
         <div
           style={{
             display: tab === "messages" ? "flex" : "none",
@@ -532,9 +550,7 @@ export const DesktopShell: React.FC = () => {
             flexDirection: "column",
           }}
         >
-          <ChatView
-            renderFloatingWorkBar={(roomId) => <WorkFloatingProgressBar roomId={roomId} />}
-          />
+          <ChatView />
         </div>
         {tab === "contacts" &&
           (teamSubView === "cli" ? <TeamCliAccessView /> : <ContactDetail />)}
@@ -560,6 +576,10 @@ export const DesktopShell: React.FC = () => {
           roomId={activeRoom.id}
           onClose={closeWorkDeliveryDock}
         />
+      )}
+
+      {globalSearchOpen && (
+        <GlobalSearchModal onClose={() => setGlobalSearchOpen(false)} />
       )}
     </div>
   );

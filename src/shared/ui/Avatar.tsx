@@ -60,11 +60,12 @@ export const UserAvatar: React.FC<UserAvatarProps> = ({ size = "md", override })
 };
 
 interface RoomAvatarProps {
-  room: Pick<Room, "kind" | "avatar_url" | "avatar_emoji" | "avatar_color" | "members">;
+  room: Pick<Room, "kind" | "chat_mode" | "avatar_url" | "avatar_emoji" | "avatar_color" | "members">;
   size?: "md" | "lg";
 }
 
 export const RoomAvatar: React.FC<RoomAvatarProps> = ({ room, size = "md" }) => {
+  const { t } = useTranslation("chat");
   const uploadsDir = useAppStore((s) => s.uploadsDir);
   const sizeCls = size === "lg" ? "lg" : "";
 
@@ -86,6 +87,16 @@ export const RoomAvatar: React.FC<RoomAvatarProps> = ({ room, size = "md" }) => 
         style={{ backgroundColor: room.avatar_color || "#1456f0" }}
       >
         {room.avatar_emoji}
+      </div>
+    );
+  }
+  if (room.chat_mode === "chief") {
+    return (
+      <div
+        className={`avatar ${sizeCls} is-chief-avatar`}
+        style={{ backgroundColor: "#17191c", color: "#ffffff" }}
+      >
+        {t("chief.shortMark")}
       </div>
     );
   }

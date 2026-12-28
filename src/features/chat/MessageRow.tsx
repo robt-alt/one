@@ -234,9 +234,6 @@ export const MessageRow: React.FC<MessageRowProps> = memo(
     const color =
       member?.avatar_color ||
       (typeof m.meta?.avatar_color === "string" ? m.meta.avatar_color : "#1456f0");
-    const provider =
-      member?.provider ||
-      (typeof m.meta?.provider === "string" ? m.meta.provider : "");
     const durationMs = typeof m.meta?.duration_ms === "number" ? m.meta.duration_ms : null;
     const turnUsage = !isUser ? parseTurnUsage(m.meta?.usage) : null;
     const isError = Boolean(m.meta?.is_error);
@@ -365,25 +362,18 @@ export const MessageRow: React.FC<MessageRowProps> = memo(
               />
             )}
             <span className="msg-sender">{m.sender_name}</span>
-            {!isUser && provider && <span className="badge provider">{provider}</span>}
             {isIntervention && (
               <span className="badge warn">{t("chat:message.adminIntervention")}</span>
             )}
             {isReroute && (
               <span className="badge primary">{t("chat:message.rerouteBadge")}</span>
             )}
-            {Boolean(m.meta?.is_work_conclusion) && (
-              <span className="badge ok">📋 {t("chat:message.workConclusionBadge")}</span>
-            )}
             {Boolean(m.meta?.is_huddle_conclusion) && (
-              <span className="badge primary">
-                🧩 {t("chat:message.huddleConclusionBadge")}
+              <span className="badge">
+                {t("chat:message.huddleConclusionBadge")}
               </span>
             )}
             {isError && <span className="badge err">{t("chat:message.errorBadge")}</span>}
-            {handoffStatus === "APPROVED" && (
-              <span className="badge ok">{t("chat:message.handoffApproved")}</span>
-            )}
             {handoffStatus === "BLOCK" && (
               <span className="badge err">{t("chat:message.handoffBlock")}</span>
             )}

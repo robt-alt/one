@@ -2,16 +2,17 @@ import { useMemo } from "react";
 import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
+import { AppsSideNav } from "@/features/apps/AppsSideNav";
+import { ContactsSideList } from "@/features/contacts/ContactsSideList";
+import { SettingsSideNav } from "@/features/settings/SettingsSideNav";
+import { WorkspaceTree } from "@/features/workspaces/WorkspaceTree";
 import { FEATURE_FLAGS } from "@/shared/config/features";
 import type { NavTab } from "@/shared/types/domain";
 import {
-  AppsRailIcon,
   BookOpenIcon,
-  ChatRailIcon,
-  ContactsRailIcon,
   FolderIcon,
   PlusIcon,
-  SettingsRailIcon,
+  SquarePenIcon,
   TasksCircleRailIcon,
   VaultRailIcon,
 } from "@/shared/ui/Icons";
@@ -41,27 +42,23 @@ export const DesktopRailFlyout: React.FC<DesktopRailFlyoutProps> = ({
   onPointerLeave,
   onClose,
 }) => {
-  const { t } = useTranslation(["common"]);
+  const { t } = useTranslation(["common", "chat", "settings", "apps"]);
+  const appUpdateState = useAppStore((s) => s.appUpdateState);
   const workspaces = useAppStore((s) => s.workspaces);
-  const agents = useAppStore((s) => s.agents);
-  const rooms = useAppStore((s) => s.rooms);
-  const skills = useAppStore((s) => s.skills);
   const workOrders = useAppStore((s) => s.workOrders);
   const pinnedFlyoutTabs = useAppStore((s) => s.pinnedFlyoutTabs);
   const knowledgeSubView = useAppStore((s) => s.knowledgeSubView);
-  const teamSubView = useAppStore((s) => s.teamSubView);
+  const searchQuery = useAppStore((s) => s.searchQuery);
 
   const setTab = useAppStore((s) => s.setTab);
+  const setSearchQuery = useAppStore((s) => s.setSearchQuery);
   const toggleFlyoutPinned = useAppStore((s) => s.toggleFlyoutPinned);
   const openModal = useAppStore((s) => s.openModal);
   const openProjectSpace = useAppStore((s) => s.openProjectSpace);
   const openProjectVault = useAppStore((s) => s.openProjectVault);
   const setKnowledgeSubView = useAppStore((s) => s.setKnowledgeSubView);
   const openWorkOrderInHub = useAppStore((s) => s.openWorkOrderInHub);
-  const selectAgent = useAppStore((s) => s.selectAgent);
-  const setTeamSubView = useAppStore((s) => s.setTeamSubView);
-  const openTeamCliAccess = useAppStore((s) => s.openTeamCliAccess);
-  const selectRoom = useAppStore((s) => s.selectRoom);
+  const startNewChiefChat = useAppStore((s) => s.startNewChiefChat);
 
   const rootWorkspaces = useMemo(
     () =>
@@ -79,32 +76,29 @@ export const DesktopRailFlyout: React.FC<DesktopRailFlyoutProps> = ({
     [workOrders]
   );
 
-  const topLevelRooms = useMemo(
-    () =>
-      rooms
-        .filter((r) => !r.parent_room_id && !r.dissolved_at)
-        .sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0))
-        .slice(0, 7),
-    [rooms]
-  );
-
-  if (!hoveredTab || hoveredTab === "settings" || hoveredTab === "vault") {
+  if (!hoveredTab || hoveredTab === "vault") {
     return null;
   }
 
   const isPinned = pinnedFlyoutTabs.includes(hoveredTab);
 
-  const titleByTab: Record<Exclude<NavTab, "settings" | "vault">, string> = {
+  const titleByTab: Record<Exclude<NavTab, "vault">, string> = {
     work: t("common:nav.work"),
     projectSpace: t("common:nav.projectSpace"),
     contacts: t("common:nav.contacts"),
     messages: t("common:nav.messages"),
     apps: t("common:nav.apps"),
+    settings: t("common:nav.settings"),
   };
 
   const handleTogglePin = () => {
     toggleFlyoutPinned(hoveredTab);
-    if (hoveredTab === "messages" || hoveredTab === "contacts") {
+    if (
+      hoveredTab === "messages" ||
+      hoveredTab === "contacts" ||
+      hoveredTab === "settings" ||
+      hoveredTab === "apps"
+    ) {
       setTab(hoveredTab);
     }
     onClose();
@@ -164,14 +158,14 @@ export const DesktopRailFlyout: React.FC<DesktopRailFlyoutProps> = ({
         <button
           type="button"
           className="rail-flyout-icon-btn"
-          title={t("common:shell.chatNewGroup")}
-          aria-label={t("common:shell.chatNewGroup")}
+          title={t("chat:chiefHome.newChatBtnTip")}
+          aria-label={t("chat:chiefHome.newChatBtnTip")}
           onClick={() => {
             onClose();
-            openModal({ type: "createGroup" });
+            startNewChiefChat(null);
           }}
         >
-          <PlusIcon size={13} />
+          <SquarePenIcon size={13.5} />
         </button>
       );
     }
@@ -314,144 +308,53 @@ export const DesktopRailFlyout: React.FC<DesktopRailFlyoutProps> = ({
 
     if (hoveredTab === "contacts") {
       return (
-        <>
-          <button
-            type="button"
-            className={`rail-flyout-nav-item ${
-              activeTab === "contacts" && teamSubView === "agents" ? "active" : ""
-            }`}
-            onClick={() => {
-              setTab("contacts");
-              setTeamSubView("agents");
-              onClose();
-            }}
-          >
-            <span className="rail-flyout-nav-left">
-              <ContactsRailIcon size={15} />
-              <span className="rail-flyout-nav-label">{t("common:shell.teamAgents")}</span>
-            </span>
-            <span className="rail-flyout-nav-meta">{agents.length}</span>
-          </button>
-
-          <button
-            type="button"
-            className={`rail-flyout-nav-item ${
-              activeTab === "contacts" && teamSubView === "cli" ? "active" : ""
-            }`}
-            onClick={() => {
-              openTeamCliAccess();
-              onClose();
-            }}
-          >
-            <span className="rail-flyout-nav-left">
-              <SettingsRailIcon size={15} />
-              <span className="rail-flyout-nav-label">{t("common:shell.teamCliSetup")}</span>
-            </span>
-          </button>
-
-          <div className="rail-flyout-divider" />
-          {agents.length === 0 ? (
-            <div className="rail-flyout-empty">{t("common:shell.teamEmpty")}</div>
-          ) : (
-            agents.slice(0, 8).map((agent) => (
-              <button
-                key={agent.id}
-                type="button"
-                className="rail-flyout-nav-item"
-                onClick={() => {
-                  setTab("contacts");
-                  selectAgent(agent.id);
-                  onClose();
-                }}
-              >
-                <span className="rail-flyout-nav-left">
-                  <span className="rail-flyout-nav-label">{agent.name}</span>
-                </span>
-                <span className="rail-flyout-nav-meta">{agent.provider}</span>
-              </button>
-            ))
-          )}
-        </>
+        <div className="rail-flyout-rich-wrap">
+          <div className="rail-flyout-search">
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder={t("common:search.contactsPlaceholder")}
+            />
+          </div>
+          <div className="rail-flyout-rich-list">
+            <ContactsSideList onItemActivated={onClose} />
+          </div>
+        </div>
       );
     }
 
     if (hoveredTab === "messages") {
       return (
-        <>
-          <button
-            type="button"
-            className={`rail-flyout-nav-item ${activeTab === "messages" ? "active" : ""}`}
-            onClick={() => {
-              setTab("messages");
-              onClose();
-            }}
-          >
-            <span className="rail-flyout-nav-left">
-              <ChatRailIcon size={15} />
-              <span className="rail-flyout-nav-label">{t("common:shell.chatRooms")}</span>
-            </span>
-            <span className="rail-flyout-nav-meta">{topLevelRooms.length}</span>
-          </button>
+        <div className="rail-flyout-rich-wrap">
+          <div className="rail-flyout-search">
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder={t("common:search.sidePlaceholder")}
+            />
+          </div>
+          <div className="rail-flyout-rich-list">
+            <WorkspaceTree onItemActivated={onClose} />
+          </div>
+        </div>
+      );
+    }
 
-          <div className="rail-flyout-divider" />
-          {topLevelRooms.map((room) => (
-            <button
-              key={room.id}
-              type="button"
-              className="rail-flyout-nav-item"
-              onClick={() => {
-                setTab("messages");
-                void selectRoom(room.id);
-                onClose();
-              }}
-            >
-              <span className="rail-flyout-nav-left">
-                <span className="rail-flyout-nav-label">{room.name}</span>
-              </span>
-              {room.unread_count > 0 && (
-                <span className="rail-flyout-nav-meta">{room.unread_count}</span>
-              )}
-            </button>
-          ))}
-        </>
+    if (hoveredTab === "settings") {
+      return (
+        <div className="rail-flyout-rich-wrap">
+          <SettingsSideNav onItemActivated={onClose} />
+        </div>
       );
     }
 
     // apps
     return (
-      <>
-        <button
-          type="button"
-          className={`rail-flyout-nav-item ${activeTab === "apps" ? "active" : ""}`}
-          onClick={() => {
-            setTab("apps");
-            onClose();
-          }}
-        >
-          <span className="rail-flyout-nav-left">
-            <AppsRailIcon size={15} />
-            <span className="rail-flyout-nav-label">{t("common:shell.appsAllExtensions")}</span>
-          </span>
-          <span className="rail-flyout-nav-meta">{skills.length}</span>
-        </button>
-
-        {FEATURE_FLAGS.VAULT_ENABLED && (
-          <button
-            type="button"
-            className="rail-flyout-nav-item"
-            onClick={() => {
-              setTab("apps");
-              onClose();
-            }}
-          >
-            <span className="rail-flyout-nav-left">
-              <VaultRailIcon size={15} />
-              <span className="rail-flyout-nav-label">{t("common:shell.appsSkills")}</span>
-            </span>
-            <span className="rail-flyout-nav-meta">{skills.length}</span>
-          </button>
-        )}
-      </>
+      <div className="rail-flyout-rich-wrap">
+        <AppsSideNav onItemActivated={onClose} />
+      </div>
     );
   };
 
@@ -467,7 +370,33 @@ export const DesktopRailFlyout: React.FC<DesktopRailFlyoutProps> = ({
       onPointerEnter={onPointerEnter}
       onPointerLeave={onPointerLeave}
       headerAction={renderHeaderAction()}
-      footer={t("common:shell.flyoutFooter")}
+      footer={
+        hoveredTab === "messages" ? (
+          <button
+            type="button"
+            className="side-footer-link"
+            onClick={() => {
+              onClose();
+              openModal({ type: "importHarness" });
+            }}
+          >
+            {t("chat:chiefHome.sidebarFooterHint")}
+          </button>
+        ) : hoveredTab === "settings" ? (
+          <span className="rail-flyout-version-foot">
+            <span className="apps-status-dot is-ok" aria-hidden="true" />
+            <span>
+              {t("settings:v2.versionFooter", {
+                version: appUpdateState?.current_version || "0.1.4",
+              })}
+            </span>
+          </span>
+        ) : hoveredTab === "apps" ? (
+          t("apps:marketplace.footerHint")
+        ) : (
+          t("common:shell.flyoutFooter")
+        )
+      }
     >
       {renderBody()}
     </RailHoverFlyout>

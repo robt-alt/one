@@ -1,6 +1,7 @@
 :root {
   --rail-width: 52px;
   --topbar-height: 42px;
+  --stage-header-height: 52px;
   --flyout-width: 248px;
 
   --bg-app: #f8f9fb;
@@ -42,6 +43,14 @@
   --shadow-md: 0 4px 16px rgba(23, 25, 28, 0.07);
   --shadow-lg: 0 12px 32px rgba(23, 25, 28, 0.12);
   --shadow-flyout: 0 2px 6px rgba(23, 25, 28, 0.04), 0 12px 32px rgba(23, 25, 28, 0.09);
+
+  /* Unified Motion System (Linear / macOS spring-damped curves) */
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --dur-micro: 120ms;
+  --dur-fast: 170ms;
+  --dur-panel: 220ms;
 
   --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;

@@ -5,7 +5,11 @@ import { AgentAvatar } from "@/shared/ui/Avatar";
 import { PuzzleIcon } from "@/shared/ui/Icons";
 import { getAgentRoleLabel } from "@/shared/utils/agentRoles";
 
-export const ContactsSideList: React.FC = () => {
+interface ContactsSideListProps {
+  onItemActivated?: () => void;
+}
+
+export const ContactsSideList: React.FC<ContactsSideListProps> = ({ onItemActivated }) => {
   const { t } = useTranslation(["contacts", "common"]);
   const agents = useAppStore((s) => s.agents);
   const providers = useAppStore((s) => s.providers);
@@ -13,6 +17,7 @@ export const ContactsSideList: React.FC = () => {
   const searchQuery = useAppStore((s) => s.searchQuery);
   const activeAgentId = useAppStore((s) => s.activeAgentId);
   const teamSubView = useAppStore((s) => s.teamSubView);
+  const setTab = useAppStore((s) => s.setTab);
   const selectAgent = useAppStore((s) => s.selectAgent);
   const setTeamSubView = useAppStore((s) => s.setTeamSubView);
 
@@ -50,7 +55,11 @@ export const ContactsSideList: React.FC = () => {
         <button
           type="button"
           className={`team-side-entry ${teamSubView === "cli" ? "active" : ""}`}
-          onClick={() => setTeamSubView("cli")}
+          onClick={() => {
+            setTab("contacts");
+            setTeamSubView("cli");
+            onItemActivated?.();
+          }}
         >
           <span className="team-side-entry-left">
             <PuzzleIcon size={15} />
@@ -71,7 +80,11 @@ export const ContactsSideList: React.FC = () => {
           <div
             key={a.id}
             className={`list-item ${teamSubView === "agents" && a.id === activeAgentId ? "active" : ""}`}
-            onClick={() => selectAgent(a.id)}
+            onClick={() => {
+              setTab("contacts");
+              selectAgent(a.id);
+              onItemActivated?.();
+            }}
           >
             <AgentAvatar emoji={a.avatar_emoji} color={a.avatar_color} />
             <div className="list-item-body">

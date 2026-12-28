@@ -1,11 +1,11 @@
 {
   "heading": "Settings",
-  "subtitle": "Manage personal preferences, secretary & local runtime, notification cadence, and device security.",
+  "subtitle": "Manage personal preferences, Chief & local runtime, notification cadence, and device security.",
   "v2": {
     "searchPlaceholder": "Search settings…",
     "navGroupPrefs": "Preferences",
     "navGeneral": "General & Appearance",
-    "navSecretary": "Secretary & Local AI",
+    "navSecretary": "Chief & Local AI",
     "navNotifications": "Notifications",
     "navSecurity": "Device & Security",
     "shortcutsLabel": "Quick Jump",

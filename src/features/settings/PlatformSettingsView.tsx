@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
@@ -6,36 +6,28 @@ import { SettingsDeviceSecuritySection } from "@/features/settings/SettingsDevic
 import { SettingsGeneralSection } from "@/features/settings/SettingsGeneralSection";
 import { SettingsNotificationsSection } from "@/features/settings/SettingsNotificationsSection";
 import { SettingsSecretarySection } from "@/features/settings/SettingsSecretarySection";
+import { SettingsSideNav } from "@/features/settings/SettingsSideNav";
 import { remoteApi } from "@/shared/api/ipcClient";
-import { FEATURE_FLAGS } from "@/shared/config/features";
-import {
-  ArrowUpRightIcon,
-  BoltIcon,
-  GlobeIcon,
-  SearchIcon,
-  ShieldCheckIcon,
-  TasksRailIcon,
-} from "@/shared/ui/Icons";
-
-type SettingsNavId = "general" | "secretary" | "notifications" | "security";
+import { SidebarToggleIcon } from "@/shared/ui/Icons";
 
 /**
- * 05 · Minimalist Settings Shell (`248px` left sidebar + centered `780px` right editorial column).
- * Strictly pure personal & system preferences (CLI access lives in Team, Plugins/Skills live in Apps).
+ * 05 · Minimalist Settings Shell (pure centered `780px` editorial column by default;
+ * secondary menu pops out on rail hover and docks on the left only when explicitly pinned).
  */
 export const PlatformSettingsView: React.FC = () => {
   const { t } = useTranslation(["settings", "common"]);
   const appUpdateState = useAppStore((s) => s.appUpdateState);
-  const setTab = useAppStore((s) => s.setTab);
+  const activeNav = useAppStore((s) => s.settingsNav);
+  const pinnedFlyoutTabs = useAppStore((s) => s.pinnedFlyoutTabs);
+  const setSettingsNav = useAppStore((s) => s.setSettingsNav);
+  const toggleFlyoutPinned = useAppStore((s) => s.toggleFlyoutPinned);
   const openTeamCliAccess = useAppStore((s) => s.openTeamCliAccess);
-  const openProjectVault = useAppStore((s) => s.openProjectVault);
   const setRemoteTunnelStatus = useAppStore((s) => s.setRemoteTunnelStatus);
   const setRemoteNodes = useAppStore((s) => s.setRemoteNodes);
   const refreshLocalRuntime = useAppStore((s) => s.refreshLocalRuntime);
 
-  const [activeNav, setActiveNav] = useState<SettingsNavId>("general");
-  const [query, setQuery] = useState("");
   const stageRef = useRef<HTMLDivElement>(null);
+  const isSidebarPinned = pinnedFlyoutTabs.includes("settings");
 
   useEffect(() => {
     void remoteApi.getGatewayStatus().then((st) => {
@@ -46,123 +38,53 @@ export const PlatformSettingsView: React.FC = () => {
     void refreshLocalRuntime(false);
   }, [setRemoteTunnelStatus, setRemoteNodes, refreshLocalRuntime]);
 
-  // Keep onboarding SpotlightTour compatibility (`localRuntime` -> secretary tab).
+  useEffect(() => {
+    if (stageRef.current) {
+      stageRef.current.scrollTop = 0;
+    }
+  }, [activeNav]);
+
+  // Keep onboarding SpotlightTour compatibility (`localRuntime` -> Chief/Local AI tab).
   useEffect(() => {
     const onTourExpand = (ev: Event) => {
       const detail = (ev as CustomEvent<string>).detail;
       if (detail === "localRuntime") {
-        setActiveNav("secretary");
+        setSettingsNav("secretary");
       } else if (detail === "providers") {
         openTeamCliAccess();
       }
     };
     window.addEventListener("one:tour-expand-settings", onTourExpand);
     return () => window.removeEventListener("one:tour-expand-settings", onTourExpand);
-  }, [openTeamCliAccess]);
-
-  const handleSelectNav = (id: SettingsNavId) => {
-    setActiveNav(id);
-    if (stageRef.current) {
-      stageRef.current.scrollTop = 0;
-    }
-  };
-
-  const navItems = useMemo<Array<{ id: SettingsNavId; label: string; icon: React.ReactNode }>>(
-    () => [
-      { id: "general", label: t("settings:v2.navGeneral"), icon: <GlobeIcon size={15} /> },
-      { id: "secretary", label: t("settings:v2.navSecretary"), icon: <BoltIcon size={14} /> },
-      {
-        id: "notifications",
-        label: t("settings:v2.navNotifications"),
-        icon: <TasksRailIcon size={15} />,
-      },
-      {
-        id: "security",
-        label: t("settings:v2.navSecurity"),
-        icon: <ShieldCheckIcon size={15} />,
-      },
-    ],
-    [t]
-  );
-
-  const visibleNavItems = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return navItems;
-    return navItems.filter((item) => item.label.toLowerCase().includes(q));
-  }, [navItems, query]);
+  }, [openTeamCliAccess, setSettingsNav]);
 
   const currentVersion = appUpdateState?.current_version || "0.1.4";
 
   return (
     <div className="set2-shell">
-      <aside className="set2-sidebar">
-        <div className="set2-sidebar-head" data-tauri-drag-region>
-          <h2>{t("settings:heading")}</h2>
-        </div>
-
-        <div className="set2-search">
-          <SearchIcon size={14} className="apps-search-ico" />
-          <input
-            type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder={t("settings:v2.searchPlaceholder")}
-          />
-        </div>
-
-        <div className="set2-sidebar-scroll">
-          <div className="set2-nav-group-label">{t("settings:v2.navGroupPrefs")}</div>
-          {visibleNavItems.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              className={`set2-nav-btn ${activeNav === item.id ? "active" : ""}`}
-              onClick={() => handleSelectNav(item.id)}
-            >
-              <span className="set2-nav-icon">{item.icon}</span>
-              <span>{item.label}</span>
-            </button>
-          ))}
-
-          <div className="set2-sidebar-divider" />
-          <div className="set2-nav-group-label">{t("settings:v2.shortcutsLabel")}</div>
-
-          <button type="button" className="set2-shortcut-btn" onClick={openTeamCliAccess}>
-            <span>{t("settings:v2.shortcutCli")}</span>
-            <span className="set2-shortcut-meta">
-              <span>{t("settings:v2.shortcutCliTag")}</span>
-              <ArrowUpRightIcon size={11} />
-            </span>
-          </button>
-
-          <button type="button" className="set2-shortcut-btn" onClick={() => setTab("apps")}>
-            <span>{t("settings:v2.shortcutApps")}</span>
-            <span className="set2-shortcut-meta">
-              <span>{t("settings:v2.shortcutAppsTag")}</span>
-              <ArrowUpRightIcon size={11} />
-            </span>
-          </button>
-
-          {FEATURE_FLAGS.VAULT_ENABLED && (
+      {isSidebarPinned && (
+        <aside className="set2-sidebar">
+          <div className="set2-sidebar-head" data-tauri-drag-region>
+            <h2>{t("settings:heading")}</h2>
             <button
               type="button"
-              className="set2-shortcut-btn"
-              onClick={() => openProjectVault(null)}
+              className="side-header-pin-btn"
+              title={t("common:shell.collapseSidebar")}
+              aria-label={t("common:shell.collapseSidebar")}
+              onClick={() => toggleFlyoutPinned("settings")}
             >
-              <span>{t("settings:v2.shortcutKnowledge")}</span>
-              <span className="set2-shortcut-meta">
-                <span>{t("settings:v2.shortcutKnowledgeTag")}</span>
-                <ArrowUpRightIcon size={11} />
-              </span>
+              <SidebarToggleIcon size={14} />
             </button>
-          )}
-        </div>
+          </div>
 
-        <footer className="set2-sidebar-foot">
-          <span className="apps-status-dot is-ok" aria-hidden="true" />
-          <span>{t("settings:v2.versionFooter", { version: currentVersion })}</span>
-        </footer>
-      </aside>
+          <SettingsSideNav />
+
+          <footer className="set2-sidebar-foot">
+            <span className="apps-status-dot is-ok" aria-hidden="true" />
+            <span>{t("settings:v2.versionFooter", { version: currentVersion })}</span>
+          </footer>
+        </aside>
+      )}
 
       <div ref={stageRef} className="set2-stage">
         <div className="set2-stage-inner">

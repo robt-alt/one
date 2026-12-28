@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
 import { AppInstalledCard } from "@/features/apps/AppInstalledCard";
 import { AppsMarketplaceView } from "@/features/apps/AppsMarketplaceView";
+import { AppsSideNav } from "@/features/apps/AppsSideNav";
 import {
   BUILTIN_INSTALLED_PLUGINS,
   DETECTED_LOCAL_TOOLS,
@@ -12,7 +13,7 @@ import {
 import { ipc } from "@/shared/api/ipcClient";
 import type { Skill } from "@/shared/types/domain";
 import { AppBrandIcon } from "@/shared/ui/AppBrandIcon";
-import { SearchIcon, ShieldCheckIcon } from "@/shared/ui/Icons";
+import { SearchIcon, ShieldCheckIcon, SidebarToggleIcon } from "@/shared/ui/Icons";
 
 type InstalledFilterTab = "all" | "plugins" | "skills";
 
@@ -26,13 +27,17 @@ export const AppsHubView: React.FC = () => {
   const { t } = useTranslation(["apps", "common"]);
   const skills = useAppStore((s) => s.skills);
   const agents = useAppStore((s) => s.agents);
+  const mode = useAppStore((s) => s.appsMode);
+  const setMode = useAppStore((s) => s.setAppsMode);
+  const pinnedFlyoutTabs = useAppStore((s) => s.pinnedFlyoutTabs);
+  const toggleFlyoutPinned = useAppStore((s) => s.toggleFlyoutPinned);
   const openModal = useAppStore((s) => s.openModal);
   const toast = useAppStore((s) => s.toast);
 
-  const [mode, setMode] = useState<"installed" | "marketplace">("installed");
   const [activeTab, setActiveTab] = useState<InstalledFilterTab>("all");
   const [query, setQuery] = useState("");
   const [busySkillId, setBusySkillId] = useState<string | null>(null);
+  const isSidebarPinned = pinnedFlyoutTabs.includes("apps");
 
   const totalInstalled = BUILTIN_INSTALLED_PLUGINS.length + skills.length;
 
@@ -109,19 +114,36 @@ export const AppsHubView: React.FC = () => {
     });
   }, [activeTab, query, skills]);
 
-  if (mode === "marketplace") {
-    return (
-      <AppsMarketplaceView
-        installedCount={totalInstalled}
-        onBackToInstalled={() => setMode("installed")}
-      />
-    );
-  }
-
   const hasCards = filteredPlugins.length > 0 || filteredSkills.length > 0;
 
   return (
-    <div className="apps-hub-stage">
+    <div className="apps-shell">
+      {isSidebarPinned && (
+        <aside className="apps-mkt-sidebar">
+          <div className="apps-mkt-sidebar-head" data-tauri-drag-region>
+            <h2>{t("apps:title")}</h2>
+            <button
+              type="button"
+              className="side-header-pin-btn"
+              title={t("common:shell.collapseSidebar")}
+              aria-label={t("common:shell.collapseSidebar")}
+              onClick={() => toggleFlyoutPinned("apps")}
+            >
+              <SidebarToggleIcon size={14} />
+            </button>
+          </div>
+          <AppsSideNav />
+          <footer className="apps-mkt-sidebar-foot">{t("apps:marketplace.footerHint")}</footer>
+        </aside>
+      )}
+
+      {mode === "marketplace" ? (
+        <AppsMarketplaceView
+          installedCount={totalInstalled}
+          onBackToInstalled={() => setMode("installed")}
+        />
+      ) : (
+        <div className="apps-hub-stage one-view-enter">
       <div className="apps-hub-inner">
         <header className="apps-hub-header" data-tauri-drag-region>
           <div className="apps-hub-title-row">
@@ -280,6 +302,8 @@ export const AppsHubView: React.FC = () => {
           <span>{t("apps:footnote")}</span>
         </footer>
       </div>
+    </div>
+      )}
     </div>
   );
 };

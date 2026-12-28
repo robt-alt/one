@@ -1678,17 +1678,9 @@ html[data-kb-open="true"] .mobile-space-fab {
     flex-shrink: 0;
   }
 
-  .mobile-shell .chat-header-right .inline-check {
-    display: none;
-  }
-
   .mobile-shell .chat-header-right .btn-sm {
     padding: 0 8px;
     height: 28px;
-  }
-
-  .mobile-shell .chat-header-right .chat-memory-btn span {
-    display: none;
   }
 
   /* Touch-friendly chat messages & compact native-style mobile composer */

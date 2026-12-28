@@ -11,10 +11,9 @@ import {
 import type { MentionItem } from "@/shared/mentions/types";
 import { ipc } from "@/shared/api/ipcClient";
 import { useImeInput } from "@/shared/hooks/useImeInput";
-import { useResizablePane } from "@/shared/hooks/useResizablePane";
 import { useViewportMode } from "@/shared/hooks/useViewportMode";
 import type { Attachment, Room } from "@/shared/types/domain";
-import { AtIcon, FolderIcon } from "@/shared/ui/Icons";
+import { ArrowUpIcon, AtIcon, BookOpenIcon, FolderIcon } from "@/shared/ui/Icons";
 import { fileBadgeInfo, formatFileSize } from "@/shared/utils/formatters";
 import { readFileAsBase64, resolveMediaSrc } from "@/shared/utils/media";
 
@@ -34,18 +33,18 @@ export const Composer: React.FC<ComposerProps> = ({ room }) => {
   const setRoomComposerRefs = useAppStore((s) => s.setRoomComposerRefs);
   const openProjectSpaceDrawer = useAppStore((s) => s.openProjectSpaceDrawer);
   const setTab = useAppStore((s) => s.setTab);
-  const setVaultSubTab = useAppStore((s) => s.setVaultSubTab);
   const toast = useAppStore((s) => s.toast);
+
+  const isChiefMode = room.chat_mode === "chief" && !room.parent_room_id;
 
   const refOpenActions = useMemo(
     () => ({
       openProjectSpaceDrawer: (docId?: number | null) => openProjectSpaceDrawer(docId ?? null),
       openVaultSkills: () => {
-        setVaultSubTab("skills");
-        setTab("vault");
+        setTab("apps");
       },
     }),
-    [openProjectSpaceDrawer, setTab, setVaultSubTab]
+    [openProjectSpaceDrawer, setTab]
   );
 
   const references = useMemo(
@@ -63,37 +62,24 @@ export const Composer: React.FC<ComposerProps> = ({ room }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const { isMobile } = useViewportMode();
 
-  const composerPane = useResizablePane({
-    storageKey: "one_composer_height",
-    direction: "y-top",
-    defaultSize: 168,
-    minSize: 132,
-    getMaxSize: () => {
-      const chatAvail = window.innerHeight - 58;
-      return Math.min(420, Math.floor(chatAvail * 0.55), chatAvail - 240);
-    },
-  });
-
   useEffect(() => {
     setAttachments([]);
     setMentionQuery(null);
     setMentionSourceFilter("all");
   }, [room.id]);
 
-  // Smooth auto-growing height for the compact single-row mobile input bar.
+  // Smooth auto-growing height for both the compact floating desktop card and mobile input bar.
   useEffect(() => {
     const ta = textareaRef.current;
     if (!ta) return;
-    if (!isMobile) {
-      ta.style.height = "";
-      return;
-    }
+    const minHeight = isMobile ? 36 : 24;
+    const maxHeight = isMobile ? 108 : 200;
     if (!draft) {
-      ta.style.height = "36px";
+      ta.style.height = `${minHeight}px`;
       return;
     }
     ta.style.height = "auto";
-    ta.style.height = `${Math.max(36, Math.min(ta.scrollHeight, 108))}px`;
+    ta.style.height = `${Math.max(minHeight, Math.min(ta.scrollHeight, maxHeight))}px`;
   }, [draft, isMobile]);
 
   const mentionCtx = useMemo(
@@ -254,15 +240,14 @@ export const Composer: React.FC<ComposerProps> = ({ room }) => {
     }
   };
 
-  const extraHeight =
-    (attachments.length > 0 ? 44 : 0) + (references.length > 0 ? 34 : 0);
-
   const placeholderText =
     room.kind === "self"
       ? room.members.length > 0
         ? t("chat:composer.selfMemoAssistPlaceholder")
         : t("chat:composer.selfMemoPlaceholder")
-      : t("chat:composer.placeholder");
+      : isChiefMode
+        ? t("chat:chief.composerPlaceholder")
+        : t("chat:composer.placeholder");
 
   const canSend =
     !sending &&
@@ -294,11 +279,11 @@ export const Composer: React.FC<ComposerProps> = ({ room }) => {
     }
   };
 
-  const triggerMentionButton = () => {
+  const triggerMentionButton = (sourceFilter = "all") => {
     const next = `${draft}${draft && !draft.endsWith(" ") ? " " : ""}@`;
     setDraft(next);
     setMentionQuery("");
-    setMentionSourceFilter("all");
+    setMentionSourceFilter(sourceFilter);
     setMentionIdx(0);
     window.setTimeout(() => textareaRef.current?.focus(), 0);
   };
@@ -307,16 +292,6 @@ export const Composer: React.FC<ComposerProps> = ({ room }) => {
     <div
       className={`composer-wrap ${isMobile ? "is-mobile-composer" : ""}`}
       data-tour="chat-composer"
-      style={
-        isMobile
-          ? undefined
-          : {
-              height:
-                extraHeight > 0
-                  ? Math.max(composerPane.size, 168 + extraHeight)
-                  : composerPane.size,
-            }
-      }
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
         e.preventDefault();
@@ -325,16 +300,7 @@ export const Composer: React.FC<ComposerProps> = ({ room }) => {
         }
       }}
     >
-      {!isMobile && (
-        <div
-          className={`resize-handle-y ${composerPane.dragging ? "active" : ""}`}
-          role="separator"
-          aria-orientation="horizontal"
-          {...composerPane.handleProps}
-        />
-      )}
-
-      {mentionQuery !== null && availableSources.length > 0 && (
+      {isMobile && mentionQuery !== null && availableSources.length > 0 && (
         <MentionMenu
           availableSources={availableSources}
           activeSourceId={effectiveSourceFilter}
@@ -361,93 +327,225 @@ export const Composer: React.FC<ComposerProps> = ({ room }) => {
       />
 
       {!isMobile && (
-        <div className="composer-toolbar">
-          {availableSources.length > 0 && (
-            <button
-              type="button"
-              className="tool-icon-btn"
-              title={t("chat:composer.mentionTip")}
-              onClick={triggerMentionButton}
-            >
-              <AtIcon size={17} />
-            </button>
+        <div className="composer-floating-card">
+          {mentionQuery !== null && availableSources.length > 0 && (
+            <MentionMenu
+              availableSources={availableSources}
+              activeSourceId={effectiveSourceFilter}
+              groups={mentionGroups}
+              activeFlatIdx={mentionIdx}
+              onSelectSource={(srcId) => {
+                setMentionSourceFilter(srcId);
+                setMentionIdx(0);
+              }}
+              onSelectItem={applyMention}
+              onHoverIdx={setMentionIdx}
+            />
           )}
-          <button
-            type="button"
-            className="tool-icon-btn"
-            title={t("chat:composer.attachTip")}
-            onClick={() => fileInputRef.current?.click()}
-          >
-            <FolderIcon size={17} />
-          </button>
-          {uploading && (
-            <span style={{ fontSize: 12, color: "var(--text-muted)", marginLeft: 6 }}>
-              {t("chat:composer.uploading")}
-            </span>
+          {references.length > 0 && (
+            <ReferenceChipBar
+              references={references}
+              variant="composer"
+              openActions={refOpenActions}
+              onRemove={(target) =>
+                setRoomComposerRefs(
+                  room.id,
+                  references.filter((r) => !(r.kind === target.kind && r.id === target.id))
+                )
+              }
+            />
           )}
-        </div>
-      )}
 
-      {references.length > 0 && (
-        <ReferenceChipBar
-          references={references}
-          variant="composer"
-          openActions={refOpenActions}
-          onRemove={(target) =>
-            setRoomComposerRefs(
-              room.id,
-              references.filter((r) => !(r.kind === target.kind && r.id === target.id))
-            )
-          }
-        />
-      )}
+          {attachments.length > 0 && (
+            <div className="composer-att-bar">
+              {attachments.map((att, idx) => {
+                const isImg = att.mime.startsWith("image/");
+                const src = resolveMediaSrc(att.url, uploadsDir, att.path);
+                if (isImg && src) {
+                  return (
+                    <div key={idx} className="att-img-card">
+                      <img src={src} alt={att.name} />
+                      <button
+                        type="button"
+                        className="att-remove-btn"
+                        title={t("chat:composer.removeAttachment")}
+                        onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  );
+                }
+                const badge = fileBadgeInfo(att.name, att.mime);
+                return (
+                  <div key={idx} className="att-file-card">
+                    <span
+                      className="att-ext-pill"
+                      style={{ backgroundColor: badge.bg, color: badge.color }}
+                    >
+                      {badge.label}
+                    </span>
+                    <div className="att-file-meta">
+                      <span className="att-file-name">{att.name}</span>
+                      <span className="att-file-size">{formatFileSize(att.size)}</span>
+                    </div>
+                    <button
+                      type="button"
+                      className="att-remove-btn"
+                      title={t("chat:composer.removeAttachment")}
+                      onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
+                    >
+                      ✕
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
 
-      {attachments.length > 0 && (
-        <div className="composer-att-bar">
-          {attachments.map((att, idx) => {
-            const isImg = att.mime.startsWith("image/");
-            const src = resolveMediaSrc(att.url, uploadsDir, att.path);
-            if (isImg && src) {
-              return (
-                <div key={idx} className="att-img-card">
-                  <img src={src} alt={att.name} />
+          <textarea
+            ref={textareaRef}
+            className="composer-textarea"
+            rows={1}
+            value={draft}
+            placeholder={placeholderText}
+            onChange={(e) => {
+              setDraft(e.target.value);
+              detectMention(e.target.value, e.target.selectionStart || 0);
+            }}
+            onCompositionStart={ime.onCompositionStart}
+            onCompositionEnd={ime.onCompositionEnd}
+            onKeyDown={onKeyDown}
+            onPaste={handlePaste}
+          />
+
+          <div className="composer-card-bar">
+            <div className="composer-card-tools">
+              {isChiefMode ? (
+                <span className="composer-chief-tag">
+                  <span className="chief-mini-mark" aria-hidden="true">
+                    {t("chat:chief.shortMark")}
+                  </span>
+                  <span>{t("chat:chief.name")}</span>
+                </span>
+              ) : (
+                availableSources.length > 0 && (
                   <button
                     type="button"
-                    className="att-remove-btn"
-                    title={t("chat:composer.removeAttachment")}
-                    onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
+                    className="composer-pill-tool"
+                    title={t("chat:composer.mentionTip")}
+                    onClick={() => triggerMentionButton("all")}
                   >
-                    ✕
+                    <AtIcon size={14} />
+                    <span>{t("chat:mentions.categories.members")}</span>
                   </button>
-                </div>
-              );
-            }
-            const badge = fileBadgeInfo(att.name, att.mime);
-            return (
-              <div key={idx} className="att-file-card">
-                <span className="att-ext-pill" style={{ backgroundColor: badge.bg, color: badge.color }}>
-                  {badge.label}
-                </span>
-                <div className="att-file-meta">
-                  <span className="att-file-name">{att.name}</span>
-                  <span className="att-file-size">{formatFileSize(att.size)}</span>
-                </div>
+                )
+              )}
+
+              {availableSources.length > 0 && (
                 <button
                   type="button"
-                  className="att-remove-btn"
-                  title={t("chat:composer.removeAttachment")}
-                  onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
+                  className="composer-pill-tool"
+                  title={t("chat:composer.mentionTip")}
+                  onClick={() => triggerMentionButton("doc")}
                 >
-                  ✕
+                  <BookOpenIcon size={13.5} />
+                  <span>{t("chat:chief.refKnowledgeBtn")}</span>
                 </button>
-              </div>
-            );
-          })}
+              )}
+
+              <button
+                type="button"
+                className="composer-pill-tool"
+                title={t("chat:composer.attachTip")}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <FolderIcon size={13.5} />
+                <span>{t("chat:chief.attachFileBtn")}</span>
+              </button>
+
+              {uploading && (
+                <span className="chief-uploading-hint">{t("chat:composer.uploading")}</span>
+              )}
+            </div>
+
+            <button
+              type="button"
+              className="composer-send-arrow"
+              aria-label={t("common:actions.send")}
+              title={t("common:actions.send")}
+              disabled={!canSend}
+              onClick={() => void handleSend()}
+            >
+              <ArrowUpIcon size={16} />
+            </button>
+          </div>
         </div>
       )}
 
-      {isMobile ? (
+      {isMobile && (
         <>
+          {references.length > 0 && (
+            <ReferenceChipBar
+              references={references}
+              variant="composer"
+              openActions={refOpenActions}
+              onRemove={(target) =>
+                setRoomComposerRefs(
+                  room.id,
+                  references.filter((r) => !(r.kind === target.kind && r.id === target.id))
+                )
+              }
+            />
+          )}
+
+          {attachments.length > 0 && (
+            <div className="composer-att-bar">
+              {attachments.map((att, idx) => {
+                const isImg = att.mime.startsWith("image/");
+                const src = resolveMediaSrc(att.url, uploadsDir, att.path);
+                if (isImg && src) {
+                  return (
+                    <div key={idx} className="att-img-card">
+                      <img src={src} alt={att.name} />
+                      <button
+                        type="button"
+                        className="att-remove-btn"
+                        title={t("chat:composer.removeAttachment")}
+                        onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  );
+                }
+                const badge = fileBadgeInfo(att.name, att.mime);
+                return (
+                  <div key={idx} className="att-file-card">
+                    <span
+                      className="att-ext-pill"
+                      style={{ backgroundColor: badge.bg, color: badge.color }}
+                    >
+                      {badge.label}
+                    </span>
+                    <div className="att-file-meta">
+                      <span className="att-file-name">{att.name}</span>
+                      <span className="att-file-size">{formatFileSize(att.size)}</span>
+                    </div>
+                    <button
+                      type="button"
+                      className="att-remove-btn"
+                      title={t("chat:composer.removeAttachment")}
+                      onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
+                    >
+                      ✕
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
           {uploading && (
             <div className="composer-mobile-uploading">{t("chat:composer.uploading")}</div>
           )}
@@ -459,7 +557,7 @@ export const Composer: React.FC<ComposerProps> = ({ room }) => {
                   className="composer-mobile-icon-btn"
                   aria-label={t("chat:composer.mentionTip")}
                   title={t("chat:composer.mentionTip")}
-                  onClick={triggerMentionButton}
+                  onClick={() => triggerMentionButton("all")}
                 >
                   <AtIcon size={18} />
                 </button>
@@ -496,42 +594,6 @@ export const Composer: React.FC<ComposerProps> = ({ room }) => {
             <button
               type="button"
               className="btn btn-primary composer-mobile-send"
-              disabled={!canSend}
-              onClick={() => void handleSend()}
-            >
-              {t("common:actions.send")}
-            </button>
-          </div>
-        </>
-      ) : (
-        <>
-          <textarea
-            ref={textareaRef}
-            className="composer-textarea"
-            rows={3}
-            value={draft}
-            placeholder={placeholderText}
-            onChange={(e) => {
-              setDraft(e.target.value);
-              detectMention(e.target.value, e.target.selectionStart || 0);
-            }}
-            onCompositionStart={ime.onCompositionStart}
-            onCompositionEnd={ime.onCompositionEnd}
-            onKeyDown={onKeyDown}
-            onPaste={handlePaste}
-          />
-
-          <div className="composer-footer">
-            <span className="composer-hint">
-              {room.kind === "self"
-                ? room.members.length > 0
-                  ? t("chat:composer.selfMemoAssistFooterHint")
-                  : t("chat:composer.selfMemoFooterHint")
-                : t("chat:composer.footerHint")}
-            </span>
-            <button
-              type="button"
-              className="btn btn-primary"
               disabled={!canSend}
               onClick={() => void handleSend()}
             >

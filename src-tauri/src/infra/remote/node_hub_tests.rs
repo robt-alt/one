@@ -81,6 +81,7 @@ fn node_hub_registers_persists_routes_streams_and_handles_disconnect() {
             id: "rm_1".into(),
             name: "Multi-Machine Test".into(),
             kind: "group".into(),
+            chat_mode: "group".to_string(),
             cwd: "/work/hub".into(),
             auto_relay: false,
             max_hops: 2,

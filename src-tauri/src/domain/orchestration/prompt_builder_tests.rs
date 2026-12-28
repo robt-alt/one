@@ -119,6 +119,7 @@ fn huddle_prompts_use_agent_first_protocol_without_main_group_human_boilerplate(
         id: "rm_huddle".into(),
         name: "内核选型讨论".into(),
         kind: "group".into(),
+        chat_mode: "group".to_string(),
         cwd: "/tmp/proj".into(),
         auto_relay: true,
         max_hops: 6,

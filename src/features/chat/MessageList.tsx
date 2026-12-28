@@ -3,6 +3,11 @@ import type React from "react";
 import { useAppStore } from "@/app/store";
 import { useStickyAutoScroll } from "@/shared/hooks/useStickyAutoScroll";
 import {
+  ChiefEmptyState,
+  ChiefLiveBubble,
+  ChiefTurnEnvelope,
+} from "@/features/chat/ChiefTurnEnvelope";
+import {
   LiveThinkingRow,
   LiveThinkingSection,
   type LiveThinkingItem,
@@ -297,13 +302,63 @@ export const MessageList: React.FC<MessageListProps> = memo(({ room }) => {
   }, []);
 
   const isRoomDissolved = Boolean(room.dissolved_at);
+  const isChiefMode = room.chat_mode === "chief" && !room.parent_room_id;
+
+  // In Chief mode, group background multi-agent steps per user trace so only the final conclusion
+  // surfaces as a single "My Chief" turn (while intermediate steps tuck cleanly inside `Details`).
+  const chiefViewPlan = useMemo(() => {
+    if (!isChiefMode) return null;
+    const stepsByTrace = new Map<number, Message[]>();
+    const standaloneAgentIds = new Set<number>();
+
+    for (const m of displayedMessages) {
+      if (m.sender_type !== "agent") continue;
+      if (inlineThinkingByReplaceMsgId.has(m.id)) continue;
+      const tid = typeof m.meta?.trace_id === "number" && m.meta.trace_id > 0 ? m.meta.trace_id : 0;
+      if (tid > 0) {
+        const list = stepsByTrace.get(tid) || [];
+        list.push(m);
+        stepsByTrace.set(tid, list);
+      } else {
+        standaloneAgentIds.add(m.id);
+      }
+    }
+
+    const finalMsgToSteps = new Map<number, Message[]>();
+    const hiddenIntermediateIds = new Set<number>();
+
+    for (const steps of stepsByTrace.values()) {
+      const nonReroute = steps.filter((s) => !Boolean(s.meta?.is_reroute));
+      const finalMsg =
+        nonReroute.length > 0 ? nonReroute[nonReroute.length - 1] : steps[steps.length - 1];
+      finalMsgToSteps.set(finalMsg.id, steps);
+      for (const s of steps) {
+        if (s.id !== finalMsg.id) {
+          hiddenIntermediateIds.add(s.id);
+        }
+      }
+    }
+
+    for (const id of standaloneAgentIds) {
+      const found = displayedMessages.find((m) => m.id === id);
+      if (found) finalMsgToSteps.set(id, [found]);
+    }
+
+    return { finalMsgToSteps, hiddenIntermediateIds };
+  }, [isChiefMode, displayedMessages, inlineThinkingByReplaceMsgId]);
 
   return (
     <div className="messages-scroll" ref={scrollRef}>
-      <div className="messages-inner">
+      <div key={room.id} className="messages-inner">
+        {isChiefMode &&
+          displayedMessages.length === 0 &&
+          footerThinking.length === 0 &&
+          activeAdminRouting.length === 0 && <ChiefEmptyState />}
+
         {displayedMessages.map((m) => {
           const inlineThinking = inlineThinkingByReplaceMsgId.get(m.id);
           if (inlineThinking) {
+            if (isChiefMode) return null;
             return (
               <LiveThinkingRow
                 key={m.id}
@@ -316,9 +371,34 @@ export const MessageList: React.FC<MessageListProps> = memo(({ room }) => {
               />
             );
           }
+
+          if (chiefViewPlan) {
+            if (chiefViewPlan.hiddenIntermediateIds.has(m.id)) {
+              return null;
+            }
+            const chiefSteps = chiefViewPlan.finalMsgToSteps.get(m.id);
+            if (chiefSteps) {
+              return (
+                <ChiefTurnEnvelope
+                  key={m.id}
+                  finalMessage={m}
+                  steps={chiefSteps}
+                  roomId={room.id}
+                  roomName={room.name}
+                  roomWorkspaceId={room.workspace_id}
+                  isRoomDissolved={isRoomDissolved}
+                  isHighlighted={highlightedMsgId === m.id}
+                  uploadsDir={uploadsDir}
+                  effectiveRoomCwd={effectiveRoomCwd}
+                  memberById={memberById}
+                />
+              );
+            }
+          }
+
           const isUser = m.sender_type === "user";
           const liveAdmin =
-            isUser && adminRoutingByTrace[m.id]?.room_id === room.id
+            !isChiefMode && isUser && adminRoutingByTrace[m.id]?.room_id === room.id
               ? adminRoutingByTrace[m.id]
               : null;
           return (
@@ -338,8 +418,14 @@ export const MessageList: React.FC<MessageListProps> = memo(({ room }) => {
               workAutonomyPolicy={workAutonomyPolicy}
               uploadsDir={uploadsDir}
               effectiveRoomCwd={effectiveRoomCwd}
-              traceSteps={isUser ? traceMap.get(m.id) || EMPTY_TRACE_STEPS : EMPTY_TRACE_STEPS}
-              liveAgents={isUser ? liveAgentsByTraceId.get(m.id) || EMPTY_LIVE_AGENTS : EMPTY_LIVE_AGENTS}
+              traceSteps={
+                !isChiefMode && isUser ? traceMap.get(m.id) || EMPTY_TRACE_STEPS : EMPTY_TRACE_STEPS
+              }
+              liveAgents={
+                !isChiefMode && isUser
+                  ? liveAgentsByTraceId.get(m.id) || EMPTY_LIVE_AGENTS
+                  : EMPTY_LIVE_AGENTS
+              }
               liveAdmin={liveAdmin}
               savedMemoriesForMsg={memoriesBySourceMsg.get(m.id) || EMPTY_MEMORIES}
               onSelectFile={handleSelectFile}
@@ -349,15 +435,23 @@ export const MessageList: React.FC<MessageListProps> = memo(({ room }) => {
           );
         })}
 
-        <LiveThinkingSection
-          roomId={room.id}
-          adminAgentId={room.admin_agent_id}
-          activeAdminRouting={activeAdminRouting}
-          thinkingForRoom={footerThinking}
-          memberById={memberById}
-          effectiveRoomCwd={effectiveRoomCwd}
-          onSelectFile={handleSelectFile}
-        />
+        {isChiefMode ? (
+          <ChiefLiveBubble
+            thinkingEntries={thinkingForRoom}
+            adminRouting={activeAdminRouting}
+            effectiveRoomCwd={effectiveRoomCwd}
+          />
+        ) : (
+          <LiveThinkingSection
+            roomId={room.id}
+            adminAgentId={room.admin_agent_id}
+            activeAdminRouting={activeAdminRouting}
+            thinkingForRoom={footerThinking}
+            memberById={memberById}
+            effectiveRoomCwd={effectiveRoomCwd}
+            onSelectFile={handleSelectFile}
+          />
+        )}
       </div>
     </div>
   );

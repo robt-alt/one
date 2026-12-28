@@ -1,11 +1,11 @@
 {
   "heading": "设置",
-  "subtitle": "管理个人工作偏好、秘书与本地小模型、通知节奏及本机设备安全。",
+  "subtitle": "管理个人工作偏好、主管与本地小模型、通知节奏及本机设备安全。",
   "v2": {
     "searchPlaceholder": "搜设置项…",
     "navGroupPrefs": "偏好设置",
     "navGeneral": "常规与外观",
-    "navSecretary": "秘书与输入辅助",
+    "navSecretary": "主管与输入辅助",
     "navNotifications": "通知与响应",
     "navSecurity": "设备与安全",
     "shortcutsLabel": "快捷前往",

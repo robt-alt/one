@@ -1,6 +1,5 @@
 import { applyLocale } from "@/i18n";
 import {
-  loadLastActiveRoomId,
   saveCollapsedWorkspaces,
   saveLastActiveRoomId,
   setCachedRoomMessages,
@@ -57,15 +56,11 @@ export const createPlatformSlice: AppSliceCreator<PlatformSlice> = (set, get) =>
           if (busy.length) thinkingByRoom[r.id] = busy;
         }
 
-        const curRoomId = get().activeRoomId || loadLastActiveRoomId();
-        const restoredRoom =
+        // On fresh launch, land directly on the 04-D Chief Workbench Home (`activeRoomId: null`)
+        // unless a room is already active in-memory during a live refresh.
+        const curRoomId = get().activeRoomId;
+        const initialRoom =
           curRoomId ? data.rooms.find((r) => r.id === curRoomId) || null : null;
-        const fallbackRoom =
-          data.rooms.find((r) => !r.dissolved_at && r.kind !== "self") ||
-          data.rooms.find((r) => !r.dissolved_at) ||
-          data.rooms[0] ||
-          null;
-        const initialRoom = restoredRoom || fallbackRoom;
         const initialRoomId = initialRoom?.id || null;
         saveLastActiveRoomId(initialRoomId);
         const curAgentId = get().activeAgentId;

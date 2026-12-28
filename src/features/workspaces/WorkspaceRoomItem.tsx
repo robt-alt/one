@@ -1,10 +1,8 @@
 import type React from "react";
 import { useTranslation } from "react-i18next";
 import type { Room } from "@/shared/types/domain";
-import { RoomAvatar } from "@/shared/ui/Avatar";
-import { BoltIcon, PinIcon } from "@/shared/ui/Icons";
+import { ContactsRailIcon, PinIcon } from "@/shared/ui/Icons";
 import { formatTimestamp, formatUnreadBadge } from "@/shared/utils/formatters";
-import { formatMessageText } from "@/shared/utils/messageText";
 
 export interface WorkspaceRoomRowProps {
   room: Room;
@@ -20,6 +18,10 @@ export interface WorkspaceRoomRowProps {
   children?: React.ReactNode;
 }
 
+/**
+ * 04-D minimalist single-line conversation row inside the project-grouped Chat sidebar.
+ * Keeps visual weight calm (crisp status dot or subtle group glyph + title + right status/time).
+ */
 export const WorkspaceRoomRow: React.FC<WorkspaceRoomRowProps> = ({
   room: r,
   isActive,
@@ -35,35 +37,20 @@ export const WorkspaceRoomRow: React.FC<WorkspaceRoomRowProps> = ({
 }) => {
   const { t } = useTranslation(["chat", "common"]);
   const unread = Math.max(0, Number(r.unread_count || 0));
-  const last = r.last_message;
-  const lastText = last ? formatMessageText(last, t) : "";
-  const preview = last
-    ? `${
-        last.sender_type === "user"
-          ? t("chat:list.mePrefix")
-          : last.sender_type === "agent"
-            ? `${last.sender_name}: `
-            : ""
-      }${lastText.replace(/\s+/g, " ").slice(0, 42)}`
-    : t("chat:list.noMessages");
-
   const isDissolved = Boolean(r.dissolved_at);
+  const isChief = r.chat_mode === "chief" && !r.parent_room_id;
   const effectiveUnread = isDissolved ? 0 : unread;
   const effectiveBusy = isDissolved ? 0 : busyCount;
   const effectiveActiveExec = isDissolved ? false : isActiveExec;
   const effectivePendingApproval = isDissolved ? 0 : pendingApprovalCount;
-  const showIcons =
-    effectivePendingApproval > 0 ||
-    effectiveActiveExec ||
-    (!isDissolved && r.pinned) ||
-    Boolean(extraSubIcons);
+  const isRunning = effectiveBusy > 0 || effectiveActiveExec;
 
   const hasBranchChildren = Boolean(children);
   const row = (
     <div
       data-ws-room-id={!hasBranchChildren && !isDissolved ? r.id : undefined}
       data-ws-pinned={!hasBranchChildren ? (!isDissolved && r.pinned ? "1" : "0") : undefined}
-      className={`list-item ${isActive ? "active" : ""} ${
+      className={`ws-room-v2 ${isActive ? "active" : ""} ${
         isDissolved ? "is-dissolved" : ""
       } ${effectiveUnread > 0 ? "has-unread" : ""} ${
         isDragging ? "is-dragging" : ""
@@ -80,61 +67,48 @@ export const WorkspaceRoomRow: React.FC<WorkspaceRoomRowProps> = ({
       {!hasBranchChildren && dropPos === "after" && (
         <span className="ws-room-drop-line is-after" aria-hidden="true" />
       )}
-      <div className="list-avatar-wrap">
-        <RoomAvatar room={r} />
-        {effectiveUnread > 0 && (
+
+      <span className="ws-room-v2-lead" aria-hidden="true">
+        {effectivePendingApproval > 0 ? (
+          <span className="ws-room-v2-dot is-warn" />
+        ) : isRunning ? (
+          <span className="ws-room-v2-dot is-running" />
+        ) : isChief ? (
+          <span className="ws-room-v2-dot is-chief" />
+        ) : (
+          <ContactsRailIcon size={13} />
+        )}
+      </span>
+
+      <span className="ws-room-v2-name">
+        <span className="ws-room-v2-title">{r.name}</span>
+        {isDissolved && (
+          <span className="room-dissolved-pill">{t("chat:list.dissolvedTag")}</span>
+        )}
+      </span>
+
+      <span className="ws-room-v2-right">
+        {extraSubIcons}
+        {effectivePendingApproval > 0 ? (
+          <span className="ws-room-v2-status is-warn">{t("chat:chiefHome.tagDecision")}</span>
+        ) : isRunning ? (
+          <span className="ws-room-v2-status is-running">{t("chat:chiefHome.tagTask")}</span>
+        ) : effectiveUnread > 0 ? (
           <span
-            className="unread-badge"
+            className="ws-room-v2-unread"
             title={t("chat:list.unreadTitle", { count: effectiveUnread })}
           >
             {formatUnreadBadge(effectiveUnread)}
           </span>
+        ) : (
+          <span className="ws-room-v2-time">{formatTimestamp(r.updated_at)}</span>
         )}
-      </div>
-      <div className="list-item-body">
-        <div className="list-item-top">
-          <span className="list-item-name">
-            {r.name}
-            {isDissolved && (
-              <span className="room-dissolved-pill">{t("chat:list.dissolvedTag")}</span>
-            )}
+        {!isDissolved && r.pinned && (
+          <span className="room-pin-icon" aria-hidden="true">
+            <PinIcon size={10} />
           </span>
-          <span className="list-item-time">{formatTimestamp(r.updated_at)}</span>
-        </div>
-        <div className="list-item-sub-row">
-          <div className="list-item-sub">
-            {effectivePendingApproval > 0
-              ? t("common:interaction.waitingHeadline")
-              : effectiveBusy > 0
-                ? `⏳ ${t("chat:list.busySub", { count: effectiveBusy })}`
-                : preview}
-          </div>
-          {showIcons && (
-            <span className="list-item-sub-icons">
-              {effectivePendingApproval > 0 && (
-                <span className="badge warn rti-attention-badge rti-room-pill">
-                  {effectivePendingApproval > 1
-                    ? t("common:interaction.floatingBadgeCount", {
-                        count: effectivePendingApproval,
-                      })
-                    : t("common:interaction.floatingBadge")}
-                </span>
-              )}
-              {extraSubIcons}
-              {effectiveActiveExec && (
-                <span className="room-active-bolt" title={t("chat:list.activeExecutingTip")}>
-                  <BoltIcon size={12} />
-                </span>
-              )}
-              {!isDissolved && r.pinned && (
-                <span className="room-pin-icon" aria-hidden="true">
-                  <PinIcon size={11} />
-                </span>
-              )}
-            </span>
-          )}
-        </div>
-      </div>
+        )}
+      </span>
     </div>
   );
 
@@ -169,47 +143,25 @@ export const SelfMemoRoomRow: React.FC<SelfMemoRoomRowProps> = ({
   onClick,
 }) => {
   const { t } = useTranslation(["chat"]);
-  const last = r.last_message;
-  const lastText = last ? formatMessageText(last, t) : "";
-  const preview = last
-    ? lastText.replace(/\s+/g, " ").slice(0, 42)
-    : t("chat:selfMemo.emptyPreview");
-
   return (
     <div
-      className={`list-item is-self-memo ${isActive ? "active" : ""}`}
+      className={`ws-room-v2 is-self-memo-v2 ${isActive ? "active" : ""}`}
       title={r.name}
       onClick={onClick}
     >
-      <div className="list-avatar-wrap">
-        <RoomAvatar room={r} />
-      </div>
-      <div className="list-item-body">
-        <div className="list-item-top">
-          <span className="list-item-name">
-            {r.name}
-            <span className="self-memo-pill">{t("chat:selfMemo.shortTag")}</span>
-          </span>
-          <span className="list-item-time">{formatTimestamp(r.updated_at)}</span>
-        </div>
-        <div className="list-item-sub-row">
-          <div className="list-item-sub">{preview}</div>
-          {(isActiveExec || r.pinned) && (
-            <span className="list-item-sub-icons">
-              {isActiveExec && (
-                <span className="room-active-bolt" title={t("chat:list.activeExecutingTip")}>
-                  <BoltIcon size={12} />
-                </span>
-              )}
-              {r.pinned && (
-                <span className="room-pin-icon" aria-hidden="true">
-                  <PinIcon size={11} />
-                </span>
-              )}
-            </span>
-          )}
-        </div>
-      </div>
+      <span className="ws-room-v2-lead" aria-hidden="true">
+        <span className="ws-room-v2-memo-mark">{t("chat:message.me")}</span>
+      </span>
+      <span className="ws-room-v2-name">
+        <span className="ws-room-v2-title">{r.name}</span>
+      </span>
+      <span className="ws-room-v2-right">
+        {isActiveExec ? (
+          <span className="ws-room-v2-status is-running">{t("chat:chiefHome.tagTask")}</span>
+        ) : (
+          <span className="ws-room-v2-time">{formatTimestamp(r.updated_at)}</span>
+        )}
+      </span>
     </div>
   );
 };

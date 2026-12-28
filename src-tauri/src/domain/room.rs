@@ -95,6 +95,9 @@ pub struct Room {
     pub id: String,
     pub name: String,
     pub kind: String,
+    /// Front-end presentation & routing envelope: `"chief"` (single-entry My Chief) or `"group"` (explicit multi-agent team).
+    #[serde(default = "default_chat_mode")]
+    pub chat_mode: String,
     pub cwd: String,
     pub auto_relay: bool,
     pub max_hops: i32,
@@ -155,6 +158,11 @@ pub struct DissolveRoomResult {
 }
 
 impl Room {
+    /// True when this room is presented as the single-entry "My Chief" workbench.
+    pub fn is_chief_mode(&self) -> bool {
+        self.chat_mode == "chief"
+    }
+
     /// True when this room is the user's standalone personal memo ("chat with self").
     pub fn is_self_memo(&self) -> bool {
         self.kind == "self"
@@ -291,6 +299,8 @@ pub struct CreateRoomInput {
     #[serde(default = "default_group_kind")]
     pub kind: String,
     #[serde(default)]
+    pub chat_mode: Option<String>,
+    #[serde(default)]
     pub cwd: String,
     #[serde(default)]
     pub workspace_id: String,
@@ -322,9 +332,22 @@ fn default_group_kind() -> String {
     "group".to_string()
 }
 
+pub fn default_chat_mode() -> String {
+    "group".to_string()
+}
+
+pub fn normalize_chat_mode(raw: &str) -> &'static str {
+    if raw.trim().eq_ignore_ascii_case("chief") {
+        "chief"
+    } else {
+        "group"
+    }
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct UpdateRoomInput {
     pub name: Option<String>,
+    pub chat_mode: Option<String>,
     pub cwd: Option<String>,
     pub workspace_id: Option<String>,
     pub auto_relay: Option<bool>,

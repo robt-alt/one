@@ -40,6 +40,7 @@ fn structured_need_human_stops_cleanly_even_when_group_admin_is_enabled() {
         id: "rm_test".to_string(),
         name: "Test".to_string(),
         kind: "group".to_string(),
+        chat_mode: "group".to_string(),
         cwd: String::new(),
         workspace_id: String::new(),
         auto_relay: true,

@@ -45,7 +45,8 @@
 }
 
 .drawer-header {
-  height: 56px;
+  height: var(--stage-header-height);
+  min-height: var(--stage-header-height);
   padding: 0 18px;
   border-bottom: 1px solid var(--border);
   display: flex;

@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use crate::domain::agent::{normalize_role_key, Agent};
 use crate::domain::orchestration::context_delta::ContextFingerprints;
 use crate::domain::room::{
-    HuddleContextScope, Room, RoomMember, RoomSession, UpdateRoomInput,
+    normalize_chat_mode, HuddleContextScope, Room, RoomMember, RoomSession, UpdateRoomInput,
 };
 use crate::domain::usage::SessionUsage;
 use crate::infra::sqlite::db::Database;
@@ -22,6 +22,7 @@ pub struct RoomRepo {
 pub struct NewRoomRecord {
     pub name: String,
     pub kind: String,
+    pub chat_mode: String,
     pub cwd: String,
     pub workspace_id: String,
     pub member_ids: Vec<String>,
@@ -181,11 +182,13 @@ impl RoomRepo {
         let pinned_i: i64 = row.get("pinned")?;
         let paused_i: i64 = row.get("paused")?;
         let admin_provider_raw: String = row.get("admin_provider").unwrap_or_default();
+        let chat_mode_raw: String = row.get("chat_mode").unwrap_or_default();
 
         Ok(Room {
             id: room_id,
             name: row.get("name")?,
             kind: row.get("kind")?,
+            chat_mode: normalize_chat_mode(&chat_mode_raw).to_string(),
             cwd: row.get("cwd")?,
             auto_relay: auto_relay_i != 0,
             max_hops: row.get("max_hops")?,
@@ -290,7 +293,7 @@ impl RoomRepo {
             conn.execute(
                 r#"
                 INSERT INTO rooms (
-                    id, name, kind, cwd, auto_relay, max_hops, blackboard, user_nickname,
+                    id, name, kind, chat_mode, cwd, auto_relay, max_hops, blackboard, user_nickname,
                     avatar_emoji, avatar_color, avatar_url,
                     admin_enabled, admin_agent_id, admin_provider, admin_model, admin_effort,
                     source_kind, source_session_id, workspace_id,
@@ -298,19 +301,20 @@ impl RoomRepo {
                     huddle_context_scope_json,
                     pinned, paused, last_read_msg_id, created_at, updated_at
                 ) VALUES (
-                    ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
-                    ?9, ?10, ?11,
-                    ?12, ?13, ?14, ?15, ?16,
-                    ?17, ?18, ?19,
-                    ?20, ?21, ?22, ?23, ?24,
-                    ?25,
-                    ?26, 0, 0, ?27, ?28
+                    ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9,
+                    ?10, ?11, ?12,
+                    ?13, ?14, ?15, ?16, ?17,
+                    ?18, ?19, ?20,
+                    ?21, ?22, ?23, ?24, ?25,
+                    ?26,
+                    ?27, 0, 0, ?28, ?29
                 )
                 "#,
                 params![
                     room_id,
                     input.name.trim(),
                     input.kind,
+                    normalize_chat_mode(&input.chat_mode),
                     input.cwd.trim(),
                     if input.auto_relay { 1 } else { 0 },
                     input.max_hops.clamp(0, 50),
@@ -743,6 +747,11 @@ impl RoomRepo {
             .unwrap_or(&existing.admin_effort);
         let pinned = patch.pinned.unwrap_or(existing.pinned);
         let paused = patch.paused.unwrap_or(existing.paused);
+        let chat_mode = patch
+            .chat_mode
+            .as_deref()
+            .map(normalize_chat_mode)
+            .unwrap_or_else(|| normalize_chat_mode(&existing.chat_mode));
         let ts = now_epoch();
 
         {
@@ -755,8 +764,8 @@ impl RoomRepo {
                     user_nickname = ?9, avatar_emoji = ?10, avatar_color = ?11,
                     avatar_url = ?12, admin_enabled = ?13, admin_agent_id = ?14,
                     admin_provider = ?15, admin_model = ?16, admin_effort = ?17,
-                    pinned = ?18, paused = ?19, updated_at = ?20
-                WHERE id = ?21
+                    pinned = ?18, paused = ?19, chat_mode = ?20, updated_at = ?21
+                WHERE id = ?22
                 "#,
                 params![
                     name,
@@ -778,6 +787,7 @@ impl RoomRepo {
                     admin_effort,
                     if pinned { 1 } else { 0 },
                     if paused { 1 } else { 0 },
+                    chat_mode,
                     ts,
                     room_id
                 ],

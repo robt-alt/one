@@ -26,7 +26,11 @@ function getIndentPx(depth: number): number {
   return 34;
 }
 
-export const WorkspaceTree: React.FC = () => {
+interface WorkspaceTreeProps {
+  onItemActivated?: () => void;
+}
+
+export const WorkspaceTree: React.FC<WorkspaceTreeProps> = ({ onItemActivated }) => {
   const { t } = useTranslation(["workspace", "chat", "common"]);
   const ready = useAppStore((s) => s.ready);
   const bootstrapError = useAppStore((s) => s.bootstrapError);
@@ -46,6 +50,7 @@ export const WorkspaceTree: React.FC = () => {
   const expandWorkspaces = useAppStore((s) => s.expandWorkspaces);
   const selectRoom = useAppStore((s) => s.selectRoom);
   const clearActiveRoom = useAppStore((s) => s.clearActiveRoom);
+  const startNewChiefChat = useAppStore((s) => s.startNewChiefChat);
   const openModal = useAppStore((s) => s.openModal);
 
   const [addMenuWsId, setAddMenuWsId] = useState<string | null>(null);
@@ -255,7 +260,8 @@ export const WorkspaceTree: React.FC = () => {
   const openAddChat = (wsId: string) => {
     setAddMenuWsId(null);
     expandWorkspaces([wsId]);
-    openModal({ type: "createGroup", initialWorkspaceId: wsId });
+    startNewChiefChat(wsId);
+    onItemActivated?.();
   };
 
   const openAddSubProject = (ws: Workspace) => {
@@ -311,6 +317,7 @@ export const WorkspaceTree: React.FC = () => {
           if (justDraggedRef.current) return;
           if (r.id === activeRoomId) clearActiveRoom();
           else void selectRoom(r.id);
+          onItemActivated?.();
         }}
         extraSubIcons={
           hasLiveHuddle ? (

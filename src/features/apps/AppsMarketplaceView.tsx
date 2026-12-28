@@ -2,16 +2,15 @@ import { useMemo, useState } from "react";
 import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
+import type { AppsMarketplaceScene } from "@/app/store/types";
 import {
   MARKETPLACE_CATALOG,
-  type AppWorkflowScene,
   type MarketplaceItemSpec,
 } from "@/features/apps/catalog";
 import { ipc } from "@/shared/api/ipcClient";
 import { AppBrandIcon } from "@/shared/ui/AppBrandIcon";
 import { SearchIcon } from "@/shared/ui/Icons";
-
-type MarketplaceTypeFilter = "featured" | "plugins" | "skills";
+import { Select } from "@/shared/ui/Select";
 
 export interface AppsMarketplaceViewProps {
   installedCount: number;
@@ -19,8 +18,8 @@ export interface AppsMarketplaceViewProps {
 }
 
 /**
- * 07-C Marketplace stage: 248px category & workflow sidebar + borderless 2-column extension grid.
- * Single matte-obsidian primary CTA in spotlight banner; soft tactile Get/Installed pills per card.
+ * 07-C Marketplace stage (pure wide single-column by default; category & scene filters live
+ * in the unified `AppsSideNav` hover flyout / dockable sidebar).
  */
 export const AppsMarketplaceView: React.FC<AppsMarketplaceViewProps> = ({
   installedCount,
@@ -28,12 +27,14 @@ export const AppsMarketplaceView: React.FC<AppsMarketplaceViewProps> = ({
 }) => {
   const { t } = useTranslation(["apps", "common"]);
   const skills = useAppStore((s) => s.skills);
+  const typeFilter = useAppStore((s) => s.appsMarketplaceType);
+  const sceneFilter = useAppStore((s) => s.appsMarketplaceScene);
+  const setSceneFilter = useAppStore((s) => s.setAppsMarketplaceScene);
+  const query = useAppStore((s) => s.appsMarketplaceQuery);
+  const setQuery = useAppStore((s) => s.setAppsMarketplaceQuery);
   const openModal = useAppStore((s) => s.openModal);
   const toast = useAppStore((s) => s.toast);
 
-  const [typeFilter, setTypeFilter] = useState<MarketplaceTypeFilter>("featured");
-  const [sceneFilter, setSceneFilter] = useState<AppWorkflowScene>("all");
-  const [query, setQuery] = useState("");
   const [installingId, setInstallingId] = useState<string | null>(null);
 
   const installedSkillNames = useMemo(
@@ -74,9 +75,6 @@ export const AppsMarketplaceView: React.FC<AppsMarketplaceViewProps> = ({
     });
   }, [typeFilter, sceneFilter, query, t]);
 
-  const pluginTotal = MARKETPLACE_CATALOG.filter((i) => i.kind === "plugin").length;
-  const skillTotal = MARKETPLACE_CATALOG.filter((i) => i.kind === "skill").length;
-
   const handleInstall = async (item: MarketplaceItemSpec) => {
     const copy = resolveCopy(item);
     if (item.kind === "plugin") {
@@ -99,84 +97,50 @@ export const AppsMarketplaceView: React.FC<AppsMarketplaceViewProps> = ({
     }
   };
 
-  const typeRows: Array<{ id: MarketplaceTypeFilter; label: string; count: number }> = [
-    { id: "featured", label: t("apps:marketplace.types.featured"), count: MARKETPLACE_CATALOG.length },
-    { id: "plugins", label: t("apps:marketplace.types.plugins"), count: pluginTotal },
-    { id: "skills", label: t("apps:marketplace.types.skills"), count: skillTotal },
-  ];
+  const sceneOptions = useMemo(
+    () => [
+      { value: "all", label: t("apps:marketplace.scenes.all") },
+      { value: "designVideo", label: t("apps:marketplace.scenes.designVideo") },
+      { value: "engineering", label: t("apps:marketplace.scenes.engineering") },
+      { value: "knowledge", label: t("apps:marketplace.scenes.knowledge") },
+      { value: "data", label: t("apps:marketplace.scenes.data") },
+      { value: "marketing", label: t("apps:marketplace.scenes.marketing") },
+    ],
+    [t]
+  );
 
-  const sceneRows: Array<{ id: AppWorkflowScene; label: string }> = [
-    { id: "all", label: t("apps:marketplace.scenes.all") },
-    { id: "designVideo", label: t("apps:marketplace.scenes.designVideo") },
-    { id: "engineering", label: t("apps:marketplace.scenes.engineering") },
-    { id: "knowledge", label: t("apps:marketplace.scenes.knowledge") },
-    { id: "data", label: t("apps:marketplace.scenes.data") },
-    { id: "marketing", label: t("apps:marketplace.scenes.marketing") },
-  ];
-
-  const activeBreadcrumb =
-    typeRows.find((r) => r.id === typeFilter)?.label || t("apps:marketplace.types.featured");
+  const activeTypeLabel = t(`apps:marketplace.types.${typeFilter}` as never);
 
   return (
-    <div className="apps-marketplace-shell">
-      <aside className="apps-mkt-sidebar">
-        <div className="apps-mkt-sidebar-head" data-tauri-drag-region>
-          <h2>{t("apps:marketplace.title")}</h2>
+    <div className="apps-mkt-stage one-view-enter">
+      <header className="apps-mkt-topbar" data-tauri-drag-region>
+        <div className="apps-mkt-breadcrumb">
+          <span className="apps-mkt-crumb-muted">{t("apps:marketplace.breadcrumb")}</span>
+          <span className="apps-mkt-crumb-sep">/</span>
+          <strong className="apps-mkt-crumb-cur">{String(activeTypeLabel)}</strong>
         </div>
-
-        <div className="apps-mkt-search">
-          <SearchIcon size={14} className="apps-search-ico" />
-          <input
-            type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder={t("apps:marketplace.searchPlaceholder")}
+        <div className="apps-mkt-topbar-right">
+          <Select
+            size="sm"
+            value={sceneFilter}
+            onChange={(v) => setSceneFilter(v as AppsMarketplaceScene)}
+            options={sceneOptions}
+            style={{ width: 136, height: 30, flexShrink: 0 }}
           />
-        </div>
-
-        <div className="apps-mkt-scroll">
-          <div className="apps-mkt-group-label">{t("apps:marketplace.browseByType")}</div>
-          {typeRows.map((row) => (
-            <button
-              key={row.id}
-              type="button"
-              className={`apps-mkt-nav-row ${typeFilter === row.id ? "active" : ""}`}
-              onClick={() => setTypeFilter(row.id)}
-            >
-              <span>{row.label}</span>
-              <span className="apps-mkt-nav-count">{row.count}</span>
-            </button>
-          ))}
-
-          <div className="apps-mkt-divider" />
-
-          <div className="apps-mkt-group-label">{t("apps:marketplace.browseByScene")}</div>
-          {sceneRows.map((row) => (
-            <button
-              key={row.id}
-              type="button"
-              className={`apps-mkt-nav-row ${sceneFilter === row.id ? "active" : ""}`}
-              onClick={() => setSceneFilter(row.id)}
-            >
-              <span>{row.label}</span>
-            </button>
-          ))}
-        </div>
-
-        <footer className="apps-mkt-sidebar-foot">{t("apps:marketplace.footerHint")}</footer>
-      </aside>
-
-      <div className="apps-mkt-stage">
-        <header className="apps-mkt-topbar" data-tauri-drag-region>
-          <div className="apps-mkt-breadcrumb">
-            <span className="apps-mkt-crumb-muted">{t("apps:marketplace.breadcrumb")}</span>
-            <span className="apps-mkt-crumb-sep">/</span>
-            <strong className="apps-mkt-crumb-cur">{activeBreadcrumb}</strong>
+          <div className="apps-search-box">
+            <SearchIcon size={14} className="apps-search-ico" />
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder={t("apps:marketplace.searchPlaceholder")}
+            />
           </div>
           <button type="button" className="btn btn-sm" onClick={onBackToInstalled}>
             {t("apps:marketplace.backToInstalled", { count: installedCount })}
           </button>
-        </header>
+        </div>
+      </header>
 
         <div className="apps-mkt-content">
           <section className="apps-spotlight-banner">
@@ -241,7 +205,6 @@ export const AppsMarketplaceView: React.FC<AppsMarketplaceViewProps> = ({
             })}
           </div>
         </div>
-      </div>
     </div>
   );
 };

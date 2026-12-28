@@ -115,6 +115,17 @@ export type ActiveModal =
     };
 
 export type BootstrapStage = "connecting" | "loading_data" | "loading_room";
+export type PulseDrawerTab = "approvals" | "tasks" | "lessons";
+export type SettingsNavId = "general" | "secretary" | "notifications" | "security";
+export type AppsMode = "installed" | "marketplace";
+export type AppsMarketplaceType = "featured" | "plugins" | "skills";
+export type AppsMarketplaceScene =
+  | "all"
+  | "designVideo"
+  | "engineering"
+  | "knowledge"
+  | "data"
+  | "marketing";
 
 export interface UiSlice {
   tab: NavTab;
@@ -135,8 +146,16 @@ export interface UiSlice {
   teamSubView: "agents" | "cli";
   knowledgeSubView: "docs" | "experiences";
   knowledgeExpRootFilter: string | null;
+  settingsNav: SettingsNavId;
+  appsMode: AppsMode;
+  appsMarketplaceType: AppsMarketplaceType;
+  appsMarketplaceScene: AppsMarketplaceScene;
+  appsMarketplaceQuery: string;
   settingsDrawerOpen: boolean;
   memoryDrawerOpen: boolean;
+  pulseDrawerOpen: boolean;
+  pulseDrawerTab: PulseDrawerTab;
+  newChatWorkspaceId: string | null;
   memoryDrawerTab: RoomMemoryTab;
   milestonePrefill: MilestonePrefill | null;
   pinnedFlyoutTabs: NavTab[];
@@ -167,6 +186,9 @@ export interface UiSlice {
   openProjectVault: (rootWorkspaceId?: string | null) => void;
   setSearchQuery: (q: string) => void;
   setSettingsDrawerOpen: (open: boolean) => void;
+  setPulseDrawerOpen: (open: boolean) => void;
+  openPulseDrawer: (tab?: PulseDrawerTab) => void;
+  startNewChiefChat: (workspaceId?: string | null) => void;
   openMemoryDrawer: (tab?: RoomMemoryTab, prefill?: MilestonePrefill | null) => void;
   closeMemoryDrawer: () => void;
   clearMilestonePrefill: () => void;
@@ -178,6 +200,11 @@ export interface UiSlice {
   setTeamSubView: (view: "agents" | "cli") => void;
   openTeamCliAccess: () => void;
   setKnowledgeSubView: (view: "docs" | "experiences", rootWorkspaceId?: string | null) => void;
+  setSettingsNav: (nav: SettingsNavId) => void;
+  setAppsMode: (mode: AppsMode) => void;
+  setAppsMarketplaceType: (type: AppsMarketplaceType) => void;
+  setAppsMarketplaceScene: (scene: AppsMarketplaceScene) => void;
+  setAppsMarketplaceQuery: (query: string) => void;
   openProviderSetup: (providerId: string) => void;
   closeProviderSetup: () => void;
   openModal: (modal: ActiveModal) => void;

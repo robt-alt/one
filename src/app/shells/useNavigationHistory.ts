@@ -1,0 +1,265 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useAppStore } from "@/app/store";
+import type { AppsMode, SettingsNavId } from "@/app/store/types";
+import { useGlobalShortcut } from "@/shared/hooks/useGlobalShortcut";
+import type { NavTab } from "@/shared/types/domain";
+
+export interface NavLocation {
+  tab: NavTab;
+  activeRoomId: string | null;
+  activeAgentId: string | null;
+  teamSubView: "agents" | "cli";
+  activeWorkOrderId: string | null;
+  knowledgeSubView: "docs" | "experiences";
+  knowledgeExpRootFilter: string | null;
+  activeProjectSpaceRootId: string | null;
+  projectSpaceSelectedDocId: number | null;
+  settingsNav: SettingsNavId;
+  appsMode: AppsMode;
+}
+
+const MAX_HISTORY_ENTRIES = 50;
+
+function locationKey(loc: NavLocation): string {
+  switch (loc.tab) {
+    case "messages":
+      return `messages:${loc.activeRoomId ?? "home"}`;
+    case "work":
+      return `work:${loc.activeWorkOrderId ?? "hub"}`;
+    case "projectSpace":
+      if (loc.knowledgeSubView === "experiences") {
+        return `projectSpace:exp:${loc.knowledgeExpRootFilter ?? "all"}`;
+      }
+      return `projectSpace:docs:${loc.activeProjectSpaceRootId ?? "root"}:${loc.projectSpaceSelectedDocId ?? "none"}`;
+    case "contacts":
+      return `contacts:${loc.teamSubView}:${loc.teamSubView === "agents" ? (loc.activeAgentId ?? "none") : "cli"}`;
+    case "settings":
+      return `settings:${loc.settingsNav}`;
+    case "apps":
+      return `apps:${loc.appsMode}`;
+    default:
+      return loc.tab;
+  }
+}
+
+interface HistoryState {
+  entries: NavLocation[];
+  index: number;
+}
+
+/**
+ * Browser-style Back / Forward navigation history for the desktop topbar (`←` / `→` + `Cmd [` / `Cmd ]`).
+ * Tracks canonical workspace destinations across Chat, Tasks, Knowledge, Team, Apps, and Settings
+ * without coupling history bookkeeping into individual feature slices.
+ */
+export function useNavigationHistory() {
+  const ready = useAppStore((s) => s.ready);
+  const tab = useAppStore((s) => s.tab);
+  const activeRoomId = useAppStore((s) => s.activeRoomId);
+  const activeAgentId = useAppStore((s) => s.activeAgentId);
+  const teamSubView = useAppStore((s) => s.teamSubView);
+  const activeWorkOrderId = useAppStore((s) => s.activeWorkOrderId);
+  const knowledgeSubView = useAppStore((s) => s.knowledgeSubView);
+  const knowledgeExpRootFilter = useAppStore((s) => s.knowledgeExpRootFilter);
+  const activeProjectSpaceRootId = useAppStore((s) => s.activeProjectSpaceRootId);
+  const projectSpaceSelectedDocId = useAppStore((s) => s.projectSpaceSelectedDocId);
+  const settingsNav = useAppStore((s) => s.settingsNav);
+  const appsMode = useAppStore((s) => s.appsMode);
+
+  const currentLoc = useMemo<NavLocation>(
+    () => ({
+      tab,
+      activeRoomId,
+      activeAgentId,
+      teamSubView,
+      activeWorkOrderId,
+      knowledgeSubView,
+      knowledgeExpRootFilter,
+      activeProjectSpaceRootId,
+      projectSpaceSelectedDocId,
+      settingsNav,
+      appsMode,
+    }),
+    [
+      tab,
+      activeRoomId,
+      activeAgentId,
+      teamSubView,
+      activeWorkOrderId,
+      knowledgeSubView,
+      knowledgeExpRootFilter,
+      activeProjectSpaceRootId,
+      projectSpaceSelectedDocId,
+      settingsNav,
+      appsMode,
+    ]
+  );
+
+  const curKey = useMemo(() => locationKey(currentLoc), [currentLoc]);
+
+  const [history, setHistory] = useState<HistoryState>({ entries: [], index: -1 });
+  const pendingRestoreKeyRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!ready) return;
+
+    if (pendingRestoreKeyRef.current !== null) {
+      if (pendingRestoreKeyRef.current === curKey) {
+        pendingRestoreKeyRef.current = null;
+        return;
+      }
+      pendingRestoreKeyRef.current = null;
+    }
+
+    setHistory((prev) => {
+      if (prev.index >= 0 && locationKey(prev.entries[prev.index]) === curKey) {
+        return prev;
+      }
+      const nextEntries = prev.entries.slice(0, prev.index + 1);
+      nextEntries.push(currentLoc);
+      if (nextEntries.length > MAX_HISTORY_ENTRIES) {
+        nextEntries.shift();
+      }
+      return {
+        entries: nextEntries,
+        index: nextEntries.length - 1,
+      };
+    });
+  }, [ready, curKey, currentLoc]);
+
+  const applyLocation = useCallback((rawTarget: NavLocation) => {
+    const state = useAppStore.getState();
+    const resolved: NavLocation = { ...rawTarget };
+
+    if (resolved.tab === "messages") {
+      if (resolved.activeRoomId && state.rooms.some((r) => r.id === resolved.activeRoomId)) {
+        pendingRestoreKeyRef.current = locationKey(resolved);
+        void state.selectRoom(resolved.activeRoomId);
+      } else {
+        resolved.activeRoomId = null;
+        pendingRestoreKeyRef.current = locationKey(resolved);
+        state.startNewChiefChat();
+      }
+      return;
+    }
+
+    if (resolved.tab === "work") {
+      if (
+        resolved.activeWorkOrderId &&
+        state.workOrders.some((o) => o.id === resolved.activeWorkOrderId)
+      ) {
+        pendingRestoreKeyRef.current = locationKey(resolved);
+        state.openWorkOrderInHub(resolved.activeWorkOrderId);
+      } else {
+        resolved.activeWorkOrderId = null;
+        pendingRestoreKeyRef.current = locationKey(resolved);
+        state.setTab("work");
+        state.selectWorkOrder(null);
+      }
+      return;
+    }
+
+    if (resolved.tab === "projectSpace") {
+      if (resolved.knowledgeSubView === "experiences") {
+        pendingRestoreKeyRef.current = locationKey(resolved);
+        state.openProjectVault(resolved.knowledgeExpRootFilter);
+      } else if (
+        resolved.activeProjectSpaceRootId &&
+        state.workspaces.some((w) => w.id === resolved.activeProjectSpaceRootId)
+      ) {
+        const docExists =
+          resolved.projectSpaceSelectedDocId !== null &&
+          state.projectDocs.some((d) => d.id === resolved.projectSpaceSelectedDocId);
+        resolved.projectSpaceSelectedDocId = docExists ? resolved.projectSpaceSelectedDocId : null;
+        pendingRestoreKeyRef.current = locationKey(resolved);
+        state.openProjectSpace(
+          resolved.activeProjectSpaceRootId,
+          resolved.projectSpaceSelectedDocId
+        );
+      } else {
+        resolved.activeProjectSpaceRootId = null;
+        resolved.projectSpaceSelectedDocId = null;
+        pendingRestoreKeyRef.current = locationKey(resolved);
+        state.setTab("projectSpace");
+      }
+      return;
+    }
+
+    if (resolved.tab === "contacts") {
+      const agentExists =
+        resolved.teamSubView === "agents" &&
+        resolved.activeAgentId !== null &&
+        state.agents.some((a) => a.id === resolved.activeAgentId);
+      resolved.activeAgentId = agentExists ? resolved.activeAgentId : null;
+      pendingRestoreKeyRef.current = locationKey(resolved);
+      state.setTab("contacts");
+      state.setTeamSubView(resolved.teamSubView);
+      if (resolved.teamSubView === "agents") {
+        state.selectAgent(resolved.activeAgentId);
+      }
+      return;
+    }
+
+    if (resolved.tab === "settings") {
+      pendingRestoreKeyRef.current = locationKey(resolved);
+      state.setTab("settings");
+      state.setSettingsNav(resolved.settingsNav);
+      return;
+    }
+
+    if (resolved.tab === "apps") {
+      pendingRestoreKeyRef.current = locationKey(resolved);
+      state.setTab("apps");
+      state.setAppsMode(resolved.appsMode);
+      return;
+    }
+
+    pendingRestoreKeyRef.current = locationKey(resolved);
+    state.setTab(resolved.tab);
+  }, []);
+
+  const canGoBack = history.index > 0;
+  const canGoForward = history.index >= 0 && history.index < history.entries.length - 1;
+
+  const goBack = useCallback(() => {
+    if (history.index <= 0) return;
+    const nextIndex = history.index - 1;
+    const target = history.entries[nextIndex];
+    if (!target) return;
+    setHistory((prev) => ({ ...prev, index: nextIndex }));
+    applyLocation(target);
+  }, [history, applyLocation]);
+
+  const goForward = useCallback(() => {
+    if (history.index < 0 || history.index >= history.entries.length - 1) return;
+    const nextIndex = history.index + 1;
+    const target = history.entries[nextIndex];
+    if (!target) return;
+    setHistory((prev) => ({ ...prev, index: nextIndex }));
+    applyLocation(target);
+  }, [history, applyLocation]);
+
+  const canUseShortcut = useCallback(() => {
+    const { activeModal, lightboxUrl } = useAppStore.getState();
+    return !activeModal && !lightboxUrl;
+  }, []);
+
+  useGlobalShortcut("[", goBack, {
+    mod: true,
+    enabled: canGoBack,
+    shouldTrigger: canUseShortcut,
+  });
+
+  useGlobalShortcut("]", goForward, {
+    mod: true,
+    enabled: canGoForward,
+    shouldTrigger: canUseShortcut,
+  });
+
+  return {
+    canGoBack,
+    canGoForward,
+    goBack,
+    goForward,
+  };
+}

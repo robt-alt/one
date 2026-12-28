@@ -124,10 +124,13 @@ export interface Message {
   created_at: number;
 }
 
+export type RoomChatMode = "chief" | "group";
+
 export interface Room {
   id: string;
   name: string;
   kind: "group" | "dm" | "self";
+  chat_mode?: RoomChatMode;
   cwd: string;
   auto_relay: boolean;
   max_hops: number;

@@ -13,6 +13,8 @@
     "mobileMainNav": "Main Navigation"
   },
   "shell": {
+    "navBack": "Back (⌘[)",
+    "navForward": "Forward (⌘])",
     "globalSearch": "Search (Cmd K)",
     "globalSearchPlaceholder": "Search tasks, docs, chats, or agents…",
     "pinFlyout": "Pin sidebar",
@@ -67,7 +69,15 @@
     "sidePlaceholder": "Search chats or agents…",
     "contactsPlaceholder": "Search agents by name, role, or engine…",
     "vaultPlaceholder": "Search experiences or skills…",
-    "emptyMatch": "No matching items"
+    "emptyMatch": "No matching items",
+    "paletteQuick": "Quick Actions",
+    "paletteNewChief": "New Chief Chat",
+    "paletteNewChiefDesc": "Return to workbench home and delegate directly",
+    "paletteNewTaskDesc": "Create a multi-agent work order and track delivery",
+    "paletteRecentChats": "Recent Conversations",
+    "paletteActiveTasks": "Active Tasks",
+    "paletteLessonsAndSkills": "Lessons & Skills",
+    "paletteHintNav": "↑ ↓ Navigate · Enter Open · ESC Close"
   },
   "sandbox": {
     "readonly": "Read-only Review",
