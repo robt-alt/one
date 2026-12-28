@@ -2,15 +2,21 @@ import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
 import { AgentAvatar } from "@/shared/ui/Avatar";
+import { PuzzleIcon } from "@/shared/ui/Icons";
 import { getAgentRoleLabel } from "@/shared/utils/agentRoles";
 
 export const ContactsSideList: React.FC = () => {
   const { t } = useTranslation(["contacts", "common"]);
   const agents = useAppStore((s) => s.agents);
+  const providers = useAppStore((s) => s.providers);
   const remoteNodes = useAppStore((s) => s.remoteNodes);
   const searchQuery = useAppStore((s) => s.searchQuery);
   const activeAgentId = useAppStore((s) => s.activeAgentId);
+  const teamSubView = useAppStore((s) => s.teamSubView);
   const selectAgent = useAppStore((s) => s.selectAgent);
+  const setTeamSubView = useAppStore((s) => s.setTeamSubView);
+
+  const readyCliCount = providers.filter((p) => p.installed && p.auth_status !== "needs_auth").length;
 
   const localNodeId = remoteNodes.find((n) => n.is_local)?.node_id || "";
   const resolveRemoteNode = (rawId?: string) => {
@@ -40,6 +46,22 @@ export const ContactsSideList: React.FC = () => {
 
   return (
     <>
+      <div className="team-side-entry-group">
+        <button
+          type="button"
+          className={`team-side-entry ${teamSubView === "cli" ? "active" : ""}`}
+          onClick={() => setTeamSubView("cli")}
+        >
+          <span className="team-side-entry-left">
+            <PuzzleIcon size={15} />
+            <span>{t("contacts:subNav.cli")}</span>
+          </span>
+          <span className="team-side-entry-count">
+            {readyCliCount}/{providers.length}
+          </span>
+        </button>
+      </div>
+
       <div className="list-section-title">
         {t("contacts:sectionTitle", { count: filtered.length })}
       </div>
@@ -48,7 +70,7 @@ export const ContactsSideList: React.FC = () => {
         return (
           <div
             key={a.id}
-            className={`list-item ${a.id === activeAgentId ? "active" : ""}`}
+            className={`list-item ${teamSubView === "agents" && a.id === activeAgentId ? "active" : ""}`}
             onClick={() => selectAgent(a.id)}
           >
             <AgentAvatar emoji={a.avatar_emoji} color={a.avatar_color} />

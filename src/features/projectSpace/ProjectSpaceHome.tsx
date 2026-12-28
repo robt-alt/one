@@ -26,7 +26,14 @@ export const ProjectSpaceHome: React.FC = () => {
   const { t } = useTranslation(["projectSpace", "common"]);
   const workspaces = useAppStore((s) => s.workspaces);
   const projectDocs = useAppStore((s) => s.projectDocs);
+  const memories = useAppStore((s) => s.memories);
   const openProjectSpace = useAppStore((s) => s.openProjectSpace);
+  const setKnowledgeSubView = useAppStore((s) => s.setKnowledgeSubView);
+
+  const pendingExperiencesCount = useMemo(
+    () => memories.filter((m) => m.status === "pending").length,
+    [memories]
+  );
 
   const [query, setQuery] = useState("");
   const [catFilter, setCatFilter] = useState<"all" | ProjectDocCategory>("all");
@@ -101,21 +108,35 @@ export const ProjectSpaceHome: React.FC = () => {
 
   return (
     <div className="pspace-home">
-      <header className="pspace-home-top">
-        <div className="pspace-home-head-row">
+      <header className="pspace-home-top" data-tauri-drag-region>
+        <div className="pspace-home-head-row" data-tauri-drag-region>
           <div className="pspace-header-left">
-            <div className="pspace-header-icon">
-              <BookOpenIcon size={18} />
+            <div className="kb-hub-switcher">
+              <button type="button" className="kb-hub-tab active">
+                <BookOpenIcon size={15} />
+                <span>{t("projectSpace:knowledgeHub.tabDocs")}</span>
+              </button>
+              <button
+                type="button"
+                className="kb-hub-tab"
+                onClick={() => setKnowledgeSubView("experiences", null)}
+              >
+                <span>{t("projectSpace:knowledgeHub.tabExperiences")}</span>
+                {pendingExperiencesCount > 0 && (
+                  <span className="kb-pending-pill">
+                    {t("projectSpace:knowledgeHub.pendingBadge", {
+                      count: pendingExperiencesCount,
+                    })}
+                  </span>
+                )}
+              </button>
             </div>
-            <div className="pspace-header-title-row">
-              <h1>{t("projectSpace:title")}</h1>
-              <span className="badge primary">
-                {t("projectSpace:home.summaryBadge", {
-                  projects: rootProjects.length,
-                  docs: totalReadableDocs,
-                })}
-              </span>
-            </div>
+            <span className="badge">
+              {t("projectSpace:home.summaryBadge", {
+                projects: rootProjects.length,
+                docs: totalReadableDocs,
+              })}
+            </span>
           </div>
 
           <div className="pspace-home-search-wrap">

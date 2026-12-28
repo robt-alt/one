@@ -1,5 +1,9 @@
 {
   "sectionTitle": "All Agents ({{count}}) · Multiple Personas Per Engine",
+  "subNav": {
+    "agents": "My Agents",
+    "cli": "CLI Access"
+  },
   "noTitle": "No role set",
   "emptySelect": "Select an agent to view details",
   "defaultAdminTag": "Default Admin",

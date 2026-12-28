@@ -4,7 +4,12 @@ import "@/i18n";
 import "@/shared/styles/tokens.css";
 import "@/shared/styles/app.css";
 import { AppShell } from "@/app/AppShell";
+import { isMacDesktopOverlay } from "@/shared/config/layout";
 import { ErrorBoundary } from "@/shared/ui/ErrorBoundary";
+
+if (isMacDesktopOverlay()) {
+  document.documentElement.classList.add("platform-macos-overlay");
+}
 
 declare global {
   interface Window {

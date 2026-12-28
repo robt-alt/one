@@ -22,6 +22,10 @@ export function useShellMetrics() {
   const roomDocDockTarget = useAppStore((s) => s.roomDocDockTarget);
   const localFileDockTarget = useAppStore((s) => s.localFileDockTarget);
   const workDeliveryDrawerOpen = useAppStore((s) => s.workDeliveryDrawerOpen);
+  const settingsDrawerOpen = useAppStore((s) => s.settingsDrawerOpen);
+  const memoryDrawerOpen = useAppStore((s) => s.memoryDrawerOpen);
+  const pinnedFlyoutTabs = useAppStore((s) => s.pinnedFlyoutTabs);
+  const leftSidebarOverrideOpen = useAppStore((s) => s.leftSidebarOverrideOpen);
 
   const totalUnread = useMemo(
     () => rooms.reduce((sum, r) => sum + Math.max(0, Number(r.unread_count || 0)), 0),
@@ -88,6 +92,17 @@ export function useShellMetrics() {
   const showLeftDock = showFileDock || showRoomDocDock || showSpaceDock;
   const showWorkDetailModal = tab === "messages" && workDeliveryDrawerOpen && Boolean(activeRoom);
 
+  // Global Max-2-Column Law: opening any right drawer automatically folds the left side panel.
+  const hasRightDrawerOpen = tab === "messages" && (settingsDrawerOpen || memoryDrawerOpen);
+  const tabSupportsSidePanel = tab === "messages" || tab === "contacts" || tab === "vault";
+  const isSidePanelPinned =
+    tab === "vault" || (tabSupportsSidePanel && pinnedFlyoutTabs.includes(tab));
+  const shouldAutoCollapseSidePanel =
+    !showLeftDock && hasRightDrawerOpen && !leftSidebarOverrideOpen;
+  const showDesktopSidePanel =
+    showLeftDock || (isSidePanelPinned && !shouldAutoCollapseSidePanel) || (tabSupportsSidePanel && leftSidebarOverrideOpen);
+  const showReopenSideBtn = !showDesktopSidePanel && (tab === "messages" || tab === "contacts");
+
   const activeRoomRootWs = useMemo(
     () => (activeRoom ? resolveRootWorkspace(workspaces, activeRoom.workspace_id) : null),
     [workspaces, activeRoom]
@@ -124,6 +139,12 @@ export function useShellMetrics() {
     showSpaceDock,
     showLeftDock,
     showWorkDetailModal,
+    hasRightDrawerOpen,
+    isSidePanelPinned,
+    shouldAutoCollapseSidePanel,
+    showDesktopSidePanel,
+    showReopenSideBtn,
+    pinnedFlyoutTabs,
     activeRoomRootWs,
     rememberedDoc,
     selectedSpaceRootId,

@@ -1,12 +1,18 @@
+import { useCallback, useMemo, useRef } from "react";
 import type React from "react";
 import { useTranslation } from "react-i18next";
+import { DesktopRailFlyout } from "@/app/shells/DesktopRailFlyout";
+import { useRailHoverFlyout } from "@/app/shells/useRailHoverFlyout";
 import { useShellMetrics } from "@/app/shells/useShellMetrics";
 import { useAppStore } from "@/app/store";
+import { AppsHubView } from "@/features/apps/AppsHubView";
 import { ChatView } from "@/features/chat/ChatView";
 import { RoomDocDock } from "@/features/chat/RoomDocDock";
 import { ContactDetail } from "@/features/contacts/ContactDetail";
 import { ContactsSideList } from "@/features/contacts/ContactsSideList";
+import { TeamCliAccessView } from "@/features/contacts/TeamCliAccessView";
 import { LocalFileDock } from "@/features/files/LocalFileDock";
+import { KnowledgeExperienceView } from "@/features/projectSpace/KnowledgeExperienceView";
 import { ProjectSpaceDock } from "@/features/projectSpace/ProjectSpaceDock";
 import { ProjectSpaceHome } from "@/features/projectSpace/ProjectSpaceHome";
 import { ProjectSpaceView } from "@/features/projectSpace/ProjectSpaceView";
@@ -19,22 +25,27 @@ import { WorkHubView } from "@/features/work/WorkHubView";
 import { WorkOrderDetailModal } from "@/features/work/WorkOrderDetailModal";
 import { WorkspaceTree } from "@/features/workspaces/WorkspaceTree";
 import { FEATURE_FLAGS } from "@/shared/config/features";
+import { DESKTOP_FLYOUT_WIDTH, getDesktopRailWidth } from "@/shared/config/layout";
+import { useGlobalShortcut } from "@/shared/hooks/useGlobalShortcut";
 import { useResizablePane } from "@/shared/hooks/useResizablePane";
+import type { NavTab } from "@/shared/types/domain";
 import { UserAvatar } from "@/shared/ui/Avatar";
 import {
+  AppsRailIcon,
   BookOpenIcon,
   ChatRailIcon,
   ChevronRightIcon,
   ContactsRailIcon,
   LinkIcon,
+  SearchIcon,
   SettingsRailIcon,
-  VaultRailIcon,
-  WorkRailIcon,
+  SidebarToggleIcon,
+  TasksCircleRailIcon,
 } from "@/shared/ui/Icons";
-import { formatUnreadBadge } from "@/shared/utils/formatters";
 
 /**
- * Three-column Feishu-style desktop layout shell (68px rail + resizable side list/dock + main stage).
+ * Minimalist desktop shell (52px slim rail + 248px hover flyout / dockable sidebar + main stage).
+ * Enforces the Global Max-2-Column Law: opening any right drawer auto-folds the left sidebar.
  */
 export const DesktopShell: React.FC = () => {
   const { t } = useTranslation(["common", "projectSpace", "chat", "work"]);
@@ -46,6 +57,8 @@ export const DesktopShell: React.FC = () => {
   const localFileDockHistory = useAppStore((s) => s.localFileDockHistory);
   const activeWorkOrderId = useAppStore((s) => s.activeWorkOrderId);
   const searchQuery = useAppStore((s) => s.searchQuery);
+  const teamSubView = useAppStore((s) => s.teamSubView);
+  const knowledgeSubView = useAppStore((s) => s.knowledgeSubView);
 
   const setTab = useAppStore((s) => s.setTab);
   const setSearchQuery = useAppStore((s) => s.setSearchQuery);
@@ -57,6 +70,10 @@ export const DesktopShell: React.FC = () => {
   const goBackLocalFileDock = useAppStore((s) => s.goBackLocalFileDock);
   const closeLocalFileDock = useAppStore((s) => s.closeLocalFileDock);
   const closeWorkDeliveryDock = useAppStore((s) => s.closeWorkDeliveryDock);
+  const toggleFlyoutPinned = useAppStore((s) => s.toggleFlyoutPinned);
+  const setLeftSidebarOverrideOpen = useAppStore((s) => s.setLeftSidebarOverrideOpen);
+
+  const searchInputRef = useRef<HTMLInputElement>(null);
 
   const metrics = useShellMetrics();
   const {
@@ -74,17 +91,29 @@ export const DesktopShell: React.FC = () => {
     showSpaceDock,
     showLeftDock,
     showWorkDetailModal,
+    shouldAutoCollapseSidePanel,
+    showDesktopSidePanel,
+    showReopenSideBtn,
     activeRoomRootWs,
     rememberedDoc,
     selectedSpaceRootId,
   } = metrics;
 
+  // Suppress redundant hover flyout only when that exact tab's sidebar is currently docked on screen.
+  const suppressedFlyoutTabs = useMemo<NavTab[]>(() => {
+    if (!showDesktopSidePanel || showLeftDock) return [];
+    if (tab === "messages" || tab === "contacts") return [tab];
+    return [];
+  }, [showDesktopSidePanel, showLeftDock, tab]);
+
+  const flyout = useRailHoverFlyout(suppressedFlyoutTabs);
+
   const sidebar = useResizablePane({
     storageKey: "one_sidebar_width",
     direction: "x",
-    defaultSize: 288,
-    minSize: 236,
-    getMaxSize: () => Math.min(440, window.innerWidth - 68 - 460),
+    defaultSize: Math.max(DESKTOP_FLYOUT_WIDTH, 268),
+    minSize: 248,
+    getMaxSize: () => Math.min(420, window.innerWidth - getDesktopRailWidth() - 460),
   });
 
   const dockPane = useResizablePane({
@@ -92,7 +121,7 @@ export const DesktopShell: React.FC = () => {
     direction: "x",
     defaultSize: 396,
     minSize: 280,
-    getMaxSize: () => Math.min(580, window.innerWidth - 68 - 400),
+    getMaxSize: () => Math.min(580, window.innerWidth - getDesktopRailWidth() - 400),
   });
 
   const sideTitle =
@@ -104,88 +133,173 @@ export const DesktopShell: React.FC = () => {
 
   const activeSidePane = showLeftDock ? dockPane : sidebar;
 
+  const handleRailClick = (target: NavTab) => {
+    flyout.closeNow();
+    setTab(target);
+  };
+
+  const { closeNow } = flyout;
+  const handleGlobalSearchClick = useCallback(() => {
+    closeNow();
+    if (tab !== "messages" && tab !== "contacts" && tab !== "vault") {
+      setTab("messages");
+    }
+    if (!showDesktopSidePanel) {
+      setLeftSidebarOverrideOpen(true);
+    }
+    window.requestAnimationFrame(() => {
+      searchInputRef.current?.focus();
+    });
+  }, [closeNow, tab, setTab, showDesktopSidePanel, setLeftSidebarOverrideOpen]);
+
+  useGlobalShortcut("k", handleGlobalSearchClick, {
+    mod: true,
+    shouldTrigger: () => {
+      const { activeModal, lightboxUrl } = useAppStore.getState();
+      return !activeModal && !lightboxUrl;
+    },
+  });
+
+  const handleReopenSidePanel = () => {
+    if (shouldAutoCollapseSidePanel) {
+      setLeftSidebarOverrideOpen(true);
+    } else if (tab === "messages" || tab === "contacts") {
+      toggleFlyoutPinned(tab);
+    }
+  };
+
+  const handleCollapseSidePanel = () => {
+    if (shouldAutoCollapseSidePanel) {
+      setLeftSidebarOverrideOpen(false);
+    } else if (tab === "messages" || tab === "contacts") {
+      toggleFlyoutPinned(tab);
+    }
+  };
+
   return (
     <div className="app-shell">
-      <aside className="nav-rail">
+      <header className="app-topbar" data-tauri-drag-region>
         <button
           type="button"
-          className="rail-user-avatar-btn"
-          title={t("chat:userProfileModal.title")}
-          aria-label={t("chat:userProfileModal.title")}
-          onClick={() => openModal({ type: "userProfile" })}
+          className="topbar-search-btn"
+          title={t("common:shell.globalSearch")}
+          aria-label={t("common:shell.globalSearch")}
+          onClick={handleGlobalSearchClick}
         >
-          <UserAvatar />
+          <SearchIcon size={14} />
+          <span className="topbar-search-label">{t("common:shell.globalSearchPlaceholder")}</span>
         </button>
+      </header>
 
-        <button
-          type="button"
-          className={`rail-btn ${tab === "messages" ? "active" : ""}`}
-          onClick={() => setTab("messages")}
-        >
-          <ChatRailIcon />
-          <span>{t("nav.messages")}</span>
-          {pendingChatInteractions > 0 ? (
-            <span className="rail-unread-badge is-attention">
-              {formatUnreadBadge(totalUnread + pendingChatInteractions)}
-            </span>
-          ) : (
-            totalUnread > 0 && (
-              <span className="rail-unread-badge">{formatUnreadBadge(totalUnread)}</span>
-            )
-          )}
-        </button>
-
-        <button
-          type="button"
-          className={`rail-btn ${tab === "contacts" ? "active" : ""}`}
-          onClick={() => setTab("contacts")}
-        >
-          <ContactsRailIcon />
-          <span>{t("nav.contacts")}</span>
-        </button>
-
-        {FEATURE_FLAGS.VAULT_ENABLED && (
+      <div className="app-shell-body">
+        <aside className="nav-rail" aria-label={t("common:nav.mobileMainNav")}>
           <button
             type="button"
-            className={`rail-btn ${tab === "vault" ? "active" : ""}`}
-            onClick={() => setTab("vault")}
+            className="rail-brand-mark"
+            title={t("common:appName")}
+            aria-label={t("common:appName")}
+            onClick={() => handleRailClick("work")}
           >
-            <VaultRailIcon />
-            <span>{t("common:nav.vault")}</span>
-            {pendingMemoriesCount > 0 && (
-              <span className="rail-unread-badge is-attention">
-                {formatUnreadBadge(pendingMemoriesCount)}
-              </span>
-            )}
+            O
           </button>
-        )}
 
+        {/* 1. Tasks (work) */}
         <button
           type="button"
-          className={`rail-btn ${tab === "projectSpace" ? "active" : ""}`}
-          onClick={() => setTab("projectSpace")}
+          className={`rail-btn ${tab === "work" ? "active" : ""} ${
+            flyout.hoveredTab === "work" ? "is-flyout-open" : ""
+          }`}
+          title={
+            activeWorkBadgeCount > 0 || pendingWorkbenchInteractions > 0
+              ? `${t("common:nav.work")} (${Math.max(activeWorkBadgeCount, pendingWorkbenchInteractions)})`
+              : t("common:nav.work")
+          }
+          aria-label={t("common:nav.work")}
+          onMouseEnter={() => flyout.openForTab("work")}
+          onMouseLeave={flyout.scheduleClose}
+          onClick={() => handleRailClick("work")}
         >
-          <BookOpenIcon size={21} />
-          <span>{t("common:nav.projectSpace")}</span>
-        </button>
-
-        <button
-          type="button"
-          className={`rail-btn ${tab === "work" ? "active" : ""}`}
-          onClick={() => setTab("work")}
-        >
-          <WorkRailIcon size={21} />
-          <span>{t("common:nav.work")}</span>
+          <TasksCircleRailIcon size={18} />
           {(activeWorkBadgeCount > 0 || pendingWorkbenchInteractions > 0) && (
-            <span
-              className={`rail-unread-badge ${pendingWorkbenchInteractions > 0 ? "is-attention" : ""}`}
-            >
-              {formatUnreadBadge(Math.max(activeWorkBadgeCount, pendingWorkbenchInteractions))}
-            </span>
+            <span className="rail-status-dot" aria-hidden="true" />
           )}
         </button>
 
-        <div className="rail-spacer" />
+        {/* 2. Knowledge (projectSpace + legacy vault experiences) */}
+        <button
+          type="button"
+          className={`rail-btn ${tab === "projectSpace" || tab === "vault" ? "active" : ""} ${
+            flyout.hoveredTab === "projectSpace" ? "is-flyout-open" : ""
+          }`}
+          title={
+            FEATURE_FLAGS.VAULT_ENABLED && pendingMemoriesCount > 0
+              ? `${t("common:nav.projectSpace")} (${pendingMemoriesCount})`
+              : t("common:nav.projectSpace")
+          }
+          aria-label={t("common:nav.projectSpace")}
+          onMouseEnter={() => flyout.openForTab("projectSpace")}
+          onMouseLeave={flyout.scheduleClose}
+          onClick={() => handleRailClick("projectSpace")}
+        >
+          <BookOpenIcon size={18} />
+          {FEATURE_FLAGS.VAULT_ENABLED && pendingMemoriesCount > 0 && (
+            <span className="rail-status-dot" aria-hidden="true" />
+          )}
+        </button>
+
+        {/* 3. Team (contacts) */}
+        <button
+          type="button"
+          className={`rail-btn ${tab === "contacts" ? "active" : ""} ${
+            flyout.hoveredTab === "contacts" ? "is-flyout-open" : ""
+          }`}
+          title={t("common:nav.contacts")}
+          aria-label={t("common:nav.contacts")}
+          onMouseEnter={() => flyout.openForTab("contacts")}
+          onMouseLeave={flyout.scheduleClose}
+          onClick={() => handleRailClick("contacts")}
+        >
+          <ContactsRailIcon size={18} />
+        </button>
+
+        {/* 4. Chat (messages) */}
+        <button
+          type="button"
+          className={`rail-btn ${tab === "messages" ? "active" : ""} ${
+            flyout.hoveredTab === "messages" ? "is-flyout-open" : ""
+          }`}
+          title={
+            totalUnread + pendingChatInteractions > 0
+              ? `${t("common:nav.messages")} (${totalUnread + pendingChatInteractions})`
+              : t("common:nav.messages")
+          }
+          aria-label={t("common:nav.messages")}
+          onMouseEnter={() => flyout.openForTab("messages")}
+          onMouseLeave={flyout.scheduleClose}
+          onClick={() => handleRailClick("messages")}
+        >
+          <ChatRailIcon size={18} />
+          {(pendingChatInteractions > 0 || totalUnread > 0) && (
+            <span className="rail-status-dot" aria-hidden="true" />
+          )}
+        </button>
+
+        {/* 5. Apps (apps) */}
+        <button
+          type="button"
+          className={`rail-btn ${tab === "apps" ? "active" : ""} ${
+            flyout.hoveredTab === "apps" ? "is-flyout-open" : ""
+          }`}
+          title={t("common:nav.apps")}
+          aria-label={t("common:nav.apps")}
+          onMouseEnter={() => flyout.openForTab("apps")}
+          onMouseLeave={flyout.scheduleClose}
+          onClick={() => handleRailClick("apps")}
+        >
+          <AppsRailIcon size={18} />
+        </button>
+
+        <div className="rail-spacer" data-tauri-drag-region />
 
         {transportMode === "remote" && (
           <button
@@ -197,7 +311,7 @@ export const DesktopShell: React.FC = () => {
             aria-label={t("common:remote.connectTitle")}
             onClick={openRemoteSetup}
           >
-            <LinkIcon size={18} />
+            <LinkIcon size={16} />
             <span
               className={`rail-conn-dot is-${connectionStatus}`}
               aria-hidden="true"
@@ -216,21 +330,41 @@ export const DesktopShell: React.FC = () => {
               : t("nav.settings")
           }
           aria-label={t("nav.settings")}
-          onClick={() => setTab("settings")}
+          onClick={() => handleRailClick("settings")}
         >
-          <SettingsRailIcon size={20} />
+          <SettingsRailIcon size={18} />
           {hasAppUpdateBadge && <span className="rail-update-dot" aria-hidden="true" />}
+        </button>
+
+        <div className="rail-divider" aria-hidden="true" />
+
+        <button
+          type="button"
+          className="rail-user-avatar-btn"
+          title={t("chat:userProfileModal.title")}
+          aria-label={t("chat:userProfileModal.title")}
+          onClick={() => openModal({ type: "userProfile" })}
+        >
+          <UserAvatar size="sm" />
         </button>
       </aside>
 
+      <DesktopRailFlyout
+        hoveredTab={flyout.hoveredTab}
+        activeTab={tab}
+        activeWorkBadgeCount={activeWorkBadgeCount}
+        pendingMemoriesCount={pendingMemoriesCount}
+        onPointerEnter={flyout.keepOpen}
+        onPointerLeave={flyout.scheduleClose}
+        onClose={flyout.closeNow}
+      />
+
+      <div className="app-workspace-frame">
       <aside
         className={`side-panel ${showLeftDock ? "is-space-dock" : ""}`}
         style={{
           width: activeSidePane.size,
-          display:
-            showFileDock || (tab !== "settings" && tab !== "projectSpace" && tab !== "work")
-              ? undefined
-              : "none",
+          display: showDesktopSidePanel ? undefined : "none",
         }}
       >
         {showFileDock && localFileDockTarget && (
@@ -259,7 +393,7 @@ export const DesktopShell: React.FC = () => {
             minHeight: 0,
           }}
         >
-          <div className="side-header">
+          <div className="side-header" data-tauri-drag-region>
             <h2>{sideTitle}</h2>
             <div className="side-actions">
               {tab === "messages" && (
@@ -291,11 +425,23 @@ export const DesktopShell: React.FC = () => {
                   + {t("common:actions.newGroup")}
                 </button>
               )}
+              {(tab === "messages" || tab === "contacts") && (
+                <button
+                  type="button"
+                  className="side-header-pin-btn"
+                  title={t("common:shell.collapseSidebar")}
+                  aria-label={t("common:shell.collapseSidebar")}
+                  onClick={handleCollapseSidePanel}
+                >
+                  <SidebarToggleIcon size={14} />
+                </button>
+              )}
             </div>
           </div>
 
           <div className="side-search">
             <input
+              ref={searchInputRef}
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
@@ -327,6 +473,22 @@ export const DesktopShell: React.FC = () => {
       </aside>
 
       <main className="main-stage">
+        {showReopenSideBtn && (
+          <button
+            type="button"
+            className="side-reopen-btn"
+            title={
+              shouldAutoCollapseSidePanel
+                ? t("common:shell.autoCollapsedHint")
+                : t("common:shell.expandSidebar")
+            }
+            aria-label={t("common:shell.expandSidebar")}
+            onClick={handleReopenSidePanel}
+          >
+            <SidebarToggleIcon size={14} />
+          </button>
+        )}
+
         {tab === "messages" && activeRoomHasProject && (
           <button
             type="button"
@@ -374,17 +536,23 @@ export const DesktopShell: React.FC = () => {
             renderFloatingWorkBar={(roomId) => <WorkFloatingProgressBar roomId={roomId} />}
           />
         </div>
-        {tab === "contacts" && <ContactDetail />}
+        {tab === "contacts" &&
+          (teamSubView === "cli" ? <TeamCliAccessView /> : <ContactDetail />)}
         {FEATURE_FLAGS.VAULT_ENABLED && tab === "vault" && <VaultView />}
         {tab === "projectSpace" &&
-          (selectedSpaceRootId ? (
+          (knowledgeSubView === "experiences" ? (
+            <KnowledgeExperienceView />
+          ) : selectedSpaceRootId ? (
             <ProjectSpaceView rootWorkspaceId={selectedSpaceRootId} />
           ) : (
             <ProjectSpaceHome />
           ))}
         {tab === "work" && <WorkHubView />}
+        {tab === "apps" && <AppsHubView />}
         {tab === "settings" && <PlatformSettingsView />}
       </main>
+      </div>
+      </div>
 
       {showWorkDetailModal && activeRoom && (
         <WorkOrderDetailModal

@@ -1,9 +1,12 @@
-import type { ExecutionStep, Message } from "@/shared/types/domain";
+import type { ExecutionStep, Message, NavTab } from "@/shared/types/domain";
 import type { AppState } from "@/app/store/types";
 
 const COLLAPSED_WS_KEY = "agent_chat_collapsed_ws";
 const DISMISSED_DOC_CITE_KEY = "agent_chat_dismissed_doc_cites";
 const LAST_ACTIVE_ROOM_KEY = "agent_chat_last_active_room";
+const PINNED_FLYOUT_TABS_KEY = "one_pinned_flyout_tabs";
+const DEFAULT_PINNED_FLYOUT_TABS: NavTab[] = ["messages", "contacts"];
+const VALID_FLYOUT_TABS = new Set<NavTab>(["work", "projectSpace", "contacts", "messages", "apps"]);
 
 const MAX_CACHED_ROOMS = 12;
 const MAX_CACHED_MESSAGES_PER_ROOM = 200;
@@ -75,6 +78,26 @@ export function loadCollapsedWorkspaces(): string[] {
 export function saveCollapsedWorkspaces(ids: string[]): void {
   try {
     localStorage.setItem(COLLAPSED_WS_KEY, JSON.stringify(ids));
+  } catch {
+    // ignore
+  }
+}
+
+export function loadPinnedFlyoutTabs(): NavTab[] {
+  try {
+    const raw = localStorage.getItem(PINNED_FLYOUT_TABS_KEY);
+    if (!raw) return [...DEFAULT_PINNED_FLYOUT_TABS];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [...DEFAULT_PINNED_FLYOUT_TABS];
+    return parsed.filter((x): x is NavTab => typeof x === "string" && VALID_FLYOUT_TABS.has(x as NavTab));
+  } catch {
+    return [...DEFAULT_PINNED_FLYOUT_TABS];
+  }
+}
+
+export function savePinnedFlyoutTabs(tabs: NavTab[]): void {
+  try {
+    localStorage.setItem(PINNED_FLYOUT_TABS_KEY, JSON.stringify(tabs));
   } catch {
     // ignore
   }

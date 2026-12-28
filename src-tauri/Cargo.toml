@@ -5,6 +5,7 @@ description = "Cross-platform multi-agent desktop collaboration & execution work
 authors = ["One Contributors"]
 license = "Apache-2.0"
 edition = "2021"
+default-run = "agent-chat-desktop"
 
 [lib]
 name = "agent_chat_desktop_lib"

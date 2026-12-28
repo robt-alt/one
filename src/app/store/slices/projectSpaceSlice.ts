@@ -49,6 +49,8 @@ export const createProjectSpaceSlice: AppSliceCreator<ProjectSpaceSlice> = (set)
   openProjectSpace: (rootWorkspaceId, docId = null) =>
     set({
       tab: "projectSpace",
+      knowledgeSubView: "docs",
+      knowledgeExpRootFilter: null,
       activeProjectSpaceRootId: rootWorkspaceId,
       projectSpaceSelectedDocId: docId ?? null,
       settingsDrawerOpen: false,
@@ -59,6 +61,8 @@ export const createProjectSpaceSlice: AppSliceCreator<ProjectSpaceSlice> = (set)
   backToProjectSpaceHome: () =>
     set({
       tab: "projectSpace",
+      knowledgeSubView: "docs",
+      knowledgeExpRootFilter: null,
       activeProjectSpaceRootId: null,
       projectSpaceSelectedDocId: null,
     }),

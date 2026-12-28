@@ -412,7 +412,7 @@ export const WorkHubView: React.FC<WorkHubViewProps> = ({
     <div className={`wk-hub ${mobilePane ? `is-mobile-${mobilePane}` : ""}`}>
       {showListCol && (
         <aside className="wk-hub-list-col">
-          <div className="wk-hub-head">
+          <div className="wk-hub-head" data-tauri-drag-region>
             <h2>{t("work:hub.title")}</h2>
             <button
               type="button"

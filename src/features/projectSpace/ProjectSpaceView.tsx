@@ -8,6 +8,7 @@ import { ProjectDocReaderStage } from "@/features/projectSpace/ProjectDocReaderS
 import { ProjectDocTree } from "@/features/projectSpace/ProjectDocTree";
 import { ProjectFolderStage } from "@/features/projectSpace/ProjectFolderStage";
 import { ipc } from "@/shared/api/ipcClient";
+import { getDesktopRailWidth } from "@/shared/config/layout";
 import { useResizablePane } from "@/shared/hooks/useResizablePane";
 import type {
   ProjectDoc,
@@ -88,7 +89,7 @@ export const ProjectSpaceView: React.FC<ProjectSpaceViewProps> = ({ rootWorkspac
     direction: "x",
     defaultSize: 272,
     minSize: 216,
-    getMaxSize: () => Math.min(420, window.innerWidth - 68 - 440),
+    getMaxSize: () => Math.min(420, window.innerWidth - getDesktopRailWidth() - 440),
   });
 
   const rootWs = useMemo(
@@ -283,7 +284,7 @@ export const ProjectSpaceView: React.FC<ProjectSpaceViewProps> = ({ rootWorkspac
 
   return (
     <div className="pspace-view">
-      <header className="pspace-header">
+      <header className="pspace-header" data-tauri-drag-region>
         <div className="pspace-header-left">
           <button
             type="button"

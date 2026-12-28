@@ -1,0 +1,202 @@
+import { useEffect, useState } from "react";
+import type React from "react";
+import { useTranslation } from "react-i18next";
+import { useAppStore } from "@/app/store";
+import { LocalRuntimeCard } from "@/features/settings/LocalRuntimeCard";
+import { ipc } from "@/shared/api/ipcClient";
+import type { ApprovalPolicy } from "@/shared/types/domain";
+import { Select } from "@/shared/ui/Select";
+import { ToggleSwitch } from "@/shared/ui/ToggleSwitch";
+
+/**
+ * 05-B · Settings: Secretary & Local AI (`features/settings/`).
+ * Default relay/autonomy guardrails + embedded offline local model runtime (`LocalRuntimeCard`).
+ */
+export const SettingsSecretarySection: React.FC = () => {
+  const { t } = useTranslation(["settings", "common", "work"]);
+  const settings = useAppStore((s) => s.settings);
+  const toast = useAppStore((s) => s.toast);
+
+  const [autoRelay, setAutoRelay] = useState(settings.default_auto_relay);
+  const [maxHops, setMaxHops] = useState(
+    settings.default_max_hops > 0 ? String(settings.default_max_hops) : ""
+  );
+  const [docCiteTtl, setDocCiteTtl] = useState(String(settings.doc_citation_ttl_minutes ?? 30));
+  const [workAutonomy, setWorkAutonomy] = useState<ApprovalPolicy>(
+    settings.work_autonomy_policy || "gate_start_and_deliver"
+  );
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    setAutoRelay(settings.default_auto_relay);
+    setMaxHops(settings.default_max_hops > 0 ? String(settings.default_max_hops) : "");
+    setDocCiteTtl(String(settings.doc_citation_ttl_minutes ?? 30));
+    setWorkAutonomy(settings.work_autonomy_policy || "gate_start_and_deliver");
+  }, [settings]);
+
+  const handleToggleAutoRelay = async (next: boolean) => {
+    setAutoRelay(next);
+    try {
+      await ipc.updateSettings({ default_auto_relay: next });
+      toast(t("settings:saved"));
+    } catch (e) {
+      toast((e as Error).message);
+    }
+  };
+
+  const handleWorkAutonomyChange = async (nextPolicy: ApprovalPolicy) => {
+    setWorkAutonomy(nextPolicy);
+    try {
+      await ipc.updateSettings({ work_autonomy_policy: nextPolicy });
+      toast(t("settings:saved"));
+    } catch (e) {
+      toast((e as Error).message);
+    }
+  };
+
+  const handleSaveNumericDefaults = async () => {
+    setSaving(true);
+    try {
+      const parsedTtl = docCiteTtl.trim() === "" ? 0 : Number(docCiteTtl);
+      const safeTtl = Number.isFinite(parsedTtl)
+        ? Math.max(0, Math.min(1440, Math.floor(parsedTtl)))
+        : 30;
+      await ipc.updateSettings({
+        default_auto_relay: autoRelay,
+        default_max_hops: Math.max(0, Number(maxHops || 0)),
+        doc_citation_ttl_minutes: safeTtl,
+        work_autonomy_policy: workAutonomy,
+      });
+      toast(t("settings:saved"));
+    } catch (e) {
+      toast((e as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="set2-section-stack">
+      <header className="set2-stage-header">
+        <h1>{t("settings:v2.navSecretary")}</h1>
+        <p>{t("settings:v2.secretarySubtitle")}</p>
+      </header>
+
+      <section className="set2-block">
+        <div className="set2-block-head">
+          <h2>{t("settings:v2.secretarySection")}</h2>
+          <span>{t("settings:v2.secretaryRightHint")}</span>
+        </div>
+
+        <div className="set2-card">
+          <div className="set2-row">
+            <div className="set2-row-copy">
+              <strong>{t("settings:defaults.workAutonomyLabel")}</strong>
+              <span>{String(t(`work:policy.${workAutonomy}_desc` as never))}</span>
+            </div>
+            <div style={{ width: 210 }}>
+              <Select
+                value={workAutonomy}
+                onChange={(v) => void handleWorkAutonomyChange(v as ApprovalPolicy)}
+                options={[
+                  { value: "supervised", label: t("work:policy.supervised") },
+                  { value: "per_stage", label: t("work:policy.per_stage") },
+                  {
+                    value: "gate_start_and_deliver",
+                    label: t("work:policy.gate_start_and_deliver"),
+                  },
+                  { value: "sandbox_auto", label: t("work:policy.sandbox_auto") },
+                  { value: "full_auto", label: t("work:policy.full_auto") },
+                ]}
+              />
+            </div>
+          </div>
+
+          <div className="set2-divider" />
+
+          <div className="set2-row">
+            <div className="set2-row-copy">
+              <strong>{t("settings:defaults.relayLabel")}</strong>
+              <span>{t("settings:defaults.relayCheck")}</span>
+            </div>
+            <ToggleSwitch
+              checked={autoRelay}
+              ariaLabel={t("settings:defaults.relayLabel")}
+              onChange={(next) => void handleToggleAutoRelay(next)}
+            />
+          </div>
+
+          <div className="set2-divider" />
+
+          <div className="set2-row">
+            <div className="set2-row-copy">
+              <strong>{t("settings:defaults.maxHopsLabel")}</strong>
+              <span>{t("settings:defaults.maxHopsHint")}</span>
+            </div>
+            <div className="set2-inline-input-group">
+              <input
+                type="number"
+                className="set2-num-input"
+                min={0}
+                max={50}
+                value={maxHops}
+                placeholder={t("settings:defaults.maxHopsPlaceholder")}
+                onChange={(e) => setMaxHops(e.target.value)}
+              />
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={saving}
+                onClick={() => void handleSaveNumericDefaults()}
+              >
+                {t("common:actions.save")}
+              </button>
+            </div>
+          </div>
+
+          <div className="set2-divider" />
+
+          <div className="set2-row">
+            <div className="set2-row-copy">
+              <strong>{t("settings:defaults.docCitationTtlLabel")}</strong>
+              <span>{t("settings:defaults.docCitationTtlHint")}</span>
+            </div>
+            <div className="set2-inline-input-group">
+              {[10, 30, 60, 0].map((preset) => {
+                const active = Number(docCiteTtl || 0) === preset && docCiteTtl.trim() !== "";
+                return (
+                  <button
+                    key={preset}
+                    type="button"
+                    className={`pspace-cat-pill ${active ? "active" : ""}`}
+                    onClick={() => setDocCiteTtl(String(preset))}
+                  >
+                    {preset === 0
+                      ? t("settings:defaults.ttlNever")
+                      : t("settings:defaults.ttlPreset", { mins: preset })}
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={saving}
+                onClick={() => void handleSaveNumericDefaults()}
+              >
+                {t("common:actions.save")}
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section className="set2-block">
+        <div className="set2-block-head">
+          <h2>{t("settings:v2.localRuntimeSection")}</h2>
+          <span>{t("settings:v2.localRuntimeRightHint")}</span>
+        </div>
+        <LocalRuntimeCard collapsed={false} />
+      </section>
+    </div>
+  );
+};

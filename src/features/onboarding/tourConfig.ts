@@ -51,7 +51,7 @@ export interface BoxRect {
 export const OUTER_TOUR_STEPS: readonly TourStepConfig[] = [
   {
     id: "cli",
-    tab: "settings",
+    tab: "contacts",
     target: "settings-providers",
     expandSettingsSection: "providers",
     padding: 0,

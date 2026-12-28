@@ -1,0 +1,121 @@
+{
+  "title": "Apps",
+  "deviceStatus": "{{count}} installed on this device",
+  "searchPlaceholder": "Search installed plugins or Skills…",
+  "marketplaceBtn": "Marketplace",
+  "addExtensionBtn": "+ New Skill",
+  "tabs": {
+    "all": "All {{count}}",
+    "plugins": "Plugins {{count}}",
+    "skills": "Skills {{count}}"
+  },
+  "badges": {
+    "plugin": "Plugin",
+    "skill": "Skill",
+    "mcp": "MCP",
+    "detected": "Detected",
+    "crossCli": "Cross-CLI",
+    "readOnlySafe": "Read-Only",
+    "official": "Built-in",
+    "mcpProtocol": "MCP",
+    "installed": "Installed",
+    "get": "Get",
+    "connect": "Connect"
+  },
+  "card": {
+    "allAgents": "All local agents · Shared on clone borrow",
+    "boundAgents": "{{names}} · Shared on clone borrow",
+    "boundAgentsMore": "{{names}} +{{count}} agents",
+    "disabled": "Disabled",
+    "localOnly": "Local sandbox · Credentials stay on device",
+    "manage": "Manage ›",
+    "toggleLabel": "Toggle {{name}}",
+    "editSkill": "Edit",
+    "deleteSkill": "Delete"
+  },
+  "detected": {
+    "title": "Built-in Capabilities & Local Ecosystem",
+    "subtitle": "Plugins and MCP tools run locally with isolated credentials and per-agent grants",
+    "exploreMore": "Explore Marketplace ›",
+    "connectedToast": "\"{{name}}\" is ready on this device and can be granted per agent."
+  },
+  "footnote": "Plugins and credentials stay strictly on this device (standard MCP compatible); Skills travel with an agent's brain across CLIs.",
+  "empty": {
+    "title": "No matching plugins or Skills",
+    "desc": "Create a custom Skill or browse the Marketplace to install reusable workflow templates.",
+    "openMarketplace": "Browse Marketplace"
+  },
+  "marketplace": {
+    "title": "Marketplace",
+    "breadcrumb": "Marketplace",
+    "backToInstalled": "‹ Installed ({{count}})",
+    "searchPlaceholder": "Search plugins, tools, or Skills…",
+    "browseByType": "Browse by Type",
+    "browseByScene": "By Workflow",
+    "types": {
+      "featured": "Featured",
+      "plugins": "Plugins & Tools",
+      "skills": "Skills"
+    },
+    "scenes": {
+      "all": "All Workflows",
+      "designVideo": "Design & Video",
+      "engineering": "Engineering & QA",
+      "knowledge": "Docs & Knowledge",
+      "data": "Data & Analytics",
+      "marketing": "Marketing & Launch"
+    },
+    "spotlightTitle": "Local-First Plugins & Standard MCP Ecosystem",
+    "spotlightDesc": "Plugins stay isolated on your machine with zero credential leaks; install Skills once to share across every connected CLI.",
+    "spotlightCta": "Create Custom Skill",
+    "sectionTitle": "Featured Plugins & Skills",
+    "sectionHint": "Isolated locally · Standard MCP compatible",
+    "footerHint": "Supports custom MCP servers and local Skills",
+    "installSkillSuccess": "Installed Skill \"{{name}}\"",
+    "pluginComingSoon": "\"{{name}}\" is available through your connected CLI tools or custom MCP server configuration."
+  },
+  "builtinPlugins": {
+    "gitName": "Git Workspace Sandbox",
+    "gitDesc": "Safely edit repositories via isolated Git Worktrees, hidden Ref snapshots, and visual diff review.",
+    "gitMeta": "Built-in · macOS / Windows / Linux",
+    "platformMcpName": "One Control-Plane Gateway",
+    "platformMcpDesc": "Scoped loopback MCP exposing work orders, review verdicts, and project docs per turn.",
+    "platformMcpMeta": "Local loopback MCP · Scoped per turn",
+    "figmaName": "Figma Design Connector",
+    "figmaDesc": "Read layers, specs, and assets so frontend and design agents verify 1:1 visual fidelity.",
+    "figmaMeta": "MCP · macOS / Windows",
+    "blenderName": "Blender 3D Asset Bridge",
+    "blenderDesc": "Drive local Blender modeling, baking, and multi-angle QA renders with local files intact.",
+    "blenderMeta": "Local MCP stdio · On-device only",
+    "premiereName": "Video Timeline Plugin",
+    "premiereDesc": "Read and export local Premiere / CapCut timelines, subtitle safe zones, and dual-aspect cuts.",
+    "premiereMeta": "Local app bridge · Assets stay local",
+    "penpotName": "Penpot Canvas Bridge",
+    "penpotDesc": "Bidirectional local board layout, style tokens, and high-res PNG verification exports.",
+    "penpotMeta": "Local MCP · Design QA ready",
+    "notionName": "Notion / Feishu Docs",
+    "notionDesc": "Search and sync authorized workspace docs while preserving citations and revision versions.",
+    "notionMeta": "MCP · Read / write scoped",
+    "postgresName": "PostgreSQL Read-Only Analytics",
+    "postgresDesc": "Let analyst agents safely inspect schemas and KPIs with write/DDL blocked at the system layer.",
+    "postgresMeta": "Local MCP stdio · Strict read-only"
+  },
+  "marketSkills": {
+    "prdName": "PRD & Competitive Breakdown",
+    "prdDesc": "Structured scope boundaries, feature matrices, and verifiable acceptance criteria out of the box.",
+    "prdMeta": "Cross-CLI · CC / Codex / AGY",
+    "prdInstructions": "When authoring PRDs or competitive analyses: 1) Lead with core trade-offs; 2) Explicitly list in-scope, out-of-scope, and prerequisites; 3) Separate verified facts from assumptions; 4) Provide objective, testable acceptance criteria for every deliverable.",
+    "frontendQaName": "Frontend Interaction & QA Checklist",
+    "frontendQaDesc": "Verify empty states, offline handling, IME composition, shortcut conflicts, and responsive alignment.",
+    "frontendQaMeta": "Cross-CLI · CC / Codex / AGY",
+    "frontendQaInstructions": "Before finalizing frontend changes verify: 1) Empty, loading, and error states are handled; 2) CJK IME composition never prematurely triggers submit; 3) Escape/outside click layers use shared hooks; 4) Zero hardcoded UI strings or clipped wraps across locales; 5) Narrow and wide layouts stay clean.",
+    "videoQaName": "Short-Form Video Export QA",
+    "videoQaDesc": "Check bottom 18% subtitle safe zones, audio loudness, and opening hook before final cut export.",
+    "videoQaMeta": "Cross-CLI · Shared on clone borrow",
+    "videoQaInstructions": "Before exporting vertical or horizontal cuts: 1) Confirm subtitles avoid bottom 18% and top 12% player overlays; 2) Verify voice loudness and sync; 3) Ensure the opening 3 seconds land the core hook; 4) Record editable project path and export preset.",
+    "eventPlanName": "Launch Event & Budget Playbook",
+    "eventPlanDesc": "60-minute launch pacing breakdown, 5% contingency reserve, and T-21 milestone checklist.",
+    "eventPlanMeta": "Cross-CLI · Shared on clone borrow",
+    "eventPlanInstructions": "When planning launch events: 1) Structure minute-by-minute pacing across problem, live demo, and announcement; 2) Reserve at least 5% contingency budget with hard caps; 3) Work backward from launch day T0 with explicit milestone owners."
+  }
+}

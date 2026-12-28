@@ -1,0 +1,121 @@
+{
+  "title": "应用",
+  "deviceStatus": "本机已安装 {{count}} 项",
+  "searchPlaceholder": "搜已安装插件或 Skill…",
+  "marketplaceBtn": "应用市场",
+  "addExtensionBtn": "+ 新建 Skill",
+  "tabs": {
+    "all": "全部 {{count}}",
+    "plugins": "插件 {{count}}",
+    "skills": "Skill {{count}}"
+  },
+  "badges": {
+    "plugin": "插件",
+    "skill": "Skill",
+    "mcp": "MCP",
+    "detected": "本机已检测",
+    "crossCli": "跨 CLI 通用",
+    "readOnlySafe": "只读安全",
+    "official": "官方内置",
+    "mcpProtocol": "MCP 协议",
+    "installed": "已安装",
+    "get": "获取",
+    "connect": "一键接入"
+  },
+  "card": {
+    "allAgents": "全部本机智能体 · 随分身共享",
+    "boundAgents": "{{names}} · 随分身共享",
+    "boundAgentsMore": "{{names}} 等 {{count}} 个智能体",
+    "disabled": "已停用",
+    "localOnly": "本机隔离运行 · 凭据不出设备",
+    "manage": "管理 ›",
+    "toggleLabel": "启用或停用 {{name}}",
+    "editSkill": "编辑",
+    "deleteSkill": "删除"
+  },
+  "detected": {
+    "title": "本机内置能力与常用工具",
+    "subtitle": "插件与底层 MCP 统一在本机隔离运行，可随时按智能体授权",
+    "exploreMore": "前往应用市场探索更多 ›",
+    "connectedToast": "「{{name}}」已在本机底座就绪，可在智能体配置中按需开放"
+  },
+  "footnote": "插件与账号凭据仅留存在当前设备（底层兼容标准 MCP 协议）；Skill 随智能体大脑可跨 CLI 复用与借出分身。",
+  "empty": {
+    "title": "还没有匹配的插件或 Skill",
+    "desc": "点击右上角新建自定义 Skill，或前往应用市场一键获取行业规范模板。",
+    "openMarketplace": "逛逛应用市场"
+  },
+  "marketplace": {
+    "title": "应用市场",
+    "breadcrumb": "应用市场",
+    "backToInstalled": "‹ 我的安装 ({{count}})",
+    "searchPlaceholder": "搜插件、工具或 Skill…",
+    "browseByType": "按类型浏览",
+    "browseByScene": "按工作场景",
+    "types": {
+      "featured": "精选推荐",
+      "plugins": "工具插件",
+      "skills": "行业 Skill"
+    },
+    "scenes": {
+      "all": "全部场景",
+      "designVideo": "设计与视频创作",
+      "engineering": "研发与测试",
+      "knowledge": "文档与知识协同",
+      "data": "经营与数据分析",
+      "marketing": "市场与内容传播"
+    },
+    "spotlightTitle": "本机已支持标准 MCP 与常用软件生态",
+    "spotlightDesc": "所有插件均在本机隔离运行、凭据不出设备；行业 Skill 一键获取后立刻对全部 CLI 生效。",
+    "spotlightCta": "新建自定义 Skill",
+    "sectionTitle": "精选插件与 Skill",
+    "sectionHint": "所有插件均在本机隔离运行 · 底层兼容标准 MCP",
+    "footerHint": "支持接入自定义 MCP 或新建本地 Skill",
+    "installSkillSuccess": "已安装 Skill「{{name}}」",
+    "pluginComingSoon": "「{{name}}」为本机插件扩展位，当前可通过对应 CLI 原生能力或自定义 MCP 接入"
+  },
+  "builtinPlugins": {
+    "gitName": "Git 工作区沙箱",
+    "gitDesc": "通过隔离 Git Worktree、隐藏 Ref 快照与 Diff 预览安全读写本地代码仓库。",
+    "gitMeta": "官方内置 · 支持 Mac / Windows / Linux",
+    "platformMcpName": "One 平台控制面网关",
+    "platformMcpDesc": "通过本机环回 MCP 协议按回合最小权限挂载工单立项、审查裁决与文档检索。",
+    "platformMcpMeta": "本机环回 MCP · 随回合自动生效",
+    "figmaName": "Figma 设计稿连接器",
+    "figmaDesc": "读取设计稿图层标注、组件参数与切图资源，辅助前端与设计智能体 1:1 核对。",
+    "figmaMeta": "MCP 协议 · 支持 Mac / Windows",
+    "blenderName": "Blender 3D 资产桥接",
+    "blenderDesc": "连接本机 Blender 执行建模、材质烘焙与多视角渲染预览，资产留在本机。",
+    "blenderMeta": "MCP 本地 stdio · 凭据不出设备",
+    "premiereName": "剪辑工程插件",
+    "premiereDesc": "读写本地剪映 / Premiere 工程，自动对齐时间轴、字幕安全区与双画幅成片。",
+    "premiereMeta": "本机软件桥接 · 资产不出设备",
+    "penpotName": "Penpot 原型画布",
+    "penpotDesc": "本地双向读写原型画板图层、样式规范与高清 PNG 导出。",
+    "penpotMeta": "MCP 本地连接 · 支持设计走查",
+    "notionName": "Notion / 飞书文档读写",
+    "notionDesc": "按授权范围检索与双向同步团队知识文档，引用时自动保留原文出处与版本。",
+    "notionMeta": "MCP 协议 · 只读 / 读写权限可控",
+    "postgresName": "PostgreSQL 只读分析",
+    "postgresDesc": "供数据分析智能体安全查询表结构与经营指标，系统层禁止任何写库与删表语句。",
+    "postgresMeta": "MCP 本地 stdio · 只读安全隔离"
+  },
+  "marketSkills": {
+    "prdName": "产品 PRD 与竞品拆解规范",
+    "prdDesc": "标准化需求边界拆解、竞品功能矩阵与可验证验收标准输出模板，安装即生效。",
+    "prdMeta": "跨 CLI 通用 · 兼容 CC / Codex / AGY",
+    "prdInstructions": "输出产品方案与竞品分析时：1) 先给结论与核心取舍；2) 明确本期范围、不做项与前置依赖；3) 区分已核实事实与待确认假设；4) 为每个核心功能写出可客观测量的验收标准。",
+    "frontendQaName": "前端交互走查与回归清单",
+    "frontendQaDesc": "自动核对空态、断网、中文输入法选词、快捷键冲突与多分辨率对齐 18 项必检规范。",
+    "frontendQaMeta": "跨 CLI 通用 · 兼容 CC / Codex / AGY",
+    "frontendQaInstructions": "提交或评审前端改动前必须逐项核对：1) 空态/加载态/错误态完整；2) 中文 IME 组合输入不误触发 Enter 提交；3) Escape 与外部点击关闭统一收口；4) 中英文双语零硬编码与零溢出换行；5) 窄屏与高分屏布局不挤压。",
+    "videoQaName": "短视频导出验收规范",
+    "videoQaDesc": "导出竖屏与横屏成片前自动核对底部 18% 字幕安全区、音量响度与封面关键帧。",
+    "videoQaMeta": "跨 CLI 通用 · 随分身可共享",
+    "videoQaInstructions": "成片交付前必须核对：1) 竖屏字幕处于底部 18% 与顶部 12% 控件避让安全区内；2) 音画同步且人声清晰无爆音；3) 片头 3 秒痛点切入明确；4) 保留可编辑工程路径与导出参数记录。",
+    "eventPlanName": "活动策划与预算控制清单",
+    "eventPlanDesc": "60 分钟发布会节奏拆解、5% 应急机动预算与会前 21 天倒排里程碑规范。",
+    "eventPlanMeta": "跨 CLI 通用 · 随分身可共享",
+    "eventPlanInstructions": "制定活动或发布会方案时：1) 按受众痛点、实景演示与核心发布拆解分钟级节奏；2) 预算单列至少 5% 应急机动项并标注各项上限；3) 以活动日为 T0 倒排物料、彩排与验收里程碑并明确责任人。"
+  }
+}

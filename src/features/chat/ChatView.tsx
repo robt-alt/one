@@ -102,7 +102,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ renderFloatingWorkBar, onMob
 
   return (
     <div className="chat-view">
-      <header className="chat-header">
+      <header className="chat-header" data-tauri-drag-region>
         <div className="chat-header-left">
           {onMobileBack && (
             <button

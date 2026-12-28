@@ -1,6 +1,13 @@
 import type { ExecutionStep } from "@/shared/types/domain/work";
 
-export type NavTab = "messages" | "contacts" | "vault" | "projectSpace" | "work" | "settings";
+export type NavTab =
+  | "messages"
+  | "contacts"
+  | "vault"
+  | "projectSpace"
+  | "work"
+  | "apps"
+  | "settings";
 export type VaultSubTab = "memories" | "skills";
 
 export interface Agent {

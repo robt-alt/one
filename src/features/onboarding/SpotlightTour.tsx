@@ -217,6 +217,10 @@ export const SpotlightTour: React.FC = () => {
     }
     if (step.expandSettingsSection) {
       const section = step.expandSettingsSection;
+      if (section === "providers") {
+        useAppStore.getState().setTeamSubView("cli");
+        return;
+      }
       const fire = () =>
         window.dispatchEvent(new CustomEvent("one:tour-expand-settings", { detail: section }));
       fire();

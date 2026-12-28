@@ -2,11 +2,14 @@ import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useShellMetrics } from "@/app/shells/useShellMetrics";
 import { useAppStore } from "@/app/store";
+import { AppsHubView } from "@/features/apps/AppsHubView";
 import { ChatView } from "@/features/chat/ChatView";
 import { RoomDocDock } from "@/features/chat/RoomDocDock";
 import { ContactDetail } from "@/features/contacts/ContactDetail";
 import { ContactsSideList } from "@/features/contacts/ContactsSideList";
+import { TeamCliAccessView } from "@/features/contacts/TeamCliAccessView";
 import { LocalFileDock } from "@/features/files/LocalFileDock";
+import { KnowledgeExperienceView } from "@/features/projectSpace/KnowledgeExperienceView";
 import { ProjectSpaceDock } from "@/features/projectSpace/ProjectSpaceDock";
 import { ProjectSpaceHome } from "@/features/projectSpace/ProjectSpaceHome";
 import { ProjectSpaceView } from "@/features/projectSpace/ProjectSpaceView";
@@ -48,6 +51,8 @@ export const MobileShell: React.FC = () => {
   const localFileDockTarget = useAppStore((s) => s.localFileDockTarget);
   const localFileDockHistory = useAppStore((s) => s.localFileDockHistory);
   const activeWorkOrderId = useAppStore((s) => s.activeWorkOrderId);
+  const teamSubView = useAppStore((s) => s.teamSubView);
+  const knowledgeSubView = useAppStore((s) => s.knowledgeSubView);
 
   const setTab = useAppStore((s) => s.setTab);
   const setMobileView = useAppStore((s) => s.setMobileView);
@@ -106,9 +111,11 @@ export const MobileShell: React.FC = () => {
           ? t("common:nav.projectSpace")
           : tab === "contacts"
             ? t("common:nav.contacts")
-            : tab === "vault"
-              ? t("common:nav.vault")
-              : t("common:nav.settings");
+            : tab === "apps"
+              ? t("common:nav.apps")
+              : tab === "vault"
+                ? t("common:nav.vault")
+                : t("common:nav.settings");
 
   return (
     <div className="mobile-shell">
@@ -294,7 +301,7 @@ export const MobileShell: React.FC = () => {
         )}
         {isInContactDetail && (
           <div className="mobile-detail-pane">
-            <ContactDetail />
+            {teamSubView === "cli" ? <TeamCliAccessView /> : <ContactDetail />}
           </div>
         )}
 
@@ -321,7 +328,9 @@ export const MobileShell: React.FC = () => {
 
         {tab === "projectSpace" && (
           <div className="mobile-detail-pane">
-            {selectedSpaceRootId ? (
+            {knowledgeSubView === "experiences" ? (
+              <KnowledgeExperienceView />
+            ) : selectedSpaceRootId ? (
               <ProjectSpaceView rootWorkspaceId={selectedSpaceRootId} />
             ) : (
               <ProjectSpaceHome />
@@ -335,6 +344,12 @@ export const MobileShell: React.FC = () => {
               mobilePane={isInWorkDetail ? "detail" : "list"}
               onSelectOrderMobile={() => setMobileView("detail")}
             />
+          </div>
+        )}
+
+        {tab === "apps" && (
+          <div className="mobile-detail-pane">
+            <AppsHubView />
           </div>
         )}
 

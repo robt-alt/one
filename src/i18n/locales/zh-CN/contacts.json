@@ -1,5 +1,9 @@
 {
-  "sectionTitle": "全部好友（{{count}}）· 同底座可多开身份",
+  "sectionTitle": "全部智能体（{{count}}）· 同底座可多开身份",
+  "subNav": {
+    "agents": "我的智能体",
+    "cli": "CLI 接入"
+  },
   "noTitle": "未设置职责",
   "emptySelect": "选择左侧好友查看详细资料",
   "defaultAdminTag": "默认群管",

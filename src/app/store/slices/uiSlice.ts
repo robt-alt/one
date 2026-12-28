@@ -1,7 +1,9 @@
 import i18n from "@/i18n";
 import {
   loadCollapsedWorkspaces,
+  loadPinnedFlyoutTabs,
   saveCollapsedWorkspaces,
+  savePinnedFlyoutTabs,
 } from "@/app/store/persistence";
 import type { AppSliceCreator, AppState, UiSlice } from "@/app/store/types";
 import { ipc } from "@/shared/api/ipcClient";
@@ -29,10 +31,15 @@ export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
   searchQuery: "",
   userProfile: loadUserProfile(),
   activeAgentId: null,
+  teamSubView: "agents",
+  knowledgeSubView: "docs",
+  knowledgeExpRootFilter: null,
   settingsDrawerOpen: false,
   memoryDrawerOpen: false,
   memoryDrawerTab: "milestones",
   milestonePrefill: null,
+  pinnedFlyoutTabs: loadPinnedFlyoutTabs(),
+  leftSidebarOverrideOpen: false,
   collapsedWorkspaces: loadCollapsedWorkspaces(),
   activeModal: null,
   setupProviderId: null,
@@ -63,7 +70,11 @@ export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
     }
     const prevTab = get().tab;
     set((s) => {
-      const patch: Partial<AppState> = { tab, mobileView: "list" };
+      const patch: Partial<AppState> = {
+        tab,
+        mobileView: "list",
+        leftSidebarOverrideOpen: false,
+      };
       if (tab !== prevTab) {
         patch.localFileDockTarget = null;
         patch.localFileDockHistory = [];
@@ -78,6 +89,11 @@ export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
       if (tab === "projectSpace") {
         patch.activeProjectSpaceRootId = null;
         patch.projectSpaceSelectedDocId = null;
+        patch.knowledgeSubView = "docs";
+      }
+      if (tab === "apps" && FEATURE_FLAGS.VAULT_ENABLED) {
+        patch.vaultSubTab = "skills";
+        patch.vaultSelection = { kind: "skills" };
       }
       return s.tab === tab && s.mobileView === "list" && tab !== "projectSpace" ? {} : patch;
     });
@@ -133,12 +149,12 @@ export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
     if (!FEATURE_FLAGS.VAULT_ENABLED) return;
     const cleanRoot = (rootWorkspaceId || "").trim();
     set({
-      tab: "vault",
-      mobileView: "detail",
-      vaultSubTab: "memories",
-      vaultSelection: cleanRoot
-        ? { kind: "project", rootWorkspaceId: cleanRoot }
-        : { kind: "global" },
+      tab: "projectSpace",
+      knowledgeSubView: "experiences",
+      knowledgeExpRootFilter: cleanRoot || null,
+      activeProjectSpaceRootId: null,
+      projectSpaceSelectedDocId: null,
+      mobileView: "list",
       settingsDrawerOpen: false,
       memoryDrawerOpen: false,
       milestonePrefill: null,
@@ -146,13 +162,23 @@ export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
       workDeliveryDrawerOpen: false,
       localFileDockTarget: null,
       localFileDockHistory: [],
+      leftSidebarOverrideOpen: false,
     });
   },
+  setKnowledgeSubView: (knowledgeSubView, rootWorkspaceId = null) =>
+    set((s) => ({
+      tab: "projectSpace",
+      knowledgeSubView,
+      knowledgeExpRootFilter: rootWorkspaceId,
+      activeProjectSpaceRootId:
+        knowledgeSubView === "experiences" ? null : s.activeProjectSpaceRootId,
+    })),
   setSearchQuery: (q) => set({ searchQuery: q }),
   setSettingsDrawerOpen: (open) =>
     set((s) => ({
       settingsDrawerOpen: open,
       memoryDrawerOpen: open ? false : s.memoryDrawerOpen,
+      leftSidebarOverrideOpen: false,
     })),
   openMemoryDrawer: (tab, prefill = null) =>
     set((s) => ({
@@ -160,9 +186,21 @@ export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
       memoryDrawerOpen: true,
       memoryDrawerTab: tab ?? s.memoryDrawerTab,
       milestonePrefill: prefill,
+      leftSidebarOverrideOpen: false,
     })),
-  closeMemoryDrawer: () => set({ memoryDrawerOpen: false, milestonePrefill: null }),
+  closeMemoryDrawer: () =>
+    set({ memoryDrawerOpen: false, milestonePrefill: null, leftSidebarOverrideOpen: false }),
   clearMilestonePrefill: () => set({ milestonePrefill: null }),
+
+  toggleFlyoutPinned: (targetTab) => {
+    const cur = get().pinnedFlyoutTabs;
+    const exists = cur.includes(targetTab);
+    const next = exists ? cur.filter((t) => t !== targetTab) : [...cur, targetTab];
+    savePinnedFlyoutTabs(next);
+    set({ pinnedFlyoutTabs: next, leftSidebarOverrideOpen: false });
+  },
+
+  setLeftSidebarOverrideOpen: (leftSidebarOverrideOpen) => set({ leftSidebarOverrideOpen }),
 
   toggleWorkspaceCollapsed: (wsId) => {
     const cur = get().collapsedWorkspaces;
@@ -183,8 +221,30 @@ export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
   },
 
   selectAgent: (agentId) =>
-    set({ activeAgentId: agentId, mobileView: agentId ? "detail" : "list" }),
-  openProviderSetup: (providerId) => set({ tab: "settings", setupProviderId: providerId }),
+    set({
+      activeAgentId: agentId,
+      teamSubView: "agents",
+      mobileView: agentId ? "detail" : "list",
+    }),
+  setTeamSubView: (teamSubView) =>
+    set({
+      teamSubView,
+      mobileView: teamSubView === "cli" ? "detail" : "list",
+    }),
+  openTeamCliAccess: () =>
+    set({
+      tab: "contacts",
+      teamSubView: "cli",
+      mobileView: "detail",
+      leftSidebarOverrideOpen: false,
+    }),
+  openProviderSetup: (providerId) =>
+    set({
+      tab: "contacts",
+      teamSubView: "cli",
+      mobileView: "detail",
+      setupProviderId: providerId,
+    }),
   closeProviderSetup: () => set({ setupProviderId: null }),
   openModal: (modal) => {
     if (
