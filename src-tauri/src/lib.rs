@@ -312,6 +312,8 @@ pub fn run() {
             ipc::work::cmd_get_work_order,
             ipc::work::cmd_create_work_order,
             ipc::work::cmd_update_work_order_meta,
+            ipc::work::cmd_preview_work_roster,
+            ipc::work::cmd_plan_work_order,
             ipc::work::cmd_quick_launch_work_order,
             ipc::work::cmd_approve_work_order,
             ipc::work::cmd_retry_work_order_with_mode,

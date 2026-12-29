@@ -67,6 +67,7 @@ import type {
   WorkArtifact,
   WorkDeliveryResult,
   WorkOrder,
+  WorkRosterSnapshot,
   Workspace,
 } from "@/shared/types/domain";
 
@@ -1031,6 +1032,13 @@ export const ipc = {
     call<WorkOrder>("cmd_create_work_order", { input }),
   updateWorkOrderMeta: (orderId: string, patch: UpdateWorkOrderMetaInput) =>
     call<WorkOrder>("cmd_update_work_order_meta", { orderId, patch }),
+  previewWorkRoster: (workspaceId?: string, squadAgentIds?: string[]) =>
+    call<WorkRosterSnapshot>("cmd_preview_work_roster", {
+      workspaceId: workspaceId || null,
+      squadAgentIds: squadAgentIds && squadAgentIds.length > 0 ? squadAgentIds : null,
+    }),
+  planWorkOrder: (orderId: string) =>
+    call<WorkOrder>("cmd_plan_work_order", { orderId }),
   quickLaunchWorkOrder: (input: QuickLaunchWorkOrderInput) =>
     call<WorkOrder>("cmd_quick_launch_work_order", { input }),
   approveWorkOrder: (orderId: string) =>

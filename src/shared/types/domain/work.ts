@@ -248,6 +248,59 @@ export interface UpdateWorkOrderMetaInput {
   task_meta_patch?: Record<string, unknown>;
 }
 
+export interface RosterMemberEntry {
+  agent_id: string;
+  name: string;
+  role_key: string;
+  specialty: string;
+  skills: string[];
+  node_id: string;
+  recent_subdirs: string[];
+}
+
+export interface WorkRosterSnapshot {
+  workspace_id: string;
+  workspace_path: string;
+  scope: "squad" | "global" | string;
+  workspace_top_dirs: string[];
+  members: RosterMemberEntry[];
+}
+
+export interface DynamicSpawnSpec {
+  name: string;
+  role_key: string;
+  specialty: string;
+  skills: string[];
+}
+
+export interface PlannedUnitSpec {
+  title: string;
+  brief: string;
+  target_subdir: string;
+  role_key: string;
+  match_reason: string;
+  assignee_id: string;
+  spawn_spec: DynamicSpawnSpec | null;
+  depends_on_indices: number[];
+}
+
+export interface WorkPlanDraft {
+  goal_summary: string;
+  complexity: "single" | "multi" | string;
+  units: PlannedUnitSpec[];
+}
+
+export interface WorkPlanState {
+  status: "planning" | "ready" | "failed" | string;
+  plannerAgentId: string;
+  plannerProvider: string;
+  updatedAt: number;
+  error?: string;
+  rosterCount: number;
+  warnings?: string[];
+  draft?: WorkPlanDraft | null;
+}
+
 export interface WorkSubtaskSpec {
   title: string;
   brief: string;

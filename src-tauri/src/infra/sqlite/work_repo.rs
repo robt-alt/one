@@ -1114,4 +1114,63 @@ impl WorkRepo {
             None => Ok(None),
         }
     }
+
+    /// Aggregate recent delivered/completed artifact relative paths grouped by `agent_id`
+    /// (scoped to `workspace_id` when non-empty) for Roster-Aware planning.
+    pub fn list_agent_recent_delivered_paths(
+        &self,
+        workspace_id: &str,
+        limit_rows: usize,
+    ) -> AppResult<std::collections::HashMap<String, Vec<String>>> {
+        let ws = workspace_id.trim();
+        let cap = limit_rows.clamp(1, 2000) as i64;
+        let conn = self.db.lock();
+        let mut out: std::collections::HashMap<String, Vec<String>> =
+            std::collections::HashMap::new();
+        if ws.is_empty() {
+            let mut stmt = conn.prepare(
+                r#"
+                SELECT u.agent_id, a.relative_path
+                FROM work_artifacts a
+                JOIN work_units u ON u.id = a.unit_id
+                JOIN work_orders o ON o.id = u.order_id
+                WHERE u.agent_id != ''
+                  AND (o.status = 'delivered' OR u.status IN ('completed', 'delivered'))
+                ORDER BY u.updated_at DESC, a.id DESC
+                LIMIT ?1
+                "#,
+            )?;
+            let rows = stmt.query_map(params![cap], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?;
+            for row in rows.flatten() {
+                if !row.1.trim().is_empty() {
+                    out.entry(row.0).or_default().push(row.1);
+                }
+            }
+        } else {
+            let mut stmt = conn.prepare(
+                r#"
+                SELECT u.agent_id, a.relative_path
+                FROM work_artifacts a
+                JOIN work_units u ON u.id = a.unit_id
+                JOIN work_orders o ON o.id = u.order_id
+                WHERE u.agent_id != ''
+                  AND (u.workspace_id = ?1 OR o.root_workspace_id = ?1)
+                  AND (o.status = 'delivered' OR u.status IN ('completed', 'delivered'))
+                ORDER BY u.updated_at DESC, a.id DESC
+                LIMIT ?2
+                "#,
+            )?;
+            let rows = stmt.query_map(params![ws, cap], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?;
+            for row in rows.flatten() {
+                if !row.1.trim().is_empty() {
+                    out.entry(row.0).or_default().push(row.1);
+                }
+            }
+        }
+        Ok(out)
+    }
 }

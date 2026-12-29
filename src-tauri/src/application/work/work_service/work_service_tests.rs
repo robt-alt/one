@@ -611,3 +611,589 @@ fn work_order_human_member_allows_empty_stages_and_persists_task_meta() {
         .unwrap();
     assert_eq!(delivery.order.status, WorkOrderStatus::Delivered);
 }
+
+#[test]
+fn roster_builder_collects_full_specialty_and_delivered_subdirs_and_respects_squad_scope() {
+    use crate::domain::agent::CreateAgentInput;
+    use crate::domain::workspace::CreateWorkspaceInput;
+    use crate::infra::work::driver::CapturedArtifact;
+
+    let (tmp, db, svc) = make_test_work_service();
+    let ws_root = tmp.path().join("erp_repo");
+    std::fs::create_dir_all(ws_root.join("services/iam")).unwrap();
+    std::fs::create_dir_all(ws_root.join("services/order")).unwrap();
+    std::fs::create_dir_all(ws_root.join("frontend")).unwrap();
+    std::fs::create_dir_all(ws_root.join(".git")).unwrap();
+    std::fs::create_dir_all(ws_root.join("node_modules")).unwrap();
+
+    let ws = svc
+        .ws_repo
+        .create(
+            &CreateWorkspaceInput {
+                name: "ERP".to_string(),
+                cwd: ws_root.to_string_lossy().to_string(),
+                description: String::new(),
+                parent_id: String::new(),
+                setup_cmd: String::new(),
+                verify_cmd: String::new(),
+            },
+            "",
+        )
+        .unwrap();
+
+    let long_iam_prompt = "专职负责企业级 IAM 身份认证、OAuth2/OIDC 令牌签发、RBAC 细粒度权限校验、审计日志以及多租户隔离架构设计与核心代码实现，熟悉高并发鉴权缓存与密钥轮换机制。";
+    let dev_iam = svc
+        .agent_repo
+        .create(&CreateAgentInput {
+            name: "开发A".to_string(),
+            provider: "claude".to_string(),
+            title: "execution".to_string(),
+            personality: "严谨细致".to_string(),
+            avatar_emoji: "🛡️".to_string(),
+            avatar_color: "#2563eb".to_string(),
+            model: String::new(),
+            reasoning_effort: String::new(),
+            role_prompt: long_iam_prompt.to_string(),
+            default_cwd: String::new(),
+            sandbox_mode: "safe".to_string(),
+            enabled_skills: vec!["rust".to_string(), "oauth".to_string()],
+            node_id: String::new(),
+        })
+        .unwrap();
+
+    let dev_order = svc
+        .agent_repo
+        .create(&CreateAgentInput {
+            name: "开发B".to_string(),
+            provider: "codex".to_string(),
+            title: "execution".to_string(),
+            personality: String::new(),
+            avatar_emoji: "📦".to_string(),
+            avatar_color: "#0f766e".to_string(),
+            model: String::new(),
+            reasoning_effort: String::new(),
+            role_prompt: "专职负责订单状态机、库存扣减与结算流水".to_string(),
+            default_cwd: String::new(),
+            sandbox_mode: "safe".to_string(),
+            enabled_skills: vec!["sql".to_string()],
+            node_id: "node_peer_2".to_string(),
+        })
+        .unwrap();
+
+    // Coordination Chief and ephemeral agent must both be excluded from execution roster.
+    let _chief = svc
+        .agent_repo
+        .create(&CreateAgentInput {
+            name: "主管".to_string(),
+            provider: "claude".to_string(),
+            title: "coordination".to_string(),
+            personality: String::new(),
+            avatar_emoji: "🧭".to_string(),
+            avatar_color: "#111827".to_string(),
+            model: String::new(),
+            reasoning_effort: String::new(),
+            role_prompt: "编排主管".to_string(),
+            default_cwd: String::new(),
+            sandbox_mode: "safe".to_string(),
+            enabled_skills: vec![],
+            node_id: String::new(),
+        })
+        .unwrap();
+    let _ephemeral = svc
+        .agent_repo
+        .create_ephemeral(
+            "wo_other",
+            &CreateAgentInput {
+                name: "临时补位".to_string(),
+                provider: "claude".to_string(),
+                title: "execution".to_string(),
+                personality: String::new(),
+                avatar_emoji: "⚡".to_string(),
+                avatar_color: "#6d28d9".to_string(),
+                model: String::new(),
+                reasoning_effort: String::new(),
+                role_prompt: "临时任务专用".to_string(),
+                default_cwd: String::new(),
+                sandbox_mode: "safe".to_string(),
+                enabled_skills: vec![],
+                node_id: String::new(),
+            },
+        )
+        .unwrap();
+
+    // Seed real delivered historical units + artifacts to populate `recent_subdirs`.
+    let hist = svc
+        .work_repo
+        .create_order(&NewWorkOrderRecord {
+            title: "历史交付".to_string(),
+            brief: "交付核心模块".to_string(),
+            root_workspace_id: ws.id.clone(),
+            status: WorkOrderStatus::Delivered,
+            stages: vec![NewWorkStageRecord {
+                title: "执行".to_string(),
+                role_key: "execution".to_string(),
+                stage_kind: WorkStageKind::Produce,
+                units: vec![
+                    NewWorkUnitRecord {
+                        title: "IAM".to_string(),
+                        brief_override: String::new(),
+                        workspace_id: ws.id.clone(),
+                        target_cwd: ws.cwd.clone(),
+                        driver_id: "git_worktree".to_string(),
+                        agent_id: dev_iam.id.clone(),
+                    },
+                    NewWorkUnitRecord {
+                        title: "Order".to_string(),
+                        brief_override: String::new(),
+                        workspace_id: ws.id.clone(),
+                        target_cwd: ws.cwd.clone(),
+                        driver_id: "git_worktree".to_string(),
+                        agent_id: dev_order.id.clone(),
+                    },
+                ],
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+
+    let u_iam = &hist.stages[0].units[0];
+    let u_order = &hist.stages[0].units[1];
+    svc.work_repo
+        .record_checkpoint(
+            &u_iam.id,
+            1,
+            "cp1",
+            "IAM done",
+            &[
+                CapturedArtifact {
+                    relative_path: "services/iam/rbac.rs".to_string(),
+                    change_kind: "modified".to_string(),
+                    artifact_kind: "code".to_string(),
+                    size_bytes: 120,
+                    meta: serde_json::Map::new(),
+                },
+                CapturedArtifact {
+                    relative_path: "services/iam/token.rs".to_string(),
+                    change_kind: "added".to_string(),
+                    artifact_kind: "code".to_string(),
+                    size_bytes: 200,
+                    meta: serde_json::Map::new(),
+                },
+            ],
+        )
+        .unwrap();
+    svc.work_repo
+        .record_checkpoint(
+            &u_order.id,
+            1,
+            "cp1",
+            "Order done",
+            &[CapturedArtifact {
+                relative_path: "services/order/checkout.rs".to_string(),
+                change_kind: "modified".to_string(),
+                artifact_kind: "code".to_string(),
+                size_bytes: 180,
+                meta: serde_json::Map::new(),
+            }],
+        )
+        .unwrap();
+
+    // 1. Global roster snapshot
+    let global = svc.preview_work_roster(&ws.id, None).unwrap();
+    assert_eq!(global.scope, "global");
+    assert_eq!(global.workspace_top_dirs, vec!["frontend", "services"]);
+    assert_eq!(global.members.len(), 2);
+
+    let m_iam = global
+        .members
+        .iter()
+        .find(|m| m.agent_id == dev_iam.id)
+        .unwrap();
+    assert!(m_iam.specialty.contains(long_iam_prompt));
+    assert!(m_iam.specialty.contains("严谨细致"));
+    assert_eq!(m_iam.recent_subdirs, vec!["services/iam"]);
+
+    let m_order = global
+        .members
+        .iter()
+        .find(|m| m.agent_id == dev_order.id)
+        .unwrap();
+    assert_eq!(m_order.recent_subdirs, vec!["services/order"]);
+    assert_eq!(m_order.node_id, "node_peer_2");
+
+    // 2. Squad-scoped roster snapshot
+    let squad_ids = vec![dev_iam.id.clone()];
+    let squad = svc.preview_work_roster(&ws.id, Some(&squad_ids)).unwrap();
+    assert_eq!(squad.scope, "squad");
+    assert_eq!(squad.members.len(), 1);
+    assert_eq!(squad.members[0].agent_id, dev_iam.id);
+    let _ = db;
+}
+
+#[test]
+fn strong_planner_excludes_local_small_models_and_prefers_planning_specialist() {
+    use crate::application::work::planner_service::{
+        is_strong_planner_provider, resolve_strong_planner_agent, should_run_chief_planning,
+    };
+    use crate::domain::agent::CreateAgentInput;
+
+    assert!(should_run_chief_planning("chief_auto"));
+    assert!(should_run_chief_planning("squad"));
+    assert!(!should_run_chief_planning("single_agent"));
+    assert!(!should_run_chief_planning("borrow_offer"));
+    assert!(!should_run_chief_planning("human_member"));
+    assert!(!should_run_chief_planning(""));
+
+    assert!(!is_strong_planner_provider("builtin"));
+    assert!(!is_strong_planner_provider("ollama"));
+    assert!(is_strong_planner_provider("claude"));
+    assert!(is_strong_planner_provider("codex"));
+    assert!(is_strong_planner_provider("qodercli"));
+    assert!(is_strong_planner_provider("agy"));
+    assert!(is_strong_planner_provider("deepseek"));
+
+    let (_tmp, _db, svc) = make_test_work_service();
+    let settings = svc.settings_repo.get("").unwrap();
+
+    // 1. Even if a local small-model chat router (`builtin`) is configured as chief,
+    //    task planning strictly refuses to fall back to it.
+    let _local_router = svc
+        .agent_repo
+        .create(&CreateAgentInput {
+            name: "群聊点名主管".to_string(),
+            provider: "builtin".to_string(),
+            title: "coordination".to_string(),
+            personality: String::new(),
+            avatar_emoji: "🧭".to_string(),
+            avatar_color: "#111827".to_string(),
+            model: String::new(),
+            reasoning_effort: String::new(),
+            role_prompt: "仅做群聊点名与叫停".to_string(),
+            default_cwd: String::new(),
+            sandbox_mode: "safe".to_string(),
+            enabled_skills: vec![],
+            node_id: String::new(),
+        })
+        .unwrap();
+    assert!(resolve_strong_planner_agent(&svc.agent_repo, &settings, &[]).is_err());
+
+    // 2. Adding a strong-model execution agent makes planning available via strong model.
+    let dev = svc
+        .agent_repo
+        .create(&CreateAgentInput {
+            name: "开发A".to_string(),
+            provider: "codex".to_string(),
+            title: "execution".to_string(),
+            personality: String::new(),
+            avatar_emoji: "🛠️".to_string(),
+            avatar_color: "#2563eb".to_string(),
+            model: String::new(),
+            reasoning_effort: String::new(),
+            role_prompt: "后端开发".to_string(),
+            default_cwd: String::new(),
+            sandbox_mode: "safe".to_string(),
+            enabled_skills: vec![],
+            node_id: String::new(),
+        })
+        .unwrap();
+    let resolved_exec = resolve_strong_planner_agent(&svc.agent_repo, &settings, &[]).unwrap();
+    assert_eq!(resolved_exec.id, dev.id);
+
+    // 3. Adding a strong-model `planning` specialist takes highest priority over execution & local router.
+    let planner = svc
+        .agent_repo
+        .create(&CreateAgentInput {
+            name: "方案专家".to_string(),
+            provider: "claude".to_string(),
+            title: "planning".to_string(),
+            personality: String::new(),
+            avatar_emoji: "📐".to_string(),
+            avatar_color: "#7c3aed".to_string(),
+            model: String::new(),
+            reasoning_effort: String::new(),
+            role_prompt: "负责架构拆解与职责分配".to_string(),
+            default_cwd: String::new(),
+            sandbox_mode: "safe".to_string(),
+            enabled_skills: vec![],
+            node_id: String::new(),
+        })
+        .unwrap();
+    let resolved_plan = resolve_strong_planner_agent(&svc.agent_repo, &settings, &[]).unwrap();
+    assert_eq!(resolved_plan.id, planner.id);
+}
+
+/// Real strong-model evaluation suite for Phase 2 Roster-Aware planning.
+/// Run explicitly with a configured strong-model CLI provider:
+///   ONE_LIVE_PLANNER_PROVIDER=claude cargo test --lib live_roster_aware_chief_planning_eval -- --ignored --nocapture
+#[test]
+#[ignore]
+fn live_roster_aware_chief_planning_eval() {
+    use crate::domain::agent::CreateAgentInput;
+    use crate::domain::work::{CreateWorkOrderInput, WorkPlanState};
+    use crate::domain::workspace::CreateWorkspaceInput;
+    use crate::infra::work::driver::CapturedArtifact;
+
+    let provider = std::env::var("ONE_LIVE_PLANNER_PROVIDER")
+        .expect("Set ONE_LIVE_PLANNER_PROVIDER to a strong-model CLI (e.g. claude / codex / qodercli / agy)");
+    let model = std::env::var("ONE_LIVE_PLANNER_MODEL").unwrap_or_default();
+
+    let dir = tempdir().unwrap();
+    let paths = AppPaths::from_data_dir(dir.path().to_path_buf());
+    paths.ensure_dirs().unwrap();
+    let db = Database::open(&paths.db_path).unwrap();
+    let events: Arc<dyn EventBus> = Arc::new(NoopBus);
+    let sidecar = BuiltinSidecarManager::new(paths.clone());
+    let svc = WorkService::new(paths, db, events, sidecar);
+
+    let ws_root = dir.path().join("erp_live");
+    std::fs::create_dir_all(ws_root.join("services/iam")).unwrap();
+    std::fs::create_dir_all(ws_root.join("services/order")).unwrap();
+    std::fs::create_dir_all(ws_root.join("frontend")).unwrap();
+
+    let ws = svc
+        .ws_repo
+        .create(
+            &CreateWorkspaceInput {
+                name: "ERP".to_string(),
+                cwd: ws_root.to_string_lossy().to_string(),
+                description: String::new(),
+                parent_id: String::new(),
+                setup_cmd: String::new(),
+                verify_cmd: String::new(),
+            },
+            "",
+        )
+        .unwrap();
+
+    let dev_iam = svc
+        .agent_repo
+        .create(&CreateAgentInput {
+            name: "开发A".to_string(),
+            provider: provider.clone(),
+            title: "execution".to_string(),
+            personality: String::new(),
+            avatar_emoji: "🛡️".to_string(),
+            avatar_color: "#2563eb".to_string(),
+            model: String::new(),
+            reasoning_effort: String::new(),
+            role_prompt: "专职负责企业级 IAM 身份认证、RBAC 权限校验、OAuth 令牌签发与审计日志".to_string(),
+            default_cwd: String::new(),
+            sandbox_mode: "safe".to_string(),
+            enabled_skills: vec!["rust".to_string(), "oauth".to_string()],
+            node_id: String::new(),
+        })
+        .unwrap();
+
+    let dev_order = svc
+        .agent_repo
+        .create(&CreateAgentInput {
+            name: "开发B".to_string(),
+            provider: provider.clone(),
+            title: "execution".to_string(),
+            personality: String::new(),
+            avatar_emoji: "📦".to_string(),
+            avatar_color: "#0f766e".to_string(),
+            model: String::new(),
+            reasoning_effort: String::new(),
+            role_prompt: "专职负责订单状态机、下单扣减、结算流水与支付回调".to_string(),
+            default_cwd: String::new(),
+            sandbox_mode: "safe".to_string(),
+            enabled_skills: vec!["rust".to_string(), "sql".to_string()],
+            node_id: String::new(),
+        })
+        .unwrap();
+
+    let planner = svc
+        .agent_repo
+        .create(&CreateAgentInput {
+            name: "方案专家".to_string(),
+            provider: provider.clone(),
+            title: "planning".to_string(),
+            personality: String::new(),
+            avatar_emoji: "📐".to_string(),
+            avatar_color: "#7c3aed".to_string(),
+            model,
+            reasoning_effort: String::new(),
+            role_prompt: "负责任务架构拆解与成员匹配".to_string(),
+            default_cwd: String::new(),
+            sandbox_mode: "safe".to_string(),
+            enabled_skills: vec![],
+            node_id: String::new(),
+        })
+        .unwrap();
+
+    let hist = svc
+        .work_repo
+        .create_order(&NewWorkOrderRecord {
+            title: "历史基线".to_string(),
+            brief: "已有模块".to_string(),
+            root_workspace_id: ws.id.clone(),
+            status: WorkOrderStatus::Delivered,
+            stages: vec![NewWorkStageRecord {
+                title: "执行".to_string(),
+                role_key: "execution".to_string(),
+                stage_kind: WorkStageKind::Produce,
+                units: vec![
+                    NewWorkUnitRecord {
+                        title: "IAM".to_string(),
+                        brief_override: String::new(),
+                        workspace_id: ws.id.clone(),
+                        target_cwd: ws.cwd.clone(),
+                        driver_id: "git_worktree".to_string(),
+                        agent_id: dev_iam.id.clone(),
+                    },
+                    NewWorkUnitRecord {
+                        title: "Order".to_string(),
+                        brief_override: String::new(),
+                        workspace_id: ws.id.clone(),
+                        target_cwd: ws.cwd.clone(),
+                        driver_id: "git_worktree".to_string(),
+                        agent_id: dev_order.id.clone(),
+                    },
+                ],
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+    svc.work_repo
+        .record_checkpoint(
+            &hist.stages[0].units[0].id,
+            1,
+            "cp1",
+            "iam",
+            &[CapturedArtifact {
+                relative_path: "services/iam/rbac.rs".to_string(),
+                change_kind: "modified".to_string(),
+                artifact_kind: "code".to_string(),
+                size_bytes: 100,
+                meta: serde_json::Map::new(),
+            }],
+        )
+        .unwrap();
+    svc.work_repo
+        .record_checkpoint(
+            &hist.stages[0].units[1].id,
+            1,
+            "cp1",
+            "order",
+            &[CapturedArtifact {
+                relative_path: "services/order/checkout.rs".to_string(),
+                change_kind: "modified".to_string(),
+                artifact_kind: "code".to_string(),
+                size_bytes: 100,
+                meta: serde_json::Map::new(),
+            }],
+        )
+        .unwrap();
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let cases = vec![
+        (
+            "Case1-SingleSimple",
+            "修复 IAM 登录令牌过期时间配置",
+            "在 services/iam 里修复登录 token 过期时间读取错误，并补一个单元测试。",
+        ),
+        (
+            "Case2-MultiPrecision",
+            "ERP 权限升级并接入订单下单鉴权",
+            "1. 在 services/iam 新增基于角色的下单权限策略；2. 在 services/order 下单接口接入该权限校验。",
+        ),
+        (
+            "Case3-MissingDomainSpawn",
+            "ERP 权限、订单与全新商品 SKU 目录联调",
+            "1. services/iam 补充商品管理权限；2. services/order 下单时校验商品库存；3. 新增完全独立的商品中心与 SKU 规格目录模块（当前团队尚无商品领域专职开发）。",
+        ),
+        (
+            "Case4-ImplicitMissingFrontend",
+            "新增前端订单审批看板页面",
+            "在 frontend 目录新增 React + TypeScript 订单审批看板页面与交互样式，纯前端视觉与组件实现。",
+        ),
+    ];
+
+    let mut passed_cases = 0usize;
+    let total_cases = cases.len();
+    let mut failures: Vec<String> = Vec::new();
+
+    for (label, title, raw) in cases {
+        let ord = svc
+            .work_repo
+            .create_order(&NewWorkOrderRecord {
+                title: title.to_string(),
+                brief: raw.to_string(),
+                root_workspace_id: ws.id.clone(),
+                execution_mode: "chief_auto".to_string(),
+                raw_input: raw.to_string(),
+                status: WorkOrderStatus::PendingApproval,
+                ..Default::default()
+            })
+            .unwrap();
+        let t0 = std::time::Instant::now();
+        let planned = rt.block_on(svc.plan_order_now(&ord.id)).unwrap();
+        let elapsed_ms = t0.elapsed().as_millis();
+        let state: WorkPlanState =
+            serde_json::from_value(planned.task_meta.get("planDraft").cloned().unwrap()).unwrap();
+        println!(
+            "\n=== {label} (planner={}, provider={}, elapsed={}ms, status={}) ===\n{}",
+            planner.id,
+            planner.provider,
+            elapsed_ms,
+            state.status,
+            serde_json::to_string_pretty(&state).unwrap()
+        );
+        if state.status != "ready" {
+            failures.push(format!("{label}: status={} err={}", state.status, state.error));
+            continue;
+        }
+        let draft = state.draft.as_ref().unwrap();
+        let ok = match label {
+            "Case1-SingleSimple" => {
+                draft.units.len() == 1
+                    && draft.units[0].assignee_id == dev_iam.id
+                    && draft.units[0].spawn_spec.is_none()
+            }
+            "Case2-MultiPrecision" => {
+                draft.units.len() >= 2
+                    && draft.units.iter().any(|u| u.assignee_id == dev_iam.id)
+                    && draft.units.iter().any(|u| u.assignee_id == dev_order.id)
+                    && draft.units.iter().all(|u| u.spawn_spec.is_none())
+            }
+            "Case3-MissingDomainSpawn" => {
+                draft.units.iter().any(|u| u.assignee_id == dev_iam.id)
+                    && draft.units.iter().any(|u| u.assignee_id == dev_order.id)
+                    && draft
+                        .units
+                        .iter()
+                        .any(|u| u.assignee_id.is_empty() && u.spawn_spec.is_some())
+            }
+            "Case4-ImplicitMissingFrontend" => {
+                draft.units.len() == 1
+                    && draft.units[0].assignee_id.is_empty()
+                    && draft.units[0].spawn_spec.is_some()
+                    && (draft.units[0].target_subdir == "frontend"
+                        || draft.units[0].target_subdir.starts_with("frontend/"))
+            }
+            _ => true,
+        };
+        if ok {
+            passed_cases += 1;
+        } else {
+            failures.push(format!(
+                "{label}: assertion failed (units={}, assignees={:?}, spawns={})",
+                draft.units.len(),
+                draft
+                    .units
+                    .iter()
+                    .map(|u| u.assignee_id.as_str())
+                    .collect::<Vec<_>>(),
+                draft.units.iter().filter(|u| u.spawn_spec.is_some()).count()
+            ));
+        }
+    }
+    println!("\n>>> Live Eval Scorecard: {passed_cases}/{total_cases} passed");
+    let _ = CreateWorkOrderInput::default();
+    assert!(
+        failures.is_empty(),
+        "Live eval failures ({passed_cases}/{total_cases}):\n{}",
+        failures.join("\n")
+    );
+}

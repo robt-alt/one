@@ -505,6 +505,10 @@ export const CreateWorkOrderModal: React.FC<CreateWorkOrderModalProps> = ({
     }
     if (!isHumanDirect && draft.squadId) {
       initialTaskMeta.squadId = draft.squadId;
+      const pickedSquad = agentSquads.find((s) => s.id === draft.squadId);
+      if (pickedSquad && pickedSquad.memberAgentIds.length > 0) {
+        initialTaskMeta.squadAgentIds = pickedSquad.memberAgentIds;
+      }
     }
 
     setSubmitting(true);

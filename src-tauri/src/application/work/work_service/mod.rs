@@ -13,6 +13,9 @@ use tokio::task::AbortHandle;
 use crate::application::memory::{ExperienceDistiller, ProviderActivityHub};
 use crate::application::runtime_interaction_hub::RuntimeInteractionHub;
 use crate::application::work::handoff::ChatHandoffSink;
+use crate::application::work::planner_service::{
+    preview_roster, run_chief_plan_for_order, should_run_chief_planning,
+};
 use crate::domain::orchestration::prompt_templates::PromptLocale;
 use crate::domain::work::decider::{
     can_approve_or_resume, can_rework, decide_after_stage_complete,
@@ -21,8 +24,8 @@ use crate::domain::work::decider::{
 };
 use crate::domain::work::{
     CreateWorkOrderInput, DriverDetectionInfo, EffectLevel, IsolationMode, ReworkWorkOrderInput,
-    UpdateWorkOrderMetaInput, WorkOrder, WorkOrderStatus, WorkStageKind, WorkStageStatus,
-    WorkUnitStatus, WritePermissionRequest,
+    UpdateWorkOrderMetaInput, WorkOrder, WorkOrderStatus, WorkRosterSnapshot, WorkStageKind,
+    WorkStageStatus, WorkUnitStatus, WritePermissionRequest,
 };
 use crate::infra::work::drivers::direct_action::resolve_safe_additive_subdir;
 use crate::infra::local_runtime::sidecar::BuiltinSidecarManager;
@@ -112,6 +115,7 @@ pub struct WorkService {
     settings_repo: SettingsRepo,
     running_orders: Arc<Mutex<HashMap<String, RunningPipelineHandle>>>,
     delivering_orders: Arc<Mutex<HashSet<String>>>,
+    planning_orders: Arc<Mutex<HashSet<String>>>,
     handoff_sink: Arc<OnceLock<Arc<dyn ChatHandoffSink>>>,
     platform_mcp: Arc<OnceLock<Arc<OnePlatformMcpServer>>>,
     interactions: Arc<OnceLock<Arc<RuntimeInteractionHub>>>,
@@ -140,6 +144,7 @@ impl WorkService {
             sidecar,
             running_orders: Arc::new(Mutex::new(HashMap::new())),
             delivering_orders: Arc::new(Mutex::new(HashSet::new())),
+            planning_orders: Arc::new(Mutex::new(HashSet::new())),
             handoff_sink: Arc::new(OnceLock::new()),
             platform_mcp: Arc::new(OnceLock::new()),
             interactions: Arc::new(OnceLock::new()),
@@ -545,9 +550,69 @@ impl WorkService {
 
         if init_status == WorkOrderStatus::Running {
             self.spawn_pipeline(order.id.clone(), None);
+        } else if order.stages.is_empty() && should_run_chief_planning(&order.execution_mode) {
+            self.spawn_plan_order(order.id.clone());
         }
 
         Ok(order)
+    }
+
+    /// Preview the real SQLite candidate roster + historical delivered subdirs for a workspace
+    /// (optionally narrowed to explicit `squad_agent_ids`).
+    pub fn preview_work_roster(
+        &self,
+        workspace_id: &str,
+        squad_agent_ids: Option<&[String]>,
+    ) -> AppResult<WorkRosterSnapshot> {
+        preview_roster(
+            &self.agent_repo,
+            &self.work_repo,
+            &self.ws_repo,
+            workspace_id,
+            squad_agent_ids,
+        )
+    }
+
+    /// Run one Roster-Aware Chief planning pass on `order_id` asynchronously and persist the
+    /// validated `WorkPlanState` into `work_orders.task_meta_json["planDraft"]`.
+    pub async fn plan_order_now(&self, order_id: &str) -> AppResult<WorkOrder> {
+        let _plan_guard = {
+            let mut guard = self.planning_orders.lock().unwrap_or_else(|e| e.into_inner());
+            if !guard.insert(order_id.to_string()) {
+                return Err(AppError::with_detail(
+                    "work.plan_in_progress",
+                    "Chief planning is already running for this task",
+                ));
+            }
+            OrderMutationGuard {
+                in_flight: self.planning_orders.clone(),
+                order_id: order_id.to_string(),
+            }
+        };
+
+        let order = self.get_order(order_id)?;
+        let svc = self.clone();
+        run_chief_plan_for_order(
+            &order,
+            &self.agent_repo,
+            &self.work_repo,
+            &self.ws_repo,
+            &self.settings_repo,
+            &self.sidecar,
+            self.paths.runtime_dir.clone(),
+            move |updated| {
+                svc.emit_order_update(updated);
+            },
+        )
+        .await
+    }
+
+    /// Fire-and-forget background Chief planning for newly created `chief_auto` / `squad` orders.
+    pub fn spawn_plan_order(&self, order_id: String) {
+        let svc = self.clone();
+        let _ = crate::shared::runtime::spawn_abortable(async move {
+            let _ = svc.plan_order_now(&order_id).await;
+        });
     }
 
     pub fn update_order_meta(

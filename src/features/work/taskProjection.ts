@@ -7,6 +7,7 @@ import type {
   Room,
   RuntimeInteractionRequest,
   WorkOrder,
+  WorkPlanState,
   Workspace,
 } from "@/shared/types/domain";
 import { countOrderArtifacts } from "@/shared/utils/workOrder";
@@ -109,6 +110,8 @@ export interface TaskOrderMeta {
   humanOwnerName?: string;
   designatedMemberIds?: string[];
   squadId?: string;
+  squadAgentIds?: string[];
+  planDraft?: WorkPlanState;
   contractItems?: TaskContractItem[];
   dynamicSpawns?: TaskDynamicSpawnSpec[];
   questionCards?: TaskQuestionCard[];

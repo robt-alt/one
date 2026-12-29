@@ -1,5 +1,7 @@
 pub mod handoff;
+pub mod planner_service;
 pub mod prompt_builder;
+pub mod roster_builder;
 pub mod unit_runner;
 pub mod work_service;
 

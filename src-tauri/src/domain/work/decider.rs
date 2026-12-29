@@ -81,7 +81,7 @@ pub fn validate_create_input(input: &CreateWorkOrderInput) -> Result<(), (&'stat
     }
     let allows_empty_stages = matches!(
         input.execution_mode.trim().to_ascii_lowercase().as_str(),
-        "human_member" | "chief_auto"
+        "human_member" | "chief_auto" | "squad"
     );
     if input.stages.is_empty() {
         if allows_empty_stages {

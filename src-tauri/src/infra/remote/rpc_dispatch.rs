@@ -870,6 +870,22 @@ pub async fn dispatch(
             let svc = services.work.clone();
             to_val(run_blocking(move || svc.update_order_meta(&order_id, &patch)).await?)
         }
+        "cmd_preview_work_roster" => {
+            let workspace_id = opt_str(&args, "workspaceId", "workspace_id").unwrap_or_default();
+            let squad_agent_ids: Option<Vec<String>> =
+                opt_typed(&args, "squadAgentIds", "squad_agent_ids")?;
+            let svc = services.work.clone();
+            to_val(
+                run_blocking(move || {
+                    svc.preview_work_roster(&workspace_id, squad_agent_ids.as_deref())
+                })
+                .await?,
+            )
+        }
+        "cmd_plan_work_order" => {
+            let order_id = req_str(&args, "orderId", "order_id")?;
+            to_val(services.work.plan_order_now(&order_id).await?)
+        }
         "cmd_quick_launch_work_order" => {
             let input: QuickLaunchWorkOrderInput = req_typed(&args, "input", "input")?;
             let svc = services.work.clone();
@@ -1168,4 +1184,15 @@ fn req_typed<T: DeserializeOwned>(args: &Value, camel: &str, snake: &str) -> App
         .ok_or_else(|| AppError::with_detail("remote.invalid_args", format!("Missing arg `{camel}`")))?;
     serde_json::from_value(val)
         .map_err(|e| AppError::with_detail("remote.invalid_args", format!("Invalid `{camel}`: {e}")))
+}
+
+fn opt_typed<T: DeserializeOwned>(args: &Value, camel: &str, snake: &str) -> AppResult<Option<T>> {
+    match get_arg(args, camel, snake) {
+        None | Some(Value::Null) => Ok(None),
+        Some(val) => serde_json::from_value(val.clone())
+            .map(Some)
+            .map_err(|e| {
+                AppError::with_detail("remote.invalid_args", format!("Invalid `{camel}`: {e}"))
+            }),
+    }
 }

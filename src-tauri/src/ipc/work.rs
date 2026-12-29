@@ -4,7 +4,7 @@ use crate::application::AppServices;
 use crate::domain::work::{
     ArtifactPreview, CreateWorkOrderInput, DeliverWorkOrderInput, DriverDetectionInfo,
     QuickLaunchWorkOrderInput, ReworkWorkOrderInput, UpdateWorkOrderMetaInput, WorkArtifact,
-    WorkDeliveryResult, WorkOrder,
+    WorkDeliveryResult, WorkOrder, WorkRosterSnapshot,
 };
 use crate::ipc::run_blocking;
 use crate::shared::error::{AppError, AppResult};
@@ -52,6 +52,25 @@ pub async fn cmd_update_work_order_meta(
 ) -> AppResult<WorkOrder> {
     let svc = services.work.clone();
     run_blocking(move || svc.update_order_meta(&order_id, &patch)).await
+}
+
+#[tauri::command]
+pub async fn cmd_preview_work_roster(
+    services: State<'_, AppServices>,
+    workspace_id: Option<String>,
+    squad_agent_ids: Option<Vec<String>>,
+) -> AppResult<WorkRosterSnapshot> {
+    let svc = services.work.clone();
+    let ws = workspace_id.unwrap_or_default();
+    run_blocking(move || svc.preview_work_roster(&ws, squad_agent_ids.as_deref())).await
+}
+
+#[tauri::command]
+pub async fn cmd_plan_work_order(
+    services: State<'_, AppServices>,
+    order_id: String,
+) -> AppResult<WorkOrder> {
+    services.work.plan_order_now(&order_id).await
 }
 
 #[tauri::command]

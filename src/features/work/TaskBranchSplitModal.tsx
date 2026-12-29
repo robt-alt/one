@@ -138,7 +138,7 @@ export const TaskBranchSplitModal: React.FC<TaskBranchSplitModalProps> = ({
         max_rework_rounds: 2,
         parent_order_id: parentCard.order.id,
         depends_on_order_ids: dependsOnId ? [dependsOnId] : [],
-        execution_mode: isHumanBranch ? "human_member" : "direct_agent",
+        execution_mode: isHumanBranch ? "human_member" : "single_agent",
         raw_input: brief.trim() || cleanTitle,
         task_meta: initialTaskMeta,
         stages: isHumanBranch
