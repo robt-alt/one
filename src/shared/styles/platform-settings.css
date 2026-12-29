@@ -1933,7 +1933,7 @@
   width: var(--flyout-width);
   flex-shrink: 0;
   background: var(--bg-side);
-  border-right: 1px solid var(--border);
+  border-right: 1px solid var(--border-hairline);
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -1961,13 +1961,17 @@
   width: 100%;
   height: 30px;
   padding: 0 10px 0 30px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-hairline);
   border-radius: 7px;
   background: var(--bg-canvas);
-  font-size: 12px;
+  font-size: 11.5px;
   font-family: inherit;
   color: var(--text-main);
   outline: none;
+}
+
+.set2-search input::placeholder {
+  color: var(--text-faint);
 }
 
 .set2-search input:focus {
@@ -2099,8 +2103,8 @@
 }
 
 .set2-stage-header {
-  padding-bottom: 18px;
-  border-bottom: 1px solid var(--border);
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--border-hairline);
 }
 
 .set2-stage-header h1 {
@@ -2144,7 +2148,7 @@
 
 .set2-card {
   border-radius: 12px;
-  border: 1px solid var(--border);
+  border: 1px solid #e5e8ee;
   background: var(--bg-canvas);
   overflow: hidden;
 }
@@ -2154,7 +2158,8 @@
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 15px 20px;
+  min-height: 56px;
+  padding: 13px 22px;
 }
 
 .set2-row-copy {
@@ -2180,7 +2185,7 @@
 .set2-divider {
   height: 1px;
   background: var(--border-row);
-  margin: 0 20px;
+  margin: 0 22px;
 }
 
 .set2-profile-left,
@@ -2198,29 +2203,29 @@
 }
 
 .set2-guard-icon.is-ok {
-  color: var(--success);
+  color: var(--dot-green);
 }
 
 .set2-theme-block {
-  padding: 16px 20px 18px;
+  padding: 16px 22px 18px;
 }
 
 .set2-theme-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 16px;
+  gap: 20px;
   margin-top: 14px;
 }
 
 .set2-theme-card {
   padding: 10px;
   border-radius: 10px;
-  border: 1px solid var(--border);
+  border: 1px solid #e5e8ee;
   background: var(--bg-canvas);
 }
 
 .set2-theme-card.is-selected {
-  border: 1.5px solid var(--text-main);
+  border: 1.6px solid var(--text-main);
   background: var(--bg-side);
 }
 
@@ -2343,11 +2348,11 @@
 
 .set2-path-pill {
   max-width: 220px;
-  height: 29px;
+  height: 30px;
   padding: 0 10px;
   border-radius: 7px;
-  background: var(--bg-side);
-  border: 1px solid var(--border);
+  background: #f8f9fb;
+  border: 1px solid #eaecef;
   font-size: 11.5px;
   color: var(--text-sub);
   display: inline-flex;
@@ -2377,7 +2382,7 @@
 .set2-footnote {
   margin: 0;
   font-size: 11.5px;
-  color: var(--text-muted);
+  color: var(--text-faint);
 }
 
 @media (max-width: 768px) {

@@ -261,7 +261,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({ onClose })
           onSelect: () => {
             onClose();
             setTab("contacts");
-            setTeamSubView("agents");
+            setTeamSubView("allAgents");
             selectAgent(a.id);
           },
         })),

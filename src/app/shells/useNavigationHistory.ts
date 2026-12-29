@@ -2,13 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAppStore } from "@/app/store";
 import type { AppsMode, SettingsNavId, TasksViewMode } from "@/app/store/types";
 import { useGlobalShortcut } from "@/shared/hooks/useGlobalShortcut";
-import type { NavTab } from "@/shared/types/domain";
+import type { NavTab, TeamSubView } from "@/shared/types/domain";
 
 export interface NavLocation {
   tab: NavTab;
   activeRoomId: string | null;
   activeAgentId: string | null;
-  teamSubView: "agents" | "cli";
+  teamSubView: TeamSubView;
   activeWorkOrderId: string | null;
   tasksViewMode: TasksViewMode;
   knowledgeSubView: "docs" | "experiences";
@@ -33,7 +33,7 @@ function locationKey(loc: NavLocation): string {
       }
       return `projectSpace:docs:${loc.activeProjectSpaceRootId ?? "root"}:${loc.projectSpaceSelectedDocId ?? "none"}`;
     case "contacts":
-      return `contacts:${loc.teamSubView}:${loc.teamSubView === "agents" ? (loc.activeAgentId ?? "none") : "cli"}`;
+      return `contacts:${loc.teamSubView}:${loc.activeAgentId ?? "none"}`;
     case "settings":
       return `settings:${loc.settingsNav}`;
     case "apps":
@@ -192,14 +192,13 @@ export function useNavigationHistory() {
 
     if (resolved.tab === "contacts") {
       const agentExists =
-        resolved.teamSubView === "agents" &&
         resolved.activeAgentId !== null &&
         state.agents.some((a) => a.id === resolved.activeAgentId);
       resolved.activeAgentId = agentExists ? resolved.activeAgentId : null;
       pendingRestoreKeyRef.current = locationKey(resolved);
       state.setTab("contacts");
       state.setTeamSubView(resolved.teamSubView);
-      if (resolved.teamSubView === "agents") {
+      if (resolved.activeAgentId) {
         state.selectAgent(resolved.activeAgentId);
       }
       return;

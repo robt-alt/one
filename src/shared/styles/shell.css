@@ -596,9 +596,9 @@ html.platform-macos-overlay .topbar-nav-history {
   width: 26px;
   height: 26px;
   padding: 0;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-hairline);
   border-radius: 6px;
-  background: var(--bg-side);
+  background: var(--bg-sidebar);
   color: var(--text-sub);
   display: inline-flex;
   align-items: center;
@@ -668,7 +668,12 @@ html.platform-macos-overlay .topbar-nav-history {
 }
 
 .rail-flyout-nav-item.active {
-  background: var(--bg-active);
+  background: var(--bg-row-selected);
+  color: var(--text-main);
+  font-weight: 600;
+}
+
+.rail-flyout-nav-item.active .rail-flyout-nav-meta {
   color: var(--text-main);
   font-weight: 600;
 }
@@ -700,7 +705,7 @@ html.platform-macos-overlay .topbar-nav-history {
   width: 6px;
   height: 6px;
   border-radius: 999px;
-  background: var(--warning);
+  background: var(--dot-amber);
 }
 
 .rail-flyout-empty {

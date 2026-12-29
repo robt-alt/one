@@ -3105,14 +3105,14 @@ div.trace-step-row {
 }
 
 .chat-v2-pill-btn {
-  height: 30px;
-  padding: 0 10px;
+  height: 32px;
+  padding: 0 11px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: 7px;
   background: var(--bg-canvas);
   color: var(--text-main);
   font-family: inherit;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 500;
   display: inline-flex;
   align-items: center;
@@ -3128,13 +3128,14 @@ div.trace-step-row {
 }
 
 .chat-v2-pill-btn.is-active {
-  background: var(--btn-primary-bg);
-  border-color: var(--btn-primary-bg);
-  color: var(--btn-primary-text);
+  background: #eef0f4;
+  border: 1.15px solid var(--text-main);
+  color: var(--text-main);
+  font-weight: 600;
 }
 
 .chat-v2-pill-btn.is-active .chat-v2-pill-count {
-  color: rgba(255, 255, 255, 0.85);
+  color: var(--text-main);
 }
 
 .chat-v2-pill-count {
@@ -3144,15 +3145,15 @@ div.trace-step-row {
 }
 
 .chat-pulse-dot {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 999px;
-  background: #f59e0b;
+  background: var(--dot-amber);
   flex-shrink: 0;
 }
 
 .chat-pulse-dot.is-urgent {
-  background: #ef4444;
+  background: var(--dot-red);
 }
 
 .chat-v2-icon-btn {
@@ -3295,12 +3296,12 @@ div.trace-step-row {
 
 /* My Chief Single-Entry Turn Envelope (04-A / 04-E) */
 .chief-msg-avatar {
-  width: 30px;
-  height: 30px;
-  border-radius: 8px;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
   background: var(--btn-primary-bg);
   color: var(--btn-primary-text);
-  font-size: 13px;
+  font-size: 11px;
   font-weight: 700;
   display: inline-flex;
   align-items: center;
@@ -3314,19 +3315,20 @@ div.trace-step-row {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 7px 12px;
+  min-height: 34px;
+  padding: 6px 12px;
   margin-bottom: 8px;
-  border-radius: 9px;
-  background: #f8f9fb;
-  border: 1px solid var(--border-row);
+  border-radius: 8px;
+  background: var(--bg-side);
+  border: 1px solid #eceff4;
   font-size: 12px;
   color: var(--text-sub);
-  max-width: 720px;
+  max-width: 746px;
 }
 
 .chief-status-bar.is-live {
-  background: #f5f7fb;
-  border-color: #e2e8f0;
+  background: var(--bg-primary-tint);
+  border-color: var(--border-primary-soft);
 }
 
 .chief-status-bar.is-error {
@@ -3344,23 +3346,23 @@ div.trace-step-row {
 }
 
 .chief-status-dot {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: 999px;
   flex-shrink: 0;
 }
 
 .chief-status-dot.is-ok {
-  background: #16a34a;
+  background: var(--dot-green);
 }
 
 .chief-status-dot.is-live {
-  background: #2563eb;
+  background: var(--primary);
   animation: pulse 1.3s ease-in-out infinite;
 }
 
 .chief-status-dot.is-error {
-  background: #dc2626;
+  background: var(--danger);
 }
 
 .chief-status-text {
@@ -3586,11 +3588,11 @@ div.trace-step-row {
 
 .pulse-dock {
   position: relative;
-  width: 400px;
+  width: 420px;
   max-width: 60vw;
   flex-shrink: 0;
   background: var(--bg-canvas);
-  border-left: 1px solid var(--border-row);
+  border-left: 1px solid var(--border);
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -3607,10 +3609,10 @@ div.trace-step-row {
 }
 
 .pulse-dock-head {
-  height: var(--stage-header-height);
-  min-height: var(--stage-header-height);
-  padding: 0 16px;
-  border-bottom: 1px solid var(--border-row);
+  height: 54px;
+  min-height: 54px;
+  padding: 0 20px;
+  border-bottom: 1px solid var(--border-hairline);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -3627,17 +3629,20 @@ div.trace-step-row {
 .pulse-dock-title-wrap h2 {
   margin: 0;
   font-size: 14.5px;
-  font-weight: 650;
+  font-weight: 600;
   color: var(--text-main);
 }
 
 .pulse-total-pill {
-  font-size: 11px;
-  font-weight: 600;
-  padding: 2px 7px;
-  border-radius: 999px;
-  background: #f3f4f6;
-  color: var(--text-sub);
+  height: 19px;
+  font-size: 10.5px;
+  font-weight: 500;
+  padding: 0 7px;
+  border-radius: 5px;
+  background: #f2f4f7;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
 }
 
 .pulse-dock-head-actions {
@@ -3675,8 +3680,8 @@ div.trace-step-row {
 .pulse-tabs {
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 0 14px;
+  gap: 14px;
+  padding: 0 20px;
   border-bottom: 1px solid var(--border-row);
   flex-shrink: 0;
 }
@@ -3685,14 +3690,14 @@ div.trace-step-row {
   position: relative;
   border: none;
   background: transparent;
-  padding: 10px 10px 9px;
+  padding: 11px 2px 10px;
   font-family: inherit;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 500;
-  color: var(--text-sub);
+  color: var(--text-muted);
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   cursor: pointer;
 }
 
@@ -3708,26 +3713,26 @@ div.trace-step-row {
 .pulse-tab-btn.active::after {
   content: "";
   position: absolute;
-  left: 8px;
-  right: 8px;
+  left: 0;
+  right: 0;
   bottom: -1px;
   height: 2px;
-  border-radius: 2px;
-  background: var(--btn-primary-bg);
+  border-radius: 1px;
+  background: var(--text-main);
 }
 
 .pulse-tab-dot {
-  width: 6px;
-  height: 6px;
+  width: 5.5px;
+  height: 5.5px;
   border-radius: 999px;
 }
 
 .pulse-tab-dot.is-urgent {
-  background: #ef4444;
+  background: var(--dot-amber);
 }
 
 .pulse-tab-dot.is-ok {
-  background: #16a34a;
+  background: var(--dot-green);
 }
 
 .pulse-tab-count {
@@ -3739,41 +3744,63 @@ div.trace-step-row {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 14px 16px 22px;
+  padding: 16px 20px 24px;
 }
 
 .pulse-empty {
   padding: 36px 16px;
   text-align: center;
-  font-size: 13px;
+  font-size: 12.5px;
   color: var(--text-muted);
 }
 
 .pulse-stack {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
 }
 
 .pulse-card {
-  padding: 12px 14px;
-  border-radius: 11px;
+  position: relative;
+  padding: 13px 16px;
+  border-radius: 10px;
   border: 1px solid var(--border);
   background: var(--bg-canvas);
-  box-shadow: 0 1px 2px rgba(23, 25, 28, 0.03);
   display: flex;
   flex-direction: column;
   gap: 7px;
 }
 
 .pulse-card.is-attention {
-  border-color: #fde68a;
-  background: #fffdf5;
+  border-color: #f3dfb6;
+  background: var(--bg-canvas);
+}
+
+.pulse-card.is-attention::before {
+  content: "";
+  position: absolute;
+  left: -1px;
+  top: 12px;
+  bottom: 12px;
+  width: 3px;
+  border-radius: 1.5px;
+  background: var(--dot-amber);
 }
 
 .pulse-card.is-ready {
-  border-color: #bbf7d0;
-  background: #f8fffb;
+  border-color: #c7e6d5;
+  background: var(--bg-canvas);
+}
+
+.pulse-card.is-ready::before {
+  content: "";
+  position: absolute;
+  left: -1px;
+  top: 12px;
+  bottom: 12px;
+  width: 3px;
+  border-radius: 1.5px;
+  background: var(--dot-green);
 }
 
 .pulse-card-top {
@@ -3912,7 +3939,7 @@ div.trace-step-row {
 
 .chief-home-center {
   width: 100%;
-  max-width: 680px;
+  max-width: 720px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -3922,39 +3949,41 @@ div.trace-step-row {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 12px;
-  margin-bottom: 22px;
+  gap: 14px;
+  margin-bottom: 24px;
 }
 
 .chief-home-mark {
-  width: 42px;
-  height: 42px;
-  border-radius: 12px;
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
   background: var(--btn-primary-bg);
   color: var(--btn-primary-text);
-  font-size: 18px;
+  font-size: 15px;
   font-weight: 700;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 4px 12px rgba(23, 25, 28, 0.14);
 }
 
 .chief-home-hero h1 {
   margin: 0;
   font-size: 22px;
-  font-weight: 700;
-  letter-spacing: -0.02em;
+  font-weight: 600;
+  letter-spacing: -0.015em;
   color: var(--text-main);
 }
 
 .chief-prompt-card {
   width: 100%;
-  border: 1px solid #dde2ea;
-  border-radius: 16px;
-  background: #ffffff;
-  box-shadow: 0 2px 10px rgba(23, 25, 28, 0.04);
-  padding: 14px 14px 10px 16px;
+  min-height: 132px;
+  border: 1.1px solid var(--border-strong);
+  border-radius: 14px;
+  background: var(--bg-canvas);
+  box-shadow:
+    0 2px 6px rgba(15, 23, 42, 0.03),
+    0 6px 18px rgba(15, 23, 42, 0.04);
+  padding: 16px 16px 12px 18px;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -3963,7 +3992,9 @@ div.trace-step-row {
 
 .chief-prompt-card:focus-within {
   border-color: #b7c0ce;
-  box-shadow: 0 4px 18px rgba(23, 25, 28, 0.07);
+  box-shadow:
+    0 2px 8px rgba(15, 23, 42, 0.05),
+    0 10px 24px rgba(15, 23, 42, 0.07);
 }
 
 .chief-prompt-refs {
@@ -4090,7 +4121,7 @@ div.trace-step-row {
   width: 30px;
   height: 30px;
   border: none;
-  border-radius: 999px;
+  border-radius: 8px;
   background: var(--btn-primary-bg);
   color: var(--btn-primary-text);
   display: inline-flex;
@@ -4219,44 +4250,44 @@ div.trace-step-row {
 
 .chief-briefing-row {
   border: none;
-  border-bottom: 1px solid var(--border-row);
+  border-bottom: 1px solid #f3f4f6;
   background: transparent;
-  padding: 11px 6px;
+  padding: 12px 4px;
   display: flex;
   align-items: center;
   gap: 10px;
   font-family: inherit;
   text-align: left;
   cursor: pointer;
-  border-radius: 6px;
+  border-radius: 0;
   transition: background 0.14s ease;
 }
 
 .chief-briefing-row:hover {
-  background: #f8f9fb;
+  background: var(--bg-side);
 }
 
 .chief-briefing-tag {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  font-size: 12px;
+  gap: 6px;
+  font-size: 11.5px;
   font-weight: 600;
   white-space: nowrap;
   flex-shrink: 0;
-  min-width: 66px;
+  min-width: 64px;
 }
 
 .chief-briefing-tag.is-urgent {
-  color: #c2410c;
+  color: var(--warning);
 }
 
 .chief-briefing-tag.is-active {
-  color: #2563eb;
+  color: var(--primary);
 }
 
 .chief-briefing-tag.is-ok {
-  color: #15803d;
+  color: var(--success);
 }
 
 .chief-briefing-dot {
@@ -4369,11 +4400,11 @@ div.trace-step-row {
   background: rgba(255, 255, 255, 0.96);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
-  border: 1px solid #dfe3ec;
-  border-radius: 16px;
+  border: 1.1px solid var(--border-strong);
+  border-radius: 14px;
   box-shadow:
-    0 1px 2px rgba(15, 23, 42, 0.04),
-    0 8px 28px rgba(15, 23, 42, 0.08);
+    0 2px 6px rgba(15, 23, 42, 0.03),
+    0 8px 24px rgba(15, 23, 42, 0.06);
   padding: 13px 14px 10px 16px;
   transition: border-color 0.16s ease, box-shadow 0.16s ease;
 }
@@ -4421,8 +4452,8 @@ div.trace-step-row {
   gap: 8px;
   height: 34px;
   padding: 0 10px 0 12px;
-  margin: 2px 6px;
-  border-radius: 8px;
+  margin: 1px 8px;
+  border-radius: 7px;
   cursor: pointer;
   user-select: none;
   color: var(--text-sub);
@@ -4435,7 +4466,7 @@ div.trace-step-row {
 }
 
 .ws-room-v2.active {
-  background: #eceff4;
+  background: var(--bg-active);
   color: var(--text-main);
   font-weight: 600;
 }
@@ -4449,8 +4480,8 @@ div.trace-step-row {
 }
 
 .ws-room-v2-lead {
-  width: 16px;
-  height: 16px;
+  width: 14px;
+  height: 14px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -4459,21 +4490,21 @@ div.trace-step-row {
 }
 
 .ws-room-v2-dot {
-  width: 6.5px;
-  height: 6.5px;
+  width: 5.5px;
+  height: 5.5px;
   border-radius: 999px;
 }
 
 .ws-room-v2-dot.is-chief {
-  background: #16a34a;
+  background: var(--dot-green);
 }
 
 .ws-room-v2-dot.is-running {
-  background: #2563eb;
+  background: var(--primary);
 }
 
 .ws-room-v2-dot.is-warn {
-  background: #ea580c;
+  background: var(--dot-amber);
 }
 
 .ws-room-v2-memo-mark {
@@ -4498,7 +4529,7 @@ div.trace-step-row {
 }
 
 .ws-room-v2-title {
-  font-size: 13px;
+  font-size: 12px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -4512,21 +4543,21 @@ div.trace-step-row {
 }
 
 .ws-room-v2-time {
-  font-size: 11px;
-  color: var(--text-muted);
+  font-size: 10.5px;
+  color: var(--text-faint);
 }
 
 .ws-room-v2-status {
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 600;
 }
 
 .ws-room-v2-status.is-running {
-  color: #2563eb;
+  color: var(--primary);
 }
 
 .ws-room-v2-status.is-warn {
-  color: #c2410c;
+  color: var(--warning);
 }
 
 .ws-room-v2-unread {

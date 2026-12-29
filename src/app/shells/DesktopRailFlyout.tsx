@@ -3,7 +3,7 @@ import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
 import { AppsSideNav } from "@/features/apps/AppsSideNav";
-import { ContactsSideList } from "@/features/contacts/ContactsSideList";
+import { TeamSideNav } from "@/features/contacts/TeamSideNav";
 import { SettingsSideNav } from "@/features/settings/SettingsSideNav";
 import { TasksSideNav } from "@/features/work/TasksSideNav";
 import { WorkspaceTree } from "@/features/workspaces/WorkspaceTree";
@@ -261,17 +261,7 @@ export const DesktopRailFlyout: React.FC<DesktopRailFlyoutProps> = ({
     if (hoveredTab === "contacts") {
       return (
         <div className="rail-flyout-rich-wrap">
-          <div className="rail-flyout-search">
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={t("common:search.contactsPlaceholder")}
-            />
-          </div>
-          <div className="rail-flyout-rich-list">
-            <ContactsSideList onItemActivated={onClose} />
-          </div>
+          <TeamSideNav onItemActivated={onClose} />
         </div>
       );
     }

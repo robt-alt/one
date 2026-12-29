@@ -96,7 +96,7 @@ export function useShellMetrics() {
   // Global Max-2-Column Law: opening any right drawer automatically folds the left side panel.
   const hasRightDrawerOpen =
     tab === "messages" && (settingsDrawerOpen || memoryDrawerOpen || pulseDrawerOpen);
-  const tabSupportsSidePanel = tab === "messages" || tab === "contacts" || tab === "vault";
+  const tabSupportsSidePanel = tab === "messages" || tab === "vault";
   const isSidePanelPinned =
     tab === "vault" || (tabSupportsSidePanel && pinnedFlyoutTabs.includes(tab));
   const shouldAutoCollapseSidePanel =
@@ -105,7 +105,7 @@ export function useShellMetrics() {
     showLeftDock || (isSidePanelPinned && !shouldAutoCollapseSidePanel) || (tabSupportsSidePanel && leftSidebarOverrideOpen);
   // Only show the inline reopen button when a pinned sidebar was temporarily auto-collapsed by a right drawer.
   const showReopenSideBtn =
-    !showDesktopSidePanel && isSidePanelPinned && shouldAutoCollapseSidePanel && (tab === "messages" || tab === "contacts");
+    !showDesktopSidePanel && isSidePanelPinned && shouldAutoCollapseSidePanel && tab === "messages";
 
   const activeRoomRootWs = useMemo(
     () => (activeRoom ? resolveRootWorkspace(workspaces, activeRoom.workspace_id) : null),

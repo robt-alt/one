@@ -9,13 +9,14 @@ import type {
 import { useDismissibleLayer } from "@/shared/hooks/useDismissibleLayer";
 import { useImeInput } from "@/shared/hooks/useImeInput";
 import type {
-  Agent,
+  AgentSquad,
   ApprovalPolicy,
+  HumanMember,
+  HumanTeam,
   IsolationMode,
   ProjectDoc,
   Workspace,
 } from "@/shared/types/domain";
-import { AgentAvatar } from "@/shared/ui/Avatar";
 import {
   ChevronDownIcon,
   ClockIcon,
@@ -34,20 +35,25 @@ interface TaskCreateStepInputProps {
   duePreset: TaskDuePreset;
   urgencyLevel: TaskUrgencyLevel;
   executionLead: TaskExecutionLead;
-  designatedAgentIds: string[];
+  squadId: string;
+  designatedMemberIds: string[];
   policy: ApprovalPolicy;
   isolation: IsolationMode;
   selectedDocIds: number[];
   workspaces: Workspace[];
-  agents: Agent[];
+  agentSquads: AgentSquad[];
+  humanTeams: HumanTeam[];
+  humanMembers: HumanMember[];
   projectDocs: ProjectDoc[];
   onChangeTitle: (val: string) => void;
   onChangeRawInput: (val: string) => void;
   onChangeWorkspaceId: (wsId: string) => void;
   onChangeDuePreset: (preset: TaskDuePreset) => void;
   onChangeUrgencyLevel: (level: TaskUrgencyLevel) => void;
-  onChangeExecutionLead: (lead: TaskExecutionLead) => void;
-  onToggleDesignatedAgent: (agentId: string) => void;
+  onSelectExecutionTarget: (lead: TaskExecutionLead, squadId: string) => void;
+  onToggleDesignatedMember: (memberId: string) => void;
+  onOpenHumanTeamsSetup: () => void;
+  onOpenSquadsSetup: () => void;
   onChangePolicy: (policy: ApprovalPolicy) => void;
   onChangeIsolation: (mode: IsolationMode) => void;
   onToggleDocId: (docId: number) => void;
@@ -87,20 +93,25 @@ export const TaskCreateStepInput: React.FC<TaskCreateStepInputProps> = ({
   duePreset,
   urgencyLevel,
   executionLead,
-  designatedAgentIds,
+  squadId,
+  designatedMemberIds,
   policy,
   isolation,
   selectedDocIds,
   workspaces,
-  agents,
+  agentSquads,
+  humanTeams,
+  humanMembers,
   projectDocs,
   onChangeTitle,
   onChangeRawInput,
   onChangeWorkspaceId,
   onChangeDuePreset,
   onChangeUrgencyLevel,
-  onChangeExecutionLead,
-  onToggleDesignatedAgent,
+  onSelectExecutionTarget,
+  onToggleDesignatedMember,
+  onOpenHumanTeamsSetup,
+  onOpenSquadsSetup,
   onChangePolicy,
   onChangeIsolation,
   onToggleDocId,
@@ -121,12 +132,22 @@ export const TaskCreateStepInput: React.FC<TaskCreateStepInputProps> = ({
     [workspaces]
   );
 
-  const designatedAgents = useMemo(
+  const activeSquad = useMemo(
+    () => (squadId ? agentSquads.find((s) => s.id === squadId) || null : null),
+    [squadId, agentSquads]
+  );
+
+  const teamNameById = useMemo(
+    () => new Map(humanTeams.map((tm) => [tm.id, tm.name])),
+    [humanTeams]
+  );
+
+  const designatedMembers = useMemo(
     () =>
-      designatedAgentIds
-        .map((id) => agents.find((a) => a.id === id))
-        .filter((a): a is Agent => Boolean(a)),
-    [designatedAgentIds, agents]
+      designatedMemberIds
+        .map((id) => humanMembers.find((m) => m.id === id))
+        .filter((m): m is HumanMember => Boolean(m)),
+    [designatedMemberIds, humanMembers]
   );
 
   const selectedDocs = useMemo(
@@ -149,36 +170,71 @@ export const TaskCreateStepInput: React.FC<TaskCreateStepInputProps> = ({
             className="tkc-lead-pill"
             onClick={() => toggleMenu("lead")}
           >
-            <span className="tkc-chief-dot">{t("chat:chief.shortMark")}</span>
+            <span
+              className="tkc-chief-dot"
+              style={activeSquad ? { backgroundColor: activeSquad.avatarColor } : undefined}
+            >
+              {activeSquad ? activeSquad.avatarText : t("chat:chief.shortMark")}
+            </span>
             <span>
-              {executionLead === "chief_auto"
-                ? t("work:createV2.leadChiefAuto")
-                : t("work:createV2.leadManual")}
+              {activeSquad
+                ? activeSquad.name
+                : executionLead === "chief_auto"
+                  ? t("work:createV2.leadChiefAuto")
+                  : t("work:createV2.leadManual")}
             </span>
             <ChevronDownIcon size={11} />
           </button>
           {openMenu === "lead" && (
-            <div className="tkc-menu one-popover-up">
+            <div className="tkc-menu tkc-menu-wide tkc-menu-scroll one-popover-up">
               <button
                 type="button"
-                className={`tkc-menu-item ${executionLead === "chief_auto" ? "active" : ""}`}
+                className={`tkc-menu-item ${!activeSquad && executionLead === "chief_auto" ? "active" : ""}`}
                 onClick={() => {
-                  onChangeExecutionLead("chief_auto");
+                  onSelectExecutionTarget("chief_auto", "");
                   closeMenu();
                 }}
               >
                 <span className="tkc-chief-dot is-sm">{t("chat:chief.shortMark")}</span>
                 <span>{t("work:createV2.leadChiefAuto")}</span>
               </button>
+
+              {agentSquads.length > 0 && (
+                <>
+                  <div className="tkc-menu-head">{t("work:createV2.squadsMenuHead")}</div>
+                  {agentSquads.map((sq) => (
+                    <button
+                      key={sq.id}
+                      type="button"
+                      className={`tkc-menu-item ${squadId === sq.id ? "active" : ""}`}
+                      onClick={() => {
+                        onSelectExecutionTarget("manual", sq.id);
+                        closeMenu();
+                      }}
+                    >
+                      <span
+                        className="tkc-chief-dot is-sm"
+                        style={{ backgroundColor: sq.avatarColor }}
+                      >
+                        {sq.avatarText || sq.name.slice(0, 1)}
+                      </span>
+                      <span className="tkc-menu-item-name">{sq.name}</span>
+                      <span className="tkc-menu-item-sub">{sq.memberAgentIds.length}</span>
+                    </button>
+                  ))}
+                </>
+              )}
+
               <button
                 type="button"
-                className={`tkc-menu-item ${executionLead === "manual" ? "active" : ""}`}
+                className="tkc-menu-item"
                 onClick={() => {
-                  onChangeExecutionLead("manual");
                   closeMenu();
+                  onOpenSquadsSetup();
                 }}
               >
-                <span>{t("work:createV2.leadManual")}</span>
+                <PlusIcon size={12} />
+                <span>{t("work:createV2.manageSquadsOption")}</span>
               </button>
             </div>
           )}
@@ -188,15 +244,17 @@ export const TaskCreateStepInput: React.FC<TaskCreateStepInputProps> = ({
 
         <span className="tkc-assign-label">{t("work:createV2.designatedLabel")}</span>
         <div className="tkc-designated-chips">
-          {designatedAgents.map((ag) => (
-            <span key={ag.id} className="tkc-person-chip">
-              <AgentAvatar emoji={ag.avatar_emoji} color={ag.avatar_color} size="sm" />
-              <span>{ag.name}</span>
+          {designatedMembers.map((member) => (
+            <span key={member.id} className="tkc-person-chip">
+              <span className="tkc-human-dot">
+                {member.avatarText || member.name.slice(0, 1)}
+              </span>
+              <span>{member.name}</span>
               <button
                 type="button"
                 className="tkc-chip-x"
                 aria-label={t("common:actions.delete")}
-                onClick={() => onToggleDesignatedAgent(ag.id)}
+                onClick={() => onToggleDesignatedMember(member.id)}
               >
                 ×
               </button>
@@ -213,25 +271,43 @@ export const TaskCreateStepInput: React.FC<TaskCreateStepInputProps> = ({
               <span>{t("work:createV2.addDesignatedBtn")}</span>
             </button>
             {openMenu === "people" && (
-              <div className="tkc-menu tkc-menu-scroll one-popover-up">
-                {agents.length === 0 ? (
-                  <div className="tkc-menu-empty">{t("work:detail.assignReviewEmpty")}</div>
+              <div className="tkc-menu tkc-menu-wide tkc-menu-scroll one-popover-up">
+                {humanMembers.length === 0 ? (
+                  <div className="tkc-menu-empty-stack">
+                    <div className="tkc-menu-empty">{t("work:createV2.noHumanMembersHint")}</div>
+                    <button
+                      type="button"
+                      className="tkc-menu-item"
+                      onClick={() => {
+                        closeMenu();
+                        onOpenHumanTeamsSetup();
+                      }}
+                    >
+                      <PlusIcon size={12} />
+                      <span>{t("work:createV2.goAddHumanMemberOption")}</span>
+                    </button>
+                  </div>
                 ) : (
-                  agents.map((ag) => {
-                    const picked = designatedAgentIds.includes(ag.id);
+                  humanMembers.map((member) => {
+                    const picked = designatedMemberIds.includes(member.id);
+                    const teamName = teamNameById.get(member.teamId) || "";
                     return (
                       <button
-                        key={ag.id}
+                        key={member.id}
                         type="button"
                         className={`tkc-menu-item ${picked ? "active" : ""}`}
                         onClick={() => {
-                          onToggleDesignatedAgent(ag.id);
+                          onToggleDesignatedMember(member.id);
                           closeMenu();
                         }}
                       >
-                        <AgentAvatar emoji={ag.avatar_emoji} color={ag.avatar_color} size="sm" />
-                        <span className="tkc-menu-item-name">{ag.name}</span>
-                        {ag.title && <span className="tkc-menu-item-sub">{ag.title}</span>}
+                        <span className="tkc-human-dot">
+                          {member.avatarText || member.name.slice(0, 1)}
+                        </span>
+                        <span className="tkc-menu-item-name">{member.name}</span>
+                        <span className="tkc-menu-item-sub">
+                          {member.roleTitle || teamName}
+                        </span>
                       </button>
                     );
                   })

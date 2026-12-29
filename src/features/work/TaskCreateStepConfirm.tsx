@@ -17,7 +17,9 @@ import { useImeInput } from "@/shared/hooks/useImeInput";
 import type {
   Agent,
   ApprovalPolicy,
+  BorrowedAgentLease,
   DriverDetectionInfo,
+  HumanMember,
   IsolationMode,
   ProjectDoc,
 } from "@/shared/types/domain";
@@ -33,7 +35,9 @@ interface TaskCreateStepConfirmProps {
   isolation: IsolationMode;
   policy: ApprovalPolicy;
   urgencyLevel: TaskUrgencyLevel;
-  designatedAgentIds: string[];
+  designatedMemberIds: string[];
+  humanMembers: HumanMember[];
+  borrowedLeases: BorrowedAgentLease[];
   selectedDocIds: number[];
   projectDocs: ProjectDoc[];
   roomMembers: RosterAgentLike[];
@@ -71,7 +75,9 @@ export const TaskCreateStepConfirm: React.FC<TaskCreateStepConfirmProps> = ({
   isolation,
   policy,
   urgencyLevel,
-  designatedAgentIds,
+  designatedMemberIds,
+  humanMembers,
+  borrowedLeases,
   selectedDocIds,
   projectDocs,
   roomMembers,
@@ -108,14 +114,22 @@ export const TaskCreateStepConfirm: React.FC<TaskCreateStepConfirmProps> = ({
   });
 
   const agentById = useMemo(() => new Map(allAgents.map((a) => [a.id, a])), [allAgents]);
-  const designatedSet = useMemo(() => new Set(designatedAgentIds), [designatedAgentIds]);
+  const lockedBorrowAgentIds = useMemo(
+    () =>
+      new Set(
+        borrowedLeases
+          .filter((l) => l.priorityLock && l.workspaceId === defaultWorkspaceId)
+          .map((l) => l.agentId)
+      ),
+    [borrowedLeases, defaultWorkspaceId]
+  );
 
   const designatedNames = useMemo(
     () =>
-      designatedAgentIds
-        .map((id) => agentById.get(id)?.name)
+      designatedMemberIds
+        .map((id) => humanMembers.find((m) => m.id === id)?.name)
         .filter((n): n is string => Boolean(n)),
-    [designatedAgentIds, agentById]
+    [designatedMemberIds, humanMembers]
   );
 
   const selectedDocTitles = useMemo(
@@ -195,7 +209,7 @@ export const TaskCreateStepConfirm: React.FC<TaskCreateStepConfirmProps> = ({
   };
 
   const addStageStep = () => {
-    const defaultAgent = designatedAgentIds[0] || allAgents[0]?.id || "";
+    const defaultAgent = allAgents[0]?.id || "";
     const nextStage = createDraftStage({
       roleKey: "execution",
       stageKind: "produce",
@@ -367,7 +381,9 @@ export const TaskCreateStepConfirm: React.FC<TaskCreateStepConfirmProps> = ({
             {stages.map((st, idx) => {
               const primaryUnit = st.units[0];
               const ag = primaryUnit ? agentById.get(primaryUnit.agentId) : undefined;
-              const isHighlighted = Boolean(primaryUnit && designatedSet.has(primaryUnit.agentId));
+              const isHighlighted = Boolean(
+                primaryUnit && lockedBorrowAgentIds.has(primaryUnit.agentId)
+              );
               const isOpen = openStageKey === st.key;
               return (
                 <div key={st.key} className="tkc-flow-node-wrap">

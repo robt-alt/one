@@ -4,11 +4,17 @@ import type { SavedTaskDraft, TaskColumnKey } from "@/features/work/taskProjecti
 import type { UserProfile } from "@/shared/utils/userProfile";
 import type {
   Agent,
+  AgentShareConfig,
+  AgentSquad,
   AppSettings,
   AppUpdateState,
+  BorrowedAgentLease,
   ConnectionStatus,
   DomainEventPayload,
   DownloadTaskState,
+  ExternalNotifChannel,
+  HumanMember,
+  HumanTeam,
   LiveAdminRoutingEntry,
   LiveThinkingEntry,
   LiveWorkUnitState,
@@ -37,6 +43,7 @@ import type {
   RuntimeInteractionRequest,
   RuntimeInteractionResponse,
   Skill,
+  TeamSubView,
   TransportMode,
   VaultSelection,
   VaultSubTab,
@@ -51,6 +58,8 @@ export interface ToastItem {
 
 export interface CreateWorkOrderPrefill {
   draftId?: string;
+  squadId?: string;
+  designatedMemberIds?: string[];
   title?: string;
   brief?: string;
   rootWorkspaceId?: string;
@@ -147,7 +156,14 @@ export interface UiSlice {
   searchQuery: string;
   userProfile: UserProfile;
   activeAgentId: string | null;
-  teamSubView: "agents" | "cli";
+  teamSubView: TeamSubView;
+  activeHumanTeamId: string | null;
+  agentSquads: AgentSquad[];
+  agentShareConfigs: Record<string, AgentShareConfig>;
+  borrowedLeases: BorrowedAgentLease[];
+  humanTeams: HumanTeam[];
+  humanMembers: HumanMember[];
+  externalNotifChannels: ExternalNotifChannel[];
   knowledgeSubView: "docs" | "experiences";
   knowledgeExpRootFilter: string | null;
   settingsNav: SettingsNavId;
@@ -206,8 +222,20 @@ export interface UiSlice {
   toggleWorkspaceCollapsed: (wsId: string) => void;
   expandWorkspaces: (wsIds: string[]) => void;
   selectAgent: (agentId: string | null) => void;
-  setTeamSubView: (view: "agents" | "cli") => void;
+  setTeamSubView: (view: TeamSubView) => void;
+  setActiveHumanTeamId: (teamId: string | null) => void;
   openTeamCliAccess: () => void;
+  saveAgentSquad: (squad: AgentSquad) => void;
+  deleteAgentSquad: (squadId: string) => void;
+  setAgentShareConfig: (cfg: AgentShareConfig) => void;
+  addBorrowedLease: (lease: BorrowedAgentLease) => void;
+  removeBorrowedLease: (leaseId: string) => void;
+  saveHumanTeam: (team: HumanTeam) => void;
+  deleteHumanTeam: (teamId: string) => void;
+  saveHumanMember: (member: HumanMember) => void;
+  deleteHumanMember: (memberId: string) => void;
+  saveExternalNotifChannel: (channel: ExternalNotifChannel) => void;
+  deleteExternalNotifChannel: (channelId: string) => void;
   setKnowledgeSubView: (view: "docs" | "experiences", rootWorkspaceId?: string | null) => void;
   setSettingsNav: (nav: SettingsNavId) => void;
   setAppsMode: (mode: AppsMode) => void;

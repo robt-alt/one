@@ -1,5 +1,15 @@
 import type { SavedTaskDraft } from "@/features/work/taskProjection";
-import type { ExecutionStep, Message, NavTab } from "@/shared/types/domain";
+import type {
+  AgentShareConfig,
+  AgentSquad,
+  BorrowedAgentLease,
+  ExecutionStep,
+  ExternalNotifChannel,
+  HumanMember,
+  HumanTeam,
+  Message,
+  NavTab,
+} from "@/shared/types/domain";
 import type { AppState } from "@/app/store/types";
 
 const COLLAPSED_WS_KEY = "agent_chat_collapsed_ws";
@@ -7,6 +17,12 @@ const DISMISSED_DOC_CITE_KEY = "agent_chat_dismissed_doc_cites";
 const LAST_ACTIVE_ROOM_KEY = "agent_chat_last_active_room";
 const PINNED_FLYOUT_TABS_KEY = "one_pinned_flyout_tabs_v2";
 const TASK_DRAFTS_KEY = "one_task_drafts_v1";
+const TEAM_SQUADS_KEY = "one_team_squads_v1";
+const TEAM_SHARE_CONFIGS_KEY = "one_team_share_configs_v1";
+const TEAM_BORROW_LEASES_KEY = "one_team_borrow_leases_v1";
+const TEAM_HUMAN_TEAMS_KEY = "one_team_human_teams_v1";
+const TEAM_HUMAN_MEMBERS_KEY = "one_team_human_members_v1";
+const TEAM_NOTIF_CHANNELS_KEY = "one_team_notif_channels_v1";
 const DEFAULT_PINNED_FLYOUT_TABS: NavTab[] = [];
 const VALID_FLYOUT_TABS = new Set<NavTab>([
   "work",
@@ -137,6 +153,76 @@ export function saveTaskDrafts(drafts: SavedTaskDraft[]): void {
   } catch {
     // ignore
   }
+}
+
+function loadJsonArray<T>(key: string): T[] {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as T[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveJson(key: string, value: unknown): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // ignore
+  }
+}
+
+export function loadAgentSquads(): AgentSquad[] {
+  return loadJsonArray<AgentSquad>(TEAM_SQUADS_KEY);
+}
+export function saveAgentSquads(items: AgentSquad[]): void {
+  saveJson(TEAM_SQUADS_KEY, items);
+}
+
+export function loadAgentShareConfigs(): Record<string, AgentShareConfig> {
+  try {
+    const raw = localStorage.getItem(TEAM_SHARE_CONFIGS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, AgentShareConfig>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+export function saveAgentShareConfigs(map: Record<string, AgentShareConfig>): void {
+  saveJson(TEAM_SHARE_CONFIGS_KEY, map);
+}
+
+export function loadBorrowedLeases(): BorrowedAgentLease[] {
+  return loadJsonArray<BorrowedAgentLease>(TEAM_BORROW_LEASES_KEY);
+}
+export function saveBorrowedLeases(items: BorrowedAgentLease[]): void {
+  saveJson(TEAM_BORROW_LEASES_KEY, items);
+}
+
+export function loadHumanTeams(): HumanTeam[] {
+  return loadJsonArray<HumanTeam>(TEAM_HUMAN_TEAMS_KEY);
+}
+export function saveHumanTeams(items: HumanTeam[]): void {
+  saveJson(TEAM_HUMAN_TEAMS_KEY, items);
+}
+
+export function loadHumanMembers(): HumanMember[] {
+  return loadJsonArray<HumanMember>(TEAM_HUMAN_MEMBERS_KEY);
+}
+export function saveHumanMembers(items: HumanMember[]): void {
+  saveJson(TEAM_HUMAN_MEMBERS_KEY, items);
+}
+
+export function loadExternalNotifChannels(): ExternalNotifChannel[] {
+  return loadJsonArray<ExternalNotifChannel>(TEAM_NOTIF_CHANNELS_KEY);
+}
+export function saveExternalNotifChannels(items: ExternalNotifChannel[]): void {
+  saveJson(TEAM_NOTIF_CHANNELS_KEY, items);
 }
 
 export function getCachedRoomMessages(roomId: string): Message[] | null {

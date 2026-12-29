@@ -53,6 +53,8 @@ export interface TaskDraft {
   duePreset: TaskDuePreset;
   urgencyLevel?: TaskUrgencyLevel;
   executionLead?: TaskExecutionLead;
+  squadId?: string;
+  designatedMemberIds?: string[];
   designatedAgentIds?: string[];
   contractItems?: TaskContractItem[];
   selectedDocIds: number[];

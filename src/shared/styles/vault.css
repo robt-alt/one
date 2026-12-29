@@ -819,9 +819,9 @@
 }
 
 .kb-exp-inner {
-  max-width: 1120px;
+  max-width: 912px;
   margin: 0 auto;
-  padding: 24px 36px 56px;
+  padding: 22px 36px 56px;
 }
 
 .kb-exp-header {
@@ -859,9 +859,10 @@
 }
 
 .kb-exp-card {
+  position: relative;
   padding: 18px 20px;
-  border-radius: 12px;
-  border: 1px solid var(--border);
+  border-radius: 11px;
+  border: 1px solid var(--border-hairline);
   background: var(--bg-canvas);
   display: flex;
   flex-direction: column;
@@ -869,8 +870,19 @@
 }
 
 .kb-exp-card.is-pending {
-  background: #fffdf8;
-  border-color: #f3d28b;
+  background: var(--bg-canvas);
+  border-color: var(--border);
+}
+
+.kb-exp-card.is-pending::before {
+  content: "";
+  position: absolute;
+  left: -1px;
+  top: 14px;
+  bottom: 14px;
+  width: 3px;
+  border-radius: 1.5px;
+  background: var(--primary);
 }
 
 .kb-exp-card-head {
@@ -890,7 +902,7 @@
 
 .kb-exp-card-title-wrap h3 {
   margin: 0;
-  font-size: 14.5px;
+  font-size: 15px;
   font-weight: 600;
   color: var(--text-main);
 }

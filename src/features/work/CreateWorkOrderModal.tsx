@@ -8,6 +8,7 @@ import {
   deriveStagesFromRoster,
   serializeDraftStages,
   validateDraftStages,
+  type DraftStage,
   type RosterAgentLike,
 } from "@/features/work/pipelinePlanner";
 import { TaskCreateStepConfirm } from "@/features/work/TaskCreateStepConfirm";
@@ -57,6 +58,10 @@ export const CreateWorkOrderModal: React.FC<CreateWorkOrderModalProps> = ({
   const tab = useAppStore((s) => s.tab);
   const workspaces = useAppStore((s) => s.workspaces);
   const agents = useAppStore((s) => s.agents);
+  const agentSquads = useAppStore((s) => s.agentSquads);
+  const borrowedLeases = useAppStore((s) => s.borrowedLeases);
+  const humanTeams = useAppStore((s) => s.humanTeams);
+  const humanMembers = useAppStore((s) => s.humanMembers);
   const rooms = useAppStore((s) => s.rooms);
   const projectDocs = useAppStore((s) => s.projectDocs);
   const taskDrafts = useAppStore((s) => s.taskDrafts);
@@ -69,6 +74,8 @@ export const CreateWorkOrderModal: React.FC<CreateWorkOrderModalProps> = ({
   const saveTaskDraft = useAppStore((s) => s.saveTaskDraft);
   const deleteTaskDraft = useAppStore((s) => s.deleteTaskDraft);
   const setTab = useAppStore((s) => s.setTab);
+  const setTeamSubView = useAppStore((s) => s.setTeamSubView);
+  const setActiveHumanTeamId = useAppStore((s) => s.setActiveHumanTeamId);
   const toast = useAppStore((s) => s.toast);
 
   useEscapeKey(true, onClose);
@@ -117,14 +124,54 @@ export const CreateWorkOrderModal: React.FC<CreateWorkOrderModalProps> = ({
     return sourceRoom.members.filter((m) => !adminId || m.id !== adminId);
   }, [sourceRoom]);
 
+  const applyBorrowPriorityLocks = useCallback(
+    (stages: DraftStage[], wsId: string): DraftStage[] => {
+      const activeLocks = borrowedLeases.filter(
+        (l) =>
+          l.priorityLock &&
+          l.workspaceId === wsId &&
+          agents.some((a) => a.id === l.agentId)
+      );
+      if (activeLocks.length === 0) return stages;
+      return stages.map((st) => {
+        const hit = activeLocks.find((l) => l.roleKey === st.roleKey);
+        if (!hit || st.units.length === 0) return st;
+        return {
+          ...st,
+          units: st.units.map((u, idx) => (idx === 0 ? { ...u, agentId: hit.agentId } : u)),
+        };
+      });
+    },
+    [borrowedLeases, agents]
+  );
+
   const buildStagesForWorkspace = useCallback(
-    (wsId: string) => {
+    (wsId: string, squadId?: string) => {
       const wsName =
         workspaces.find((w) => w.id === wsId)?.name || t("work:create.defaultUnitTitle");
       const cwd = resolveWsCwd(wsId);
-      return deriveStagesFromRoster({
-        roomMembers: sourceRoom?.members,
-        adminAgentId: sourceRoom?.admin_agent_id,
+      const squad = squadId ? agentSquads.find((s) => s.id === squadId) || null : null;
+      const squadMembers = squad
+        ? squad.memberAgentIds
+            .map((id) => agents.find((a) => a.id === id))
+            .filter((a): a is NonNullable<typeof a> => Boolean(a))
+            .map((a) => ({
+              ...a,
+              room_nickname: "",
+              display_name: a.name,
+              last_seen_msg_id: 0,
+              session: {
+                provider_session_id: "",
+                fork_from_session_id: "",
+                turn_count: 0,
+                status: "idle",
+                last_error: "",
+              },
+            }))
+        : undefined;
+      const derived = deriveStagesFromRoster({
+        roomMembers: squadMembers && squadMembers.length > 0 ? squadMembers : sourceRoom?.members,
+        adminAgentId: squadMembers ? undefined : sourceRoom?.admin_agent_id,
         allAgents: agents,
         defaultWorkspaceId: wsId,
         defaultWorkspaceName: wsName,
@@ -133,12 +180,28 @@ export const CreateWorkOrderModal: React.FC<CreateWorkOrderModalProps> = ({
         suggestedRoles: prefill?.suggestedRoles,
         t,
       });
+      return {
+        ...derived,
+        stages: applyBorrowPriorityLocks(derived.stages, wsId),
+      };
     },
-    [workspaces, resolveWsCwd, sourceRoom, agents, fromChatProposal, prefill?.suggestedRoles, t]
+    [
+      workspaces,
+      resolveWsCwd,
+      agentSquads,
+      agents,
+      sourceRoom,
+      fromChatProposal,
+      prefill?.suggestedRoles,
+      t,
+      applyBorrowPriorityLocks,
+    ]
   );
 
+  const initialSquadId = editingDraft?.draft.squadId || prefill?.squadId || "";
+
   const initialDerived = useMemo(
-    () => buildStagesForWorkspace(initialWsId),
+    () => buildStagesForWorkspace(initialWsId, initialSquadId),
     // Initialize once on mount so user edits in Step 2 are never overwritten.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     []
@@ -168,7 +231,8 @@ export const CreateWorkOrderModal: React.FC<CreateWorkOrderModalProps> = ({
         ...editingDraft.draft,
         urgencyLevel: editingDraft.draft.urgencyLevel || "normal",
         executionLead: editingDraft.draft.executionLead || "chief_auto",
-        designatedAgentIds: editingDraft.draft.designatedAgentIds || [],
+        squadId: editingDraft.draft.squadId || "",
+        designatedMemberIds: editingDraft.draft.designatedMemberIds || [],
         contractItems:
           editingDraft.draft.contractItems || buildContract(editingDraft.draft.rawInput),
       };
@@ -180,8 +244,9 @@ export const CreateWorkOrderModal: React.FC<CreateWorkOrderModalProps> = ({
       workspaceId: initialWsId,
       duePreset: "none",
       urgencyLevel: "normal",
-      executionLead: "chief_auto",
-      designatedAgentIds: [],
+      executionLead: initialSquadId ? "manual" : "chief_auto",
+      squadId: initialSquadId,
+      designatedMemberIds: prefill?.designatedMemberIds || [],
       contractItems: raw ? buildContract(raw) : [],
       selectedDocIds: prefill?.sourceDocIds || [],
       stages: initialDerived.stages,
@@ -241,39 +306,38 @@ export const CreateWorkOrderModal: React.FC<CreateWorkOrderModalProps> = ({
     setDraft((prev) => ({
       ...prev,
       workspaceId: nextWsId,
-      stages: prev.stages.map((st) => ({
-        ...st,
-        units: st.units.map((u) => ({
-          ...u,
-          workspaceId: nextWsId,
-          targetCwd: st.stageKind === "produce" ? nextCwd : u.targetCwd,
+      stages: applyBorrowPriorityLocks(
+        prev.stages.map((st) => ({
+          ...st,
+          units: st.units.map((u) => ({
+            ...u,
+            workspaceId: nextWsId,
+            targetCwd: st.stageKind === "produce" ? nextCwd : u.targetCwd,
+          })),
         })),
-      })),
+        nextWsId
+      ),
     }));
   };
 
-  const handleToggleDesignatedAgent = (agentId: string) => {
+  const handleSelectExecutionTarget = (lead: TaskExecutionLead, nextSquadId: string) => {
+    const next = buildStagesForWorkspace(draft.workspaceId, nextSquadId);
+    setDraft((prev) => ({
+      ...prev,
+      executionLead: lead,
+      squadId: nextSquadId,
+      stages: next.stages,
+    }));
+    setSkippedPlanningMembers(next.skippedPlanningMembers);
+  };
+
+  const handleToggleDesignatedMember = (memberId: string) => {
     setDraft((prev) => {
-      const cur = prev.designatedAgentIds || [];
-      const exists = cur.includes(agentId);
-      const nextDesignated = exists ? cur.filter((id) => id !== agentId) : [...cur, agentId];
-      // Also align first produce stage primary agent when a designated person is newly added.
-      const nextStages =
-        !exists && nextDesignated.length === 1
-          ? prev.stages.map((st, idx) =>
-              idx === 0 && st.units.length > 0
-                ? {
-                    ...st,
-                    units: st.units.map((u, uIdx) => (uIdx === 0 ? { ...u, agentId } : u)),
-                  }
-                : st
-            )
-          : prev.stages;
-      return {
-        ...prev,
-        designatedAgentIds: nextDesignated,
-        stages: nextStages,
-      };
+      const cur = prev.designatedMemberIds || [];
+      const next = cur.includes(memberId)
+        ? cur.filter((id) => id !== memberId)
+        : [...cur, memberId];
+      return { ...prev, designatedMemberIds: next };
     });
   };
 
@@ -327,7 +391,7 @@ export const CreateWorkOrderModal: React.FC<CreateWorkOrderModalProps> = ({
   };
 
   const handleResetFromRoster = () => {
-    const next = buildStagesForWorkspace(draft.workspaceId);
+    const next = buildStagesForWorkspace(draft.workspaceId, draft.squadId);
     setDraft((prev) => ({ ...prev, stages: next.stages }));
     setSkippedPlanningMembers(next.skippedPlanningMembers);
   };
@@ -431,7 +495,7 @@ export const CreateWorkOrderModal: React.FC<CreateWorkOrderModalProps> = ({
       }
       toast(t("work:create.createdToast", { title: created.title }));
       if (continueCreating) {
-        const freshStages = buildStagesForWorkspace(draft.workspaceId);
+        const freshStages = buildStagesForWorkspace(draft.workspaceId, draft.squadId);
         setDraft((prev) => ({
           ...prev,
           rawInput: "",
@@ -535,12 +599,15 @@ export const CreateWorkOrderModal: React.FC<CreateWorkOrderModalProps> = ({
               duePreset={draft.duePreset}
               urgencyLevel={draft.urgencyLevel || "normal"}
               executionLead={draft.executionLead || "chief_auto"}
-              designatedAgentIds={draft.designatedAgentIds || []}
+              squadId={draft.squadId || ""}
+              designatedMemberIds={draft.designatedMemberIds || []}
               policy={draft.policy}
               isolation={draft.isolation}
               selectedDocIds={draft.selectedDocIds}
               workspaces={workspaces}
-              agents={agents}
+              agentSquads={agentSquads}
+              humanTeams={humanTeams}
+              humanMembers={humanMembers}
               projectDocs={projectDocs}
               onChangeTitle={(title) => setDraft((prev) => ({ ...prev, title }))}
               onChangeRawInput={(rawInput) => setDraft((prev) => ({ ...prev, rawInput }))}
@@ -551,10 +618,16 @@ export const CreateWorkOrderModal: React.FC<CreateWorkOrderModalProps> = ({
               onChangeUrgencyLevel={(urgencyLevel: TaskUrgencyLevel) =>
                 setDraft((prev) => ({ ...prev, urgencyLevel }))
               }
-              onChangeExecutionLead={(executionLead: TaskExecutionLead) =>
-                setDraft((prev) => ({ ...prev, executionLead }))
-              }
-              onToggleDesignatedAgent={handleToggleDesignatedAgent}
+              onSelectExecutionTarget={handleSelectExecutionTarget}
+              onToggleDesignatedMember={handleToggleDesignatedMember}
+              onOpenHumanTeamsSetup={() => {
+                onClose();
+                setActiveHumanTeamId(null);
+              }}
+              onOpenSquadsSetup={() => {
+                onClose();
+                setTeamSubView("squads");
+              }}
               onChangePolicy={(policy: ApprovalPolicy) =>
                 setDraft((prev) => ({ ...prev, policy }))
               }
@@ -580,7 +653,9 @@ export const CreateWorkOrderModal: React.FC<CreateWorkOrderModalProps> = ({
               isolation={draft.isolation}
               policy={draft.policy}
               urgencyLevel={draft.urgencyLevel || "normal"}
-              designatedAgentIds={draft.designatedAgentIds || []}
+              designatedMemberIds={draft.designatedMemberIds || []}
+              humanMembers={humanMembers}
+              borrowedLeases={borrowedLeases}
               selectedDocIds={draft.selectedDocIds}
               projectDocs={projectDocs}
               roomMembers={roomMembers}

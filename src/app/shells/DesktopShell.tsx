@@ -10,9 +10,7 @@ import { useAppStore } from "@/app/store";
 import { AppsHubView } from "@/features/apps/AppsHubView";
 import { ChatView } from "@/features/chat/ChatView";
 import { RoomDocDock } from "@/features/chat/RoomDocDock";
-import { ContactDetail } from "@/features/contacts/ContactDetail";
-import { ContactsSideList } from "@/features/contacts/ContactsSideList";
-import { TeamCliAccessView } from "@/features/contacts/TeamCliAccessView";
+import { TeamHubView } from "@/features/contacts/TeamHubView";
 import { LocalFileDock } from "@/features/files/LocalFileDock";
 import { KnowledgeExperienceView } from "@/features/projectSpace/KnowledgeExperienceView";
 import { ProjectSpaceDock } from "@/features/projectSpace/ProjectSpaceDock";
@@ -60,7 +58,6 @@ export const DesktopShell: React.FC = () => {
   const localFileDockHistory = useAppStore((s) => s.localFileDockHistory);
   const activeWorkOrderId = useAppStore((s) => s.activeWorkOrderId);
   const searchQuery = useAppStore((s) => s.searchQuery);
-  const teamSubView = useAppStore((s) => s.teamSubView);
   const knowledgeSubView = useAppStore((s) => s.knowledgeSubView);
 
   const setTab = useAppStore((s) => s.setTab);
@@ -124,8 +121,11 @@ export const DesktopShell: React.FC = () => {
     if (tab === "apps" && metrics.pinnedFlyoutTabs.includes("apps")) {
       return ["apps"];
     }
+    if (tab === "contacts" && metrics.pinnedFlyoutTabs.includes("contacts")) {
+      return ["contacts"];
+    }
     if (!showDesktopSidePanel || showLeftDock) return [];
-    if (tab === "messages" || tab === "contacts") return [tab];
+    if (tab === "messages") return [tab];
     return [];
   }, [showDesktopSidePanel, showLeftDock, tab, metrics.pinnedFlyoutTabs]);
 
@@ -446,16 +446,6 @@ export const DesktopShell: React.FC = () => {
           <div className="side-header" data-tauri-drag-region>
             <h2>{sideTitle}</h2>
             <div className="side-actions">
-              {tab === "contacts" && (
-                <button
-                  type="button"
-                  className="icon-btn"
-                  data-tour="add-friend-btn"
-                  onClick={() => openModal({ type: "agent", existing: null })}
-                >
-                  + {t("actions.addFriend")}
-                </button>
-              )}
               {tab === "messages" && (
                 <button
                   type="button"
@@ -468,7 +458,7 @@ export const DesktopShell: React.FC = () => {
                   <SquarePenIcon size={14.5} />
                 </button>
               )}
-              {(tab === "messages" || tab === "contacts") && (
+              {tab === "messages" && (
                 <button
                   type="button"
                   className="side-header-pin-btn"
@@ -491,9 +481,7 @@ export const DesktopShell: React.FC = () => {
               placeholder={
                 tab === "vault"
                   ? t("common:search.vaultPlaceholder")
-                  : tab === "contacts"
-                    ? t("common:search.contactsPlaceholder")
-                    : t("common:search.sidePlaceholder")
+                  : t("common:search.sidePlaceholder")
               }
             />
           </div>
@@ -502,7 +490,6 @@ export const DesktopShell: React.FC = () => {
             <div style={{ display: tab === "messages" ? "contents" : "none" }}>
               <WorkspaceTree />
             </div>
-            {tab === "contacts" && <ContactsSideList />}
             {FEATURE_FLAGS.VAULT_ENABLED && tab === "vault" && <VaultSideList />}
           </div>
           {tab === "messages" && (
@@ -554,8 +541,7 @@ export const DesktopShell: React.FC = () => {
         >
           <ChatView />
         </div>
-        {tab === "contacts" &&
-          (teamSubView === "cli" ? <TeamCliAccessView /> : <ContactDetail />)}
+        {tab === "contacts" && <TeamHubView />}
         {FEATURE_FLAGS.VAULT_ENABLED && tab === "vault" && <VaultView />}
         {tab === "projectSpace" &&
           (knowledgeSubView === "experiences" ? (

@@ -165,7 +165,8 @@
 .side-panel,
 .set2-sidebar,
 .apps-mkt-sidebar,
-.tk-sidebar {
+.tk-sidebar,
+.tm-sidebar {
   animation: oneDockSlideInLeft 200ms var(--ease-out-expo);
 }
 
@@ -233,7 +234,8 @@
 .tkc-lead-pill,
 .tkc-stage-pill,
 .tkc-cite-btn,
-.tkc-tool-icon-btn {
+.tkc-tool-icon-btn,
+.tm-hdr-btn {
   transition:
     background var(--dur-micro) var(--ease-standard),
     border-color var(--dur-micro) var(--ease-standard),
@@ -274,7 +276,15 @@
 .kb-exp-card,
 .tk-card,
 .tk-list-row,
-.tk-sidenav-row {
+.tk-sidenav-row,
+.tm-squad-card,
+.tm-human-card,
+.tm-dashed-card,
+.tm-sidenav-row,
+.tm-chief-entry,
+.tm-cli-pill,
+.tm-discover-card,
+.tm-channel-row {
   transition:
     background var(--dur-micro) var(--ease-standard),
     border-color var(--dur-micro) var(--ease-standard),
@@ -311,6 +321,7 @@
   .set2-sidebar,
   .apps-mkt-sidebar,
   .tk-sidebar,
+  .tm-sidebar,
   .rail-flyout,
   .modal-backdrop,
   .modal-card,

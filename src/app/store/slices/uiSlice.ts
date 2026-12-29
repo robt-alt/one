@@ -1,9 +1,21 @@
 import i18n from "@/i18n";
 import {
+  loadAgentShareConfigs,
+  loadAgentSquads,
+  loadBorrowedLeases,
   loadCollapsedWorkspaces,
+  loadExternalNotifChannels,
+  loadHumanMembers,
+  loadHumanTeams,
   loadPinnedFlyoutTabs,
   loadTaskDrafts,
+  saveAgentShareConfigs,
+  saveAgentSquads,
+  saveBorrowedLeases,
   saveCollapsedWorkspaces,
+  saveExternalNotifChannels,
+  saveHumanMembers,
+  saveHumanTeams,
   savePinnedFlyoutTabs,
   saveTaskDrafts,
 } from "@/app/store/persistence";
@@ -33,7 +45,14 @@ export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
   searchQuery: "",
   userProfile: loadUserProfile(),
   activeAgentId: null,
-  teamSubView: "agents",
+  teamSubView: "squads",
+  activeHumanTeamId: null,
+  agentSquads: loadAgentSquads(),
+  agentShareConfigs: loadAgentShareConfigs(),
+  borrowedLeases: loadBorrowedLeases(),
+  humanTeams: loadHumanTeams(),
+  humanMembers: loadHumanMembers(),
+  externalNotifChannels: loadExternalNotifChannels(),
   knowledgeSubView: "docs",
   knowledgeExpRootFilter: null,
   settingsNav: "general",
@@ -272,22 +291,103 @@ export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
 
   selectAgent: (agentId) =>
     set({
+      tab: "contacts",
       activeAgentId: agentId,
-      teamSubView: "agents",
+      teamSubView: "allAgents",
       mobileView: agentId ? "detail" : "list",
     }),
   setTeamSubView: (teamSubView) =>
     set({
+      tab: "contacts",
       teamSubView,
+      activeAgentId: null,
       mobileView: teamSubView === "cli" ? "detail" : "list",
+    }),
+  setActiveHumanTeamId: (activeHumanTeamId) =>
+    set({
+      tab: "contacts",
+      teamSubView: "humanTeams",
+      activeHumanTeamId,
+      activeAgentId: null,
     }),
   openTeamCliAccess: () =>
     set({
       tab: "contacts",
       teamSubView: "cli",
+      activeAgentId: null,
       mobileView: "detail",
       leftSidebarOverrideOpen: false,
     }),
+  saveAgentSquad: (squad) => {
+    const cur = get().agentSquads;
+    const exists = cur.some((s) => s.id === squad.id);
+    const next = exists ? cur.map((s) => (s.id === squad.id ? squad : s)) : [squad, ...cur];
+    saveAgentSquads(next);
+    set({ agentSquads: next });
+  },
+  deleteAgentSquad: (squadId) => {
+    const next = get().agentSquads.filter((s) => s.id !== squadId);
+    saveAgentSquads(next);
+    set({ agentSquads: next });
+  },
+  setAgentShareConfig: (cfg) => {
+    const next = { ...get().agentShareConfigs, [cfg.agentId]: cfg };
+    saveAgentShareConfigs(next);
+    set({ agentShareConfigs: next });
+  },
+  addBorrowedLease: (lease) => {
+    const cur = get().borrowedLeases.filter((l) => l.id !== lease.id);
+    const next = [lease, ...cur];
+    saveBorrowedLeases(next);
+    set({ borrowedLeases: next });
+  },
+  removeBorrowedLease: (leaseId) => {
+    const next = get().borrowedLeases.filter((l) => l.id !== leaseId);
+    saveBorrowedLeases(next);
+    set({ borrowedLeases: next });
+  },
+  saveHumanTeam: (team) => {
+    const cur = get().humanTeams;
+    const exists = cur.some((t) => t.id === team.id);
+    const next = exists ? cur.map((t) => (t.id === team.id ? team : t)) : [...cur, team];
+    saveHumanTeams(next);
+    set({ humanTeams: next });
+  },
+  deleteHumanTeam: (teamId) => {
+    const nextTeams = get().humanTeams.filter((t) => t.id !== teamId);
+    const nextMembers = get().humanMembers.filter((m) => m.teamId !== teamId);
+    saveHumanTeams(nextTeams);
+    saveHumanMembers(nextMembers);
+    set((s) => ({
+      humanTeams: nextTeams,
+      humanMembers: nextMembers,
+      activeHumanTeamId: s.activeHumanTeamId === teamId ? null : s.activeHumanTeamId,
+    }));
+  },
+  saveHumanMember: (member) => {
+    const cur = get().humanMembers;
+    const exists = cur.some((m) => m.id === member.id);
+    const next = exists ? cur.map((m) => (m.id === member.id ? member : m)) : [...cur, member];
+    saveHumanMembers(next);
+    set({ humanMembers: next });
+  },
+  deleteHumanMember: (memberId) => {
+    const next = get().humanMembers.filter((m) => m.id !== memberId);
+    saveHumanMembers(next);
+    set({ humanMembers: next });
+  },
+  saveExternalNotifChannel: (channel) => {
+    const cur = get().externalNotifChannels;
+    const exists = cur.some((c) => c.id === channel.id);
+    const next = exists ? cur.map((c) => (c.id === channel.id ? channel : c)) : [...cur, channel];
+    saveExternalNotifChannels(next);
+    set({ externalNotifChannels: next });
+  },
+  deleteExternalNotifChannel: (channelId) => {
+    const next = get().externalNotifChannels.filter((c) => c.id !== channelId);
+    saveExternalNotifChannels(next);
+    set({ externalNotifChannels: next });
+  },
   setAppsMode: (appsMode) => set({ appsMode }),
   setAppsMarketplaceType: (appsMarketplaceType) =>
     set({ tab: "apps", appsMode: "marketplace", appsMarketplaceType }),

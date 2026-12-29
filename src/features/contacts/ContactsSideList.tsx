@@ -79,7 +79,7 @@ export const ContactsSideList: React.FC<ContactsSideListProps> = ({ onItemActiva
         return (
           <div
             key={a.id}
-            className={`list-item ${teamSubView === "agents" && a.id === activeAgentId ? "active" : ""}`}
+            className={`list-item ${teamSubView !== "cli" && a.id === activeAgentId ? "active" : ""}`}
             onClick={() => {
               setTab("contacts");
               selectAgent(a.id);
