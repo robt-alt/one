@@ -113,7 +113,6 @@ export const ProjectSpaceHome: React.FC = () => {
           <div className="pspace-header-left">
             <div className="kb-hub-switcher">
               <button type="button" className="kb-hub-tab active">
-                <BookOpenIcon size={15} />
                 <span>{t("projectSpace:knowledgeHub.tabDocs")}</span>
               </button>
               <button

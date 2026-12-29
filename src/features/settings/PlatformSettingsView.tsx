@@ -19,12 +19,10 @@ export const PlatformSettingsView: React.FC = () => {
   const appUpdateState = useAppStore((s) => s.appUpdateState);
   const activeNav = useAppStore((s) => s.settingsNav);
   const pinnedFlyoutTabs = useAppStore((s) => s.pinnedFlyoutTabs);
-  const setSettingsNav = useAppStore((s) => s.setSettingsNav);
   const toggleFlyoutPinned = useAppStore((s) => s.toggleFlyoutPinned);
   const openTeamCliAccess = useAppStore((s) => s.openTeamCliAccess);
   const setRemoteTunnelStatus = useAppStore((s) => s.setRemoteTunnelStatus);
   const setRemoteNodes = useAppStore((s) => s.setRemoteNodes);
-  const refreshLocalRuntime = useAppStore((s) => s.refreshLocalRuntime);
 
   const stageRef = useRef<HTMLDivElement>(null);
   const isSidebarPinned = pinnedFlyoutTabs.includes("settings");
@@ -35,8 +33,7 @@ export const PlatformSettingsView: React.FC = () => {
       if (st.tunnel) setRemoteTunnelStatus(st.tunnel);
       if (st.nodes) setRemoteNodes(st.nodes);
     });
-    void refreshLocalRuntime(false);
-  }, [setRemoteTunnelStatus, setRemoteNodes, refreshLocalRuntime]);
+  }, [setRemoteTunnelStatus, setRemoteNodes]);
 
   useEffect(() => {
     if (stageRef.current) {
@@ -44,19 +41,17 @@ export const PlatformSettingsView: React.FC = () => {
     }
   }, [activeNav]);
 
-  // Keep onboarding SpotlightTour compatibility (`localRuntime` -> Chief/Local AI tab).
+  // Keep onboarding SpotlightTour compatibility (`localRuntime` / `providers` -> Team CLI Access).
   useEffect(() => {
     const onTourExpand = (ev: Event) => {
       const detail = (ev as CustomEvent<string>).detail;
-      if (detail === "localRuntime") {
-        setSettingsNav("secretary");
-      } else if (detail === "providers") {
+      if (detail === "localRuntime" || detail === "providers") {
         openTeamCliAccess();
       }
     };
     window.addEventListener("one:tour-expand-settings", onTourExpand);
     return () => window.removeEventListener("one:tour-expand-settings", onTourExpand);
-  }, [openTeamCliAccess, setSettingsNav]);
+  }, [openTeamCliAccess]);
 
   const currentVersion = appUpdateState?.current_version || "0.1.4";
 

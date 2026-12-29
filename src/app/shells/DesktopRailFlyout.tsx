@@ -126,22 +126,6 @@ export const DesktopRailFlyout: React.FC<DesktopRailFlyoutProps> = ({
         </button>
       );
     }
-    if (hoveredTab === "contacts") {
-      return (
-        <button
-          type="button"
-          className="rail-flyout-icon-btn"
-          title={t("common:shell.teamNewAgent")}
-          aria-label={t("common:shell.teamNewAgent")}
-          onClick={() => {
-            onClose();
-            openModal({ type: "agent", existing: null });
-          }}
-        >
-          <PlusIcon size={13} />
-        </button>
-      );
-    }
     if (hoveredTab === "messages") {
       return (
         <button

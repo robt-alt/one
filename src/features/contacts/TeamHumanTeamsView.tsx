@@ -2,12 +2,11 @@ import { useMemo, useState } from "react";
 import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
-import {
-  HumanMemberModal,
-  HumanTeamModal,
-} from "@/features/contacts/HumanTeamMemberModal";
+import { HumanMemberModal } from "@/features/contacts/HumanTeamMemberModal";
 import type { HumanMember, HumanTeam } from "@/shared/types/domain";
-import { PlusIcon, PuzzleIcon, SearchIcon } from "@/shared/ui/Icons";
+import { SearchIcon } from "@/shared/ui/Icons";
+import { copyTextToClipboard } from "@/shared/utils/clipboard";
+import { isAvatarImageUrl, resolveMediaSrc } from "@/shared/utils/media";
 
 interface TeamHumanTeamsViewProps {
   onOpenBorrowOffer: (memberId: string, offerId: string) => void;
@@ -29,16 +28,14 @@ export const TeamHumanTeamsView: React.FC<TeamHumanTeamsViewProps> = ({
   const agentShareConfigs = useAppStore((s) => s.agentShareConfigs);
   const userProfile = useAppStore((s) => s.userProfile);
   const workOrders = useAppStore((s) => s.workOrders);
-  const providers = useAppStore((s) => s.providers);
-  const agentSquads = useAppStore((s) => s.agentSquads);
-  const borrowedLeases = useAppStore((s) => s.borrowedLeases);
+  const uploadsDir = useAppStore((s) => s.uploadsDir);
 
   const setActiveHumanTeamId = useAppStore((s) => s.setActiveHumanTeamId);
   const setTeamSubView = useAppStore((s) => s.setTeamSubView);
   const openModal = useAppStore((s) => s.openModal);
+  const toast = useAppStore((s) => s.toast);
 
   const [query, setQuery] = useState("");
-  const [teamModal, setTeamModal] = useState<HumanTeam | null | "new">(null);
   const [memberModal, setMemberModal] = useState<{
     existing: HumanMember | null;
     defaultTeamId?: string;
@@ -58,7 +55,20 @@ export const TeamHumanTeamsView: React.FC<TeamHumanTeamsViewProps> = ({
     [workOrders]
   );
 
-  const renderSelfCard = () => (
+  const openCreateTeamModal = (initialMode: "create" | "join" = "create") => {
+    openModal({ type: "humanTeam", existing: null, initialMode });
+  };
+
+  const openEditTeamModal = (team: HumanTeam) => {
+    openModal({ type: "humanTeam", existing: team });
+  };
+
+  const handleCopyInviteCode = async (code: string) => {
+    await copyTextToClipboard(code);
+    toast(t("contacts:team.teamInviteCopiedToast"));
+  };
+
+  const renderSelfCard = (isJoinedTeam = false) => (
     <article className="tm-human-card is-self-card">
       <div className="tm-human-card-head">
         <div className="tm-human-identity">
@@ -69,7 +79,11 @@ export const TeamHumanTeamsView: React.FC<TeamHumanTeamsViewProps> = ({
           <div>
             <div className="tm-row-name-line">
               <strong>{userProfile.defaultNickname || t("common:labels.meShort")}</strong>
-              <span className="tm-soft-badge">{t("contacts:team.selfAdminBadge")}</span>
+              <span className="tm-soft-badge">
+                {isJoinedTeam
+                  ? t("contacts:team.selfMemberBadge")
+                  : t("contacts:team.selfAdminBadge")}
+              </span>
             </div>
             <span className="tm-human-sub">{t("contacts:team.selfRoleSub")}</span>
           </div>
@@ -88,13 +102,26 @@ export const TeamHumanTeamsView: React.FC<TeamHumanTeamsViewProps> = ({
             {mySharedAgents.map((ag) => {
               const cfg = agentShareConfigs[ag.id];
               const tint = ag.avatar_color || "#2563eb";
+              const imgAvatar = isAvatarImageUrl(ag.avatar_emoji);
               return (
                 <span key={ag.id} className="tm-member-pill">
                   <span
-                    className="tm-mini-square"
-                    style={{ color: tint, backgroundColor: `${tint}18` }}
+                    className={`tm-mini-square ${imgAvatar ? "has-img" : ""}`}
+                    style={
+                      imgAvatar
+                        ? undefined
+                        : { color: tint, backgroundColor: `${tint}18` }
+                    }
                   >
-                    {ag.name.slice(0, 1)}
+                    {imgAvatar ? (
+                      <img
+                        className="tm-avatar-img"
+                        src={resolveMediaSrc(ag.avatar_emoji, uploadsDir)}
+                        alt=""
+                      />
+                    ) : (
+                      ag.avatar_emoji || ag.name.slice(0, 1)
+                    )}
                   </span>
                   <span>{ag.name}</span>
                   <span className={`tm-borrow-mini is-${cfg?.allowFull && !cfg?.allowClone ? "full" : "clone"}`}>
@@ -114,22 +141,12 @@ export const TeamHumanTeamsView: React.FC<TeamHumanTeamsViewProps> = ({
         <button
           type="button"
           className="tm-foot-link"
-          onClick={() => setTeamSubView("myAgents")}
+          onClick={() => setTeamSubView("allAgents")}
         >
           {t("contacts:team.manageBorrowFeedbackLink")} ›
         </button>
       </div>
     </article>
-  );
-
-  const readyCliCount = useMemo(
-    () => providers.filter((p) => p.installed && p.auth_status !== "needs_auth").length,
-    [providers]
-  );
-
-  const needsAuthProvider = useMemo(
-    () => providers.find((p) => p.installed && p.auth_status === "needs_auth") || null,
-    [providers]
   );
 
   const visibleTeams = useMemo(() => {
@@ -194,6 +211,14 @@ export const TeamHumanTeamsView: React.FC<TeamHumanTeamsViewProps> = ({
 
           <button
             type="button"
+            className="tm-hdr-btn"
+            onClick={() => openCreateTeamModal("create")}
+          >
+            {t("contacts:team.createOrJoinTeamBtn")}
+          </button>
+
+          <button
+            type="button"
             className="tm-hdr-btn is-primary"
             onClick={() =>
               setMemberModal({
@@ -202,7 +227,7 @@ export const TeamHumanTeamsView: React.FC<TeamHumanTeamsViewProps> = ({
               })
             }
           >
-            + {t("contacts:team.inviteMemberBtn")}
+            {t("contacts:team.inviteMemberBtn")}
           </button>
         </div>
       </header>
@@ -211,24 +236,12 @@ export const TeamHumanTeamsView: React.FC<TeamHumanTeamsViewProps> = ({
         <div className="tm-inner">
           {visibleTeams.length === 0 ? (
             <section className="tm-section">
-              <div className="tm-human-grid">
-                {renderSelfCard()}
-                <button
-                  type="button"
-                  className="tm-dashed-card is-compact"
-                  onClick={() => setMemberModal({ existing: null })}
-                >
-                  <span className="tm-dashed-ico">
-                    <PlusIcon size={15} />
-                  </span>
-                  <strong>{t("contacts:team.dashedNewHumanTitle")}</strong>
-                  <span>{t("contacts:team.dashedNewHumanDesc")}</span>
-                </button>
-              </div>
+              <div className="tm-human-grid">{renderSelfCard(false)}</div>
             </section>
           ) : (
             visibleTeams.map((team, teamIdx) => {
               const q = query.trim().toLowerCase();
+              const isJoined = team.relation === "joined";
               const members = humanMembers.filter(
                 (m) =>
                   m.teamId === team.id &&
@@ -243,20 +256,42 @@ export const TeamHumanTeamsView: React.FC<TeamHumanTeamsViewProps> = ({
                   <div className="tm-section-head">
                     <div className="tm-section-head-left">
                       <h3>{team.name}</h3>
-                      <span className="tm-soft-badge">
-                        {t("contacts:team.peopleCount", { count: members.length })}
+                      <span className={`tm-soft-badge ${isJoined ? "is-blue" : ""}`}>
+                        {isJoined
+                          ? t("contacts:team.teamJoinedShort")
+                          : t("contacts:team.teamCreatedShort")}
                       </span>
+                      <span className="tm-soft-badge">
+                        {t("contacts:team.peopleCount", { count: members.length + 1 })}
+                      </span>
+                      {team.ownerName && isJoined && (
+                        <span className="tm-section-desc">
+                          {t("contacts:team.teamOwnerTag", { owner: team.ownerName })}
+                        </span>
+                      )}
                       {team.description && (
                         <span className="tm-section-desc">{team.description}</span>
                       )}
                     </div>
                     <div className="tm-section-head-links">
+                      {!isJoined && team.inviteCode && (
+                        <>
+                          <button
+                            type="button"
+                            className="tm-muted-link"
+                            onClick={() => void handleCopyInviteCode(team.inviteCode!)}
+                          >
+                            {t("contacts:team.copyTeamInviteBtn")}
+                          </button>
+                          <span aria-hidden="true">·</span>
+                        </>
+                      )}
                       <button
                         type="button"
                         className="tm-muted-link"
-                        onClick={() => setTeamModal(team)}
+                        onClick={() => openEditTeamModal(team)}
                       >
-                        {t("contacts:team.editLink")}
+                        {isJoined ? t("contacts:team.manageTeamLink") : t("contacts:team.editLink")}
                       </button>
                       <span aria-hidden="true">·</span>
                       <button
@@ -266,13 +301,13 @@ export const TeamHumanTeamsView: React.FC<TeamHumanTeamsViewProps> = ({
                           setMemberModal({ existing: null, defaultTeamId: team.id })
                         }
                       >
-                        + {t("contacts:team.addMemberShortBtn")}
+                        {t("contacts:team.addMemberShortBtn")}
                       </button>
                     </div>
                   </div>
 
                   <div className="tm-human-grid">
-                    {teamIdx === 0 && !activeHumanTeamId && renderSelfCard()}
+                    {(activeHumanTeamId === team.id || teamIdx === 0) && renderSelfCard(isJoined)}
                     {members.map((member) => (
                       <article key={member.id} className="tm-human-card">
                         <div className="tm-human-card-head">
@@ -367,60 +402,13 @@ export const TeamHumanTeamsView: React.FC<TeamHumanTeamsViewProps> = ({
                         </div>
                       </article>
                     ))}
-
-                    <button
-                      type="button"
-                      className="tm-dashed-card is-compact"
-                      onClick={() => setTeamModal("new")}
-                    >
-                      <span className="tm-dashed-ico">
-                        <PlusIcon size={15} />
-                      </span>
-                      <strong>{t("contacts:team.dashedNewHumanTitle")}</strong>
-                      <span>{t("contacts:team.dashedNewHumanDesc")}</span>
-                    </button>
                   </div>
                 </section>
               );
             })
           )}
-
-          {/* Bottom Bridge Banner to Agent Squads & CLI */}
-          <footer className="tm-bridge-banner">
-            <div className="tm-bridge-left">
-              <PuzzleIcon size={14} />
-              <strong>{t("contacts:team.bridgeAgentsCliTitle")}</strong>
-              <span>
-                {t("contacts:team.bridgeAgentsCliStats", {
-                  squads: agentSquads.length,
-                  agents: agents.length + borrowedLeases.length,
-                  ready: readyCliCount,
-                  totalCli: providers.length,
-                })}
-              </span>
-              {needsAuthProvider && (
-                <span className="tm-bridge-warn">
-                  · {needsAuthProvider.label} {t("contacts:team.cliReconnectTag")}
-                </span>
-              )}
-            </div>
-            <button
-              type="button"
-              className="tm-link-btn"
-              onClick={() => setTeamSubView("squads")}
-            >
-              {t("contacts:team.enterSquadsLink")} ›
-            </button>
-          </footer>
         </div>
       </div>
-
-      {teamModal !== null && (
-        <HumanTeamModal
-          existing={teamModal === "new" ? null : teamModal}
-          onClose={() => setTeamModal(null)}
-        />
-      )}
 
       {memberModal !== null && (
         <HumanMemberModal

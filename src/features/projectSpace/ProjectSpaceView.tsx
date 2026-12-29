@@ -311,14 +311,14 @@ export const ProjectSpaceView: React.FC<ProjectSpaceViewProps> = ({ rootWorkspac
             className="btn btn-sm"
             onClick={() => openCreateNode(null, "folder")}
           >
-            ＋ {t("projectSpace:newFolder")}
+            {t("projectSpace:newFolder")}
           </button>
           <button
             type="button"
             className={`btn btn-sm ${activeDoc ? "" : "btn-primary"}`}
             onClick={() => openCreateNode(null, "doc")}
           >
-            ＋ {t("projectSpace:newDoc")}
+            {t("projectSpace:newDoc")}
           </button>
         </div>
       </header>
@@ -336,14 +336,14 @@ export const ProjectSpaceView: React.FC<ProjectSpaceViewProps> = ({ rootWorkspac
               className="btn"
               onClick={() => openCreateNode(null, "folder")}
             >
-              ＋ {t("projectSpace:newFolder")}
+              {t("projectSpace:newFolder")}
             </button>
             <button
               type="button"
               className="btn btn-primary"
               onClick={() => openCreateNode(null, "doc")}
             >
-              ＋ {t("projectSpace:newDoc")}
+              {t("projectSpace:newDoc")}
             </button>
           </div>
         </div>

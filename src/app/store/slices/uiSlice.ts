@@ -77,6 +77,7 @@ export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
   collapsedWorkspaces: loadCollapsedWorkspaces(),
   activeModal: null,
   setupProviderId: null,
+  localModelsModalTab: null,
   lightboxUrl: null,
   toasts: [],
 
@@ -318,6 +319,16 @@ export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
       mobileView: "detail",
       leftSidebarOverrideOpen: false,
     }),
+  openTeamLocalModels: (tab = "gguf") =>
+    set({
+      tab: "contacts",
+      teamSubView: "cli",
+      activeAgentId: null,
+      mobileView: "detail",
+      leftSidebarOverrideOpen: false,
+      localModelsModalTab: tab,
+    }),
+  closeTeamLocalModels: () => set({ localModelsModalTab: null }),
   saveAgentSquad: (squad) => {
     const cur = get().agentSquads;
     const exists = cur.some((s) => s.id === squad.id);

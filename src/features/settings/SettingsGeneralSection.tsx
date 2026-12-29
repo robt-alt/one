@@ -6,7 +6,7 @@ import { applyLocale } from "@/i18n";
 import { ipc } from "@/shared/api/ipcClient";
 import { useFolderPicker } from "@/shared/hooks/useFolderPicker";
 import { UserAvatar } from "@/shared/ui/Avatar";
-import { CheckIcon, FolderIcon } from "@/shared/ui/Icons";
+import { CheckIcon } from "@/shared/ui/Icons";
 import { Select } from "@/shared/ui/Select";
 
 /**
@@ -222,10 +222,7 @@ export const SettingsGeneralSection: React.FC = () => {
               disabled={migrating}
               onClick={() => void handleImportLegacy()}
             >
-              <FolderIcon size={14} />
-              <span>
-                {migrating ? t("settings:migration.importing") : t("settings:migration.summaryTag")}
-              </span>
+              {migrating ? t("settings:migration.importing") : t("settings:migration.summaryTag")}
             </button>
           </div>
         </div>

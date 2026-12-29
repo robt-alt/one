@@ -217,17 +217,17 @@ export const SpotlightTour: React.FC = () => {
     }
     if (step.expandSettingsSection) {
       const section = step.expandSettingsSection;
-      if (section === "providers") {
-        useAppStore.getState().setTeamSubView("cli");
+      if (section === "providers" || section === "localRuntime") {
+        useAppStore.getState().openTeamCliAccess();
+        if (section === "localRuntime") {
+          void refreshLocalRuntime(false);
+        }
         return;
       }
       const fire = () =>
         window.dispatchEvent(new CustomEvent("one:tour-expand-settings", { detail: section }));
       fire();
       const timer = window.setTimeout(fire, 80);
-      if (section === "localRuntime") {
-        void refreshLocalRuntime(false);
-      }
       return () => window.clearTimeout(timer);
     }
     if (step.id === "firstMessage" && groupRooms.length > 0) {

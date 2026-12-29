@@ -9,7 +9,6 @@ import {
   ChevronRightIcon,
   FolderIcon,
   GlobeIcon,
-  PlusIcon,
   PuzzleIcon,
 } from "@/shared/ui/Icons";
 import { formatTimestamp } from "@/shared/utils/formatters";
@@ -187,8 +186,7 @@ export const VaultView: React.FC = () => {
               className="btn btn-primary vault-cta-btn"
               onClick={() => openModal({ type: "skill", existing: null })}
             >
-              <PlusIcon size={14} />
-              <span>{t("vault:skills.addBtn")}</span>
+              {t("vault:skills.addBtn")}
             </button>
           </div>
         </header>
@@ -213,8 +211,7 @@ export const VaultView: React.FC = () => {
                       className="btn btn-primary"
                       onClick={() => openModal({ type: "skill", existing: null })}
                     >
-                      <PlusIcon size={14} />
-                      <span>{t("vault:skills.addBtn")}</span>
+                      {t("vault:skills.addBtn")}
                     </button>
                   </div>
                 )}
@@ -396,10 +393,7 @@ export const VaultView: React.FC = () => {
             className="btn btn-primary vault-cta-btn"
             onClick={openCreateMemoryModal}
           >
-            <PlusIcon size={14} />
-            <span>
-              {activeProject ? t("vault:memories.addProjectBtn") : t("vault:memories.addBtn")}
-            </span>
+            {activeProject ? t("vault:memories.addProjectBtn") : t("vault:memories.addBtn")}
           </button>
         </div>
       </header>
@@ -564,12 +558,9 @@ export const VaultView: React.FC = () => {
                           className="btn btn-primary"
                           onClick={openCreateMemoryModal}
                         >
-                          <PlusIcon size={14} />
-                          <span>
-                            {activeProject
-                              ? t("vault:memories.addProjectBtn")
-                              : t("vault:memories.addBtn")}
-                          </span>
+                          {activeProject
+                            ? t("vault:memories.addProjectBtn")
+                            : t("vault:memories.addBtn")}
                         </button>
                       </div>
                       <div className="vault-flow-steps" aria-hidden="true">

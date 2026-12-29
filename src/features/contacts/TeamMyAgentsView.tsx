@@ -6,9 +6,9 @@ import { ipc } from "@/shared/api/ipcClient";
 import type { Agent } from "@/shared/types/domain";
 import { SearchIcon, ShieldCheckIcon } from "@/shared/ui/Icons";
 import { getAgentRoleLabel } from "@/shared/utils/agentRoles";
+import { isAvatarImageUrl, resolveMediaSrc } from "@/shared/utils/media";
 
 interface TeamMyAgentsViewProps {
-  mode: "myAgents" | "allAgents";
   onOpenCreateFromTemplate: () => void;
   onOpenBorrowModal: () => void;
 }
@@ -16,12 +16,11 @@ interface TeamMyAgentsViewProps {
 type AgentFilterTab = "all" | "owned" | "borrowed" | "shared";
 
 /**
- * 03-F · My Agents & Borrowed Agents (`我的智能体` / `全部智能体`).
+ * 03-F · All Agents & Borrowed Agents (`全部智能体`).
  * Displays real persisted `agents` (with live provider, skills, memories, and sharing toggle)
  * alongside real `borrowedLeases` with project priority lock & 1-click return/dispatch.
  */
 export const TeamMyAgentsView: React.FC<TeamMyAgentsViewProps> = ({
-  mode,
   onOpenCreateFromTemplate,
   onOpenBorrowModal,
 }) => {
@@ -34,11 +33,11 @@ export const TeamMyAgentsView: React.FC<TeamMyAgentsViewProps> = ({
   const agentSquads = useAppStore((s) => s.agentSquads);
   const agentShareConfigs = useAppStore((s) => s.agentShareConfigs);
   const borrowedLeases = useAppStore((s) => s.borrowedLeases);
+  const uploadsDir = useAppStore((s) => s.uploadsDir);
 
   const selectAgent = useAppStore((s) => s.selectAgent);
   const setAgentShareConfig = useAppStore((s) => s.setAgentShareConfig);
   const removeBorrowedLease = useAppStore((s) => s.removeBorrowedLease);
-  const openProjectVault = useAppStore((s) => s.openProjectVault);
   const setTab = useAppStore((s) => s.setTab);
   const openModal = useAppStore((s) => s.openModal);
   const toast = useAppStore((s) => s.toast);
@@ -54,11 +53,6 @@ export const TeamMyAgentsView: React.FC<TeamMyAgentsViewProps> = ({
   const wsNameById = useMemo(
     () => new Map(workspaces.map((w) => [w.id, w.name])),
     [workspaces]
-  );
-
-  const pendingExpCount = useMemo(
-    () => memories.filter((m) => m.status === "pending").length,
-    [memories]
   );
 
   const ownedAgents = useMemo(
@@ -150,11 +144,7 @@ export const TeamMyAgentsView: React.FC<TeamMyAgentsViewProps> = ({
     <div className="tm-stage one-view-enter">
       <header className="tm-page-header" data-tauri-drag-region>
         <div className="tm-page-header-left">
-          <h1>
-            {mode === "allAgents"
-              ? t("contacts:team.navAllAgents")
-              : t("contacts:team.navMyAgents")}
-          </h1>
+          <h1>{t("contacts:team.navAllAgents")}</h1>
 
           <div className="tm-filter-tabs" role="tablist">
             <button
@@ -216,47 +206,60 @@ export const TeamMyAgentsView: React.FC<TeamMyAgentsViewProps> = ({
             className="tm-hdr-btn is-primary"
             onClick={onOpenCreateFromTemplate}
           >
-            + {t("contacts:team.createAgentFromTemplateBtn")}
+            {t("contacts:team.createAgentFromTemplateBtn")}
           </button>
         </div>
       </header>
 
-      <div className="tm-scroll">
-        <div className="tm-inner">
+      <div className="tm-scroll is-fixed-stage">
+        <div className="tm-inner is-fixed-stage">
           {/* Table 1: My Created Agents */}
           {filterTab !== "borrowed" && (
-            <section className="tm-section">
+            <section
+              className={`tm-section ${visibleOwned.length > 0 ? "is-table-grow" : "is-fixed-compact"}`}
+            >
               <div className="tm-section-head">
                 <div className="tm-section-head-left">
                   <h3>{t("contacts:team.ownedAgentsHeading")}</h3>
                   <span className="tm-section-count">{visibleOwned.length}</span>
                 </div>
-                <button
-                  type="button"
-                  className="tm-link-btn"
-                  onClick={() => openProjectVault(null)}
-                >
-                  {pendingExpCount > 0
-                    ? t("contacts:team.viewExpLibPendingLink", { count: pendingExpCount })
-                    : t("contacts:team.viewExpLibLink")}{" "}
-                  ›
-                </button>
               </div>
 
               {visibleOwned.length === 0 ? (
                 <div className="tm-empty-card">
-                  <h4>{t("contacts:team.ownedEmptyTitle")}</h4>
-                  <p>{t("contacts:team.ownedEmptyDesc")}</p>
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm"
-                    onClick={onOpenCreateFromTemplate}
-                  >
-                    + {t("contacts:team.createAgentFromTemplateBtn")}
-                  </button>
+                  {ownedAgents.length === 0 ? (
+                    <>
+                      <h4>{t("contacts:team.ownedEmptyTitle")}</h4>
+                      <p>{t("contacts:team.ownedEmptyDesc")}</p>
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        onClick={onOpenCreateFromTemplate}
+                      >
+                        {t("contacts:team.createAgentFromTemplateBtn")}
+                      </button>
+                    </>
+                  ) : filterTab === "shared" && !query.trim() ? (
+                    <>
+                      <h4>{t("contacts:team.sharedEmptyTitle")}</h4>
+                      <p>{t("contacts:team.sharedEmptyDesc")}</p>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => setFilterTab("owned")}
+                      >
+                        {t("contacts:team.viewOwnedBtn")}
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <h4>{t("contacts:team.filterNoMatchTitle")}</h4>
+                      <p>{t("contacts:team.filterNoMatchDesc")}</p>
+                    </>
+                  )}
                 </div>
               ) : (
-                <div className="tm-table-card">
+                <div className="tm-table-card is-scroll-card">
                   <div className="tm-table-head is-owned">
                     <span>{t("contacts:team.colAgentTemplate")}</span>
                     <span>{t("contacts:team.colEngineCapability")}</span>
@@ -265,6 +268,7 @@ export const TeamMyAgentsView: React.FC<TeamMyAgentsViewProps> = ({
                     <span className="is-right">{t("contacts:team.colActions")}</span>
                   </div>
 
+                  <div className="tm-table-body">
                   {visibleOwned.map((ag) => {
                     const prov = providers.find((p) => p.id === ag.provider);
                     const skillCnt =
@@ -288,13 +292,25 @@ export const TeamMyAgentsView: React.FC<TeamMyAgentsViewProps> = ({
                           onClick={() => selectAgent(ag.id)}
                         >
                           <span
-                            className="tm-pastel-tile"
-                            style={{
-                              color: ag.avatar_color || "#2563eb",
-                              backgroundColor: `${ag.avatar_color || "#2563eb"}16`,
-                            }}
+                            className={`tm-pastel-tile ${isAvatarImageUrl(ag.avatar_emoji) ? "has-img" : ""}`}
+                            style={
+                              isAvatarImageUrl(ag.avatar_emoji)
+                                ? undefined
+                                : {
+                                    color: ag.avatar_color || "#3366cc",
+                                    backgroundColor: `${ag.avatar_color || "#3366cc"}16`,
+                                  }
+                            }
                           >
-                            {ag.name.slice(0, 1)}
+                            {isAvatarImageUrl(ag.avatar_emoji) ? (
+                              <img
+                                className="tm-avatar-img"
+                                src={resolveMediaSrc(ag.avatar_emoji, uploadsDir)}
+                                alt=""
+                              />
+                            ) : (
+                              ag.avatar_emoji || ag.name.slice(0, 1)
+                            )}
                           </span>
                           <div className="tm-row-identity-copy">
                             <div className="tm-row-name-line">
@@ -387,6 +403,7 @@ export const TeamMyAgentsView: React.FC<TeamMyAgentsViewProps> = ({
                       </div>
                     );
                   })}
+                  </div>
                 </div>
               )}
             </section>
@@ -394,16 +411,21 @@ export const TeamMyAgentsView: React.FC<TeamMyAgentsViewProps> = ({
 
           {/* Table 2: Borrowed Agents */}
           {filterTab !== "owned" && filterTab !== "shared" && (
-            <section className="tm-section">
+            <section
+              className={`tm-section ${
+                visibleLeases.length === 0
+                  ? "is-fixed-compact"
+                  : filterTab === "borrowed"
+                    ? "is-table-grow"
+                    : "is-table-secondary"
+              }`}
+            >
               <div className="tm-section-head">
                 <div className="tm-section-head-left">
                   <h3>{t("contacts:team.borrowedAgentsHeading")}</h3>
                   <span className="tm-section-count">{visibleLeases.length}</span>
                   <span className="tm-section-desc">{t("contacts:team.borrowedDescNote")}</span>
                 </div>
-                <button type="button" className="tm-link-btn" onClick={onOpenBorrowModal}>
-                  + {t("contacts:team.borrowMoreLink")} ›
-                </button>
               </div>
 
               {visibleLeases.length === 0 ? (
@@ -414,7 +436,7 @@ export const TeamMyAgentsView: React.FC<TeamMyAgentsViewProps> = ({
                   </button>
                 </div>
               ) : (
-                <div className="tm-table-card">
+                <div className="tm-table-card is-scroll-card">
                   <div className="tm-table-head is-borrowed">
                     <span>{t("contacts:team.colBorrowedAgent")}</span>
                     <span>{t("contacts:team.colBorrowMode")}</span>
@@ -423,6 +445,7 @@ export const TeamMyAgentsView: React.FC<TeamMyAgentsViewProps> = ({
                     <span className="is-right">{t("contacts:team.colActions")}</span>
                   </div>
 
+                  <div className="tm-table-body">
                   {visibleLeases.map((lease) => {
                     const ag = agentById.get(lease.agentId);
                     const wsName =
@@ -433,8 +456,8 @@ export const TeamMyAgentsView: React.FC<TeamMyAgentsViewProps> = ({
                           <span
                             className="tm-pastel-tile"
                             style={{
-                              color: ag?.avatar_color || "#2563eb",
-                              backgroundColor: `${ag?.avatar_color || "#2563eb"}16`,
+                              color: ag?.avatar_color || "#3366cc",
+                              backgroundColor: `${ag?.avatar_color || "#3366cc"}16`,
                             }}
                           >
                             {(ag?.name || lease.sourceMemberName).slice(0, 1)}
@@ -522,6 +545,7 @@ export const TeamMyAgentsView: React.FC<TeamMyAgentsViewProps> = ({
                       </div>
                     );
                   })}
+                  </div>
                 </div>
               )}
             </section>

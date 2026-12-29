@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
 import { ipc } from "@/shared/api/ipcClient";
 import type { Memory, MemoryReviewAction } from "@/shared/types/domain";
-import { ArrowUpRightIcon, BookOpenIcon, SearchIcon } from "@/shared/ui/Icons";
+import { ArrowUpRightIcon, SearchIcon } from "@/shared/ui/Icons";
 import { ToggleSwitch } from "@/shared/ui/ToggleSwitch";
 import { formatTimestamp } from "@/shared/utils/formatters";
 
@@ -170,7 +170,6 @@ export const KnowledgeExperienceView: React.FC = () => {
                 className="kb-hub-tab"
                 onClick={() => setKnowledgeSubView("docs", null)}
               >
-                <BookOpenIcon size={15} />
                 <span>{t("projectSpace:knowledgeHub.tabDocs")}</span>
               </button>
               <button type="button" className="kb-hub-tab active">

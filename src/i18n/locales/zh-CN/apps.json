@@ -3,7 +3,7 @@
   "deviceStatus": "本机已安装 {{count}} 项",
   "searchPlaceholder": "搜已安装插件或 Skill…",
   "marketplaceBtn": "应用市场",
-  "addExtensionBtn": "+ 新建 Skill",
+  "addExtensionBtn": "新建 Skill",
   "tabs": {
     "all": "全部 {{count}}",
     "plugins": "插件 {{count}}",

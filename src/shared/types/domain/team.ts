@@ -1,7 +1,8 @@
 export type TeamSubView =
   | "squads"
-  | "myAgents"
   | "allAgents"
+  | "memberAllAgents"
+  | "memberSquads"
   | "humanTeams"
   | "cli"
   | "notifications";
@@ -12,6 +13,7 @@ export interface AgentSquad {
   description: string;
   avatarText: string;
   avatarColor: string;
+  avatarUrl?: string;
   memberAgentIds: string[];
   workspaceIds: string[];
   createdAt: number;
@@ -42,11 +44,16 @@ export interface BorrowedAgentLease {
   createdAt: number;
 }
 
+export type HumanTeamRelation = "created" | "joined";
+
 export interface HumanTeam {
   id: string;
   name: string;
   description: string;
   workspaceIds: string[];
+  relation?: HumanTeamRelation;
+  inviteCode?: string;
+  ownerName?: string;
   createdAt: number;
 }
 

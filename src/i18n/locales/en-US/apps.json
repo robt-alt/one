@@ -3,7 +3,7 @@
   "deviceStatus": "{{count}} installed on this device",
   "searchPlaceholder": "Search installed plugins or Skills…",
   "marketplaceBtn": "Marketplace",
-  "addExtensionBtn": "+ New Skill",
+  "addExtensionBtn": "New Skill",
   "tabs": {
     "all": "All {{count}}",
     "plugins": "Plugins {{count}}",

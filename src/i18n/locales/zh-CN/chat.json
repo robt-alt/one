@@ -610,7 +610,7 @@
       "childrenLabel": "延伸文档",
       "linkParentBtn": "关联上游",
       "editLinkBtn": "修改关联",
-      "deriveNewBtn": "+ 延伸新建",
+      "deriveNewBtn": "延伸新建",
       "parentNone": "不关联上游文档",
       "parentUpdatedToast": "已更新上游文档关联",
       "parentClearedToast": "已取消上游文档关联",

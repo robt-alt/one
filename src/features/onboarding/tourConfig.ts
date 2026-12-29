@@ -60,7 +60,7 @@ export const OUTER_TOUR_STEPS: readonly TourStepConfig[] = [
   },
   {
     id: "admin",
-    tab: "settings",
+    tab: "contacts",
     target: "settings-local-runtime",
     expandSettingsSection: "localRuntime",
     padding: 0,

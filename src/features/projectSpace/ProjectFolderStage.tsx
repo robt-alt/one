@@ -49,14 +49,14 @@ export const ProjectFolderStage: React.FC<ProjectFolderStageProps> = ({
                 className="btn btn-sm"
                 onClick={() => onCreateChild(folder.id, "doc")}
               >
-                ＋ {t("projectSpace:newChildDoc")}
+                {t("projectSpace:newChildDoc")}
               </button>
               <button
                 type="button"
                 className="btn btn-sm"
                 onClick={() => onCreateChild(folder.id, "folder")}
               >
-                ＋ {t("projectSpace:newChildFolder")}
+                {t("projectSpace:newChildFolder")}
               </button>
             </>
           )}
@@ -113,14 +113,14 @@ export const ProjectFolderStage: React.FC<ProjectFolderStageProps> = ({
                       className="btn btn-sm"
                       onClick={() => onCreateChild(folder.id, "folder")}
                     >
-                      ＋ {t("projectSpace:newChildFolder")}
+                      {t("projectSpace:newChildFolder")}
                     </button>
                     <button
                       type="button"
                       className="btn btn-primary btn-sm"
                       onClick={() => onCreateChild(folder.id, "doc")}
                     >
-                      ＋ {t("projectSpace:newChildDoc")}
+                      {t("projectSpace:newChildDoc")}
                     </button>
                   </div>
                 </div>

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
@@ -16,9 +16,10 @@ import {
   isBuiltInRolePrompt,
   normalizeAgentRoleKey,
 } from "@/shared/utils/agentRoles";
+import { isAvatarImageUrl, readFileAsBase64 } from "@/shared/utils/media";
 
 interface AgentModalProps {
-  existing: Agent | null;
+  existing: Agent;
   onClose: () => void;
 }
 
@@ -35,7 +36,7 @@ export const AgentModal: React.FC<AgentModalProps> = ({ existing, onClose }) => 
   );
 
   const [nodeId, setNodeId] = useState(() =>
-    existing?.node_id && existing.node_id !== "local" ? existing.node_id : ""
+    existing.node_id && existing.node_id !== "local" ? existing.node_id : ""
   );
 
   const selectedRemoteNode = useMemo(
@@ -105,29 +106,40 @@ export const AgentModal: React.FC<AgentModalProps> = ({ existing, onClose }) => 
     return opts;
   }, [remoteEdgeNodes, nodeId, t]);
 
-  const [name, setName] = useState(existing?.name || "");
-  const [title, setTitle] = useState(() => normalizeAgentRoleKey(existing?.title));
-  const [personality, setPersonality] = useState(existing?.personality || "");
+  const [name, setName] = useState(existing.name || "");
+  const [title, setTitle] = useState(() => normalizeAgentRoleKey(existing.title));
+  const [personality, setPersonality] = useState(existing.personality || "");
   const [provider, setProvider] = useState(
-    () => existing?.provider || providers.find((p) => p.available)?.id || ""
+    () => existing.provider || providers.find((p) => p.available)?.id || ""
   );
-
-  useEffect(() => {
-    if (!existing && selectableProviders.length > 0 && !selectableProviders.some((p) => p.id === provider)) {
-      setProvider(selectableProviders[0].id);
-    }
-  }, [existing, selectableProviders, provider]);
-  const [sandboxMode, setSandboxMode] = useState(existing?.sandbox_mode || "safe");
-  const [model, setModel] = useState(existing?.model || "");
-  const [effort, setEffort] = useState(existing?.reasoning_effort || "");
-  const [emoji, setEmoji] = useState(existing?.avatar_emoji || "🤖");
-  const [color, setColor] = useState(existing?.avatar_color || "#1456f0");
-  const [rolePrompt, setRolePrompt] = useState(() =>
-    existing ? existing.role_prompt || "" : getAgentRoleDefaultPrompt(title, t)
-  );
-  const [enabledSkills, setEnabledSkills] = useState<string[]>(existing?.enabled_skills || []);
+  const [sandboxMode, setSandboxMode] = useState(existing.sandbox_mode || "safe");
+  const [model, setModel] = useState(existing.model || "");
+  const [effort, setEffort] = useState(existing.reasoning_effort || "");
+  const [emoji, setEmoji] = useState(existing.avatar_emoji || "🤖");
+  const [color, setColor] = useState(existing.avatar_color || "#1456f0");
+  const [rolePrompt, setRolePrompt] = useState(() => existing.role_prompt || "");
+  const [enabledSkills, setEnabledSkills] = useState<string[]>(existing.enabled_skills || []);
   const [showAvatarPanel, setShowAvatarPanel] = useState(false);
+  const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const [saving, setSaving] = useState(false);
+  const avatarFileInputRef = useRef<HTMLInputElement>(null);
+
+  const handleUploadAvatar = async (file: File) => {
+    if (file.size > 5 * 1024 * 1024) {
+      toast(t("contacts:team.avatarFileTooLarge"));
+      return;
+    }
+    setUploadingAvatar(true);
+    try {
+      const b64 = await readFileAsBase64(file);
+      const att = await ipc.uploadFileBytes(file.name, b64, file.type);
+      setEmoji(att.url);
+    } catch (e) {
+      toast((e as Error).message);
+    } finally {
+      setUploadingAvatar(false);
+    }
+  };
 
   const currentRoleDefaultPrompt = getAgentRoleDefaultPrompt(title, t);
   const isUsingDefaultPrompt =
@@ -193,13 +205,8 @@ export const AgentModal: React.FC<AgentModalProps> = ({ existing, onClose }) => 
         enabled_skills: enabledSkills,
         node_id: nodeId,
       };
-      if (existing) {
-        await ipc.updateAgent(existing.id, payload);
-        toast(t("contacts:modal.updated", { name: cleanName }));
-      } else {
-        await ipc.createAgent(payload);
-        toast(t("contacts:modal.created", { name: cleanName }));
-      }
+      await ipc.updateAgent(existing.id, payload);
+      toast(t("contacts:modal.updated", { name: cleanName }));
       onClose();
     } catch (e) {
       toast((e as Error).message);
@@ -210,7 +217,7 @@ export const AgentModal: React.FC<AgentModalProps> = ({ existing, onClose }) => 
 
   return (
     <Modal
-      title={existing ? t("contacts:modal.editTitle") : t("contacts:modal.createTitle")}
+      title={t("contacts:modal.editTitle")}
       onClose={onClose}
       footer={
         <>
@@ -224,7 +231,7 @@ export const AgentModal: React.FC<AgentModalProps> = ({ existing, onClose }) => 
             disabled={saving || !provider}
             onClick={() => void submit()}
           >
-            {existing ? t("contacts:modal.submitSave") : t("contacts:modal.submitCreate")}
+            {t("contacts:modal.submitSave")}
           </button>
         </>
       }
@@ -266,9 +273,55 @@ export const AgentModal: React.FC<AgentModalProps> = ({ existing, onClose }) => 
       </div>
 
       {showAvatarPanel && (
-        <div style={{ padding: 12, background: "var(--bg-side)", borderRadius: 10 }}>
+        <div
+          style={{
+            padding: 12,
+            background: "var(--bg-side)",
+            borderRadius: 10,
+            display: "flex",
+            flexDirection: "column",
+            gap: 10,
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+            <span style={{ fontSize: 12, fontWeight: 600, color: "var(--text-sub)" }}>
+              {t("contacts:team.avatarPickerIconLabel")}
+            </span>
+            <div style={{ display: "inline-flex", gap: 8 }}>
+              <input
+                ref={avatarFileInputRef}
+                type="file"
+                accept="image/*"
+                style={{ display: "none" }}
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) void handleUploadAvatar(file);
+                  e.target.value = "";
+                }}
+              />
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={uploadingAvatar}
+                onClick={() => avatarFileInputRef.current?.click()}
+              >
+                {uploadingAvatar
+                  ? t("contacts:team.uploadingAvatarBtn")
+                  : t("contacts:team.uploadAvatarBtn")}
+              </button>
+              {isAvatarImageUrl(emoji) && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setEmoji(name.trim().slice(0, 1) || "🤖")}
+                >
+                  {t("contacts:team.clearAvatarImageBtn")}
+                </button>
+              )}
+            </div>
+          </div>
           <AvatarPicker
-            emoji={emoji}
+            emoji={isAvatarImageUrl(emoji) ? "" : emoji}
             color={color}
             onEmojiChange={setEmoji}
             onColorChange={setColor}

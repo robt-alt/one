@@ -90,7 +90,9 @@ export type ActiveModal =
       };
     }
   | { type: "promoteRoomDoc"; roomDoc: RoomDoc; room: Room }
-  | { type: "agent"; existing: Agent | null }
+  | { type: "agent"; existing: Agent }
+  | { type: "agentTemplate" }
+  | { type: "humanTeam"; existing: HumanTeam | null; initialMode?: "create" | "join" }
   | { type: "createGroup"; initialWorkspaceId?: string }
   | { type: "addMembers"; roomId: string }
   | { type: "memberDetail"; roomId: string; agentId: string }
@@ -188,6 +190,7 @@ export interface UiSlice {
   collapsedWorkspaces: string[];
   activeModal: ActiveModal;
   setupProviderId: string | null;
+  localModelsModalTab: "gguf" | "ollama" | null;
   lightboxUrl: string | null;
   toasts: ToastItem[];
 
@@ -225,6 +228,8 @@ export interface UiSlice {
   setTeamSubView: (view: TeamSubView) => void;
   setActiveHumanTeamId: (teamId: string | null) => void;
   openTeamCliAccess: () => void;
+  openTeamLocalModels: (tab?: "gguf" | "ollama") => void;
+  closeTeamLocalModels: () => void;
   saveAgentSquad: (squad: AgentSquad) => void;
   deleteAgentSquad: (squadId: string) => void;
   setAgentShareConfig: (cfg: AgentShareConfig) => void;

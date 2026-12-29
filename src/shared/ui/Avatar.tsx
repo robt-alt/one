@@ -2,7 +2,7 @@ import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
 import type { Agent, Room } from "@/shared/types/domain";
-import { resolveMediaSrc } from "@/shared/utils/media";
+import { isAvatarImageUrl, resolveMediaSrc } from "@/shared/utils/media";
 import type { UserProfile } from "@/shared/utils/userProfile";
 
 interface AgentAvatarProps {
@@ -16,7 +16,16 @@ export const AgentAvatar: React.FC<AgentAvatarProps> = ({
   color = "#1456f0",
   size = "md",
 }) => {
+  const uploadsDir = useAppStore((s) => s.uploadsDir);
   const sizeCls = size === "md" ? "" : size;
+  if (isAvatarImageUrl(emoji)) {
+    const src = resolveMediaSrc(emoji, uploadsDir);
+    return (
+      <div className={`avatar ${sizeCls}`} style={{ backgroundColor: "#ebedf0" }}>
+        <img className="avatar-img" src={src} alt="" />
+      </div>
+    );
+  }
   return (
     <div className={`avatar ${sizeCls}`} style={{ backgroundColor: color || "#1456f0" }}>
       {emoji || "🤖"}
@@ -114,9 +123,21 @@ export const RoomAvatar: React.FC<RoomAvatarProps> = ({ room, size = "md" }) => 
         <div
           key={idx}
           className="avatar-group-cell"
-          style={{ backgroundColor: m.avatar_color || "#1456f0" }}
+          style={{
+            backgroundColor: isAvatarImageUrl(m.avatar_emoji)
+              ? "#ebedf0"
+              : m.avatar_color || "#1456f0",
+          }}
         >
-          {m.avatar_emoji || "🤖"}
+          {isAvatarImageUrl(m.avatar_emoji) ? (
+            <img
+              className="avatar-img"
+              src={resolveMediaSrc(m.avatar_emoji, uploadsDir)}
+              alt=""
+            />
+          ) : (
+            m.avatar_emoji || "🤖"
+          )}
         </div>
       ))}
     </div>

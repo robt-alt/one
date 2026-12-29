@@ -7,45 +7,145 @@ import type {
   HumanSharedAgentOffer,
   HumanTeam,
 } from "@/shared/types/domain";
-import { PlusIcon } from "@/shared/ui/Icons";
 import { Modal } from "@/shared/ui/Modal";
 import { Select } from "@/shared/ui/Select";
 import { getAgentRoleOptions } from "@/shared/utils/agentRoles";
+import { copyTextToClipboard } from "@/shared/utils/clipboard";
+
+function generateTeamInviteCode(): string {
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const part = () =>
+    Array.from({ length: 4 }, () => alphabet[Math.floor(Math.random() * alphabet.length)]).join("");
+  return `ONE-${part()}-${part()}`;
+}
+
+function inferJoinedTeamName(codeOrUrl: string, fallbackPrefix: string): string {
+  const clean = codeOrUrl.trim();
+  try {
+    if (clean.startsWith("http://") || clean.startsWith("https://")) {
+      const u = new URL(clean);
+      const seg = u.pathname.split("/").filter(Boolean).pop();
+      if (seg) return `${fallbackPrefix} · ${seg.slice(0, 14)}`;
+      return `${fallbackPrefix} · ${u.hostname}`;
+    }
+  } catch {
+    // ignore URL parse error and fall through to code snippet
+  }
+  const shortCode = clean.replace(/^ONE-/i, "").slice(0, 12);
+  return shortCode ? `${fallbackPrefix} · ${shortCode}` : fallbackPrefix;
+}
 
 interface HumanTeamModalProps {
   existing: HumanTeam | null;
+  initialMode?: "create" | "join";
   onClose: () => void;
 }
 
-export const HumanTeamModal: React.FC<HumanTeamModalProps> = ({ existing, onClose }) => {
+export const HumanTeamModal: React.FC<HumanTeamModalProps> = ({
+  existing,
+  initialMode = "create",
+  onClose,
+}) => {
   const { t } = useTranslation(["contacts", "common"]);
+  const humanTeams = useAppStore((s) => s.humanTeams);
   const saveHumanTeam = useAppStore((s) => s.saveHumanTeam);
   const deleteHumanTeam = useAppStore((s) => s.deleteHumanTeam);
+  const setActiveHumanTeamId = useAppStore((s) => s.setActiveHumanTeamId);
   const toast = useAppStore((s) => s.toast);
 
+  const isExistingJoined = existing?.relation === "joined";
+  const [mode, setMode] = useState<"create" | "join">(
+    existing ? (isExistingJoined ? "join" : "create") : initialMode
+  );
   const [name, setName] = useState(existing?.name || "");
   const [description, setDescription] = useState(existing?.description || "");
+  const [inviteCode, setInviteCode] = useState(
+    () => existing?.inviteCode || (existing && !isExistingJoined ? generateTeamInviteCode() : "")
+  );
+  const [ownerName, setOwnerName] = useState(existing?.ownerName || "");
+
+  const handleCopyInvite = async () => {
+    const code = inviteCode.trim();
+    if (!code) return;
+    await copyTextToClipboard(code);
+    toast(t("contacts:team.teamInviteCopiedToast"));
+  };
 
   const handleSave = () => {
+    if (!existing && mode === "join") {
+      const cleanInvite = inviteCode.trim();
+      if (!cleanInvite) {
+        toast(t("contacts:team.joinCodeRequired"));
+        return;
+      }
+      const dup = humanTeams.find(
+        (tm) => tm.inviteCode && tm.inviteCode.trim().toLowerCase() === cleanInvite.toLowerCase()
+      );
+      if (dup) {
+        toast(t("contacts:team.teamAlreadyJoinedToast", { name: dup.name }));
+        setActiveHumanTeamId(dup.id);
+        onClose();
+        return;
+      }
+      const resolvedName =
+        name.trim() || inferJoinedTeamName(cleanInvite, t("contacts:team.joinedTeamFallbackName"));
+      const id = `hteam_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      saveHumanTeam({
+        id,
+        name: resolvedName,
+        description: description.trim(),
+        workspaceIds: [],
+        relation: "joined",
+        inviteCode: cleanInvite,
+        ownerName: ownerName.trim() || undefined,
+        createdAt: Math.floor(Date.now() / 1000),
+      });
+      setActiveHumanTeamId(id);
+      toast(t("contacts:team.humanTeamJoinedToast", { name: resolvedName }));
+      onClose();
+      return;
+    }
+
     const clean = name.trim();
     if (!clean) {
       toast(t("contacts:team.humanTeamNameRequired"));
       return;
     }
+    const id = existing?.id || `hteam_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const relation = existing?.relation || "created";
+    const resolvedInvite =
+      relation === "created"
+        ? inviteCode.trim() || generateTeamInviteCode()
+        : inviteCode.trim() || existing?.inviteCode;
+
     saveHumanTeam({
-      id: existing?.id || `hteam_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      id,
       name: clean,
       description: description.trim(),
       workspaceIds: existing?.workspaceIds || [],
+      relation,
+      inviteCode: resolvedInvite,
+      ownerName: ownerName.trim() || undefined,
       createdAt: existing?.createdAt || Math.floor(Date.now() / 1000),
     });
+    if (!existing) {
+      setActiveHumanTeamId(id);
+    }
     toast(t("contacts:team.humanTeamSavedToast", { name: clean }));
     onClose();
   };
 
   return (
     <Modal
-      title={existing ? t("contacts:team.editHumanTeamTitle") : t("contacts:team.newHumanTeamTitle")}
+      title={
+        existing
+          ? isExistingJoined
+            ? t("contacts:team.manageJoinedTeamTitle")
+            : t("contacts:team.editHumanTeamTitle")
+          : mode === "join"
+            ? t("contacts:team.joinHumanTeamTitle")
+            : t("contacts:team.newHumanTeamTitle")
+      }
       size="compact"
       onClose={onClose}
       footer={
@@ -57,11 +157,15 @@ export const HumanTeamModal: React.FC<HumanTeamModalProps> = ({ existing, onClos
                 className="btn btn-danger-ghost"
                 onClick={() => {
                   deleteHumanTeam(existing.id);
-                  toast(t("contacts:team.humanTeamDeletedToast", { name: existing.name }));
+                  toast(
+                    isExistingJoined
+                      ? t("contacts:team.humanTeamLeftToast", { name: existing.name })
+                      : t("contacts:team.humanTeamDeletedToast", { name: existing.name })
+                  );
                   onClose();
                 }}
               >
-                {t("common:actions.delete")}
+                {isExistingJoined ? t("contacts:team.leaveTeamBtn") : t("common:actions.delete")}
               </button>
             )}
           </div>
@@ -70,32 +174,114 @@ export const HumanTeamModal: React.FC<HumanTeamModalProps> = ({ existing, onClos
               {t("common:actions.cancel")}
             </button>
             <button type="button" className="btn btn-primary" onClick={handleSave}>
-              {t("contacts:modal.submitSave")}
+              {!existing && mode === "join"
+                ? t("contacts:team.joinTeamSubmitBtn")
+                : !existing
+                  ? t("contacts:team.createTeamSubmitBtn")
+                  : t("contacts:modal.submitSave")}
             </button>
           </div>
         </div>
       }
     >
       <div className="tm-form-stack">
-        <div className="field">
-          <label className="field-label-text">{t("contacts:team.humanTeamNameLabel")}</label>
-          <input
-            type="text"
-            autoFocus
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder={t("contacts:team.humanTeamNamePlaceholder")}
-          />
-        </div>
-        <div className="field">
-          <label className="field-label-text">{t("contacts:team.humanTeamDescLabel")}</label>
-          <input
-            type="text"
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            placeholder={t("contacts:team.humanTeamDescPlaceholder")}
-          />
-        </div>
+        {!existing && (
+          <div className="tm-mode-seg" role="tablist">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === "create"}
+              className={`tm-mode-seg-btn ${mode === "create" ? "active" : ""}`}
+              onClick={() => setMode("create")}
+            >
+              {t("contacts:team.tabCreateTeam")}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === "join"}
+              className={`tm-mode-seg-btn ${mode === "join" ? "active" : ""}`}
+              onClick={() => setMode("join")}
+            >
+              {t("contacts:team.tabJoinTeam")}
+            </button>
+          </div>
+        )}
+
+        {(!existing && mode === "join") || isExistingJoined ? (
+          <>
+            <div className="field">
+              <label className="field-label-text">{t("contacts:team.joinCodeLabel")}</label>
+              <input
+                type="text"
+                autoFocus={!existing}
+                readOnly={Boolean(existing)}
+                value={inviteCode}
+                onChange={(e) => setInviteCode(e.target.value)}
+                placeholder={t("contacts:team.joinCodePlaceholder")}
+              />
+            </div>
+            <div className="field">
+              <label className="field-label-text">
+                {existing
+                  ? t("contacts:team.humanTeamNameLabel")
+                  : t("contacts:team.joinTeamAliasLabel")}
+              </label>
+              <input
+                type="text"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder={t("contacts:team.humanTeamNamePlaceholder")}
+              />
+            </div>
+            <div className="field">
+              <label className="field-label-text">{t("contacts:team.joinTeamOwnerLabel")}</label>
+              <input
+                type="text"
+                value={ownerName}
+                onChange={(e) => setOwnerName(e.target.value)}
+                placeholder={t("contacts:team.joinTeamOwnerPlaceholder")}
+              />
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="field">
+              <label className="field-label-text">{t("contacts:team.humanTeamNameLabel")}</label>
+              <input
+                type="text"
+                autoFocus
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder={t("contacts:team.humanTeamNamePlaceholder")}
+              />
+            </div>
+            <div className="field">
+              <label className="field-label-text">{t("contacts:team.humanTeamDescLabel")}</label>
+              <input
+                type="text"
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                placeholder={t("contacts:team.humanTeamDescPlaceholder")}
+              />
+            </div>
+            {existing && inviteCode && (
+              <div className="field">
+                <label className="field-label-text">{t("contacts:team.shareTeamInviteLabel")}</label>
+                <div className="tm-invite-code-row">
+                  <code className="tm-invite-code-val">{inviteCode}</code>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => void handleCopyInvite()}
+                  >
+                    {t("contacts:team.copyTeamInviteBtn")}
+                  </button>
+                </div>
+              </div>
+            )}
+          </>
+        )}
       </div>
     </Modal>
   );
@@ -303,8 +489,7 @@ export const HumanMemberModal: React.FC<HumanMemberModalProps> = ({
           <div className="tm-offers-head">
             <span className="field-label-text">{t("contacts:team.memberSharedAgentsLabel")}</span>
             <button type="button" className="tm-link-btn" onClick={addSharedOffer}>
-              <PlusIcon size={11.5} />
-              <span>{t("contacts:team.addSharedOfferBtn")}</span>
+              {t("contacts:team.addSharedOfferBtn")}
             </button>
           </div>
 

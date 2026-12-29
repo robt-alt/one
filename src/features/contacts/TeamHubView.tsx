@@ -2,12 +2,12 @@ import { useState } from "react";
 import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
-import { AgentTemplateModal } from "@/features/contacts/AgentTemplateModal";
 import { BorrowAgentModal } from "@/features/contacts/BorrowAgentModal";
 import { ContactDetail } from "@/features/contacts/ContactDetail";
 import { TeamCliAccessView } from "@/features/contacts/TeamCliAccessView";
 import { TeamExternalNotifView } from "@/features/contacts/TeamExternalNotifView";
 import { TeamHumanTeamsView } from "@/features/contacts/TeamHumanTeamsView";
+import { TeamMemberAgentsView } from "@/features/contacts/TeamMemberAgentsView";
 import { TeamMyAgentsView } from "@/features/contacts/TeamMyAgentsView";
 import { TeamSideNav } from "@/features/contacts/TeamSideNav";
 import { TeamSquadsView } from "@/features/contacts/TeamSquadsView";
@@ -31,7 +31,6 @@ export const TeamHubView: React.FC = () => {
   const setActiveHumanTeamId = useAppStore((s) => s.setActiveHumanTeamId);
   const openModal = useAppStore((s) => s.openModal);
 
-  const [templateModalOpen, setTemplateModalOpen] = useState(false);
   const [borrowModal, setBorrowModal] = useState<{
     memberId?: string;
     offerId?: string;
@@ -42,7 +41,7 @@ export const TeamHubView: React.FC = () => {
   const activeAgent = activeAgentId ? agents.find((a) => a.id === activeAgentId) || null : null;
 
   const renderStage = () => {
-    if (activeAgent && (teamSubView === "allAgents" || teamSubView === "myAgents")) {
+    if (activeAgent && teamSubView === "allAgents") {
       return (
         <div className="tm-stage one-view-enter">
           <header className="tm-topbar" data-tauri-drag-region>
@@ -53,7 +52,7 @@ export const TeamHubView: React.FC = () => {
                 onClick={() => selectAgent(null)}
               >
                 <ArrowLeftIcon size={14.5} />
-                <span>{t("contacts:team.navMyAgents")}</span>
+                <span>{t("contacts:team.navAllAgents")}</span>
               </button>
               <span className="tk-crumb-sep" aria-hidden="true">
                 /
@@ -79,12 +78,19 @@ export const TeamHubView: React.FC = () => {
             onOpenBorrowOffer={(memberId, offerId) => setBorrowModal({ memberId, offerId })}
           />
         );
-      case "myAgents":
+      case "memberAllAgents":
+      case "memberSquads":
+        return (
+          <TeamMemberAgentsView
+            mode={teamSubView}
+            onOpenBorrowOffer={(memberId, offerId) => setBorrowModal({ memberId, offerId })}
+            onGoHumanTeams={() => setActiveHumanTeamId(null)}
+          />
+        );
       case "allAgents":
         return (
           <TeamMyAgentsView
-            mode={teamSubView}
-            onOpenCreateFromTemplate={() => setTemplateModalOpen(true)}
+            onOpenCreateFromTemplate={() => openModal({ type: "agentTemplate" })}
             onOpenBorrowModal={() => setBorrowModal({})}
           />
         );
@@ -92,7 +98,7 @@ export const TeamHubView: React.FC = () => {
       default:
         return (
           <TeamSquadsView
-            onOpenCreateFromTemplate={() => setTemplateModalOpen(true)}
+            onOpenCreateFromTemplate={() => openModal({ type: "agentTemplate" })}
           />
         );
     }
@@ -115,20 +121,14 @@ export const TeamHubView: React.FC = () => {
             </button>
           </div>
           <TeamSideNav
-            onOpenCreateAgent={() => setTemplateModalOpen(true)}
-            onOpenCreateTeam={() => setActiveHumanTeamId(null)}
+            onOpenCreateTeam={() =>
+              openModal({ type: "humanTeam", existing: null, initialMode: "create" })
+            }
           />
         </aside>
       )}
 
       {renderStage()}
-
-      {templateModalOpen && (
-        <AgentTemplateModal
-          onClose={() => setTemplateModalOpen(false)}
-          onOpenCustomBlank={() => openModal({ type: "agent", existing: null })}
-        />
-      )}
 
       {borrowModal !== null && (
         <BorrowAgentModal

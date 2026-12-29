@@ -9,6 +9,8 @@ import { PromoteRoomDocModal } from "@/features/chat/PromoteRoomDocModal";
 import { TopicDetailModal } from "@/features/chat/TopicDetailModal";
 import { UserProfileModal } from "@/features/chat/UserProfileModal";
 import { AgentModal } from "@/features/contacts/AgentModal";
+import { AgentTemplateModal } from "@/features/contacts/AgentTemplateModal";
+import { HumanTeamModal } from "@/features/contacts/HumanTeamMemberModal";
 import { ImportHarnessModal } from "@/features/importer/ImportHarnessModal";
 import { AdminOnboardingModal } from "@/features/onboarding/AdminOnboardingModal";
 import { ProjectDocModal } from "@/features/projectSpace/ProjectDocModal";
@@ -123,6 +125,16 @@ export const ModalRoot: React.FC = () => {
       );
     case "agent":
       return <AgentModal existing={activeModal.existing} onClose={closeModal} />;
+    case "agentTemplate":
+      return <AgentTemplateModal onClose={closeModal} />;
+    case "humanTeam":
+      return (
+        <HumanTeamModal
+          existing={activeModal.existing}
+          initialMode={activeModal.initialMode}
+          onClose={closeModal}
+        />
+      );
     case "createGroup":
       return (
         <CreateGroupModal

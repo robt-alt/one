@@ -13,8 +13,6 @@ import { AgentAvatar } from "@/shared/ui/Avatar";
 import {
   BoltIcon,
   FileTextIcon,
-  KanbanBoardIcon,
-  ListRowsIcon,
   SearchIcon,
 } from "@/shared/ui/Icons";
 import { Select } from "@/shared/ui/Select";
@@ -396,7 +394,6 @@ export const TaskKanbanBoard: React.FC<TaskKanbanBoardProps> = ({
               title={t("work:board.modeBoard")}
               onClick={() => onChangeViewMode("board")}
             >
-              <KanbanBoardIcon size={13.5} />
               <span>{t("work:board.modeBoard")}</span>
             </button>
             <button
@@ -407,7 +404,6 @@ export const TaskKanbanBoard: React.FC<TaskKanbanBoardProps> = ({
               title={t("work:board.modeList")}
               onClick={() => onChangeViewMode("list")}
             >
-              <ListRowsIcon size={13.5} />
               <span>{t("work:board.modeList")}</span>
             </button>
           </div>
@@ -422,7 +418,7 @@ export const TaskKanbanBoard: React.FC<TaskKanbanBoardProps> = ({
               })
             }
           >
-            + {t("work:board.newTaskBtn")}
+            {t("work:board.newTaskBtn")}
           </button>
         </div>
       </header>
@@ -472,7 +468,7 @@ export const TaskKanbanBoard: React.FC<TaskKanbanBoardProps> = ({
                   className="btn btn-primary btn-sm"
                   onClick={() => openModal({ type: "createWorkOrder" })}
                 >
-                  + {t("work:board.newTaskBtn")}
+                  {t("work:board.newTaskBtn")}
                 </button>
               </div>
             ) : (

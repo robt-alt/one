@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
 import { roomDocRelationI18nKey } from "@/features/chat/roomDocLineage";
 import type { MessageRoomDocRef, RoomDoc } from "@/shared/types/domain";
-import { BookOpenIcon, ChevronRightIcon, FileTextIcon } from "@/shared/ui/Icons";
+import { ChevronRightIcon, FileTextIcon } from "@/shared/ui/Icons";
 
 interface RoomDocCardsProps {
   roomId: string;
@@ -154,8 +154,7 @@ export const RoomDocCards: React.FC<RoomDocCardsProps> = ({
                       title={t("chat:roomDocs.viewProjectDocTip")}
                       onClick={() => openProjectSpaceDrawer(promotedId)}
                     >
-                      <BookOpenIcon size={12} />
-                      <span>{t("chat:roomDocs.viewProjectDoc")}</span>
+                      {t("chat:roomDocs.viewProjectDoc")}
                     </button>
                   ) : !isRoomDissolved ? (
                     <button

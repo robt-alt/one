@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import type React from "react";
 import { useTranslation } from "react-i18next";
+import { useAppStore } from "@/app/store";
 import type {
   TaskDuePreset,
   TaskExecutionLead,
@@ -17,13 +18,13 @@ import type {
   ProjectDoc,
   Workspace,
 } from "@/shared/types/domain";
+import { isAvatarImageUrl, resolveMediaSrc } from "@/shared/utils/media";
 import {
   ChevronDownIcon,
   ClockIcon,
   FileTextIcon,
   FolderIcon,
   MoreHorizontalIcon,
-  PlusIcon,
   ShieldCheckIcon,
 } from "@/shared/ui/Icons";
 
@@ -118,6 +119,7 @@ export const TaskCreateStepInput: React.FC<TaskCreateStepInputProps> = ({
   onNext,
 }) => {
   const { t } = useTranslation(["work", "chat", "common"]);
+  const uploadsDir = useAppStore((s) => s.uploadsDir);
   const [openMenu, setOpenMenu] = useState<OpenMenu>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const closeMenu = useCallback(() => setOpenMenu(null), []);
@@ -172,9 +174,23 @@ export const TaskCreateStepInput: React.FC<TaskCreateStepInputProps> = ({
           >
             <span
               className="tkc-chief-dot"
-              style={activeSquad ? { backgroundColor: activeSquad.avatarColor } : undefined}
+              style={
+                activeSquad && !isAvatarImageUrl(activeSquad.avatarUrl)
+                  ? { backgroundColor: activeSquad.avatarColor }
+                  : undefined
+              }
             >
-              {activeSquad ? activeSquad.avatarText : t("chat:chief.shortMark")}
+              {activeSquad && isAvatarImageUrl(activeSquad.avatarUrl) ? (
+                <img
+                  className="tkc-chief-dot-img"
+                  src={resolveMediaSrc(activeSquad.avatarUrl || "", uploadsDir)}
+                  alt=""
+                />
+              ) : activeSquad ? (
+                activeSquad.avatarText
+              ) : (
+                t("chat:chief.shortMark")
+              )}
             </span>
             <span>
               {activeSquad
@@ -214,9 +230,21 @@ export const TaskCreateStepInput: React.FC<TaskCreateStepInputProps> = ({
                     >
                       <span
                         className="tkc-chief-dot is-sm"
-                        style={{ backgroundColor: sq.avatarColor }}
+                        style={
+                          isAvatarImageUrl(sq.avatarUrl)
+                            ? undefined
+                            : { backgroundColor: sq.avatarColor }
+                        }
                       >
-                        {sq.avatarText || sq.name.slice(0, 1)}
+                        {isAvatarImageUrl(sq.avatarUrl) ? (
+                          <img
+                            className="tkc-chief-dot-img"
+                            src={resolveMediaSrc(sq.avatarUrl || "", uploadsDir)}
+                            alt=""
+                          />
+                        ) : (
+                          sq.avatarText || sq.name.slice(0, 1)
+                        )}
                       </span>
                       <span className="tkc-menu-item-name">{sq.name}</span>
                       <span className="tkc-menu-item-sub">{sq.memberAgentIds.length}</span>
@@ -233,7 +261,6 @@ export const TaskCreateStepInput: React.FC<TaskCreateStepInputProps> = ({
                   onOpenSquadsSetup();
                 }}
               >
-                <PlusIcon size={12} />
                 <span>{t("work:createV2.manageSquadsOption")}</span>
               </button>
             </div>
@@ -267,7 +294,6 @@ export const TaskCreateStepInput: React.FC<TaskCreateStepInputProps> = ({
               className="tkc-add-person-btn"
               onClick={() => toggleMenu("people")}
             >
-              <PlusIcon size={11.5} />
               <span>{t("work:createV2.addDesignatedBtn")}</span>
             </button>
             {openMenu === "people" && (
@@ -283,7 +309,6 @@ export const TaskCreateStepInput: React.FC<TaskCreateStepInputProps> = ({
                         onOpenHumanTeamsSetup();
                       }}
                     >
-                      <PlusIcon size={12} />
                       <span>{t("work:createV2.goAddHumanMemberOption")}</span>
                     </button>
                   </div>

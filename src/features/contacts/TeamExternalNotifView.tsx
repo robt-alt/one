@@ -318,13 +318,13 @@ export const TeamExternalNotifView: React.FC = () => {
                     setAddGroupOpen(true);
                   }}
                 >
-                  + {t("contacts:team.notifAddGroupBtn")}
+                  {t("contacts:team.notifAddGroupBtn")}
                 </button>
               </div>
             </header>
 
-            <div className="tm-scroll">
-              <div className="tm-inner">
+            <div className="tm-scroll is-fixed-stage">
+              <div className="tm-inner is-fixed-stage">
                 <div className="tm-notif-toolbar">
                   <div className="tm-notif-toolbar-left">
                     <div className="tm-filter-tabs" role="tablist">
@@ -389,11 +389,11 @@ export const TeamExternalNotifView: React.FC = () => {
                         setAddGroupOpen(true);
                       }}
                     >
-                      + {t("contacts:team.notifAddGroupBtn")}
+                      {t("contacts:team.notifAddGroupBtn")}
                     </button>
                   </div>
                 ) : (
-                  <div className="tm-table-card">
+                  <div className="tm-table-card is-scroll-card is-fill-card">
                     <div className="tm-table-head is-notif">
                       <span>{t("contacts:team.colGroupName")}</span>
                       <span>{t("contacts:team.colDefaultProject")}</span>
@@ -402,6 +402,7 @@ export const TeamExternalNotifView: React.FC = () => {
                       <span className="is-right">{t("contacts:team.colReadOnlyIngest")}</span>
                     </div>
 
+                    <div className="tm-table-body">
                     {visibleGroups.map((grp) => (
                       <div key={grp.id} className="tm-table-row is-notif">
                         <div className="tm-row-cell">
@@ -467,6 +468,7 @@ export const TeamExternalNotifView: React.FC = () => {
                         </div>
                       </div>
                     ))}
+                    </div>
                   </div>
                 )}
               </div>
@@ -485,8 +487,8 @@ export const TeamExternalNotifView: React.FC = () => {
           </>
         ) : (
           <>
-            <div className="tm-scroll">
-              <div className="tm-inner">
+            <div className="tm-scroll is-fixed-stage">
+              <div className="tm-inner is-fixed-stage">
                 <div className="tm-empty-card">
                   <h4>{t("contacts:team.notifEmptyStageTitle")}</h4>
                   <p>{t("contacts:team.notifEmptyStageDesc")}</p>
@@ -496,7 +498,7 @@ export const TeamExternalNotifView: React.FC = () => {
                       className="btn btn-primary btn-sm"
                       onClick={() => openAddChannelModal("feishu")}
                     >
-                      + {t("contacts:team.notifAddChannelBtn")}
+                      {t("contacts:team.notifAddChannelBtn")}
                     </button>
                   </div>
                 </div>

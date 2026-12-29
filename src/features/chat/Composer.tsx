@@ -13,7 +13,7 @@ import { ipc } from "@/shared/api/ipcClient";
 import { useImeInput } from "@/shared/hooks/useImeInput";
 import { useViewportMode } from "@/shared/hooks/useViewportMode";
 import type { Attachment, Room } from "@/shared/types/domain";
-import { ArrowUpIcon, AtIcon, BookOpenIcon, FolderIcon } from "@/shared/ui/Icons";
+import { ArrowUpIcon, AtIcon, FolderIcon } from "@/shared/ui/Icons";
 import { fileBadgeInfo, formatFileSize } from "@/shared/utils/formatters";
 import { readFileAsBase64, resolveMediaSrc } from "@/shared/utils/media";
 
@@ -436,7 +436,6 @@ export const Composer: React.FC<ComposerProps> = ({ room }) => {
                     title={t("chat:composer.mentionTip")}
                     onClick={() => triggerMentionButton("all")}
                   >
-                    <AtIcon size={14} />
                     <span>{t("chat:mentions.categories.members")}</span>
                   </button>
                 )
@@ -449,7 +448,6 @@ export const Composer: React.FC<ComposerProps> = ({ room }) => {
                   title={t("chat:composer.mentionTip")}
                   onClick={() => triggerMentionButton("doc")}
                 >
-                  <BookOpenIcon size={13.5} />
                   <span>{t("chat:chief.refKnowledgeBtn")}</span>
                 </button>
               )}
@@ -460,7 +458,6 @@ export const Composer: React.FC<ComposerProps> = ({ room }) => {
                 title={t("chat:composer.attachTip")}
                 onClick={() => fileInputRef.current?.click()}
               >
-                <FolderIcon size={13.5} />
                 <span>{t("chat:chief.attachFileBtn")}</span>
               </button>
 

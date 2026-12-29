@@ -11,7 +11,6 @@ import {
   ArrowUpIcon,
   BookOpenIcon,
   ChevronRightIcon,
-  FolderIcon,
 } from "@/shared/ui/Icons";
 import {
   fileBadgeInfo,
@@ -452,7 +451,6 @@ export const ChiefHomeView: React.FC = () => {
                     className={`composer-pill-tool ${docPickerOpen ? "is-open" : ""}`}
                     onClick={() => setDocPickerOpen((v) => !v)}
                   >
-                    <BookOpenIcon size={13.5} />
                     <span>{t("chat:chief.refKnowledgeBtn")}</span>
                   </button>
 
@@ -492,7 +490,6 @@ export const ChiefHomeView: React.FC = () => {
                   className="composer-pill-tool"
                   onClick={() => fileInputRef.current?.click()}
                 >
-                  <FolderIcon size={13.5} />
                   <span>{t("chat:chief.attachFileBtn")}</span>
                 </button>
 

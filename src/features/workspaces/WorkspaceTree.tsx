@@ -13,7 +13,7 @@ import { SelfMemoRoomRow, WorkspaceRoomRow } from "@/features/workspaces/Workspa
 import { useDismissibleLayer } from "@/shared/hooks/useDismissibleLayer";
 import type { Room, Workspace } from "@/shared/types/domain";
 import { RoomAvatar } from "@/shared/ui/Avatar";
-import { BoltIcon, ChatRailIcon, ChevronRightIcon, FolderIcon } from "@/shared/ui/Icons";
+import { BoltIcon, ChatRailIcon, ChevronRightIcon, FolderIcon, PlusIcon } from "@/shared/ui/Icons";
 import { formatUnreadBadge } from "@/shared/utils/formatters";
 import { isLiveHuddle, sortHuddles } from "@/shared/utils/huddle";
 import { buildWorkspaceChildrenMap, buildWorkspacePathMap } from "@/shared/utils/workspaceTree";
@@ -551,11 +551,13 @@ export const WorkspaceTree: React.FC<WorkspaceTreeProps> = ({ onItemActivated })
         <span>{t("workspace:sectionTitle")}</span>
         <button
           type="button"
-          className="ws-add-btn"
+          className="ws-toolbar-plus-btn"
           data-tour="new-project-btn"
+          title={t("workspace:newWorkspace")}
+          aria-label={t("workspace:newWorkspace")}
           onClick={() => openModal({ type: "workspace", existing: null })}
         >
-          ＋ {t("workspace:newWorkspace")}
+          <PlusIcon size={12} />
         </button>
       </div>
 

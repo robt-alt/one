@@ -10,7 +10,7 @@
     "expFilterProject": "Project ({{count}})",
     "expFilterGlobal": "Global ({{count}})",
     "expFilterAgent": "Agent ({{count}})",
-    "expNewBtn": "+ New Experience",
+    "expNewBtn": "New Experience",
     "expSearchPlaceholder": "Search experience title, content, or tags…",
     "expEmptyPending": "No pending experience candidates to review",
     "expEmptyApproved": "No approved experiences yet",

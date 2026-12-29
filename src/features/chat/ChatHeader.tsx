@@ -6,7 +6,6 @@ import { ipc } from "@/shared/api/ipcClient";
 import type { Room } from "@/shared/types/domain";
 import {
   ChevronLeftIcon,
-  FileTextIcon,
   MoreHorizontalIcon,
 } from "@/shared/ui/Icons";
 import { getHuddleStatus, isLiveHuddle } from "@/shared/utils/huddle";
@@ -174,13 +173,11 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({ room, onMobileBack }) =>
               else openMemoryDrawer(roomDocsCount > 0 ? "docs" : "milestones");
             }}
           >
-            {childHuddleLiveStatus !== "idle" ? (
+            {childHuddleLiveStatus !== "idle" && (
               <span
                 className={`huddle-status-dot is-${childHuddleLiveStatus}`}
                 aria-hidden="true"
               />
-            ) : (
-              <FileTextIcon size={13} />
             )}
             <span>{t("chat:header.artifactsBtn")}</span>
             {(roomDocsCount > 0 || childHuddles.length > 0) && (

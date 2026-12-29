@@ -223,7 +223,7 @@ export const Select: React.FC<SelectProps> = ({
               left: pos.left,
               top: pos.top,
               minWidth: pos.width,
-              maxWidth: Math.max(pos.width, 320),
+              maxWidth: Math.max(pos.width, 240),
               maxHeight: pos.maxHeight,
               transform: pos.openUpward ? "translateY(-100%)" : undefined,
             }}

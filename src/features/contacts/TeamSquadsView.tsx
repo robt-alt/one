@@ -5,6 +5,7 @@ import { useAppStore } from "@/app/store";
 import { TeamSquadModal } from "@/features/contacts/TeamSquadModal";
 import type { Agent, AgentSquad } from "@/shared/types/domain";
 import { PlusIcon, PuzzleIcon, SearchIcon } from "@/shared/ui/Icons";
+import { isAvatarImageUrl, resolveMediaSrc } from "@/shared/utils/media";
 import { formatTimestamp } from "@/shared/utils/formatters";
 
 interface TeamSquadsViewProps {
@@ -19,18 +20,15 @@ interface TeamSquadsViewProps {
 export const TeamSquadsView: React.FC<TeamSquadsViewProps> = ({
   onOpenCreateFromTemplate,
 }) => {
-  const { t } = useTranslation(["contacts", "chat", "common"]);
+  const { t } = useTranslation(["contacts", "common"]);
   const agents = useAppStore((s) => s.agents);
   const providers = useAppStore((s) => s.providers);
   const workOrders = useAppStore((s) => s.workOrders);
   const agentSquads = useAppStore((s) => s.agentSquads);
   const borrowedLeases = useAppStore((s) => s.borrowedLeases);
-  const defaultAdminId = useAppStore((s) => s.settings.default_admin_agent_id);
+  const uploadsDir = useAppStore((s) => s.uploadsDir);
 
-  const setTab = useAppStore((s) => s.setTab);
-  const setSettingsNav = useAppStore((s) => s.setSettingsNav);
   const setTeamSubView = useAppStore((s) => s.setTeamSubView);
-  const startNewChiefChat = useAppStore((s) => s.startNewChiefChat);
   const openModal = useAppStore((s) => s.openModal);
 
   const [query, setQuery] = useState("");
@@ -40,15 +38,6 @@ export const TeamSquadsView: React.FC<TeamSquadsViewProps> = ({
   const borrowedByAgentId = useMemo(
     () => new Map(borrowedLeases.map((l) => [l.agentId, l])),
     [borrowedLeases]
-  );
-
-  const chiefAgent = useMemo(
-    () => agents.find((a) => a.id === defaultAdminId) || agents[0] || null,
-    [agents, defaultAdminId]
-  );
-  const chiefProvider = useMemo(
-    () => (chiefAgent ? providers.find((p) => p.id === chiefAgent.provider) || null : null),
-    [chiefAgent, providers]
   );
 
   const readyCliCount = useMemo(
@@ -142,57 +131,13 @@ export const TeamSquadsView: React.FC<TeamSquadsViewProps> = ({
             className="tm-hdr-btn is-primary"
             onClick={() => setEditingSquad("new")}
           >
-            + {t("contacts:team.newSquadShortBtn")}
+            {t("contacts:team.newSquadShortBtn")}
           </button>
         </div>
       </header>
 
       <div className="tm-scroll">
         <div className="tm-inner">
-          {/* Chief Banner Card */}
-          <section className="tm-chief-banner">
-            <div className="tm-chief-banner-left">
-              <div className="tm-chief-avatar-lg">{t("chat:chief.shortMark")}</div>
-              <div className="tm-chief-copy">
-                <div className="tm-chief-title-row">
-                  <h2>{t("contacts:team.myChief")}</h2>
-                  <span className="tm-soft-badge">{t("contacts:team.chiefDefaultBadge")}</span>
-                  <span className="tm-chief-engine">
-                    <span
-                      className={`tm-status-dot ${chiefProvider?.available ? "is-ok" : "is-warn"}`}
-                      aria-hidden="true"
-                    />
-                    <span>
-                      {chiefProvider?.label || chiefAgent?.provider || t("contacts:team.noCliReady")}{" "}
-                      · {t("contacts:team.primaryEngineTag")}
-                    </span>
-                  </span>
-                </div>
-                <p>{t("contacts:team.chiefBannerDesc")}</p>
-              </div>
-            </div>
-
-            <div className="tm-chief-banner-acts">
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => {
-                  setTab("settings");
-                  setSettingsNav("secretary");
-                }}
-              >
-                {t("contacts:team.chiefRulesBtn")}
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm tm-btn-outline-dark"
-                onClick={() => startNewChiefChat(null)}
-              >
-                {t("contacts:team.goChatBtn")} ›
-              </button>
-            </div>
-          </section>
-
           {/* CLI Engine Readiness Strip */}
           <section className="tm-cli-strip">
             <div className="tm-cli-strip-left">
@@ -234,7 +179,7 @@ export const TeamSquadsView: React.FC<TeamSquadsViewProps> = ({
                   className="tm-cli-pill is-add"
                   onClick={() => setTeamSubView("cli")}
                 >
-                  + {t("contacts:team.addCliBtn")}
+                  {t("contacts:team.addCliBtn")}
                 </button>
               </div>
             </div>
@@ -256,14 +201,6 @@ export const TeamSquadsView: React.FC<TeamSquadsViewProps> = ({
                 <span className="tm-section-count">{filteredSquads.length}</span>
               </div>
               <div className="tm-section-head-links">
-                <button
-                  type="button"
-                  className="tm-muted-link"
-                  onClick={() => setTeamSubView("myAgents")}
-                >
-                  {t("contacts:team.myAgentsShortLink", { count: ownAgentCount + borrowedLeases.length })}
-                </button>
-                <span aria-hidden="true">·</span>
                 <button
                   type="button"
                   className="tm-muted-link"
@@ -296,13 +233,25 @@ export const TeamSquadsView: React.FC<TeamSquadsViewProps> = ({
                     <div className="tm-squad-card-head">
                       <div className="tm-squad-card-title-wrap">
                         <span
-                          className="tm-squad-badge"
-                          style={{
-                            color: squad.avatarColor,
-                            backgroundColor: `${squad.avatarColor}14`,
-                          }}
+                          className={`tm-squad-badge ${isAvatarImageUrl(squad.avatarUrl) ? "has-img" : ""}`}
+                          style={
+                            isAvatarImageUrl(squad.avatarUrl)
+                              ? undefined
+                              : {
+                                  color: squad.avatarColor,
+                                  backgroundColor: `${squad.avatarColor}14`,
+                                }
+                          }
                         >
-                          {squad.avatarText || squad.name.slice(0, 1)}
+                          {isAvatarImageUrl(squad.avatarUrl) ? (
+                            <img
+                              className="tm-avatar-img"
+                              src={resolveMediaSrc(squad.avatarUrl || "", uploadsDir)}
+                              alt=""
+                            />
+                          ) : (
+                            squad.avatarText || squad.name.slice(0, 1)
+                          )}
                         </span>
                         <div className="tm-squad-title-copy">
                           <h4>{squad.name}</h4>
@@ -333,10 +282,22 @@ export const TeamSquadsView: React.FC<TeamSquadsViewProps> = ({
                         return (
                           <span key={m.id} className="tm-member-pill">
                             <span
-                              className="tm-mini-square"
-                              style={{ color: tint, backgroundColor: `${tint}18` }}
+                              className={`tm-mini-square ${isAvatarImageUrl(m.avatar_emoji) ? "has-img" : ""}`}
+                              style={
+                                isAvatarImageUrl(m.avatar_emoji)
+                                  ? undefined
+                                  : { color: tint, backgroundColor: `${tint}18` }
+                              }
                             >
-                              {m.name.slice(0, 1)}
+                              {isAvatarImageUrl(m.avatar_emoji) ? (
+                                <img
+                                  className="tm-avatar-img"
+                                  src={resolveMediaSrc(m.avatar_emoji, uploadsDir)}
+                                  alt=""
+                                />
+                              ) : (
+                                m.avatar_emoji || m.name.slice(0, 1)
+                              )}
                             </span>
                             <span>{m.name}</span>
                             {lease && (

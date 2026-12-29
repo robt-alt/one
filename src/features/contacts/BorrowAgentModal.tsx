@@ -181,7 +181,7 @@ export const BorrowAgentModal: React.FC<BorrowAgentModalProps> = ({
 
   return (
     <div
-      className="modal-backdrop"
+      className="modal-backdrop tm-modal-backdrop"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -367,9 +367,26 @@ export const BorrowAgentModal: React.FC<BorrowAgentModalProps> = ({
                 <label className="tm-priority-lock-row">
                   <input
                     type="checkbox"
+                    className="tm-mini-check-input"
                     checked={priorityLock}
                     onChange={(e) => setPriorityLock(e.target.checked)}
                   />
+                  <span
+                    className={`tm-mini-check ${priorityLock ? "is-checked" : ""}`}
+                    aria-hidden="true"
+                  >
+                    {priorityLock && (
+                      <svg width="9" height="9" viewBox="0 0 12 12" fill="none">
+                        <path
+                          d="M2.2 6.3L4.8 8.9L9.8 3.4"
+                          stroke="#FFFFFF"
+                          strokeWidth="1.9"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      </svg>
+                    )}
+                  </span>
                   <span>
                     {t("contacts:team.borrowPriorityLockLabel", {
                       role: getAgentRoleLabel(activeEntry.offer.roleKey, t),

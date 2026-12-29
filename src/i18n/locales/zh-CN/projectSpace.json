@@ -10,7 +10,7 @@
     "expFilterProject": "项目经验 ({{count}})",
     "expFilterGlobal": "全局经验 ({{count}})",
     "expFilterAgent": "智能体经验 ({{count}})",
-    "expNewBtn": "+ 新增经验",
+    "expNewBtn": "新增经验",
     "expSearchPlaceholder": "搜经验标题、内容或标签…",
     "expEmptyPending": "当前没有待审核的候选经验",
     "expEmptyApproved": "暂无已采纳的经验条目",

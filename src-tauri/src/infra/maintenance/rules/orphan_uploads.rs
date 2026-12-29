@@ -48,7 +48,7 @@ fn collect_referenced_upload_names(ctx: &MaintenanceContext<'_>) -> HashSet<Stri
             })
             .unwrap_or_default();
 
-        let avatars: Vec<String> = conn
+        let mut avatars: Vec<String> = conn
             .prepare("SELECT avatar_url FROM rooms WHERE avatar_url != ''")
             .ok()
             .and_then(|mut stmt| {
@@ -57,6 +57,13 @@ fn collect_referenced_upload_names(ctx: &MaintenanceContext<'_>) -> HashSet<Stri
                     .map(|rows| rows.flatten().collect())
             })
             .unwrap_or_default();
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT avatar_emoji FROM agents WHERE avatar_emoji LIKE '/api/uploads/%' OR avatar_emoji LIKE 'uploads/%'",
+        ) {
+            if let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0)) {
+                avatars.extend(rows.flatten());
+            }
+        }
 
         let mut docs: Vec<String> = conn
             .prepare(

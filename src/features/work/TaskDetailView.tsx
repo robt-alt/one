@@ -7,7 +7,6 @@ import type { ProjectedTaskCard } from "@/features/work/taskProjection";
 import { AgentAvatar } from "@/shared/ui/Avatar";
 import {
   ArrowLeftIcon,
-  ChatRailIcon,
   ChevronRightIcon,
   FileTextIcon,
 } from "@/shared/ui/Icons";
@@ -94,8 +93,7 @@ export const TaskDetailView: React.FC<TaskDetailViewProps> = ({ card, onBack }) 
               className="btn btn-sm"
               onClick={() => void selectRoom(order.source_room_id)}
             >
-              <ChatRailIcon size={13} />
-              <span>{t("work:hub.jumpToChat")}</span>
+              {t("work:hub.jumpToChat")}
             </button>
           )}
         </div>

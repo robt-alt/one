@@ -5,7 +5,7 @@ import { useAppStore } from "@/app/store";
 import { roomDocRelationI18nKey } from "@/features/chat/roomDocLineage";
 import { ipc } from "@/shared/api/ipcClient";
 import type { Room, RoomDoc } from "@/shared/types/domain";
-import { BookOpenIcon, ChatRailIcon, FileTextIcon } from "@/shared/ui/Icons";
+import { ChatRailIcon, FileTextIcon } from "@/shared/ui/Icons";
 import { formatTimestamp, resolveSelfNickname } from "@/shared/utils/formatters";
 
 interface RoomDocsTabProps {
@@ -125,7 +125,7 @@ export const RoomDocsTab: React.FC<RoomDocsTabProps> = ({
               className="btn btn-sm"
               onClick={() => void handleCreateDoc()}
             >
-              + {t("chat:roomDocs.newDocBtn")}
+              {t("chat:roomDocs.newDocBtn")}
             </button>
           )}
         </div>
@@ -148,7 +148,7 @@ export const RoomDocsTab: React.FC<RoomDocsTabProps> = ({
               className="btn btn-sm room-docs-empty-btn"
               onClick={() => void handleCreateDoc()}
             >
-              + {t("chat:roomDocs.newDocBtn")}
+              {t("chat:roomDocs.newDocBtn")}
             </button>
           )}
         </div>
@@ -275,8 +275,7 @@ export const RoomDocsTab: React.FC<RoomDocsTabProps> = ({
                           openProjectSpaceDrawer(doc.promoted_project_doc_id);
                         }}
                       >
-                        <BookOpenIcon size={11.5} />
-                        <span>{t("chat:roomDocs.viewProjectDoc")}</span>
+                        {t("chat:roomDocs.viewProjectDoc")}
                       </button>
                     ) : !isDissolved ? (
                       <button

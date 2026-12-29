@@ -376,14 +376,14 @@ export const ProjectSpaceDock: React.FC<ProjectSpaceDockProps> = ({ room, onColl
                     className="btn btn-primary btn-sm"
                     onClick={() => openCreateNode(viewingDoc.id, "doc")}
                   >
-                    ＋ {t("projectSpace:newChildDoc")}
+                    {t("projectSpace:newChildDoc")}
                   </button>
                   <button
                     type="button"
                     className="btn btn-sm"
                     onClick={() => openCreateNode(viewingDoc.id, "folder")}
                   >
-                    ＋ {t("projectSpace:newChildFolder")}
+                    {t("projectSpace:newChildFolder")}
                   </button>
                 </div>
                 {viewingChildren.length === 0 ? (

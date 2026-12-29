@@ -2,19 +2,20 @@ import { useEffect, useState } from "react";
 import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
-import { LocalRuntimeCard } from "@/features/settings/LocalRuntimeCard";
 import { ipc } from "@/shared/api/ipcClient";
 import type { ApprovalPolicy } from "@/shared/types/domain";
 import { Select } from "@/shared/ui/Select";
 import { ToggleSwitch } from "@/shared/ui/ToggleSwitch";
 
 /**
- * 05-B · Settings: Secretary & Local AI (`features/settings/`).
- * Default relay/autonomy guardrails + embedded offline local model runtime (`LocalRuntimeCard`).
+ * 05-B · Settings: Chief & Rules (`features/settings/`).
+ * Pure collaboration & execution guardrails; local GGUF & Ollama runtime management
+ * lives unified inside `Team -> CLI Access` (`LocalModelsModal`).
  */
 export const SettingsSecretarySection: React.FC = () => {
   const { t } = useTranslation(["settings", "common", "work"]);
   const settings = useAppStore((s) => s.settings);
+  const openTeamLocalModels = useAppStore((s) => s.openTeamLocalModels);
   const toast = useAppStore((s) => s.toast);
 
   const [autoRelay, setAutoRelay] = useState(settings.default_auto_relay);
@@ -191,11 +192,21 @@ export const SettingsSecretarySection: React.FC = () => {
       </section>
 
       <section className="set2-block">
-        <div className="set2-block-head">
-          <h2>{t("settings:v2.localRuntimeSection")}</h2>
-          <span>{t("settings:v2.localRuntimeRightHint")}</span>
+        <div className="set2-card">
+          <div className="set2-row">
+            <div className="set2-row-copy">
+              <strong>{t("settings:v2.localModelsMovedTitle")}</strong>
+              <span>{t("settings:v2.localModelsMovedDesc")}</span>
+            </div>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => openTeamLocalModels("gguf")}
+            >
+              {t("settings:v2.localModelsMovedBtn")}
+            </button>
+          </div>
         </div>
-        <LocalRuntimeCard collapsed={false} />
       </section>
     </div>
   );

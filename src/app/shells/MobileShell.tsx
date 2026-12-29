@@ -42,7 +42,7 @@ import { formatUnreadBadge } from "@/shared/utils/formatters";
  * - Visual-viewport aware height (`--app-vvh`) + safe-area insets for iOS/Android
  */
 export const MobileShell: React.FC = () => {
-  const { t } = useTranslation(["common", "projectSpace", "chat", "work"]);
+  const { t } = useTranslation(["common", "projectSpace", "chat", "work", "contacts"]);
   const mobileView = useAppStore((s) => s.mobileView);
   const transportMode = useAppStore((s) => s.transportMode);
   const connectionStatus = useAppStore((s) => s.connectionStatus);
@@ -220,9 +220,9 @@ export const MobileShell: React.FC = () => {
               <button
                 type="button"
                 className="mobile-top-icon-btn primary-tint"
-                aria-label={t("common:actions.addFriend")}
-                title={t("common:actions.addFriend")}
-                onClick={() => openModal({ type: "agent", existing: null })}
+                aria-label={t("contacts:team.createAgentFromTemplateBtn")}
+                title={t("contacts:team.createAgentFromTemplateBtn")}
+                onClick={() => openModal({ type: "agentTemplate" })}
               >
                 <PlusIcon size={16} />
               </button>

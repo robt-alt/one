@@ -16,14 +16,10 @@ import { JoinClusterModal } from "@/features/settings/JoinClusterModal";
 import { SettingsSubpageShell } from "@/features/settings/SettingsSubpageShell";
 import { CollapsibleCard } from "@/shared/ui/CollapsibleCard";
 import {
-  CheckIcon,
   ChevronRightIcon,
   CopyIcon,
-  LinkIcon,
   MonitorIcon,
-  PlusIcon,
   QrCodeIcon,
-  RefreshIcon,
   SmartphoneIcon,
 } from "@/shared/ui/Icons";
 import { copyTextToClipboard } from "@/shared/utils/clipboard";
@@ -473,12 +469,9 @@ export const RemoteConnectionCard: React.FC<RemoteConnectionCardProps> = ({
       </div>
       <div className="remote-topbar-btns">
         <button type="button" className="btn btn-sm" onClick={openRemoteSetup}>
-          <LinkIcon size={13} />
-          <span>
-            {isRemote
-              ? t("settings:remote.reconfigureBtn")
-              : t("settings:remote.connectRemoteBtn")}
-          </span>
+          {isRemote
+            ? t("settings:remote.reconfigureBtn")
+            : t("settings:remote.connectRemoteBtn")}
         </button>
         {isRemote && remoteServerUrl && (
           <button
@@ -584,8 +577,7 @@ export const RemoteConnectionCard: React.FC<RemoteConnectionCardProps> = ({
                       )
                     }
                   >
-                    <CopyIcon size={12} />
-                    <span>{t("settings:remote.copyPairLinkBtn")}</span>
+                    {t("settings:remote.copyPairLinkBtn")}
                   </button>
                 </div>
               </div>
@@ -609,8 +601,7 @@ export const RemoteConnectionCard: React.FC<RemoteConnectionCardProps> = ({
                     disabled={tunnelBusy}
                     onClick={() => void handleStartTunnel()}
                   >
-                    <QrCodeIcon size={13} />
-                    <span>{t("settings:remote.tunnelStartBtn")}</span>
+                    {t("settings:remote.tunnelStartBtn")}
                   </button>
                 )}
 
@@ -621,12 +612,9 @@ export const RemoteConnectionCard: React.FC<RemoteConnectionCardProps> = ({
                     disabled={generatingQr}
                     onClick={() => void handleGenerateQr(tunnelStatus?.public_url)}
                   >
-                    <RefreshIcon size={12} />
-                    <span>
-                      {generatingQr
-                        ? t("settings:remote.generatingQrBtn")
-                        : t("settings:remote.refreshQrBtn")}
-                    </span>
+                    {generatingQr
+                      ? t("settings:remote.generatingQrBtn")
+                      : t("settings:remote.refreshQrBtn")}
                   </button>
                 )}
               </div>
@@ -651,8 +639,7 @@ export const RemoteConnectionCard: React.FC<RemoteConnectionCardProps> = ({
                   disabled={tunnelBusy}
                   onClick={() => void handleStartTunnel()}
                 >
-                  <QrCodeIcon size={15} />
-                  <span>{t("settings:remote.tunnelStartBtn")}</span>
+                  {t("settings:remote.tunnelStartBtn")}
                 </button>
                 {isRemote && (
                   <button
@@ -798,8 +785,7 @@ export const RemoteConnectionCard: React.FC<RemoteConnectionCardProps> = ({
                 className="btn btn-sm"
                 onClick={() => setJoinModalOpen(true)}
               >
-                <LinkIcon size={12} />
-                <span>{t("settings:remote.joinClusterBtn")}</span>
+                {t("settings:remote.joinClusterBtn")}
               </button>
             )}
             <button
@@ -808,12 +794,9 @@ export const RemoteConnectionCard: React.FC<RemoteConnectionCardProps> = ({
               disabled={generatingJoinCmd || pendingInviteAfterTunnel}
               onClick={() => void handleAddComputer()}
             >
-              <PlusIcon size={12} />
-              <span>
-                {generatingJoinCmd || pendingInviteAfterTunnel
-                  ? t("settings:remote.generatingNodeJoinBtn")
-                  : t("settings:remote.addComputerBtn")}
-              </span>
+              {generatingJoinCmd || pendingInviteAfterTunnel
+                ? t("settings:remote.generatingNodeJoinBtn")
+                : t("settings:remote.addComputerBtn")}
             </button>
           </div>
         </div>
@@ -909,12 +892,9 @@ export const RemoteConnectionCard: React.FC<RemoteConnectionCardProps> = ({
                   className={`btn btn-sm ${inviteCopied ? "" : "btn-primary"}`}
                   onClick={() => void handleCopyInvite()}
                 >
-                  {inviteCopied ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
-                  <span>
-                    {inviteCopied
-                      ? t("settings:remote.copiedInviteBtn")
-                      : t("settings:remote.copyInviteBtn")}
-                  </span>
+                  {inviteCopied
+                    ? t("settings:remote.copiedInviteBtn")
+                    : t("settings:remote.copyInviteBtn")}
                 </button>
                 <button
                   type="button"
@@ -922,8 +902,7 @@ export const RemoteConnectionCard: React.FC<RemoteConnectionCardProps> = ({
                   disabled={generatingJoinCmd}
                   onClick={() => void handleAddComputer()}
                 >
-                  <RefreshIcon size={12} />
-                  <span>{t("settings:remote.refreshInviteBtn")}</span>
+                  {t("settings:remote.refreshInviteBtn")}
                 </button>
               </div>
             </div>

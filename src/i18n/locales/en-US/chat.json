@@ -610,7 +610,7 @@
       "childrenLabel": "Derived",
       "linkParentBtn": "Link Source",
       "editLinkBtn": "Edit Link",
-      "deriveNewBtn": "+ Derive Doc",
+      "deriveNewBtn": "Derive Doc",
       "parentNone": "No upstream document",
       "parentUpdatedToast": "Updated document link",
       "parentClearedToast": "Cleared document link",

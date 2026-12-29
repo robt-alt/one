@@ -176,7 +176,7 @@ export const ProjectDocReaderStage: React.FC<ProjectDocReaderStageProps> = ({
             className="pdoc-topbar-ghost-btn"
             onClick={() => onCreateChildDoc(doc.id)}
           >
-            ＋ {t("projectSpace:newChildDoc")}
+            {t("projectSpace:newChildDoc")}
           </button>
           <button
             type="button"

@@ -20,7 +20,6 @@ import type { ProjectDocCategory, Room, RoomDoc } from "@/shared/types/domain";
 import { CopyButton } from "@/shared/ui/CopyButton";
 import { DocDiffPanel } from "@/shared/ui/DocDiffPanel";
 import {
-  BookOpenIcon,
   ChatRailIcon,
   ChevronRightIcon,
   FileTextIcon,
@@ -760,8 +759,7 @@ export const RoomDocDock: React.FC<RoomDocDockProps> = ({ room, docId, onCollaps
                     className="btn btn-sm"
                     onClick={() => openProjectSpaceDrawer(doc.promoted_project_doc_id)}
                   >
-                    <BookOpenIcon size={12} />
-                    <span>{t("chat:roomDocs.viewProjectDoc")}</span>
+                    {t("chat:roomDocs.viewProjectDoc")}
                   </button>
                 ) : !isDissolved ? (
                   <button
