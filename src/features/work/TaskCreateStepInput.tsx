@@ -2,23 +2,27 @@ import { useCallback, useMemo, useRef, useState } from "react";
 import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
+import { TaskAssigneePickerModal } from "@/features/work/TaskAssigneePickerModal";
 import type {
   TaskDuePreset,
-  TaskExecutionLead,
+  TaskExecutionMode,
   TaskUrgencyLevel,
 } from "@/features/work/taskProjection";
 import { useDismissibleLayer } from "@/shared/hooks/useDismissibleLayer";
 import { useImeInput } from "@/shared/hooks/useImeInput";
 import type {
+  Agent,
   AgentSquad,
   ApprovalPolicy,
+  BorrowedAgentLease,
   HumanMember,
+  HumanSharedAgentOffer,
   HumanTeam,
   IsolationMode,
   ProjectDoc,
   Workspace,
 } from "@/shared/types/domain";
-import { isAvatarImageUrl, resolveMediaSrc } from "@/shared/utils/media";
+import { AgentAvatar, UserAvatar } from "@/shared/ui/Avatar";
 import {
   ChevronDownIcon,
   ClockIcon,
@@ -27,6 +31,17 @@ import {
   MoreHorizontalIcon,
   ShieldCheckIcon,
 } from "@/shared/ui/Icons";
+import { isAvatarImageUrl, resolveMediaSrc } from "@/shared/utils/media";
+
+export interface ExecutionTargetSelection {
+  mode: TaskExecutionMode;
+  humanOwnerMemberId?: string;
+  squadId?: string;
+  singleAgentId?: string;
+  borrowOfferId?: string;
+  borrowMemberId?: string;
+  borrowMode?: "clone" | "full";
+}
 
 interface TaskCreateStepInputProps {
   title: string;
@@ -35,14 +50,19 @@ interface TaskCreateStepInputProps {
   workspaceName: string;
   duePreset: TaskDuePreset;
   urgencyLevel: TaskUrgencyLevel;
-  executionLead: TaskExecutionLead;
+  executionMode: TaskExecutionMode;
+  humanOwnerMemberId: string;
   squadId: string;
-  designatedMemberIds: string[];
+  singleAgentId: string;
+  borrowOfferId: string;
+  borrowMemberId: string;
   policy: ApprovalPolicy;
   isolation: IsolationMode;
   selectedDocIds: number[];
   workspaces: Workspace[];
+  agents: Agent[];
   agentSquads: AgentSquad[];
+  borrowedLeases: BorrowedAgentLease[];
   humanTeams: HumanTeam[];
   humanMembers: HumanMember[];
   projectDocs: ProjectDoc[];
@@ -51,20 +71,18 @@ interface TaskCreateStepInputProps {
   onChangeWorkspaceId: (wsId: string) => void;
   onChangeDuePreset: (preset: TaskDuePreset) => void;
   onChangeUrgencyLevel: (level: TaskUrgencyLevel) => void;
-  onSelectExecutionTarget: (lead: TaskExecutionLead, squadId: string) => void;
-  onToggleDesignatedMember: (memberId: string) => void;
+  onSelectExecutionTarget: (sel: ExecutionTargetSelection) => void;
   onOpenHumanTeamsSetup: () => void;
   onOpenSquadsSetup: () => void;
   onChangePolicy: (policy: ApprovalPolicy) => void;
   onChangeIsolation: (mode: IsolationMode) => void;
   onToggleDocId: (docId: number) => void;
+  onPickerOpenChange?: (open: boolean) => void;
   onNext: () => void;
 }
 
 type OpenMenu =
   | null
-  | "lead"
-  | "people"
   | "project"
   | "due"
   | "urgency"
@@ -82,9 +100,9 @@ const POLICIES: ApprovalPolicy[] = [
 ];
 
 /**
- * 01-F · 新建任务 ① 写意图 (1:1 Penpot prototype alignment):
- * Borderless Linear-style composer with 2-slot assignment row, optional 18px title,
- * obsidian-ruled verbatim input, inline doc chips, and 4 compact metadata pills + overflow.
+ * 01-F · 新建任务 ① 写意图 (1:1 Penpot parametric alignment):
+ * Unified 4-type execution assignee (Chief Auto / Squad / Direct Agent / Quick-Borrow Teammate Agent),
+ * human collaborators, borderless 18px title, obsidian-ruled verbatim editor, doc chips, and 4 metadata pills.
  */
 export const TaskCreateStepInput: React.FC<TaskCreateStepInputProps> = ({
   title,
@@ -93,14 +111,19 @@ export const TaskCreateStepInput: React.FC<TaskCreateStepInputProps> = ({
   workspaceName,
   duePreset,
   urgencyLevel,
-  executionLead,
+  executionMode,
+  humanOwnerMemberId,
   squadId,
-  designatedMemberIds,
+  singleAgentId,
+  borrowOfferId,
+  borrowMemberId,
   policy,
   isolation,
   selectedDocIds,
   workspaces,
+  agents,
   agentSquads,
+  borrowedLeases,
   humanTeams,
   humanMembers,
   projectDocs,
@@ -110,20 +133,38 @@ export const TaskCreateStepInput: React.FC<TaskCreateStepInputProps> = ({
   onChangeDuePreset,
   onChangeUrgencyLevel,
   onSelectExecutionTarget,
-  onToggleDesignatedMember,
   onOpenHumanTeamsSetup,
   onOpenSquadsSetup,
   onChangePolicy,
   onChangeIsolation,
   onToggleDocId,
+  onPickerOpenChange,
   onNext,
 }) => {
   const { t } = useTranslation(["work", "chat", "common"]);
   const uploadsDir = useAppStore((s) => s.uploadsDir);
+  const userProfile = useAppStore((s) => s.userProfile);
   const [openMenu, setOpenMenu] = useState<OpenMenu>(null);
-  const containerRef = useRef<HTMLDivElement>(null);
-  const closeMenu = useCallback(() => setOpenMenu(null), []);
-  useDismissibleLayer(containerRef, openMenu !== null, closeMenu);
+  const [pickerFocus, setPickerFocus] = useState<"owner" | "agent" | null>(null);
+  const activeAnchorRef = useRef<HTMLDivElement | null>(null);
+  const closeMenu = useCallback(() => {
+    setOpenMenu(null);
+  }, []);
+  useDismissibleLayer(activeAnchorRef, openMenu !== null, closeMenu);
+  const bindAnchor = (menu: Exclude<OpenMenu, null>) => (el: HTMLDivElement | null) => {
+    if (openMenu === menu) {
+      activeAnchorRef.current = el;
+    }
+  };
+  const openAssigneePicker = (focus: "owner" | "agent") => {
+    setOpenMenu(null);
+    setPickerFocus(focus);
+    onPickerOpenChange?.(true);
+  };
+  const closeAssigneePicker = () => {
+    setPickerFocus(null);
+    onPickerOpenChange?.(false);
+  };
   const ime = useImeInput();
 
   const rootWorkspaces = useMemo(
@@ -134,22 +175,55 @@ export const TaskCreateStepInput: React.FC<TaskCreateStepInputProps> = ({
     [workspaces]
   );
 
-  const activeSquad = useMemo(
-    () => (squadId ? agentSquads.find((s) => s.id === squadId) || null : null),
-    [squadId, agentSquads]
-  );
+  const selfDisplayName =
+    userProfile.defaultNickname.trim() || t("work:taskRoom.meLabel");
 
-  const teamNameById = useMemo(
-    () => new Map(humanTeams.map((tm) => [tm.id, tm.name])),
-    [humanTeams]
-  );
-
-  const designatedMembers = useMemo(
+  const activeHumanOwner = useMemo(
     () =>
-      designatedMemberIds
-        .map((id) => humanMembers.find((m) => m.id === id))
-        .filter((m): m is HumanMember => Boolean(m)),
-    [designatedMemberIds, humanMembers]
+      humanOwnerMemberId
+        ? humanMembers.find((m) => m.id === humanOwnerMemberId) || null
+        : null,
+    [humanOwnerMemberId, humanMembers]
+  );
+
+  const isHumanDirect = executionMode === "human_member" && Boolean(activeHumanOwner);
+
+  const activeSquad = useMemo(
+    () => (executionMode === "squad" && squadId ? agentSquads.find((s) => s.id === squadId) || null : null),
+    [executionMode, squadId, agentSquads]
+  );
+
+  const activeSingleAgent = useMemo(
+    () =>
+      executionMode === "single_agent" && singleAgentId
+        ? agents.find((a) => a.id === singleAgentId) || null
+        : null,
+    [executionMode, singleAgentId, agents]
+  );
+
+  const sharedOffers = useMemo(() => {
+    const out: Array<{ member: HumanMember; offer: HumanSharedAgentOffer }> = [];
+    for (const member of humanMembers) {
+      if (member.isSelf) continue;
+      for (const offer of member.sharedAgents || []) {
+        if (offer.allowClone || offer.allowFull) {
+          out.push({ member, offer });
+        }
+      }
+    }
+    return out;
+  }, [humanMembers]);
+
+  const activeBorrowOffer = useMemo(
+    () =>
+      executionMode === "borrow_offer" && borrowOfferId
+        ? sharedOffers.find(
+            (item) =>
+              item.offer.id === borrowOfferId &&
+              (!borrowMemberId || item.member.id === borrowMemberId)
+          ) || null
+        : null,
+    [executionMode, borrowOfferId, borrowMemberId, sharedOffers]
   );
 
   const selectedDocs = useMemo(
@@ -161,187 +235,129 @@ export const TaskCreateStepInput: React.FC<TaskCreateStepInputProps> = ({
     setOpenMenu((cur) => (cur === menu ? null : menu));
   };
 
-  return (
-    <div className="tkc-step1 one-view-enter" ref={containerRef}>
-      {/* Row 2 · Clean 2-Slot Assignment Row: 执行 | 指定人 */}
-      <div className="tkc-assign-row">
-        <span className="tkc-assign-label">{t("work:createV2.execLabel")}</span>
-        <div className="tkc-pop-anchor">
-          <button
-            type="button"
-            className="tkc-lead-pill"
-            onClick={() => toggleMenu("lead")}
+  const renderAgentInlineContent = () => {
+    if (isHumanDirect) {
+      return (
+        <span className="tkc-inline-empty">{t("work:createV2.aiSlotEmptyPlaceholder")}</span>
+      );
+    }
+    if (activeSquad) {
+      return (
+        <>
+          <span
+            className="tkc-inline-chief-av"
+            style={
+              isAvatarImageUrl(activeSquad.avatarUrl)
+                ? undefined
+                : { backgroundColor: activeSquad.avatarColor }
+            }
           >
-            <span
-              className="tkc-chief-dot"
-              style={
-                activeSquad && !isAvatarImageUrl(activeSquad.avatarUrl)
-                  ? { backgroundColor: activeSquad.avatarColor }
-                  : undefined
-              }
-            >
-              {activeSquad && isAvatarImageUrl(activeSquad.avatarUrl) ? (
-                <img
-                  className="tkc-chief-dot-img"
-                  src={resolveMediaSrc(activeSquad.avatarUrl || "", uploadsDir)}
-                  alt=""
-                />
-              ) : activeSquad ? (
-                activeSquad.avatarText
-              ) : (
-                t("chat:chief.shortMark")
-              )}
-            </span>
-            <span>
-              {activeSquad
-                ? activeSquad.name
-                : executionLead === "chief_auto"
-                  ? t("work:createV2.leadChiefAuto")
-                  : t("work:createV2.leadManual")}
-            </span>
-            <ChevronDownIcon size={11} />
-          </button>
-          {openMenu === "lead" && (
-            <div className="tkc-menu tkc-menu-wide tkc-menu-scroll one-popover-up">
-              <button
-                type="button"
-                className={`tkc-menu-item ${!activeSquad && executionLead === "chief_auto" ? "active" : ""}`}
-                onClick={() => {
-                  onSelectExecutionTarget("chief_auto", "");
-                  closeMenu();
-                }}
-              >
-                <span className="tkc-chief-dot is-sm">{t("chat:chief.shortMark")}</span>
-                <span>{t("work:createV2.leadChiefAuto")}</span>
-              </button>
-
-              {agentSquads.length > 0 && (
-                <>
-                  <div className="tkc-menu-head">{t("work:createV2.squadsMenuHead")}</div>
-                  {agentSquads.map((sq) => (
-                    <button
-                      key={sq.id}
-                      type="button"
-                      className={`tkc-menu-item ${squadId === sq.id ? "active" : ""}`}
-                      onClick={() => {
-                        onSelectExecutionTarget("manual", sq.id);
-                        closeMenu();
-                      }}
-                    >
-                      <span
-                        className="tkc-chief-dot is-sm"
-                        style={
-                          isAvatarImageUrl(sq.avatarUrl)
-                            ? undefined
-                            : { backgroundColor: sq.avatarColor }
-                        }
-                      >
-                        {isAvatarImageUrl(sq.avatarUrl) ? (
-                          <img
-                            className="tkc-chief-dot-img"
-                            src={resolveMediaSrc(sq.avatarUrl || "", uploadsDir)}
-                            alt=""
-                          />
-                        ) : (
-                          sq.avatarText || sq.name.slice(0, 1)
-                        )}
-                      </span>
-                      <span className="tkc-menu-item-name">{sq.name}</span>
-                      <span className="tkc-menu-item-sub">{sq.memberAgentIds.length}</span>
-                    </button>
-                  ))}
-                </>
-              )}
-
-              <button
-                type="button"
-                className="tkc-menu-item"
-                onClick={() => {
-                  closeMenu();
-                  onOpenSquadsSetup();
-                }}
-              >
-                <span>{t("work:createV2.manageSquadsOption")}</span>
-              </button>
-            </div>
-          )}
-        </div>
-
-        <span className="tkc-vsep" aria-hidden="true" />
-
-        <span className="tkc-assign-label">{t("work:createV2.designatedLabel")}</span>
-        <div className="tkc-designated-chips">
-          {designatedMembers.map((member) => (
-            <span key={member.id} className="tkc-person-chip">
-              <span className="tkc-human-dot">
-                {member.avatarText || member.name.slice(0, 1)}
-              </span>
-              <span>{member.name}</span>
-              <button
-                type="button"
-                className="tkc-chip-x"
-                aria-label={t("common:actions.delete")}
-                onClick={() => onToggleDesignatedMember(member.id)}
-              >
-                ×
-              </button>
-            </span>
-          ))}
-
-          <div className="tkc-pop-anchor">
-            <button
-              type="button"
-              className="tkc-add-person-btn"
-              onClick={() => toggleMenu("people")}
-            >
-              <span>{t("work:createV2.addDesignatedBtn")}</span>
-            </button>
-            {openMenu === "people" && (
-              <div className="tkc-menu tkc-menu-wide tkc-menu-scroll one-popover-up">
-                {humanMembers.length === 0 ? (
-                  <div className="tkc-menu-empty-stack">
-                    <div className="tkc-menu-empty">{t("work:createV2.noHumanMembersHint")}</div>
-                    <button
-                      type="button"
-                      className="tkc-menu-item"
-                      onClick={() => {
-                        closeMenu();
-                        onOpenHumanTeamsSetup();
-                      }}
-                    >
-                      <span>{t("work:createV2.goAddHumanMemberOption")}</span>
-                    </button>
-                  </div>
-                ) : (
-                  humanMembers.map((member) => {
-                    const picked = designatedMemberIds.includes(member.id);
-                    const teamName = teamNameById.get(member.teamId) || "";
-                    return (
-                      <button
-                        key={member.id}
-                        type="button"
-                        className={`tkc-menu-item ${picked ? "active" : ""}`}
-                        onClick={() => {
-                          onToggleDesignatedMember(member.id);
-                          closeMenu();
-                        }}
-                      >
-                        <span className="tkc-human-dot">
-                          {member.avatarText || member.name.slice(0, 1)}
-                        </span>
-                        <span className="tkc-menu-item-name">{member.name}</span>
-                        <span className="tkc-menu-item-sub">
-                          {member.roleTitle || teamName}
-                        </span>
-                      </button>
-                    );
-                  })
-                )}
-              </div>
+            {isAvatarImageUrl(activeSquad.avatarUrl) ? (
+              <img
+                className="tkc-chief-dot-img"
+                src={resolveMediaSrc(activeSquad.avatarUrl || "", uploadsDir)}
+                alt=""
+              />
+            ) : (
+              activeSquad.avatarText || activeSquad.name.slice(0, 1)
             )}
-          </div>
-        </div>
+          </span>
+          <span className="tkc-inline-name">{activeSquad.name}</span>
+        </>
+      );
+    }
+    if (activeSingleAgent) {
+      return (
+        <>
+          <AgentAvatar
+            emoji={activeSingleAgent.avatar_emoji}
+            color={activeSingleAgent.avatar_color}
+            size="sm"
+          />
+          <span className="tkc-inline-name">{activeSingleAgent.name}</span>
+        </>
+      );
+    }
+    if (activeBorrowOffer) {
+      return (
+        <>
+          <AgentAvatar
+            emoji={activeBorrowOffer.offer.avatarEmoji}
+            color={activeBorrowOffer.offer.avatarColor}
+            size="sm"
+          />
+          <span className="tkc-inline-name">
+            {activeBorrowOffer.offer.name} · {activeBorrowOffer.member.name}
+          </span>
+        </>
+      );
+    }
+    return (
+      <>
+        <span className="tkc-inline-chief-av">{t("chat:chief.shortMark")}</span>
+        <span className="tkc-inline-name">{t("work:createV2.chiefAgentLabel")}</span>
+      </>
+    );
+  };
+
+  return (
+    <div className="tkc-step1 one-view-enter">
+      {/* Row 2 · Borderless Inline Assignee Bar -> opens spacious TaskAssigneePickerModal */}
+      <div className="tkc-assign-inline-row">
+        <span className="tkc-assign-inline-label">{t("work:createV2.assignToLabel")}</span>
+
+        <button
+          type="button"
+          className={`tkc-inline-entity-btn ${pickerFocus === "owner" ? "is-open" : ""}`}
+          onClick={() => openAssigneePicker("owner")}
+        >
+          {activeHumanOwner ? (
+            <>
+              <span className="tkc-inline-human-av">
+                {activeHumanOwner.avatarText || activeHumanOwner.name.slice(0, 1)}
+              </span>
+              <span className="tkc-inline-name">{activeHumanOwner.name}</span>
+            </>
+          ) : (
+            <>
+              <span className="tkc-inline-user-av">
+                <UserAvatar size="sm" />
+              </span>
+              <span className="tkc-inline-name">{selfDisplayName}</span>
+            </>
+          )}
+        </button>
+
+        <button
+          type="button"
+          className={`tkc-inline-entity-btn is-agent-slot ${pickerFocus === "agent" ? "is-open" : ""}`}
+          onClick={() => openAssigneePicker("agent")}
+        >
+          {renderAgentInlineContent()}
+          <ChevronDownIcon size={13} className="tkc-inline-chev" />
+        </button>
       </div>
+
+      {pickerFocus !== null && (
+        <TaskAssigneePickerModal
+          pickerMode={pickerFocus}
+          executionMode={executionMode}
+          humanOwnerMemberId={humanOwnerMemberId}
+          squadId={squadId}
+          singleAgentId={singleAgentId}
+          borrowOfferId={borrowOfferId}
+          borrowMemberId={borrowMemberId}
+          agents={agents}
+          agentSquads={agentSquads}
+          borrowedLeases={borrowedLeases}
+          humanTeams={humanTeams}
+          humanMembers={humanMembers}
+          onConfirm={onSelectExecutionTarget}
+          onOpenHumanTeamsSetup={onOpenHumanTeamsSetup}
+          onOpenSquadsSetup={onOpenSquadsSetup}
+          onClose={closeAssigneePicker}
+        />
+      )}
 
       {/* Row 3 · Borderless Optional 18px Title */}
       <input
@@ -366,7 +382,7 @@ export const TaskCreateStepInput: React.FC<TaskCreateStepInputProps> = ({
           onCompositionEnd={ime.onCompositionEnd}
           onKeyDown={(e) => {
             if (ime.isComposingEvent(e)) return;
-            if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && rawInput.trim()) {
+            if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && (rawInput.trim() || title.trim())) {
               e.preventDefault();
               onNext();
             }
@@ -397,7 +413,7 @@ export const TaskCreateStepInput: React.FC<TaskCreateStepInputProps> = ({
       {/* Row 5 · 4 Compact First-Principle Metadata Pills + Overflow */}
       <div className="tkc-meta-pills">
         {/* 1. Project */}
-        <div className="tkc-pop-anchor">
+        <div className="tkc-pop-anchor" ref={bindAnchor("project")}>
           <button
             type="button"
             className="tkc-meta-pill"
@@ -427,7 +443,7 @@ export const TaskCreateStepInput: React.FC<TaskCreateStepInputProps> = ({
         </div>
 
         {/* 2. Due expectation */}
-        <div className="tkc-pop-anchor">
+        <div className="tkc-pop-anchor" ref={bindAnchor("due")}>
           <button
             type="button"
             className="tkc-meta-pill"
@@ -456,7 +472,7 @@ export const TaskCreateStepInput: React.FC<TaskCreateStepInputProps> = ({
         </div>
 
         {/* 3. Urgency */}
-        <div className="tkc-pop-anchor">
+        <div className="tkc-pop-anchor" ref={bindAnchor("urgency")}>
           <button
             type="button"
             className="tkc-meta-pill"
@@ -485,71 +501,75 @@ export const TaskCreateStepInput: React.FC<TaskCreateStepInputProps> = ({
           )}
         </div>
 
-        {/* 4. Autonomy policy */}
-        <div className="tkc-pop-anchor">
-          <button
-            type="button"
-            className="tkc-meta-pill"
-            onClick={() => toggleMenu("policy")}
-          >
-            <ShieldCheckIcon size={13} />
-            <span className="tkc-meta-pill-text">{t(`work:createV2.policyShort.${policy}`)}</span>
-          </button>
-          {openMenu === "policy" && (
-            <div className="tkc-menu tkc-menu-up tkc-menu-wide one-popover-up">
-              {POLICIES.map((pol) => (
+        {/* 4. Autonomy policy (AI execution only) */}
+        {!isHumanDirect && (
+          <div className="tkc-pop-anchor" ref={bindAnchor("policy")}>
+            <button
+              type="button"
+              className="tkc-meta-pill"
+              onClick={() => toggleMenu("policy")}
+            >
+              <ShieldCheckIcon size={13} />
+              <span className="tkc-meta-pill-text">{t(`work:createV2.policyShort.${policy}`)}</span>
+            </button>
+            {openMenu === "policy" && (
+              <div className="tkc-menu tkc-menu-up tkc-menu-wide one-popover-up">
+                {POLICIES.map((pol) => (
+                  <button
+                    key={pol}
+                    type="button"
+                    className={`tkc-menu-item ${policy === pol ? "active" : ""}`}
+                    onClick={() => {
+                      onChangePolicy(pol);
+                      closeMenu();
+                    }}
+                  >
+                    <span>{t(`work:createV2.policyShort.${pol}`)}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* 5. Overflow (Isolation mode, AI execution only) */}
+        {!isHumanDirect && (
+          <div className="tkc-pop-anchor" ref={bindAnchor("more")}>
+            <button
+              type="button"
+              className="tkc-meta-pill is-icon"
+              title={t("work:create.isolationLabel")}
+              onClick={() => toggleMenu("more")}
+            >
+              <MoreHorizontalIcon size={14} />
+            </button>
+            {openMenu === "more" && (
+              <div className="tkc-menu tkc-menu-up tkc-menu-wide one-popover-up">
+                <div className="tkc-menu-head">{t("work:create.isolationLabel")}</div>
                 <button
-                  key={pol}
                   type="button"
-                  className={`tkc-menu-item ${policy === pol ? "active" : ""}`}
+                  className={`tkc-menu-item ${isolation === "sandbox" ? "active" : ""}`}
                   onClick={() => {
-                    onChangePolicy(pol);
+                    onChangeIsolation("sandbox");
                     closeMenu();
                   }}
                 >
-                  <span>{t(`work:createV2.policyShort.${pol}`)}</span>
+                  <span>{t("work:isolation.sandbox")}</span>
                 </button>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {/* 5. Overflow (Isolation mode) */}
-        <div className="tkc-pop-anchor">
-          <button
-            type="button"
-            className="tkc-meta-pill is-icon"
-            title={t("work:create.isolationLabel")}
-            onClick={() => toggleMenu("more")}
-          >
-            <MoreHorizontalIcon size={14} />
-          </button>
-          {openMenu === "more" && (
-            <div className="tkc-menu tkc-menu-up tkc-menu-wide one-popover-up">
-              <div className="tkc-menu-head">{t("work:create.isolationLabel")}</div>
-              <button
-                type="button"
-                className={`tkc-menu-item ${isolation === "sandbox" ? "active" : ""}`}
-                onClick={() => {
-                  onChangeIsolation("sandbox");
-                  closeMenu();
-                }}
-              >
-                <span>{t("work:isolation.sandbox")}</span>
-              </button>
-              <button
-                type="button"
-                className={`tkc-menu-item ${isolation === "in_place" ? "active" : ""}`}
-                onClick={() => {
-                  onChangeIsolation("in_place");
-                  closeMenu();
-                }}
-              >
-                <span>{t("work:isolation.in_place")}</span>
-              </button>
-            </div>
-          )}
-        </div>
+                <button
+                  type="button"
+                  className={`tkc-menu-item ${isolation === "in_place" ? "active" : ""}`}
+                  onClick={() => {
+                    onChangeIsolation("in_place");
+                    closeMenu();
+                  }}
+                >
+                  <span>{t("work:isolation.in_place")}</span>
+                </button>
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

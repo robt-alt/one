@@ -67,7 +67,7 @@ export const createProjectSpaceSlice: AppSliceCreator<ProjectSpaceSlice> = (set)
       projectSpaceSelectedDocId: null,
     }),
 
-  closeProjectSpace: () => set({ tab: "messages" }),
+  closeProjectSpace: () => set({ tab: "work" }),
 
   openProjectSpaceDrawer: (docId = null) =>
     set((s) => ({

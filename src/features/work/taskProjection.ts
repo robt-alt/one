@@ -2,6 +2,7 @@ import type { DraftStage } from "@/features/work/pipelinePlanner";
 import type {
   Agent,
   ApprovalPolicy,
+  HumanMember,
   IsolationMode,
   Room,
   RuntimeInteractionRequest,
@@ -32,6 +33,12 @@ export type TaskUrgencyTone = "blocked" | "attention" | "ready" | "active" | "qu
 export type TaskDuePreset = "none" | "today" | "tomorrow" | "week";
 export type TaskUrgencyLevel = "normal" | "urgent" | "relaxed";
 export type TaskExecutionLead = "chief_auto" | "manual";
+export type TaskExecutionMode =
+  | "chief_auto"
+  | "squad"
+  | "single_agent"
+  | "borrow_offer"
+  | "human_member";
 export type TaskDraftSource = "rule" | "chief_model" | "local_predict";
 
 export interface TaskContractItem {
@@ -39,6 +46,71 @@ export interface TaskContractItem {
   kind: "goal" | "accept" | "gap";
   text: string;
   defaultHint?: string;
+}
+
+export interface TaskDynamicSpawnSpec {
+  id: string;
+  name: string;
+  roleKey: string;
+  specialty: string;
+  targetSubdir?: string;
+  provider?: string;
+  promotedAgentId?: string;
+}
+
+export interface TaskAlignmentItem {
+  id: string;
+  title: string;
+  summary: string;
+  status: "confirmed" | "pending";
+  confirmedBy?: string;
+  pendingOwner?: string;
+  evidenceRef?: string;
+}
+
+export interface TaskDiscussionNote {
+  id: string;
+  authorName: string;
+  authorRole?: string;
+  authorAvatarText?: string;
+  mode: "participants" | "chief" | "dispatch_agent";
+  content: string;
+  evidenceRef?: string;
+  createdAt: number;
+  confirmed?: boolean;
+}
+
+export interface TaskQuestionCard {
+  id: string;
+  code: string;
+  title: string;
+  originalProblem: string;
+  initiatorName: string;
+  deadlineLabel?: string;
+  understood: boolean;
+  agreed: boolean;
+  decided: boolean;
+  alignmentItems: TaskAlignmentItem[];
+  discussions: TaskDiscussionNote[];
+  createdAt: number;
+}
+
+export interface TaskOrderMeta {
+  orderId: string;
+  parentOrderId?: string | null;
+  dependsOnOrderIds?: string[];
+  rawInput?: string;
+  duePreset?: TaskDuePreset;
+  expectedTimeLabel?: string;
+  promisedTimeLabel?: string;
+  urgencyLevel?: TaskUrgencyLevel;
+  humanOwnerMemberId?: string;
+  humanOwnerName?: string;
+  designatedMemberIds?: string[];
+  squadId?: string;
+  contractItems?: TaskContractItem[];
+  dynamicSpawns?: TaskDynamicSpawnSpec[];
+  questionCards?: TaskQuestionCard[];
 }
 
 /**
@@ -53,7 +125,13 @@ export interface TaskDraft {
   duePreset: TaskDuePreset;
   urgencyLevel?: TaskUrgencyLevel;
   executionLead?: TaskExecutionLead;
+  executionMode?: TaskExecutionMode;
+  humanOwnerMemberId?: string;
   squadId?: string;
+  singleAgentId?: string;
+  borrowOfferId?: string;
+  borrowMemberId?: string;
+  borrowMode?: "clone" | "full";
   designatedMemberIds?: string[];
   designatedAgentIds?: string[];
   contractItems?: TaskContractItem[];
@@ -82,10 +160,13 @@ export interface ProjectedDraftCard {
   totalUnits: number;
   firstStageTitle: string;
   assignees: Agent[];
+  humanOwnerName: string | null;
+  humanOwnerAvatarText?: string;
 }
 
 export interface ProjectedTaskCard {
   order: WorkOrder;
+  meta?: TaskOrderMeta;
   column: Exclude<TaskColumnKey, "draft">;
   urgency: TaskUrgencyTone;
   workspaceId: string;
@@ -99,8 +180,18 @@ export interface ProjectedTaskCard {
   completedUnits: number;
   totalUnits: number;
   assignees: Agent[];
+  humanOwnerName: string | null;
+  humanOwnerAvatarText?: string;
   activeStageTitle: string;
   priorityScore: number;
+  parentOrderId: string | null;
+  childOrderIds: string[];
+  subtasksTotal: number;
+  subtasksDone: number;
+  dependsOnOrderIds: string[];
+  unmetDependencyTitles: string[];
+  dynamicSpawnCount: number;
+  openQuestionCount: number;
 }
 
 export interface TaskProjectionSummary {
@@ -253,6 +344,8 @@ function classifyUrgency(
  */
 export function buildTaskProjection(params: {
   taskDrafts?: SavedTaskDraft[];
+  taskOrderMetas?: Record<string, TaskOrderMeta>;
+  humanMembers?: HumanMember[];
   workOrders: WorkOrder[];
   rooms: Room[];
   workspaces: Workspace[];
@@ -262,6 +355,8 @@ export function buildTaskProjection(params: {
 }): TaskProjectionSummary {
   const {
     taskDrafts = [],
+    taskOrderMetas = {},
+    humanMembers = [],
     workOrders,
     rooms,
     workspaces,
@@ -272,6 +367,7 @@ export function buildTaskProjection(params: {
 
   const roomById = new Map(rooms.map((r) => [r.id, r]));
   const agentById = new Map(agents.map((a) => [a.id, a]));
+  const humanMemberById = new Map(humanMembers.map((m) => [m.id, m]));
   const wsPathById = buildWorkspacePathMap(workspaces);
   const rootWsById = new Map<string, Workspace>();
   const wsById = new Map(workspaces.map((w) => [w.id, w]));
@@ -336,26 +432,69 @@ export function buildTaskProjection(params: {
         countsByWorkspace.set(wsKey, (countsByWorkspace.get(wsKey) || 0) + 1);
       }
 
+      const draftHumanOwner =
+        saved.draft.executionMode === "human_member" && saved.draft.humanOwnerMemberId
+          ? humanMemberById.get(saved.draft.humanOwnerMemberId) || null
+          : null;
+
       return {
         id: saved.id,
         saved,
         workspaceId: wsKey,
         workspaceName,
-        totalStages: saved.draft.stages.length,
-        totalUnits,
-        firstStageTitle: saved.draft.stages[0]?.title || "",
-        assignees,
+        totalStages: draftHumanOwner ? 0 : saved.draft.stages.length,
+        totalUnits: draftHumanOwner ? 0 : totalUnits,
+        firstStageTitle: draftHumanOwner ? "" : saved.draft.stages[0]?.title || "",
+        assignees: draftHumanOwner ? [] : assignees,
+        humanOwnerName: draftHumanOwner?.name || null,
+        humanOwnerAvatarText: draftHumanOwner?.avatarText,
       };
     });
+
+  const orderById = new Map(workOrders.map((o) => [o.id, o]));
+  const childIdsByParent = new Map<string, string[]>();
+  for (const order of workOrders) {
+    const meta = taskOrderMetas[order.id];
+    const pid = meta?.parentOrderId?.trim() || "";
+    if (pid && orderById.has(pid) && pid !== order.id) {
+      const list = childIdsByParent.get(pid) || [];
+      list.push(order.id);
+      childIdsByParent.set(pid, list);
+    }
+  }
 
   const cards: ProjectedTaskCard[] = [];
 
   for (const order of workOrders) {
+    const meta = taskOrderMetas[order.id];
     const sourceRoom = order.source_room_id ? roomById.get(order.source_room_id) || null : null;
     const isSourceRoomDissolved = Boolean(sourceRoom?.dissolved_at);
     const pendingCount = pendingByOrder.get(order.id) || 0;
-    const column = classifyWorkOrderColumn(order, pendingCount, isSourceRoomDissolved);
-    const { urgency, priorityScore } = classifyUrgency(order, column, pendingCount);
+    const openQuestionCount = (meta?.questionCards || []).filter((q) => !q.decided).length;
+    const dependsOnOrderIds = (meta?.dependsOnOrderIds || []).filter((id) => orderById.has(id));
+    const unmetDependencyTitles = dependsOnOrderIds
+      .map((id) => orderById.get(id))
+      .filter(
+        (dep): dep is WorkOrder =>
+          Boolean(dep) && dep!.status !== "delivered" && dep!.status !== "cancelled"
+      )
+      .map((dep) => dep.title);
+
+    let column = classifyWorkOrderColumn(order, pendingCount, isSourceRoomDissolved);
+    if (
+      column !== "done" &&
+      unmetDependencyTitles.length > 0 &&
+      (order.status === "pending_approval" || order.status === "paused")
+    ) {
+      column = "queued";
+    } else if (column === "running" && openQuestionCount > 0) {
+      column = "needs_me";
+    }
+    const { urgency, priorityScore } = classifyUrgency(
+      order,
+      column,
+      pendingCount + openQuestionCount
+    );
 
     const rawWsId = sourceRoom?.workspace_id || order.root_workspace_id || "";
     const rootId = rawWsId ? resolveRootId(rawWsId) : "";
@@ -390,8 +529,28 @@ export function buildTaskProjection(params: {
         Math.min(Math.max(0, order.current_stage_index), Math.max(0, order.stages.length - 1))
       ] || order.stages[0];
 
+    const parentOrderId =
+      meta?.parentOrderId && orderById.has(meta.parentOrderId) && meta.parentOrderId !== order.id
+        ? meta.parentOrderId
+        : null;
+    const childOrderIds = childIdsByParent.get(order.id) || [];
+    const subtasksDone = childOrderIds.filter((cid) => {
+      const child = orderById.get(cid);
+      return child && (child.status === "delivered" || child.status === "cancelled");
+    }).length;
+    const dynamicSpawnCount = (meta?.dynamicSpawns || []).filter((sp) => !sp.promotedAgentId).length;
+
+    const liveHumanOwner = meta?.humanOwnerMemberId
+      ? humanMemberById.get(meta.humanOwnerMemberId) || null
+      : null;
+    const humanOwnerName = liveHumanOwner?.name || meta?.humanOwnerName || null;
+    const humanOwnerAvatarText =
+      liveHumanOwner?.avatarText || (humanOwnerName ? humanOwnerName.slice(0, 1) : undefined);
+    const isPureHumanHandoff = Boolean(humanOwnerName) && order.status === "pending_approval";
+
     const card: ProjectedTaskCard = {
       order,
+      meta,
       column,
       urgency,
       workspaceId: rootId || rawWsId,
@@ -400,20 +559,32 @@ export function buildTaskProjection(params: {
       isSourceRoomDissolved,
       pendingCount,
       artifactCount: countOrderArtifacts(order),
-      completedStages,
-      totalStages: order.stages.length,
-      completedUnits,
-      totalUnits,
-      assignees,
-      activeStageTitle: activeStage?.title || "",
+      completedStages: isPureHumanHandoff ? 0 : completedStages,
+      totalStages: isPureHumanHandoff ? 0 : order.stages.length,
+      completedUnits: isPureHumanHandoff ? 0 : completedUnits,
+      totalUnits: isPureHumanHandoff ? 0 : totalUnits,
+      assignees: isPureHumanHandoff ? [] : assignees,
+      humanOwnerName,
+      humanOwnerAvatarText,
+      activeStageTitle: isPureHumanHandoff ? "" : activeStage?.title || "",
       priorityScore,
+      parentOrderId,
+      childOrderIds,
+      subtasksTotal: childOrderIds.length,
+      subtasksDone,
+      dependsOnOrderIds,
+      unmetDependencyTitles,
+      dynamicSpawnCount,
+      openQuestionCount,
     };
 
     cards.push(card);
-    byColumn[column].push(card);
-
-    if (column !== "done" && card.workspaceId) {
-      countsByWorkspace.set(card.workspaceId, (countsByWorkspace.get(card.workspaceId) || 0) + 1);
+    // Top-level Kanban board rolls up child branches into parent card's `子任务 X/Y` pill (Penpot 01-A spec).
+    if (!parentOrderId) {
+      byColumn[column].push(card);
+      if (column !== "done" && card.workspaceId) {
+        countsByWorkspace.set(card.workspaceId, (countsByWorkspace.get(card.workspaceId) || 0) + 1);
+      }
     }
   }
 

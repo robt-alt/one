@@ -6,11 +6,11 @@ import type { SettingsNavId } from "@/app/store/types";
 import { FEATURE_FLAGS } from "@/shared/config/features";
 import {
   ArrowUpRightIcon,
+  BellIcon,
   BoltIcon,
   GlobeIcon,
   SearchIcon,
   ShieldCheckIcon,
-  TasksRailIcon,
 } from "@/shared/ui/Icons";
 
 interface SettingsSideNavProps {
@@ -40,7 +40,7 @@ export const SettingsSideNav: React.FC<SettingsSideNavProps> = ({ onItemActivate
       {
         id: "notifications",
         label: t("settings:v2.navNotifications"),
-        icon: <TasksRailIcon size={15} />,
+        icon: <BellIcon size={15} />,
       },
       {
         id: "security",

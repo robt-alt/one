@@ -12,13 +12,25 @@ import {
 } from "@/shared/utils/agentRoles";
 import { folderBaseName } from "@/shared/utils/media";
 
+export interface DraftDynamicSpawn {
+  name: string;
+  roleKey: AgentRoleKey;
+  specialty: string;
+  provider?: string;
+}
+
 export interface DraftUnit {
   key: string;
   title: string;
   briefOverride: string;
   workspaceId: string;
   targetCwd: string;
+  targetSubdir?: string;
   agentId: string;
+  dynamicSpawn?: DraftDynamicSpawn;
+  borrowedOfferId?: string;
+  borrowedMemberName?: string;
+  borrowedMode?: "clone" | "full";
 }
 
 export type StageExecutionMode = "read_only" | "edit_files";
@@ -95,8 +107,13 @@ export function createDraftUnit(params: {
   title: string;
   workspaceId: string;
   targetCwd: string;
+  targetSubdir?: string;
   agentId: string;
   briefOverride?: string;
+  dynamicSpawn?: DraftDynamicSpawn;
+  borrowedOfferId?: string;
+  borrowedMemberName?: string;
+  borrowedMode?: "clone" | "full";
 }): DraftUnit {
   return {
     key: nextDraftKey("wu"),
@@ -104,7 +121,12 @@ export function createDraftUnit(params: {
     briefOverride: params.briefOverride || "",
     workspaceId: params.workspaceId,
     targetCwd: params.targetCwd,
+    targetSubdir: params.targetSubdir || "",
     agentId: params.agentId,
+    dynamicSpawn: params.dynamicSpawn,
+    borrowedOfferId: params.borrowedOfferId,
+    borrowedMemberName: params.borrowedMemberName,
+    borrowedMode: params.borrowedMode,
   };
 }
 
@@ -439,7 +461,7 @@ export function validateDraftStages(
       return t("work:create.reviewRequiresProduce");
     }
     for (const u of st.units) {
-      if (!u.agentId) {
+      if (!u.agentId && !u.dynamicSpawn) {
         return t("work:create.needAgent");
       }
       if (st.stageKind === "produce" && st.executionMode === "edit_files" && !u.targetCwd.trim()) {
@@ -454,7 +476,8 @@ export function validateDraftStages(
 export function serializeDraftStages(
   stages: DraftStage[],
   fallbackTitle: string,
-  fallbackWorkspaceId: string
+  fallbackWorkspaceId: string,
+  fallbackAgentId = ""
 ): CreateWorkStageInput[] {
   let lastProduceCwd = "";
   let lastProduceWsId = fallbackWorkspaceId;
@@ -480,17 +503,27 @@ export function serializeDraftStages(
           st.stageKind === "review"
             ? u.workspaceId || lastProduceWsId
             : u.workspaceId || fallbackWorkspaceId;
+        const extraBriefParts: string[] = [];
+        if (u.briefOverride.trim()) extraBriefParts.push(u.briefOverride.trim());
+        if (u.targetSubdir?.trim()) {
+          extraBriefParts.push(`Target scope directory: ${u.targetSubdir.trim()}`);
+        }
+        if (u.dynamicSpawn) {
+          extraBriefParts.push(
+            `Specialist role: ${u.dynamicSpawn.name}${u.dynamicSpawn.specialty ? ` — ${u.dynamicSpawn.specialty}` : ""}`
+          );
+        }
         return {
           title:
             u.title.trim() ||
             (effectiveCwd && !isReadOnlyStage ? folderBaseName(effectiveCwd) : "") ||
             st.title.trim() ||
             fallbackTitle,
-          brief_override: u.briefOverride.trim() || undefined,
+          brief_override: extraBriefParts.length > 0 ? extraBriefParts.join("\n") : undefined,
           workspace_id: effectiveWs,
           target_cwd: effectiveCwd,
           driver_id: st.stageKind === "produce" && st.executionMode === "read_only" ? "knowledge_doc" : undefined,
-          agent_id: u.agentId,
+          agent_id: u.agentId || fallbackAgentId,
         };
       }),
     };

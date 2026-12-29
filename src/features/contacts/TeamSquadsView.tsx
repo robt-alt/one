@@ -14,8 +14,8 @@ interface TeamSquadsViewProps {
 
 /**
  * 03-A · Agent Squads Home (`智能体小队`).
- * Surfaces live Chief banner, live CLI engine readiness strip, reusable Agent Squad cards
- * (with real running-task counts and 1-click task dispatch), and quick-creation tiles.
+ * Surfaces live CLI engine readiness strip, reusable Agent Squad cards with 1-click task dispatch,
+ * and quick-creation tiles.
  */
 export const TeamSquadsView: React.FC<TeamSquadsViewProps> = ({
   onOpenCreateFromTemplate,
@@ -23,7 +23,6 @@ export const TeamSquadsView: React.FC<TeamSquadsViewProps> = ({
   const { t } = useTranslation(["contacts", "common"]);
   const agents = useAppStore((s) => s.agents);
   const providers = useAppStore((s) => s.providers);
-  const workOrders = useAppStore((s) => s.workOrders);
   const agentSquads = useAppStore((s) => s.agentSquads);
   const borrowedLeases = useAppStore((s) => s.borrowedLeases);
   const uploadsDir = useAppStore((s) => s.uploadsDir);
@@ -57,21 +56,6 @@ export const TeamSquadsView: React.FC<TeamSquadsViewProps> = ({
     }
     return map;
   }, [agents]);
-
-  const runningCountBySquad = useMemo(() => {
-    const map = new Map<string, number>();
-    const activeOrders = workOrders.filter(
-      (o) => o.status !== "delivered" && o.status !== "cancelled"
-    );
-    for (const squad of agentSquads) {
-      const memSet = new Set(squad.memberAgentIds);
-      const hits = activeOrders.filter((o) =>
-        o.stages.some((st) => st.units.some((u) => memSet.has(u.agent_id)))
-      ).length;
-      map.set(squad.id, hits);
-    }
-    return map;
-  }, [agentSquads, workOrders]);
 
   const sortedCliProviders = useMemo(() => {
     const installed = providers.filter((p) => p.installed);
@@ -216,7 +200,6 @@ export const TeamSquadsView: React.FC<TeamSquadsViewProps> = ({
                 const members = squad.memberAgentIds
                   .map((id) => agentById.get(id))
                   .filter((a): a is Agent => Boolean(a));
-                const runningCount = runningCountBySquad.get(squad.id) || 0;
                 const providerNames = Array.from(
                   new Set(
                     members.map(
@@ -228,7 +211,7 @@ export const TeamSquadsView: React.FC<TeamSquadsViewProps> = ({
                 return (
                   <article
                     key={squad.id}
-                    className={`tm-squad-card ${runningCount > 0 ? "is-running" : ""}`}
+                    className="tm-squad-card"
                   >
                     <div className="tm-squad-card-head">
                       <div className="tm-squad-card-title-wrap">
@@ -260,15 +243,6 @@ export const TeamSquadsView: React.FC<TeamSquadsViewProps> = ({
                           </span>
                         </div>
                       </div>
-
-                      {runningCount > 0 ? (
-                        <span className="tm-squad-running-pill">
-                          <span className="tm-status-dot is-blue" aria-hidden="true" />
-                          <span>{t("contacts:team.squadRunningCount", { count: runningCount })}</span>
-                        </span>
-                      ) : (
-                        <span className="tm-squad-idle-tag">{t("contacts:team.squadStandby")}</span>
-                      )}
                     </div>
 
                     {squad.description && (

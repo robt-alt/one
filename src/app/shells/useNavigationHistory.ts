@@ -10,6 +10,7 @@ export interface NavLocation {
   activeAgentId: string | null;
   teamSubView: TeamSubView;
   activeWorkOrderId: string | null;
+  activeWorkOrderLayer: "l1" | "l2";
   tasksViewMode: TasksViewMode;
   knowledgeSubView: "docs" | "experiences";
   knowledgeExpRootFilter: string | null;
@@ -26,7 +27,9 @@ function locationKey(loc: NavLocation): string {
     case "messages":
       return `messages:${loc.activeRoomId ?? "home"}`;
     case "work":
-      return `work:${loc.activeWorkOrderId ?? loc.tasksViewMode}`;
+      return loc.activeWorkOrderId
+        ? `work:${loc.activeWorkOrderId}:${loc.activeWorkOrderLayer}`
+        : `work:${loc.tasksViewMode}`;
     case "projectSpace":
       if (loc.knowledgeSubView === "experiences") {
         return `projectSpace:exp:${loc.knowledgeExpRootFilter ?? "all"}`;
@@ -60,6 +63,7 @@ export function useNavigationHistory() {
   const activeAgentId = useAppStore((s) => s.activeAgentId);
   const teamSubView = useAppStore((s) => s.teamSubView);
   const activeWorkOrderId = useAppStore((s) => s.activeWorkOrderId);
+  const activeWorkOrderLayer = useAppStore((s) => s.activeWorkOrderLayer);
   const tasksViewMode = useAppStore((s) => s.tasksViewMode);
   const knowledgeSubView = useAppStore((s) => s.knowledgeSubView);
   const knowledgeExpRootFilter = useAppStore((s) => s.knowledgeExpRootFilter);
@@ -75,6 +79,7 @@ export function useNavigationHistory() {
       activeAgentId,
       teamSubView,
       activeWorkOrderId,
+      activeWorkOrderLayer,
       tasksViewMode,
       knowledgeSubView,
       knowledgeExpRootFilter,
@@ -89,6 +94,7 @@ export function useNavigationHistory() {
       activeAgentId,
       teamSubView,
       activeWorkOrderId,
+      activeWorkOrderLayer,
       tasksViewMode,
       knowledgeSubView,
       knowledgeExpRootFilter,
@@ -153,7 +159,7 @@ export function useNavigationHistory() {
         state.workOrders.some((o) => o.id === resolved.activeWorkOrderId)
       ) {
         pendingRestoreKeyRef.current = locationKey(resolved);
-        state.openWorkOrderInHub(resolved.activeWorkOrderId);
+        state.openWorkOrderInHub(resolved.activeWorkOrderId, resolved.activeWorkOrderLayer);
       } else {
         resolved.activeWorkOrderId = null;
         pendingRestoreKeyRef.current = locationKey(resolved);

@@ -5,6 +5,7 @@ import {
   createDraftStage,
   createDraftUnit,
   type DraftStage,
+  type DraftUnit,
   type RosterAgentLike,
 } from "@/features/work/pipelinePlanner";
 import { StagePipelineEditor } from "@/features/work/StagePipelineEditor";
@@ -20,12 +21,14 @@ import type {
   BorrowedAgentLease,
   DriverDetectionInfo,
   HumanMember,
+  HumanSharedAgentOffer,
   IsolationMode,
   ProjectDoc,
 } from "@/shared/types/domain";
 import { AgentAvatar } from "@/shared/ui/Avatar";
 import { ChevronDownIcon, ChevronRightIcon, PlusIcon } from "@/shared/ui/Icons";
 import type { SelectOption } from "@/shared/ui/Select";
+import { normalizeAgentRoleKey } from "@/shared/utils/agentRoles";
 
 interface TaskCreateStepConfirmProps {
   rawInput: string;
@@ -61,11 +64,16 @@ interface TaskCreateStepConfirmProps {
   onSubmit: () => void;
 }
 
+interface ActiveUnitPopover {
+  stageKey: string;
+  unitKey: string;
+}
+
 /**
- * 01-G · 新建任务 ② 确认拆解 (1:1 Penpot prototype alignment):
+ * 01-G · 新建任务 ② 确认拆解 (1:1 Penpot parametric alignment):
  * - Zone A: Anchored verbatim `原话` strip with `修改原话 ›`
  * - Zone B: `结构化任务契约` (inline title chip + `目标` / `验收` / amber `待补` rows)
- * - Zone C: Horizontal `执行分工` clickable chip chain (`环节 · 成员 ⌄ → ...`) + deterministic lock note + summary metadata
+ * - Zone C: Roster-Aware Execution Flow (serial stages `→` + parallel specialist groups + borrowed lock + on-demand dynamic spawn `动态补位`)
  */
 export const TaskCreateStepConfirm: React.FC<TaskCreateStepConfirmProps> = ({
   rawInput,
@@ -101,13 +109,19 @@ export const TaskCreateStepConfirm: React.FC<TaskCreateStepConfirmProps> = ({
   onSubmit,
 }) => {
   const { t } = useTranslation(["work", "chat", "common"]);
-  const [openStageKey, setOpenStageKey] = useState<string | null>(null);
+  const [openUnit, setOpenUnit] = useState<ActiveUnitPopover | null>(null);
+  const [popMode, setPopMode] = useState<"roster" | "spawn">("roster");
+  const [spawnNameDraft, setSpawnNameDraft] = useState("");
+  const [spawnSpecDraft, setSpawnSpecDraft] = useState("");
   const [editingGapId, setEditingGapId] = useState<string | null>(null);
   const [advancedOpen, setAdvancedOpen] = useState(false);
 
-  const flowRef = useRef<HTMLDivElement>(null);
-  const closeStagePopover = useCallback(() => setOpenStageKey(null), []);
-  useDismissibleLayer(flowRef, openStageKey !== null, closeStagePopover);
+  const activeUnitAnchorRef = useRef<HTMLDivElement | null>(null);
+  const closePopover = useCallback(() => {
+    setOpenUnit(null);
+    setPopMode("roster");
+  }, []);
+  useDismissibleLayer(activeUnitAnchorRef, openUnit !== null, closePopover);
 
   const titleIme = useImeInput(() => {
     onSubmit();
@@ -123,6 +137,19 @@ export const TaskCreateStepConfirm: React.FC<TaskCreateStepConfirmProps> = ({
       ),
     [borrowedLeases, defaultWorkspaceId]
   );
+
+  const sharedOffers = useMemo(() => {
+    const out: Array<{ member: HumanMember; offer: HumanSharedAgentOffer }> = [];
+    for (const member of humanMembers) {
+      if (member.isSelf) continue;
+      for (const offer of member.sharedAgents || []) {
+        if (offer.allowClone || offer.allowFull) {
+          out.push({ member, offer });
+        }
+      }
+    }
+    return out;
+  }, [humanMembers]);
 
   const designatedNames = useMemo(
     () =>
@@ -140,16 +167,27 @@ export const TaskCreateStepConfirm: React.FC<TaskCreateStepConfirmProps> = ({
     [projectDocs, selectedDocIds]
   );
 
+  const dynamicSpawnCount = useMemo(
+    () => stages.flatMap((st) => st.units).filter((u) => Boolean(u.dynamicSpawn)).length,
+    [stages]
+  );
+
   const lockedOwnerSummary = useMemo(() => {
     const names = Array.from(
       new Set(
         stages
-          .flatMap((st) => st.units.map((u) => agentById.get(u.agentId)?.name))
+          .flatMap((st) =>
+            st.units.map((u) => {
+              if (u.dynamicSpawn) return `${u.dynamicSpawn.name}（${t("work:createV2.dynamicSpawnBadge")}）`;
+              if (u.borrowedMemberName) return `${u.title}（${u.borrowedMemberName}）`;
+              return agentById.get(u.agentId)?.name;
+            })
+          )
           .filter((n): n is string => Boolean(n))
       )
     );
     return names.join("、");
-  }, [stages, agentById]);
+  }, [stages, agentById, t]);
 
   const updateContractItem = (id: string, patch: Partial<TaskContractItem>) => {
     onChangeContractItems(
@@ -170,46 +208,63 @@ export const TaskCreateStepConfirm: React.FC<TaskCreateStepConfirmProps> = ({
     onChangeContractItems([...contractItems, next]);
   };
 
-  const updateStageTitle = (stageKey: string, nextTitle: string) => {
+  const patchUnit = (stageKey: string, unitKey: string, patch: Partial<DraftUnit>) => {
     onChangeStages((prev) =>
-      prev.map((st) =>
-        st.key === stageKey
-          ? {
-              ...st,
-              title: nextTitle,
-              titleCustomized: true,
-              units:
-                st.units.length === 1
-                  ? [{ ...st.units[0], title: nextTitle }]
-                  : st.units,
-            }
-          : st
-      )
+      prev.map((st) => {
+        if (st.key !== stageKey) return st;
+        const nextUnits = st.units.map((u) => (u.key === unitKey ? { ...u, ...patch } : u));
+        return {
+          ...st,
+          title:
+            st.units.length === 1 && patch.title !== undefined
+              ? patch.title
+              : st.title,
+          titleCustomized: st.units.length === 1 && patch.title !== undefined ? true : st.titleCustomized,
+          units: nextUnits,
+        };
+      })
     );
   };
 
-  const swapStagePrimaryAgent = (stageKey: string, agentId: string) => {
-    onChangeStages((prev) =>
-      prev.map((st) =>
-        st.key === stageKey
-          ? {
-              ...st,
-              units: st.units.map((u, idx) => (idx === 0 ? { ...u, agentId } : u)),
-            }
-          : st
-      )
-    );
-    setOpenStageKey(null);
+  const removeUnitOrStage = (stageKey: string, unitKey: string) => {
+    onChangeStages((prev) => {
+      const targetStage = prev.find((st) => st.key === stageKey);
+      if (!targetStage) return prev;
+      if (targetStage.units.length > 1) {
+        return prev.map((st) =>
+          st.key === stageKey ? { ...st, units: st.units.filter((u) => u.key !== unitKey) } : st
+        );
+      }
+      if (prev.length <= 1) return prev;
+      return prev.filter((st) => st.key !== stageKey);
+    });
+    closePopover();
   };
 
-  const removeStage = (stageKey: string) => {
-    if (stages.length <= 1) return;
-    onChangeStages((prev) => prev.filter((st) => st.key !== stageKey));
-    setOpenStageKey(null);
+  const addParallelUnitToStage = (stageKey: string) => {
+    const defaultAgent =
+      allAgents.find((a) => normalizeAgentRoleKey(a.title) !== "coordination")?.id ||
+      allAgents[0]?.id ||
+      "";
+    onChangeStages((prev) =>
+      prev.map((st) => {
+        if (st.key !== stageKey) return st;
+        const unit = createDraftUnit({
+          title: t("work:create.defaultParallelUnitTitle", { index: st.units.length + 1 }),
+          workspaceId: defaultWorkspaceId,
+          targetCwd: defaultCwd,
+          agentId: defaultAgent,
+        });
+        return { ...st, units: [...st.units, unit] };
+      })
+    );
   };
 
   const addStageStep = () => {
-    const defaultAgent = allAgents[0]?.id || "";
+    const defaultAgent =
+      allAgents.find((a) => normalizeAgentRoleKey(a.title) !== "coordination")?.id ||
+      allAgents[0]?.id ||
+      "";
     const nextStage = createDraftStage({
       roleKey: "execution",
       stageKind: "produce",
@@ -224,6 +279,24 @@ export const TaskCreateStepConfirm: React.FC<TaskCreateStepConfirmProps> = ({
       t,
     });
     onChangeStages((prev) => [...prev, nextStage]);
+  };
+
+  const openUnitEditor = (stage: DraftStage, unit: DraftUnit) => {
+    const isSame = openUnit?.stageKey === stage.key && openUnit?.unitKey === unit.key;
+    if (isSame) {
+      closePopover();
+      return;
+    }
+    setOpenUnit({ stageKey: stage.key, unitKey: unit.key });
+    if (unit.dynamicSpawn) {
+      setPopMode("spawn");
+      setSpawnNameDraft(unit.dynamicSpawn.name);
+      setSpawnSpecDraft(unit.dynamicSpawn.specialty);
+    } else {
+      setPopMode("roster");
+      setSpawnNameDraft(unit.title || stage.title);
+      setSpawnSpecDraft("");
+    }
   };
 
   const metaParts: string[] = [];
@@ -373,76 +446,267 @@ export const TaskCreateStepConfirm: React.FC<TaskCreateStepConfirmProps> = ({
         </div>
       </div>
 
-      {/* Zone C · Horizontal Execution Role Flow */}
-      <div className="tkc-flow-zone" ref={flowRef}>
+      {/* Zone C · Roster-Aware Execution Role Flow (Supports Parallel Units & Dynamic Spawn) */}
+      <div className="tkc-flow-zone">
         <div className="tkc-flow-row">
           <span className="tkc-flow-label">{t("work:createV2.stepsTitle")}</span>
           <div className="tkc-flow-chain">
-            {stages.map((st, idx) => {
-              const primaryUnit = st.units[0];
-              const ag = primaryUnit ? agentById.get(primaryUnit.agentId) : undefined;
-              const isHighlighted = Boolean(
-                primaryUnit && lockedBorrowAgentIds.has(primaryUnit.agentId)
-              );
-              const isOpen = openStageKey === st.key;
+            {stages.map((st, stageIdx) => {
+              const isParallelStage = st.units.length > 1;
               return (
                 <div key={st.key} className="tkc-flow-node-wrap">
-                  <div className="tkc-pop-anchor">
-                    <button
-                      type="button"
-                      className={`tkc-stage-pill ${isHighlighted ? "is-locked" : ""} ${isOpen ? "is-open" : ""}`}
-                      onClick={() => setOpenStageKey(isOpen ? null : st.key)}
-                    >
-                      <span>
-                        {st.title}
-                        {ag ? ` · ${ag.name}` : ""}
-                      </span>
-                      <ChevronDownIcon size={10.5} />
-                    </button>
+                  <div className={isParallelStage ? "tkc-parallel-group" : "tkc-single-unit-wrap"}>
+                    {st.units.map((unit, uIdx) => {
+                      const ag = agentById.get(unit.agentId);
+                      const isSpawn = Boolean(unit.dynamicSpawn);
+                      const isBorrowed = Boolean(
+                        unit.borrowedOfferId || lockedBorrowAgentIds.has(unit.agentId)
+                      );
+                      const isOpen =
+                        openUnit?.stageKey === st.key && openUnit?.unitKey === unit.key;
+                      const chipTitle = isParallelStage ? unit.title : st.title;
+                      const chipAssignee = isSpawn
+                        ? unit.dynamicSpawn?.name || t("work:createV2.dynamicSpawnBadge")
+                        : unit.borrowedMemberName
+                          ? `${unit.borrowedMemberName}`
+                          : ag?.name || "";
 
-                    {isOpen && (
-                      <div className="tkc-menu tkc-menu-up tkc-stage-pop one-popover-up">
-                        <input
-                          type="text"
-                          className="tkc-stage-pop-title"
-                          value={st.title}
-                          onChange={(e) => updateStageTitle(st.key, e.target.value)}
-                          placeholder={t("work:create.unitTitlePlaceholder")}
-                        />
-                        <div className="tkc-stage-pop-agents">
-                          {allAgents.map((cand) => (
-                            <button
-                              key={cand.id}
-                              type="button"
-                              className={`tkc-menu-item ${primaryUnit?.agentId === cand.id ? "active" : ""}`}
-                              onClick={() => swapStagePrimaryAgent(st.key, cand.id)}
-                            >
-                              <AgentAvatar
-                                emoji={cand.avatar_emoji}
-                                color={cand.avatar_color}
-                                size="sm"
-                              />
-                              <span className="tkc-menu-item-name">{cand.name}</span>
-                              {cand.title && (
-                                <span className="tkc-menu-item-sub">{cand.title}</span>
-                              )}
-                            </button>
-                          ))}
-                        </div>
-                        {stages.length > 1 && (
+                      return (
+                        <div
+                          key={unit.key}
+                          className="tkc-pop-anchor"
+                          ref={
+                            isOpen
+                              ? (el) => {
+                                  activeUnitAnchorRef.current = el;
+                                }
+                              : undefined
+                          }
+                        >
                           <button
                             type="button"
-                            className="tkc-menu-item is-danger"
-                            onClick={() => removeStage(st.key)}
+                            className={`tkc-stage-pill ${
+                              isSpawn ? "is-spawn" : isBorrowed ? "is-locked" : ""
+                            } ${isOpen ? "is-open" : ""}`}
+                            onClick={() => openUnitEditor(st, unit)}
                           >
-                            {t("work:create.removeStage")}
+                            <span>
+                              {chipTitle}
+                              {chipAssignee ? ` · ${chipAssignee}` : ""}
+                            </span>
+                            {isSpawn && (
+                              <span className="tkc-pill-mini-tag is-spawn">
+                                {t("work:createV2.dynamicSpawnShortTag")}
+                              </span>
+                            )}
+                            {unit.targetSubdir?.trim() && (
+                              <span className="tkc-pill-subdir">{unit.targetSubdir.trim()}</span>
+                            )}
+                            <ChevronDownIcon size={10.5} />
                           </button>
-                        )}
-                      </div>
-                    )}
+
+                          {isParallelStage && uIdx < st.units.length - 1 && (
+                            <span className="tkc-parallel-sep" aria-hidden="true">
+                              /
+                            </span>
+                          )}
+
+                          {isOpen && (
+                            <div className="tkc-menu tkc-menu-up tkc-stage-pop one-popover-up">
+                              <input
+                                type="text"
+                                className="tkc-stage-pop-title"
+                                value={isParallelStage ? unit.title : st.title}
+                                onChange={(e) =>
+                                  patchUnit(st.key, unit.key, { title: e.target.value })
+                                }
+                                placeholder={t("work:create.unitTitlePlaceholder")}
+                              />
+
+                              <input
+                                type="text"
+                                className="tkc-stage-pop-subdir"
+                                value={unit.targetSubdir || ""}
+                                onChange={(e) =>
+                                  patchUnit(st.key, unit.key, { targetSubdir: e.target.value })
+                                }
+                                placeholder={t("work:createV2.unitSubdirPlaceholder")}
+                              />
+
+                              <div className="tkc-pop-mode-tabs">
+                                <button
+                                  type="button"
+                                  className={`tkc-pop-mode-btn ${popMode === "roster" ? "active" : ""}`}
+                                  onClick={() => setPopMode("roster")}
+                                >
+                                  {t("work:createV2.popTabRoster")}
+                                </button>
+                                <button
+                                  type="button"
+                                  className={`tkc-pop-mode-btn ${popMode === "spawn" ? "active" : ""}`}
+                                  onClick={() => setPopMode("spawn")}
+                                >
+                                  {t("work:createV2.popTabDynamicSpawn")}
+                                </button>
+                              </div>
+
+                              {popMode === "roster" ? (
+                                <div className="tkc-stage-pop-agents">
+                                  {allAgents
+                                    .filter(
+                                      (cand) => normalizeAgentRoleKey(cand.title) !== "coordination"
+                                    )
+                                    .map((cand) => {
+                                      const spec = cand.role_prompt?.trim()
+                                        ? cand.role_prompt.trim().split(/\r?\n/)[0].slice(0, 26)
+                                        : cand.title;
+                                      return (
+                                        <button
+                                          key={cand.id}
+                                          type="button"
+                                          className={`tkc-menu-item ${
+                                            !unit.dynamicSpawn && unit.agentId === cand.id
+                                              ? "active"
+                                              : ""
+                                          }`}
+                                          onClick={() => {
+                                            patchUnit(st.key, unit.key, {
+                                              agentId: cand.id,
+                                              dynamicSpawn: undefined,
+                                              borrowedOfferId: undefined,
+                                              borrowedMemberName: undefined,
+                                            });
+                                            closePopover();
+                                          }}
+                                        >
+                                          <AgentAvatar
+                                            emoji={cand.avatar_emoji}
+                                            color={cand.avatar_color}
+                                            size="sm"
+                                          />
+                                          <span className="tkc-menu-item-col">
+                                            <span className="tkc-menu-item-name">{cand.name}</span>
+                                            {spec && (
+                                              <span className="tkc-menu-item-desc">{spec}</span>
+                                            )}
+                                          </span>
+                                        </button>
+                                      );
+                                    })}
+
+                                  {sharedOffers.length > 0 && (
+                                    <>
+                                      <div className="tkc-menu-head">
+                                        {t("work:createV2.sharedOffersMenuHead")}
+                                      </div>
+                                      {sharedOffers.map(({ member, offer }) => (
+                                        <button
+                                          key={`${member.id}:${offer.id}`}
+                                          type="button"
+                                          className={`tkc-menu-item ${
+                                            unit.borrowedOfferId === offer.id ? "active" : ""
+                                          }`}
+                                          onClick={() => {
+                                            patchUnit(st.key, unit.key, {
+                                              borrowedOfferId: offer.id,
+                                              borrowedMemberName: `${member.name}·${offer.name}`,
+                                              borrowedMode: offer.allowClone ? "clone" : "full",
+                                              dynamicSpawn: undefined,
+                                            });
+                                            closePopover();
+                                          }}
+                                        >
+                                          <AgentAvatar
+                                            emoji={offer.avatarEmoji}
+                                            color={offer.avatarColor}
+                                            size="sm"
+                                          />
+                                          <span className="tkc-menu-item-col">
+                                            <span className="tkc-menu-item-name">
+                                              {offer.name} · {member.name}
+                                            </span>
+                                            {offer.description && (
+                                              <span className="tkc-menu-item-desc">
+                                                {offer.description}
+                                              </span>
+                                            )}
+                                          </span>
+                                        </button>
+                                      ))}
+                                    </>
+                                  )}
+                                </div>
+                              ) : (
+                                <div className="tkc-spawn-form">
+                                  <div className="tkc-spawn-hint">
+                                    {t("work:createV2.dynamicSpawnExplain")}
+                                  </div>
+                                  <input
+                                    type="text"
+                                    className="tkc-stage-pop-title"
+                                    value={spawnNameDraft}
+                                    onChange={(e) => setSpawnNameDraft(e.target.value)}
+                                    placeholder={t("work:createV2.spawnNamePlaceholder")}
+                                  />
+                                  <textarea
+                                    className="tkc-spawn-textarea"
+                                    rows={2}
+                                    value={spawnSpecDraft}
+                                    onChange={(e) => setSpawnSpecDraft(e.target.value)}
+                                    placeholder={t("work:createV2.spawnSpecPlaceholder")}
+                                  />
+                                  <button
+                                    type="button"
+                                    className="tkc-spawn-apply-btn"
+                                    disabled={!spawnNameDraft.trim()}
+                                    onClick={() => {
+                                      patchUnit(st.key, unit.key, {
+                                        dynamicSpawn: {
+                                          name: spawnNameDraft.trim(),
+                                          roleKey: st.roleKey,
+                                          specialty: spawnSpecDraft.trim(),
+                                        },
+                                        borrowedOfferId: undefined,
+                                        borrowedMemberName: undefined,
+                                      });
+                                      closePopover();
+                                    }}
+                                  >
+                                    {t("work:createV2.applyDynamicSpawnBtn")}
+                                  </button>
+                                </div>
+                              )}
+
+                              <div className="tkc-menu-divider" />
+                              <div className="tkc-stage-pop-foot">
+                                <button
+                                  type="button"
+                                  className="tkc-menu-item"
+                                  onClick={() => {
+                                    addParallelUnitToStage(st.key);
+                                    closePopover();
+                                  }}
+                                >
+                                  <span>{t("work:createV2.addParallelBranchBtn")}</span>
+                                </button>
+                                {(stages.length > 1 || st.units.length > 1) && (
+                                  <button
+                                    type="button"
+                                    className="tkc-menu-item is-danger"
+                                    onClick={() => removeUnitOrStage(st.key, unit.key)}
+                                  >
+                                    <span>{t("work:create.removeStage")}</span>
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
 
-                  {idx < stages.length - 1 && (
+                  {stageIdx < stages.length - 1 && (
                     <span className="tkc-flow-arrow" aria-hidden="true">
                       →
                     </span>
@@ -469,10 +733,15 @@ export const TaskCreateStepConfirm: React.FC<TaskCreateStepConfirmProps> = ({
           <div className="tkc-binding-note">
             <span className="tkc-binding-dot" aria-hidden="true" />
             <span>
-              {t("work:createV2.bindingConfirmNote", {
-                owners: lockedOwnerSummary,
-                isolation: t(`work:isolation.${isolation}`),
-              })}
+              {dynamicSpawnCount > 0
+                ? t("work:createV2.bindingConfirmWithSpawnNote", {
+                    owners: lockedOwnerSummary,
+                    count: dynamicSpawnCount,
+                  })
+                : t("work:createV2.bindingConfirmNote", {
+                    owners: lockedOwnerSummary,
+                    isolation: t(`work:isolation.${isolation}`),
+                  })}
             </span>
           </div>
         )}

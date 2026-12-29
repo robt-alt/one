@@ -82,11 +82,12 @@ export const DesktopRailFlyout: React.FC<DesktopRailFlyoutProps> = ({
   const handleTogglePin = () => {
     toggleFlyoutPinned(hoveredTab);
     if (
-      hoveredTab === "work" ||
-      hoveredTab === "messages" ||
-      hoveredTab === "contacts" ||
-      hoveredTab === "settings" ||
-      hoveredTab === "apps"
+      hoveredTab !== activeTab &&
+      (hoveredTab === "work" ||
+        hoveredTab === "messages" ||
+        hoveredTab === "contacts" ||
+        hoveredTab === "settings" ||
+        hoveredTab === "apps")
     ) {
       setTab(hoveredTab);
     }

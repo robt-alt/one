@@ -1,6 +1,10 @@
 import type { StateCreator } from "zustand";
 import type { DocCollaboratorPresence } from "@/features/projectSpace/docPresence";
-import type { SavedTaskDraft, TaskColumnKey } from "@/features/work/taskProjection";
+import type {
+  SavedTaskDraft,
+  TaskColumnKey,
+  TaskOrderMeta,
+} from "@/features/work/taskProjection";
 import type { UserProfile } from "@/shared/utils/userProfile";
 import type {
   Agent,
@@ -175,9 +179,11 @@ export interface UiSlice {
   appsMarketplaceQuery: string;
   tasksViewMode: TasksViewMode;
   tasksColumnFilter: TasksColumnFilter;
+  tasksColumnFocusSeq: number;
   tasksWorkspaceFilter: string | null;
   tasksSearchQuery: string;
   taskDrafts: SavedTaskDraft[];
+  taskOrderMetas: Record<string, TaskOrderMeta>;
   settingsDrawerOpen: boolean;
   memoryDrawerOpen: boolean;
   pulseDrawerOpen: boolean;
@@ -253,6 +259,8 @@ export interface UiSlice {
   setTasksSearchQuery: (query: string) => void;
   saveTaskDraft: (draft: SavedTaskDraft) => void;
   deleteTaskDraft: (draftId: string) => void;
+  saveTaskOrderMeta: (orderId: string, patch: Partial<TaskOrderMeta>) => void;
+  deleteTaskOrderMeta: (orderId: string) => void;
   openProviderSetup: (providerId: string) => void;
   closeProviderSetup: () => void;
   openModal: (modal: ActiveModal) => void;
@@ -323,6 +331,7 @@ export interface WorkSlice {
   pendingInteractions: RuntimeInteractionRequest[];
   workDeliveryDrawerOpen: boolean;
   activeWorkOrderId: string | null;
+  activeWorkOrderLayer: "l1" | "l2";
   liveWorkProgress: Record<string, LiveWorkUnitState>;
   workUnitLogs: Record<string, LiveWorkUnitState>;
   workOrderStartedAt: Record<string, number>;
@@ -330,7 +339,8 @@ export interface WorkSlice {
   openWorkDeliveryDock: (orderId?: string | null) => void;
   closeWorkDeliveryDock: () => void;
   selectWorkOrder: (orderId: string | null) => void;
-  openWorkOrderInHub: (orderId: string) => void;
+  setActiveWorkOrderLayer: (layer: "l1" | "l2") => void;
+  openWorkOrderInHub: (orderId: string, layer?: "l1" | "l2") => void;
   respondRuntimeInteraction: (
     requestId: string,
     response: RuntimeInteractionResponse

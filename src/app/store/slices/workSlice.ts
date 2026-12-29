@@ -6,6 +6,7 @@ export const createWorkSlice: AppSliceCreator<WorkSlice> = (set, get) => ({
   pendingInteractions: [],
   workDeliveryDrawerOpen: false,
   activeWorkOrderId: null,
+  activeWorkOrderLayer: "l1",
   liveWorkProgress: {},
   workUnitLogs: {},
   workOrderStartedAt: {},
@@ -18,13 +19,16 @@ export const createWorkSlice: AppSliceCreator<WorkSlice> = (set, get) => ({
     })),
 
   closeWorkDeliveryDock: () => set({ workDeliveryDrawerOpen: false }),
-  selectWorkOrder: (orderId) => set({ activeWorkOrderId: orderId }),
+  selectWorkOrder: (orderId) =>
+    set({ activeWorkOrderId: orderId, activeWorkOrderLayer: "l1" }),
+  setActiveWorkOrderLayer: (activeWorkOrderLayer) => set({ activeWorkOrderLayer }),
 
-  openWorkOrderInHub: (orderId) =>
+  openWorkOrderInHub: (orderId, layer = "l1") =>
     set({
       tab: "work",
       mobileView: "detail",
       activeWorkOrderId: orderId,
+      activeWorkOrderLayer: layer,
       workDeliveryDrawerOpen: false,
       settingsDrawerOpen: false,
     }),

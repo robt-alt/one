@@ -26,9 +26,11 @@ export const TasksSideNav: React.FC<TasksSideNavProps> = ({ onItemActivated }) =
   const tab = useAppStore((s) => s.tab);
   const workOrders = useAppStore((s) => s.workOrders);
   const taskDrafts = useAppStore((s) => s.taskDrafts);
+  const taskOrderMetas = useAppStore((s) => s.taskOrderMetas);
   const rooms = useAppStore((s) => s.rooms);
   const workspaces = useAppStore((s) => s.workspaces);
   const agents = useAppStore((s) => s.agents);
+  const humanMembers = useAppStore((s) => s.humanMembers);
   const pendingInteractions = useAppStore((s) => s.pendingInteractions);
 
   const tasksColumnFilter = useAppStore((s) => s.tasksColumnFilter);
@@ -44,6 +46,8 @@ export const TasksSideNav: React.FC<TasksSideNavProps> = ({ onItemActivated }) =
     () =>
       buildTaskProjection({
         taskDrafts,
+        taskOrderMetas,
+        humanMembers,
         workOrders,
         rooms,
         workspaces,
@@ -51,7 +55,17 @@ export const TasksSideNav: React.FC<TasksSideNavProps> = ({ onItemActivated }) =
         pendingInteractions,
         defaultWorkspaceLabel: t("common:labels.defaultWorkspace"),
       }),
-    [taskDrafts, workOrders, rooms, workspaces, agents, pendingInteractions, t]
+    [
+      taskDrafts,
+      taskOrderMetas,
+      humanMembers,
+      workOrders,
+      rooms,
+      workspaces,
+      agents,
+      pendingInteractions,
+      t,
+    ]
   );
 
   const rootWorkspaces = useMemo(

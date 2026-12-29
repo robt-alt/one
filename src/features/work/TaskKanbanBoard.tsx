@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
@@ -10,11 +10,7 @@ import type {
   TaskProjectionSummary,
 } from "@/features/work/taskProjection";
 import { AgentAvatar } from "@/shared/ui/Avatar";
-import {
-  BoltIcon,
-  FileTextIcon,
-  SearchIcon,
-} from "@/shared/ui/Icons";
+import { FileTextIcon, SearchIcon } from "@/shared/ui/Icons";
 import { Select } from "@/shared/ui/Select";
 import { formatTimestamp } from "@/shared/utils/formatters";
 
@@ -22,6 +18,7 @@ interface TaskKanbanBoardProps {
   projection: TaskProjectionSummary;
   viewMode: TasksViewMode;
   columnFilter: TasksColumnFilter;
+  columnFocusSeq: number;
   workspaceFilter: string | null;
   searchQuery: string;
   onChangeViewMode: (mode: TasksViewMode) => void;
@@ -78,6 +75,7 @@ export const TaskKanbanBoard: React.FC<TaskKanbanBoardProps> = ({
   projection,
   viewMode,
   columnFilter,
+  columnFocusSeq,
   workspaceFilter,
   searchQuery,
   onChangeViewMode,
@@ -89,6 +87,36 @@ export const TaskKanbanBoard: React.FC<TaskKanbanBoardProps> = ({
   const { t } = useTranslation(["work", "common"]);
   const workspaces = useAppStore((s) => s.workspaces);
   const openModal = useAppStore((s) => s.openModal);
+  const boardScrollRef = useRef<HTMLDivElement>(null);
+  const colRefs = useRef<Partial<Record<TaskColumnKey, HTMLElement | null>>>({});
+  const [pulseCol, setPulseCol] = useState<TaskColumnKey | null>(null);
+
+  useEffect(() => {
+    if (viewMode !== "board") return;
+    const scroller = boardScrollRef.current;
+    if (!scroller) return;
+
+    if (columnFilter === "all") {
+      setPulseCol(null);
+      if (columnFocusSeq > 0) {
+        scroller.scrollTo({ left: 0, behavior: "smooth" });
+      }
+      return;
+    }
+
+    const colEl = colRefs.current[columnFilter];
+    if (!colEl) return;
+    const maxScroll = Math.max(0, scroller.scrollWidth - scroller.clientWidth);
+    const centeredLeft = colEl.offsetLeft - (scroller.clientWidth - colEl.clientWidth) / 2;
+    const targetLeft = Math.min(maxScroll, Math.max(0, Math.round(centeredLeft)));
+    scroller.scrollTo({ left: targetLeft, behavior: "smooth" });
+
+    setPulseCol(columnFilter);
+    const timer = window.setTimeout(() => {
+      setPulseCol((cur) => (cur === columnFilter ? null : cur));
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [viewMode, columnFilter, columnFocusSeq]);
 
   const rootWorkspaces = useMemo(
     () =>
@@ -142,7 +170,7 @@ export const TaskKanbanBoard: React.FC<TaskKanbanBoardProps> = ({
     };
   }, [projection.byColumn, workspaceFilter, searchQuery]);
 
-  const visibleColumns =
+  const listColumns =
     columnFilter === "all" ? COLUMNS : COLUMNS.filter((c) => c.key === columnFilter);
 
   const openDraftEditor = (draftId: string) => {
@@ -153,11 +181,12 @@ export const TaskKanbanBoard: React.FC<TaskKanbanBoardProps> = ({
   };
 
   const renderStatusPill = (card: ProjectedTaskCard) => {
-    if (card.pendingCount > 0) {
+    const attentionTotal = card.pendingCount + card.openQuestionCount;
+    if (attentionTotal > 0) {
       return (
         <span className="tk-status-tag is-attention">
-          {card.pendingCount > 1
-            ? t("common:interaction.floatingBadgeCount", { count: card.pendingCount })
+          {attentionTotal > 1
+            ? t("common:interaction.floatingBadgeCount", { count: attentionTotal })
             : t("common:interaction.floatingBadge")}
         </span>
       );
@@ -186,12 +215,7 @@ export const TaskKanbanBoard: React.FC<TaskKanbanBoardProps> = ({
       return <span className="tk-status-tag is-queued">{t("work:board.badgeQueued")}</span>;
     }
     if (card.order.status === "running") {
-      return (
-        <span className="tk-status-tag is-running">
-          <BoltIcon size={10} />
-          <span>{t("work:board.badgeRunning")}</span>
-        </span>
-      );
+      return <span className="tk-status-tag is-running">{t("work:board.badgeRunning")}</span>;
     }
     return <span className="tk-status-tag is-done">{t("work:board.badgeDone")}</span>;
   };
@@ -202,38 +226,55 @@ export const TaskKanbanBoard: React.FC<TaskKanbanBoardProps> = ({
       className="tk-card is-draft"
       onClick={() => openDraftEditor(item.id)}
     >
-      <div className="tk-card-top">
-        <h3 className="tk-card-title" title={item.saved.draft.title}>
-          {item.saved.draft.title}
-        </h3>
+      <div className="tk-card-meta-row">
+        <div className="tk-card-meta-left">
+          <span className="tk-nav-dot is-draft" aria-hidden="true" />
+          <span className="tk-card-project" title={item.workspaceName}>
+            {item.workspaceName}
+          </span>
+        </div>
         <span className="tk-status-tag is-draft">{t("work:board.badgeDraft")}</span>
       </div>
 
-      <div className="tk-card-progress-row">
-        {item.totalStages > 0 && (
-          <span className="tk-card-stage-chip is-draft">
-            {t("work:create.stagesCount", { count: item.totalStages })}
-          </span>
-        )}
-        <span className="tk-card-project" title={item.workspaceName}>
-          {item.workspaceName}
-        </span>
-        {item.firstStageTitle && (
-          <span className="tk-card-stage-name">· {item.firstStageTitle}</span>
-        )}
-      </div>
+      <h3 className="tk-card-title" title={item.saved.draft.title}>
+        {item.saved.draft.title}
+      </h3>
+
+      {(item.humanOwnerName || item.totalStages > 0 || item.firstStageTitle) && (
+        <div className="tk-card-flow-row">
+          <div className="tk-card-flow-chip">
+            {item.humanOwnerName ? (
+              t("work:board.humanOwnerFlowHint", { name: item.humanOwnerName })
+            ) : (
+              <>
+                {item.totalStages > 0
+                  ? t("work:create.stagesCount", { count: item.totalStages })
+                  : ""}
+                {item.totalStages > 0 && item.firstStageTitle ? " · " : ""}
+                {item.firstStageTitle}
+              </>
+            )}
+          </div>
+        </div>
+      )}
 
       <div className="tk-card-foot">
         <div className="tk-card-foot-left">
-          {item.assignees.length > 0 && (
-            <div className="tk-avatar-stack">
-              {item.assignees.slice(0, 3).map((ag) => (
-                <AgentAvatar key={ag.id} emoji={ag.avatar_emoji} color={ag.avatar_color} size="sm" />
-              ))}
-              {item.assignees.length > 3 && (
-                <span className="tk-avatar-more">+{item.assignees.length - 3}</span>
-              )}
-            </div>
+          {item.humanOwnerName ? (
+            <span className="tk-human-owner-dot" title={item.humanOwnerName}>
+              {item.humanOwnerAvatarText || item.humanOwnerName.slice(0, 1)}
+            </span>
+          ) : (
+            item.assignees.length > 0 && (
+              <div className="tk-avatar-stack">
+                {item.assignees.slice(0, 3).map((ag) => (
+                  <AgentAvatar key={ag.id} emoji={ag.avatar_emoji} color={ag.avatar_color} size="sm" />
+                ))}
+                {item.assignees.length > 3 && (
+                  <span className="tk-avatar-more">+{item.assignees.length - 3}</span>
+                )}
+              </div>
+            )
           )}
           <span className="tk-card-meta-chip">{t("work:board.draftCardHint")}</span>
         </div>
@@ -249,6 +290,7 @@ export const TaskKanbanBoard: React.FC<TaskKanbanBoardProps> = ({
         ? Math.min(100, Math.round((card.completedUnits / card.totalUnits) * 100))
         : 0;
     const isRunning = card.order.status === "running";
+    const isDone = card.column === "done";
     const cardToneClass =
       card.urgency === "blocked"
         ? "is-blocked"
@@ -256,7 +298,39 @@ export const TaskKanbanBoard: React.FC<TaskKanbanBoardProps> = ({
           ? "is-attention"
           : card.urgency === "ready"
             ? "is-ready"
-            : "";
+            : isDone
+              ? "is-done"
+              : "";
+
+    const dotClass =
+      card.urgency === "blocked"
+        ? "is-blocked"
+        : card.urgency === "attention"
+          ? "is-needs_me"
+          : isRunning || card.urgency === "ready"
+            ? "is-running"
+            : card.column === "queued"
+              ? "is-queued"
+              : "is-done";
+
+    const flowSummary =
+      card.unmetDependencyTitles.length > 0
+        ? t("work:board.waitingPredecessor", { title: card.unmetDependencyTitles[0] })
+        : card.humanOwnerName && card.totalUnits === 0
+          ? t("work:board.humanOwnerFlowHint", { name: card.humanOwnerName })
+          : card.totalUnits > 0
+            ? `${
+                card.totalStages > 1
+                  ? t("work:board.stageProgressShort", {
+                      done: card.completedStages,
+                      total: card.totalStages,
+                    })
+                  : t("work:board.unitProgressShort", {
+                      done: card.completedUnits,
+                      total: card.totalUnits,
+                    })
+              }${card.activeStageTitle ? ` · ${card.activeStageTitle}` : ""}`
+            : card.activeStageTitle || "";
 
     return (
       <article
@@ -264,75 +338,153 @@ export const TaskKanbanBoard: React.FC<TaskKanbanBoardProps> = ({
         className={`tk-card ${cardToneClass}`}
         onClick={() => onSelectOrder(card.order.id)}
       >
-        <div className="tk-card-top">
-          <h3 className="tk-card-title" title={card.order.title}>
-            {card.order.title}
-          </h3>
-          {renderStatusPill(card)}
-        </div>
-
-        <div className="tk-card-progress-row">
-          {card.totalUnits > 0 && card.column !== "done" && (
-            <span className="tk-card-stage-chip">
-              {card.totalStages > 1
-                ? t("work:board.stageProgressShort", {
-                    done: card.completedStages,
-                    total: card.totalStages,
-                  })
-                : t("work:board.unitProgressShort", {
-                    done: card.completedUnits,
-                    total: card.totalUnits,
-                  })}
+        {/* Row 1 · Project Meta + Status Pill / Subtask / Timestamp (Penpot 01-A) */}
+        <div className="tk-card-meta-row">
+          <div className="tk-card-meta-left">
+            {!isDone && <span className={`tk-nav-dot ${dotClass}`} aria-hidden="true" />}
+            <span className="tk-card-project" title={card.workspaceName}>
+              {card.workspaceName}
             </span>
-          )}
-          <span className="tk-card-project" title={card.workspaceName}>
-            {card.workspaceName}
-          </span>
-          {card.activeStageTitle && card.column !== "done" && (
-            <span className="tk-card-stage-name">· {card.activeStageTitle}</span>
+          </div>
+          {isDone ? (
+            <span className="tk-card-top-time">{formatTimestamp(card.order.updated_at)}</span>
+          ) : isRunning && card.subtasksTotal > 0 ? (
+            <span className="tk-card-subtask-top">
+              {t("work:board.subtaskShort", {
+                done: card.subtasksDone,
+                total: card.subtasksTotal,
+              })}
+            </span>
+          ) : (
+            renderStatusPill(card)
           )}
         </div>
 
-        {isRunning && card.totalUnits > 0 && (
-          <div className="tk-card-bar-track" aria-hidden="true">
-            <div
-              className="tk-card-bar-fill"
-              style={{ width: `${Math.max(12, progressPct)}%` }}
-            />
+        {/* Row 2 · Task Title */}
+        <h3
+          className={`tk-card-title ${isDone ? "is-muted" : ""}`}
+          title={card.order.title}
+        >
+          {card.order.title}
+        </h3>
+
+        {/* Row 3 · Flow Chip + Subtask Branch Pill OR Running Progress Bar */}
+        {!isDone && isRunning && card.totalUnits > 0 ? (
+          <div className="tk-card-running-block">
+            <span className="tk-card-running-flow">{flowSummary}</span>
+            <div className="tk-card-bar-track" aria-hidden="true">
+              <div
+                className="tk-card-bar-fill"
+                style={{ width: `${Math.max(12, progressPct)}%` }}
+              />
+            </div>
           </div>
+        ) : (
+          !isDone &&
+          (flowSummary || card.subtasksTotal > 0) && (
+            <div className="tk-card-flow-row">
+              {flowSummary && (
+                <span className="tk-card-flow-chip" title={flowSummary}>
+                  {flowSummary}
+                </span>
+              )}
+              {card.subtasksTotal > 0 && (
+                <span className="tk-card-subtask-pill">
+                  <svg
+                    viewBox="0 0 14 14"
+                    width="11"
+                    height="11"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.5"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <circle cx="4" cy="3.2" r="1.4" />
+                    <circle cx="4" cy="10.8" r="1.4" />
+                    <circle cx="10.5" cy="7" r="1.4" />
+                    <path d="M4 4.6v4.8M4 7h5.1" />
+                  </svg>
+                  <span>
+                    {t("work:board.subtaskShort", {
+                      done: card.subtasksDone,
+                      total: card.subtasksTotal,
+                    })}
+                  </span>
+                </span>
+              )}
+            </div>
+          )
         )}
 
+        {/* Row 4 · Hairline Footer */}
         <div className="tk-card-foot">
           <div className="tk-card-foot-left">
-            {card.assignees.length > 0 && (
-              <div className="tk-avatar-stack">
-                {card.assignees.slice(0, 3).map((ag) => (
-                  <AgentAvatar key={ag.id} emoji={ag.avatar_emoji} color={ag.avatar_color} size="sm" />
-                ))}
-                {card.assignees.length > 3 && (
-                  <span className="tk-avatar-more">+{card.assignees.length - 3}</span>
+            {isDone ? (
+              <span className="tk-card-meta-chip">{t("work:board.archivedReadOnlyFoot")}</span>
+            ) : (
+              <>
+                {card.humanOwnerName && card.assignees.length === 0 ? (
+                  <>
+                    <span className="tk-human-owner-dot" title={card.humanOwnerName}>
+                      {card.humanOwnerAvatarText || card.humanOwnerName.slice(0, 1)}
+                    </span>
+                    <span className="tk-card-owner-name">{card.humanOwnerName}</span>
+                  </>
+                ) : (
+                  <>
+                    {card.assignees.length > 0 && (
+                      <div className="tk-avatar-stack">
+                        {card.assignees.slice(0, 3).map((ag) => (
+                          <AgentAvatar
+                            key={ag.id}
+                            emoji={ag.avatar_emoji}
+                            color={ag.avatar_color}
+                            size="sm"
+                          />
+                        ))}
+                        {card.assignees.length > 3 && (
+                          <span className="tk-avatar-more">+{card.assignees.length - 3}</span>
+                        )}
+                      </div>
+                    )}
+                    {isRunning ? (
+                      <span className="tk-card-foot-running">{t("work:board.runningFoot")}</span>
+                    ) : card.dynamicSpawnCount > 0 ? (
+                      <span className="tk-card-spawn-pill">
+                        {t("work:board.dynamicSpawnShort", { count: card.dynamicSpawnCount })}
+                      </span>
+                    ) : card.assignees.length > 0 ? (
+                      <span className="tk-card-owner-name">{card.assignees[0].name}</span>
+                    ) : null}
+                  </>
                 )}
-              </div>
-            )}
-            {card.artifactCount > 0 && (
-              <span className="tk-card-artifact-chip">
-                <FileTextIcon size={11} />
-                <span>{card.artifactCount}</span>
-              </span>
+                {card.artifactCount > 0 && (
+                  <span className="tk-card-artifact-chip">
+                    <FileTextIcon size={11} />
+                    <span>{card.artifactCount}</span>
+                  </span>
+                )}
+              </>
             )}
           </div>
 
-          <span
-            className={`tk-card-time ${
-              card.urgency === "blocked"
-                ? "is-danger"
-                : card.urgency === "attention"
-                  ? "is-warn"
-                  : ""
-            }`}
-          >
-            {formatTimestamp(card.order.updated_at)}
-          </span>
+          {!isDone && (
+            <span
+              className={`tk-card-time ${
+                card.urgency === "blocked"
+                  ? "is-danger"
+                  : card.urgency === "attention"
+                    ? "is-warn"
+                    : ""
+              }`}
+            >
+              {card.meta?.promisedTimeLabel ||
+                card.meta?.expectedTimeLabel ||
+                formatTimestamp(card.order.updated_at)}
+            </span>
+          )}
         </div>
       </article>
     );
@@ -372,7 +524,7 @@ export const TaskKanbanBoard: React.FC<TaskKanbanBoardProps> = ({
             value={workspaceFilter || "__all__"}
             onChange={(v) => onChangeWorkspaceFilter(v === "__all__" ? null : v)}
             options={projectOptions}
-            style={{ width: 134, height: 30, flexShrink: 0 }}
+            style={{ width: 132, height: 29, flexShrink: 0 }}
           />
 
           <div className="tk-search-box">
@@ -424,16 +576,20 @@ export const TaskKanbanBoard: React.FC<TaskKanbanBoardProps> = ({
       </header>
 
       {viewMode === "board" ? (
-        <div className="tk-board-scroll">
-          <div
-            className={`tk-board-grid ${
-              visibleColumns.length === 1 ? "is-single-col" : ""
-            }`}
-          >
-            {visibleColumns.map((col) => {
+        <div className="tk-board-scroll" ref={boardScrollRef}>
+          <div className="tk-board-grid">
+            {COLUMNS.map((col) => {
               const count = getColumnCount(col.key);
+              const isFocused = columnFilter === col.key;
+              const isPulsing = pulseCol === col.key;
               return (
-                <section key={col.key} className="tk-col">
+                <section
+                  key={col.key}
+                  ref={(el) => {
+                    colRefs.current[col.key] = el;
+                  }}
+                  className={`tk-col ${isFocused ? "is-focused" : ""} ${isPulsing ? "is-pulsing" : ""}`}
+                >
                   <div className="tk-col-head">
                     <div className="tk-col-head-left">
                       <span className={`tk-nav-dot ${col.dotClass}`} aria-hidden="true" />
@@ -459,10 +615,14 @@ export const TaskKanbanBoard: React.FC<TaskKanbanBoardProps> = ({
       ) : (
         <div className="tk-list-scroll">
           <div className="tk-list-inner">
-            {visibleColumns.every((col) => getColumnCount(col.key) === 0) ? (
+            {listColumns.every((col) => getColumnCount(col.key) === 0) ? (
               <div className="tk-empty-state">
-                <h3>{t("work:hub.emptyTitle")}</h3>
-                <p>{t("work:hub.emptyDesc")}</p>
+                <h3>
+                  {columnFilter === "all"
+                    ? t("work:hub.emptyTitle")
+                    : t(listColumns[0]?.emptyKey || "work:hub.emptyTitle")}
+                </h3>
+                {columnFilter === "all" && <p>{t("work:hub.emptyDesc")}</p>}
                 <button
                   type="button"
                   className="btn btn-primary btn-sm"
@@ -472,7 +632,7 @@ export const TaskKanbanBoard: React.FC<TaskKanbanBoardProps> = ({
                 </button>
               </div>
             ) : (
-              visibleColumns.map((col) => {
+              listColumns.map((col) => {
                 const count = getColumnCount(col.key);
                 if (count === 0) return null;
                 return (

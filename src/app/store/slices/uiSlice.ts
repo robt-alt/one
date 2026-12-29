@@ -9,6 +9,7 @@ import {
   loadHumanTeams,
   loadPinnedFlyoutTabs,
   loadTaskDrafts,
+  loadTaskOrderMetas,
   saveAgentShareConfigs,
   saveAgentSquads,
   saveBorrowedLeases,
@@ -18,6 +19,7 @@ import {
   saveHumanTeams,
   savePinnedFlyoutTabs,
   saveTaskDrafts,
+  saveTaskOrderMetas,
 } from "@/app/store/persistence";
 import type { AppSliceCreator, AppState, UiSlice } from "@/app/store/types";
 import { ipc } from "@/shared/api/ipcClient";
@@ -30,7 +32,7 @@ let toastSeq = 1;
 const initialConn = getConnectionSnapshot();
 
 export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
-  tab: "messages",
+  tab: "work",
   mobileView: "list",
   transportMode: initialConn.mode,
   connectionStatus: initialConn.status,
@@ -62,9 +64,11 @@ export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
   appsMarketplaceQuery: "",
   tasksViewMode: "board",
   tasksColumnFilter: "all",
+  tasksColumnFocusSeq: 0,
   tasksWorkspaceFilter: null,
   tasksSearchQuery: "",
   taskDrafts: loadTaskDrafts(),
+  taskOrderMetas: loadTaskOrderMetas(),
   settingsDrawerOpen: false,
   memoryDrawerOpen: false,
   pulseDrawerOpen: false,
@@ -122,6 +126,10 @@ export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
         patch.projectSpaceDrawerOpen = false;
         patch.workDeliveryDrawerOpen = false;
       }
+      if (tab === "work") {
+        patch.activeWorkOrderId = null;
+        patch.activeWorkOrderLayer = "l1";
+      }
       if (tab === "projectSpace") {
         patch.activeProjectSpaceRootId = null;
         patch.projectSpaceSelectedDocId = null;
@@ -131,7 +139,19 @@ export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
         patch.vaultSubTab = "skills";
         patch.vaultSelection = { kind: "skills" };
       }
-      return s.tab === tab && s.mobileView === "list" && tab !== "projectSpace" ? {} : patch;
+      const alreadyAtWorkRoot =
+        tab === "work" && s.activeWorkOrderId === null && s.activeWorkOrderLayer === "l1";
+      const alreadyAtSpaceRoot =
+        tab === "projectSpace" &&
+        s.activeProjectSpaceRootId === null &&
+        s.projectSpaceSelectedDocId === null &&
+        s.knowledgeSubView === "docs";
+      return s.tab === tab &&
+        s.mobileView === "list" &&
+        (tab !== "work" || alreadyAtWorkRoot) &&
+        (tab !== "projectSpace" || alreadyAtSpaceRoot)
+        ? {}
+        : patch;
     });
     if (tab === "messages") {
       const activeId = get().activeRoomId;
@@ -407,11 +427,12 @@ export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
   setAppsMarketplaceQuery: (appsMarketplaceQuery) => set({ appsMarketplaceQuery }),
   setTasksViewMode: (tasksViewMode) => set({ tasksViewMode, activeWorkOrderId: null }),
   setTasksColumnFilter: (tasksColumnFilter) =>
-    set({
+    set((s) => ({
       tab: "work",
       activeWorkOrderId: null,
       tasksColumnFilter,
-    }),
+      tasksColumnFocusSeq: s.tasksColumnFocusSeq + 1,
+    })),
   setTasksWorkspaceFilter: (tasksWorkspaceFilter) =>
     set({
       tab: "work",
@@ -432,6 +453,24 @@ export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
     const next = get().taskDrafts.filter((d) => d.id !== draftId);
     saveTaskDrafts(next);
     set({ taskDrafts: next });
+  },
+  saveTaskOrderMeta: (orderId, patch) => {
+    const cur = get().taskOrderMetas;
+    const prev = cur[orderId] || { orderId };
+    const next = {
+      ...cur,
+      [orderId]: { ...prev, ...patch, orderId },
+    };
+    saveTaskOrderMetas(next);
+    set({ taskOrderMetas: next });
+  },
+  deleteTaskOrderMeta: (orderId) => {
+    const cur = get().taskOrderMetas;
+    if (!cur[orderId]) return;
+    const next = { ...cur };
+    delete next[orderId];
+    saveTaskOrderMetas(next);
+    set({ taskOrderMetas: next });
   },
   openProviderSetup: (providerId) =>
     set({

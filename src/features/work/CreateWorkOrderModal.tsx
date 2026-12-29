@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore, type CreateWorkOrderPrefill } from "@/app/store";
@@ -9,36 +9,30 @@ import {
   serializeDraftStages,
   validateDraftStages,
   type DraftStage,
-  type RosterAgentLike,
 } from "@/features/work/pipelinePlanner";
-import { TaskCreateStepConfirm } from "@/features/work/TaskCreateStepConfirm";
-import { TaskCreateStepInput } from "@/features/work/TaskCreateStepInput";
 import {
-  deriveTaskContractFromRawInput,
+  TaskCreateStepInput,
+  type ExecutionTargetSelection,
+} from "@/features/work/TaskCreateStepInput";
+import {
   deriveTaskTitleFromRawInput,
-  type TaskContractItem,
   type TaskDraft,
   type TaskDuePreset,
-  type TaskExecutionLead,
+  type TaskExecutionMode,
   type TaskUrgencyLevel,
 } from "@/features/work/taskProjection";
 import { ipc } from "@/shared/api/ipcClient";
 import { useDismissibleLayer, useEscapeKey } from "@/shared/hooks/useDismissibleLayer";
 import { useFolderPicker } from "@/shared/hooks/useFolderPicker";
-import type {
-  ApprovalPolicy,
-  DriverDetectionInfo,
-  IsolationMode,
-} from "@/shared/types/domain";
+import type { ApprovalPolicy, IsolationMode } from "@/shared/types/domain";
 import {
   BookOpenIcon,
-  CheckIcon,
   ChevronRightIcon,
   ExpandDiagonalIcon,
   FolderIcon,
   PaperclipIcon,
 } from "@/shared/ui/Icons";
-import { buildWorkspaceSelectOptions } from "@/shared/utils/workspaceTree";
+import { normalizeAgentRoleKey } from "@/shared/utils/agentRoles";
 
 interface CreateWorkOrderModalProps {
   prefill?: CreateWorkOrderPrefill;
@@ -46,9 +40,10 @@ interface CreateWorkOrderModalProps {
 }
 
 /**
- * 1:1 Penpot `01-F` (写意图) -> `01-G` (确认拆解) Frameless Task Creation Dialog.
- * Connects both steps through the canonical `TaskDraft` contract so Phase 2 local
- * small-model pre-splitting can feed directly into Step 2 with zero UI refactoring.
+ * Single-step frameless Task Creation Dialog:
+ * Capture intent + assignee (`指派给` owner + AI/squad or leave blank for teammates) + metadata pills,
+ * then create or save draft in 1 click. Real roster-aware task breakdown runs asynchronously under Chief
+ * after creation instead of interrupting authoring with a manual breakdown screen.
  */
 export const CreateWorkOrderModal: React.FC<CreateWorkOrderModalProps> = ({
   prefill,
@@ -73,12 +68,15 @@ export const CreateWorkOrderModal: React.FC<CreateWorkOrderModalProps> = ({
   const selectWorkOrder = useAppStore((s) => s.selectWorkOrder);
   const saveTaskDraft = useAppStore((s) => s.saveTaskDraft);
   const deleteTaskDraft = useAppStore((s) => s.deleteTaskDraft);
+  const saveTaskOrderMeta = useAppStore((s) => s.saveTaskOrderMeta);
   const setTab = useAppStore((s) => s.setTab);
   const setTeamSubView = useAppStore((s) => s.setTeamSubView);
   const setActiveHumanTeamId = useAppStore((s) => s.setActiveHumanTeamId);
   const toast = useAppStore((s) => s.toast);
 
-  useEscapeKey(true, onClose);
+  const [assigneePickerOpen, setAssigneePickerOpen] = useState(false);
+
+  useEscapeKey(!assigneePickerOpen, onClose);
 
   const editingDraft = useMemo(
     () => (prefill?.draftId ? taskDrafts.find((d) => d.id === prefill.draftId) || null : null),
@@ -114,15 +112,6 @@ export const CreateWorkOrderModal: React.FC<CreateWorkOrderModalProps> = ({
   );
 
   const fromChatProposal = Boolean(prefill?.sourceMsgId || prefill?.sourceDocIds?.length);
-  const hasPrefilledGoal = Boolean(
-    editingDraft || prefill?.title?.trim() || prefill?.brief?.trim()
-  );
-
-  const roomMembers: RosterAgentLike[] = useMemo(() => {
-    if (!sourceRoom) return [];
-    const adminId = (sourceRoom.admin_agent_id || "").trim();
-    return sourceRoom.members.filter((m) => !adminId || m.id !== adminId);
-  }, [sourceRoom]);
 
   const applyBorrowPriorityLocks = useCallback(
     (stages: DraftStage[], wsId: string): DraftStage[] => {
@@ -202,22 +191,11 @@ export const CreateWorkOrderModal: React.FC<CreateWorkOrderModalProps> = ({
 
   const initialDerived = useMemo(
     () => buildStagesForWorkspace(initialWsId, initialSquadId),
-    // Initialize once on mount so user edits in Step 2 are never overwritten.
+    // Initialize once on mount so user changes are never overwritten.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     []
   );
 
-  const buildContract = useCallback(
-    (raw: string): TaskContractItem[] =>
-      deriveTaskContractFromRawInput(raw, {
-        defaultAccept: t("work:createV2.defaultAcceptText"),
-        gapTitle: t("work:createV2.defaultGapTitle"),
-        gapHint: t("work:createV2.defaultGapHint"),
-      }),
-    [t]
-  );
-
-  const [step, setStep] = useState<"input" | "confirm">(hasPrefilledGoal ? "confirm" : "input");
   const [expanded, setExpanded] = useState(false);
   const [continueCreating, setContinueCreating] = useState(false);
   const [docPickerOpen, setDocPickerOpen] = useState(false);
@@ -227,14 +205,21 @@ export const CreateWorkOrderModal: React.FC<CreateWorkOrderModalProps> = ({
 
   const [draft, setDraft] = useState<TaskDraft>(() => {
     if (editingDraft) {
+      const legacyMode: TaskExecutionMode =
+        editingDraft.draft.executionMode ||
+        (editingDraft.draft.squadId ? "squad" : "chief_auto");
       return {
         ...editingDraft.draft,
         urgencyLevel: editingDraft.draft.urgencyLevel || "normal",
         executionLead: editingDraft.draft.executionLead || "chief_auto",
+        executionMode: legacyMode,
+        humanOwnerMemberId: editingDraft.draft.humanOwnerMemberId || "",
         squadId: editingDraft.draft.squadId || "",
+        singleAgentId: editingDraft.draft.singleAgentId || "",
+        borrowOfferId: editingDraft.draft.borrowOfferId || "",
+        borrowMemberId: editingDraft.draft.borrowMemberId || "",
         designatedMemberIds: editingDraft.draft.designatedMemberIds || [],
-        contractItems:
-          editingDraft.draft.contractItems || buildContract(editingDraft.draft.rawInput),
+        contractItems: editingDraft.draft.contractItems || [],
       };
     }
     const raw = prefill?.brief || prefill?.title || "";
@@ -245,9 +230,14 @@ export const CreateWorkOrderModal: React.FC<CreateWorkOrderModalProps> = ({
       duePreset: "none",
       urgencyLevel: "normal",
       executionLead: initialSquadId ? "manual" : "chief_auto",
+      executionMode: initialSquadId ? "squad" : "chief_auto",
+      humanOwnerMemberId: "",
       squadId: initialSquadId,
+      singleAgentId: "",
+      borrowOfferId: "",
+      borrowMemberId: "",
       designatedMemberIds: prefill?.designatedMemberIds || [],
-      contractItems: raw ? buildContract(raw) : [],
+      contractItems: [],
       selectedDocIds: prefill?.sourceDocIds || [],
       stages: initialDerived.stages,
       isolation: "sandbox",
@@ -256,43 +246,24 @@ export const CreateWorkOrderModal: React.FC<CreateWorkOrderModalProps> = ({
     };
   });
 
-  const [skippedPlanningMembers, setSkippedPlanningMembers] = useState<RosterAgentLike[]>(
-    initialDerived.skippedPlanningMembers
-  );
-  const [driverInfoByCwd, setDriverInfoByCwd] = useState<Record<string, DriverDetectionInfo>>({});
-  const probedDirsRef = useRef<Set<string>>(new Set());
   const [submitting, setSubmitting] = useState(false);
 
   const { pick } = useFolderPicker();
 
-  useEffect(() => {
-    const dirs = Array.from(
-      new Set(
-        draft.stages
-          .filter((st) => st.stageKind === "produce" && st.executionMode === "edit_files")
-          .flatMap((st) => st.units.map((u) => u.targetCwd.trim()))
-          .filter(Boolean)
-      )
-    );
-    for (const dir of dirs) {
-      if (probedDirsRef.current.has(dir)) continue;
-      probedDirsRef.current.add(dir);
-      void ipc
-        .detectWorkDriver(dir)
-        .then((info) => {
-          setDriverInfoByCwd((prev) => ({ ...prev, [dir]: info }));
-        })
-        .catch(() => {
-          probedDirsRef.current.delete(dir);
-        });
-    }
-  }, [draft.stages]);
-
-  const wsOptions = useMemo(() => buildWorkspaceSelectOptions(workspaces), [workspaces]);
   const currentWsName =
     workspaces.find((w) => w.id === draft.workspaceId)?.name ||
     t("common:labels.defaultWorkspace");
   const currentCwd = resolveWsCwd(draft.workspaceId);
+
+  const activeHumanOwner = useMemo(
+    () =>
+      draft.executionMode === "human_member" && draft.humanOwnerMemberId
+        ? humanMembers.find((m) => m.id === draft.humanOwnerMemberId) || null
+        : null,
+    [draft.executionMode, draft.humanOwnerMemberId, humanMembers]
+  );
+  const isHumanDirect = Boolean(activeHumanOwner);
+  const hasContent = Boolean(draft.rawInput.trim() || draft.title.trim());
 
   const availableDocs = useMemo(() => {
     const published = projectDocs.filter((d) => d.node_type !== "folder" && d.status !== "draft");
@@ -320,80 +291,112 @@ export const CreateWorkOrderModal: React.FC<CreateWorkOrderModalProps> = ({
     }));
   };
 
-  const handleSelectExecutionTarget = (lead: TaskExecutionLead, nextSquadId: string) => {
+  const handleSelectExecutionTarget = (sel: ExecutionTargetSelection) => {
+    const wsName =
+      workspaces.find((w) => w.id === draft.workspaceId)?.name || t("work:create.defaultUnitTitle");
+    const cwd = resolveWsCwd(draft.workspaceId);
+
+    if (sel.mode === "human_member" && sel.humanOwnerMemberId) {
+      setDraft((prev) => ({
+        ...prev,
+        executionLead: "manual",
+        executionMode: "human_member",
+        humanOwnerMemberId: sel.humanOwnerMemberId,
+        squadId: "",
+        singleAgentId: "",
+        borrowOfferId: "",
+        borrowMemberId: "",
+        designatedMemberIds: (prev.designatedMemberIds || []).filter(
+          (id) => id !== sel.humanOwnerMemberId
+        ),
+      }));
+      return;
+    }
+
+    if (sel.mode === "single_agent" && sel.singleAgentId) {
+      const targetAgent = agents.find((a) => a.id === sel.singleAgentId);
+      const singleStage = createDraftStage({
+        roleKey: "execution",
+        stageKind: "produce",
+        title: targetAgent?.title || t("work:create.defaultUnitTitle"),
+        titleCustomized: true,
+        units: [
+          createDraftUnit({
+            title: targetAgent?.name || wsName,
+            workspaceId: draft.workspaceId,
+            targetCwd: cwd,
+            agentId: sel.singleAgentId,
+          }),
+        ],
+        t,
+      });
+      setDraft((prev) => ({
+        ...prev,
+        executionLead: "manual",
+        executionMode: "single_agent",
+        humanOwnerMemberId: "",
+        squadId: "",
+        singleAgentId: sel.singleAgentId,
+        borrowOfferId: "",
+        borrowMemberId: "",
+        stages: [singleStage],
+      }));
+      return;
+    }
+
+    if (sel.mode === "borrow_offer" && sel.borrowOfferId) {
+      const member = humanMembers.find((m) => m.id === sel.borrowMemberId);
+      const offer = member?.sharedAgents.find((o) => o.id === sel.borrowOfferId);
+      const fallbackAgentId =
+        agents.find((a) => normalizeAgentRoleKey(a.title) !== "coordination")?.id ||
+        agents[0]?.id ||
+        "";
+      const borrowStage = createDraftStage({
+        roleKey: "execution",
+        stageKind: "produce",
+        title: offer?.name || t("work:create.defaultUnitTitle"),
+        titleCustomized: true,
+        units: [
+          createDraftUnit({
+            title: offer?.name || wsName,
+            workspaceId: draft.workspaceId,
+            targetCwd: cwd,
+            agentId: fallbackAgentId,
+            borrowedOfferId: sel.borrowOfferId,
+            borrowedMemberName: member ? `${member.name}·${offer?.name || ""}` : offer?.name,
+            borrowedMode: sel.borrowMode || "clone",
+          }),
+        ],
+        t,
+      });
+      setDraft((prev) => ({
+        ...prev,
+        executionLead: "manual",
+        executionMode: "borrow_offer",
+        humanOwnerMemberId: "",
+        squadId: "",
+        singleAgentId: "",
+        borrowOfferId: sel.borrowOfferId,
+        borrowMemberId: sel.borrowMemberId || "",
+        borrowMode: sel.borrowMode || "clone",
+        stages: [borrowStage],
+      }));
+      return;
+    }
+
+    const nextSquadId = sel.mode === "squad" ? sel.squadId || "" : "";
     const next = buildStagesForWorkspace(draft.workspaceId, nextSquadId);
     setDraft((prev) => ({
       ...prev,
-      executionLead: lead,
+      executionLead: sel.mode === "chief_auto" ? "chief_auto" : "manual",
+      executionMode: sel.mode,
+      humanOwnerMemberId: "",
       squadId: nextSquadId,
+      singleAgentId: "",
+      borrowOfferId: "",
+      borrowMemberId: "",
       stages: next.stages,
     }));
-    setSkippedPlanningMembers(next.skippedPlanningMembers);
-  };
-
-  const handleToggleDesignatedMember = (memberId: string) => {
-    setDraft((prev) => {
-      const cur = prev.designatedMemberIds || [];
-      const next = cur.includes(memberId)
-        ? cur.filter((id) => id !== memberId)
-        : [...cur, memberId];
-      return { ...prev, designatedMemberIds: next };
-    });
-  };
-
-  const handleProceedToConfirm = () => {
-    const trimmed = draft.rawInput.trim();
-    if (!trimmed) {
-      toast(t("work:createV2.needRawInput"));
-      return;
-    }
-    setDraft((prev) => ({
-      ...prev,
-      title:
-        prev.title.trim() ||
-        deriveTaskTitleFromRawInput(trimmed, t("work:create.defaultUnitTitle")),
-      contractItems:
-        prev.contractItems && prev.contractItems.length > 0
-          ? prev.contractItems
-          : buildContract(trimmed),
-    }));
-    setStep("confirm");
-  };
-
-  const handleIncludePlanningStage = () => {
-    if (skippedPlanningMembers.length === 0) return;
-    const planningStage = createDraftStage({
-      roleKey: "planning",
-      stageKind: "produce",
-      units: skippedPlanningMembers.map((m, idx) =>
-        createDraftUnit({
-          title:
-            skippedPlanningMembers.length > 1
-              ? m.display_name ||
-                m.name ||
-                t("work:create.defaultParallelUnitTitle", { index: idx + 1 })
-              : currentWsName,
-          workspaceId: draft.workspaceId,
-          targetCwd: currentCwd,
-          agentId: m.id,
-        })
-      ),
-      t,
-    });
-    setDraft((prev) => {
-      if (prev.stages.some((s) => s.roleKey === "planning")) return prev;
-      const researchIdx = prev.stages.findIndex((s) => s.roleKey === "research");
-      const insertAt = researchIdx >= 0 ? researchIdx + 1 : 0;
-      const nextStages = [...prev.stages];
-      nextStages.splice(insertAt, 0, planningStage);
-      return { ...prev, stages: nextStages };
-    });
-  };
-
-  const handleResetFromRoster = () => {
-    const next = buildStagesForWorkspace(draft.workspaceId, draft.squadId);
-    setDraft((prev) => ({ ...prev, stages: next.stages }));
-    setSkippedPlanningMembers(next.skippedPlanningMembers);
   };
 
   const handlePickFolder = useCallback(
@@ -446,65 +449,111 @@ export const CreateWorkOrderModal: React.FC<CreateWorkOrderModalProps> = ({
   };
 
   const handleSubmit = async () => {
+    const trimmedRaw = draft.rawInput.trim();
+    if (!trimmedRaw && !draft.title.trim()) {
+      toast(t("work:createV2.needRawInput"));
+      return;
+    }
     const finalTitle =
       draft.title.trim() ||
-      deriveTaskTitleFromRawInput(draft.rawInput.trim(), t("work:create.defaultUnitTitle"));
+      deriveTaskTitleFromRawInput(trimmedRaw, t("work:create.defaultUnitTitle"));
     if (!finalTitle) {
       toast(t("work:create.needTitle"));
       return;
     }
-    const validationError = validateDraftStages(draft.stages, t);
-    if (validationError) {
-      toast(validationError);
-      return;
+
+    const fallbackAgentId =
+      agents.find((a) => normalizeAgentRoleKey(a.title) !== "coordination")?.id ||
+      agents[0]?.id ||
+      "human_handoff";
+
+    let serializedStages;
+    if (isHumanDirect && activeHumanOwner) {
+      serializedStages = [
+        {
+          title: activeHumanOwner.name,
+          role_key: "execution",
+          stage_kind: "produce" as const,
+          units: [
+            {
+              title: activeHumanOwner.name,
+              workspace_id: draft.workspaceId,
+              target_cwd: currentCwd,
+              agent_id: fallbackAgentId,
+            },
+          ],
+        },
+      ];
+    } else {
+      const validationError = validateDraftStages(draft.stages, t);
+      if (validationError) {
+        toast(validationError);
+        return;
+      }
+      serializedStages = serializeDraftStages(
+        draft.stages,
+        finalTitle,
+        draft.workspaceId,
+        fallbackAgentId
+      );
     }
 
-    const serializedStages = serializeDraftStages(draft.stages, finalTitle, draft.workspaceId);
-    const contractSummary = (draft.contractItems || [])
-      .filter((c) => c.kind !== "gap" && c.text.trim())
-      .map(
-        (c) =>
-          `- [${c.kind === "goal" ? t("work:createV2.tagGoal") : t("work:createV2.tagAccept")}] ${c.text.trim()}`
-      )
-      .join("\n");
     const dueSuffix =
       draft.duePreset !== "none"
         ? `\n\n${t("work:createV2.duePrefix")}${t(`work:createV2.due.${draft.duePreset}`)}`
         : "";
-    const composedBrief = [draft.rawInput.trim(), contractSummary].filter(Boolean).join("\n\n") + dueSuffix;
+    const composedBrief = (trimmedRaw || finalTitle) + dueSuffix;
 
     setSubmitting(true);
     try {
       const created = await ipc.createWorkOrder({
         title: finalTitle,
-        brief: composedBrief.trim(),
+        brief: composedBrief.trim() || finalTitle,
         root_workspace_id: draft.workspaceId,
         source_room_id: effectiveRoomId,
         source_msg_id: prefill?.sourceMsgId ?? editingDraft?.sourceMsgId ?? null,
         source_doc_ids: draft.selectedDocIds,
-        isolation_mode: draft.isolation,
-        approval_policy: draft.policy,
+        isolation_mode: isHumanDirect ? "in_place" : draft.isolation,
+        approval_policy: isHumanDirect ? "supervised" : draft.policy,
         max_rework_rounds: 2,
         stages: serializedStages,
       });
-      if (created.status === "pending_approval") {
+      saveTaskOrderMeta(created.id, {
+        rawInput: trimmedRaw || finalTitle,
+        duePreset: draft.duePreset,
+        expectedTimeLabel:
+          draft.duePreset !== "none" ? t(`work:createV2.due.${draft.duePreset}`) : undefined,
+        urgencyLevel: draft.urgencyLevel || "normal",
+        humanOwnerMemberId: activeHumanOwner?.id,
+        humanOwnerName: activeHumanOwner?.name,
+        designatedMemberIds: (draft.designatedMemberIds || []).filter(
+          (id) => id !== activeHumanOwner?.id
+        ),
+        squadId: isHumanDirect ? undefined : draft.squadId || undefined,
+      });
+      // Pure human handoff stays queued without launching any local AI agent!
+      if (!isHumanDirect && created.status === "pending_approval") {
         await ipc.approveWorkOrder(created.id).catch(() => {});
       }
       if (editingDraft) {
         deleteTaskDraft(editingDraft.id);
       }
-      toast(t("work:create.createdToast", { title: created.title }));
+      toast(
+        isHumanDirect && activeHumanOwner
+          ? t("work:createV2.humanAssignedToast", { name: activeHumanOwner.name })
+          : t("work:create.createdToast", { title: created.title })
+      );
       if (continueCreating) {
-        const freshStages = buildStagesForWorkspace(draft.workspaceId, draft.squadId);
         setDraft((prev) => ({
           ...prev,
           rawInput: "",
           title: "",
-          contractItems: [],
           selectedDocIds: [],
-          stages: freshStages.stages,
+          stages:
+            prev.executionMode === "chief_auto" || prev.executionMode === "squad"
+              ? buildStagesForWorkspace(prev.workspaceId, prev.squadId).stages
+              : prev.stages,
         }));
-        setStep("input");
         return;
       }
       selectWorkOrder(created.id);
@@ -527,13 +576,11 @@ export const CreateWorkOrderModal: React.FC<CreateWorkOrderModalProps> = ({
       }}
     >
       <div
-        className={`modal-card tkc-modal ${step === "confirm" ? "is-step2" : ""} ${
-          expanded ? "is-expanded" : ""
-        }`}
+        className={`modal-card tkc-modal ${expanded ? "is-expanded" : ""}`}
         role="dialog"
         aria-modal="true"
       >
-        {/* Top Frameless Header (Project › 新建任务 | ❶ 写意图 › ② 确认拆解 | ⤢ ×) */}
+        {/* Top Frameless Header (Project › 新建任务 | ⤢ ×) */}
         <header className="tkc-header">
           <div className="tkc-header-crumb">
             <FolderIcon size={13.5} className="tkc-crumb-ico" />
@@ -543,29 +590,6 @@ export const CreateWorkOrderModal: React.FC<CreateWorkOrderModalProps> = ({
           </div>
 
           <div className="tkc-header-right">
-            <div className="tkc-stepper">
-              <button
-                type="button"
-                className={`tkc-step-btn ${step === "input" ? "is-active" : "is-done"}`}
-                onClick={() => setStep("input")}
-              >
-                <span className="tkc-step-circle">
-                  {step === "confirm" ? <CheckIcon size={9.5} /> : "1"}
-                </span>
-                <span>{t("work:createV2.step1Label")}</span>
-              </button>
-              <ChevronRightIcon size={10} className="tkc-crumb-chev" />
-              <button
-                type="button"
-                className={`tkc-step-btn ${step === "confirm" ? "is-active" : ""}`}
-                disabled={!draft.rawInput.trim() && step === "input"}
-                onClick={() => draft.rawInput.trim() && handleProceedToConfirm()}
-              >
-                <span className="tkc-step-circle">2</span>
-                <span>{t("work:createV2.step2Label")}</span>
-              </button>
-            </div>
-
             <div className="tkc-header-win-acts">
               <button
                 type="button"
@@ -590,234 +614,169 @@ export const CreateWorkOrderModal: React.FC<CreateWorkOrderModalProps> = ({
 
         {/* Modal Body */}
         <div className="tkc-body">
-          {step === "input" ? (
-            <TaskCreateStepInput
-              title={draft.title}
-              rawInput={draft.rawInput}
-              workspaceId={draft.workspaceId}
-              workspaceName={currentWsName}
-              duePreset={draft.duePreset}
-              urgencyLevel={draft.urgencyLevel || "normal"}
-              executionLead={draft.executionLead || "chief_auto"}
-              squadId={draft.squadId || ""}
-              designatedMemberIds={draft.designatedMemberIds || []}
-              policy={draft.policy}
-              isolation={draft.isolation}
-              selectedDocIds={draft.selectedDocIds}
-              workspaces={workspaces}
-              agentSquads={agentSquads}
-              humanTeams={humanTeams}
-              humanMembers={humanMembers}
-              projectDocs={projectDocs}
-              onChangeTitle={(title) => setDraft((prev) => ({ ...prev, title }))}
-              onChangeRawInput={(rawInput) => setDraft((prev) => ({ ...prev, rawInput }))}
-              onChangeWorkspaceId={handleWorkspaceChange}
-              onChangeDuePreset={(duePreset: TaskDuePreset) =>
-                setDraft((prev) => ({ ...prev, duePreset }))
-              }
-              onChangeUrgencyLevel={(urgencyLevel: TaskUrgencyLevel) =>
-                setDraft((prev) => ({ ...prev, urgencyLevel }))
-              }
-              onSelectExecutionTarget={handleSelectExecutionTarget}
-              onToggleDesignatedMember={handleToggleDesignatedMember}
-              onOpenHumanTeamsSetup={() => {
-                onClose();
-                setActiveHumanTeamId(null);
-              }}
-              onOpenSquadsSetup={() => {
-                onClose();
-                setTeamSubView("squads");
-              }}
-              onChangePolicy={(policy: ApprovalPolicy) =>
-                setDraft((prev) => ({ ...prev, policy }))
-              }
-              onChangeIsolation={(isolation: IsolationMode) =>
-                setDraft((prev) => ({ ...prev, isolation }))
-              }
-              onToggleDocId={(docId) =>
-                setDraft((prev) => ({
-                  ...prev,
-                  selectedDocIds: prev.selectedDocIds.includes(docId)
-                    ? prev.selectedDocIds.filter((id) => id !== docId)
-                    : [...prev.selectedDocIds, docId],
-                }))
-              }
-              onNext={handleProceedToConfirm}
-            />
-          ) : (
-            <TaskCreateStepConfirm
-              rawInput={draft.rawInput}
-              title={draft.title}
-              contractItems={draft.contractItems || []}
-              stages={draft.stages}
-              isolation={draft.isolation}
-              policy={draft.policy}
-              urgencyLevel={draft.urgencyLevel || "normal"}
-              designatedMemberIds={draft.designatedMemberIds || []}
-              humanMembers={humanMembers}
-              borrowedLeases={borrowedLeases}
-              selectedDocIds={draft.selectedDocIds}
-              projectDocs={projectDocs}
-              roomMembers={roomMembers}
-              allAgents={agents}
-              wsOptions={wsOptions}
-              defaultWorkspaceId={draft.workspaceId}
-              defaultWorkspaceName={currentWsName}
-              defaultCwd={currentCwd}
-              resolveWsCwd={resolveWsCwd}
-              driverInfoByCwd={driverInfoByCwd}
-              onPickFolder={handlePickFolder}
-              skippedPlanningMembers={skippedPlanningMembers}
-              canResetFromRoster={initialDerived.usedRoomRoster}
-              onEditVerbatim={() => setStep("input")}
-              onChangeTitle={(title) => setDraft((prev) => ({ ...prev, title }))}
-              onChangeContractItems={(contractItems) =>
-                setDraft((prev) => ({ ...prev, contractItems }))
-              }
-              onReExtractContract={() =>
-                setDraft((prev) => ({
-                  ...prev,
-                  contractItems: buildContract(prev.rawInput),
-                }))
-              }
-              onChangeStages={(updater) =>
-                setDraft((prev) => ({
-                  ...prev,
-                  stages: typeof updater === "function" ? updater(prev.stages) : updater,
-                }))
-              }
-              onIncludePlanningStage={handleIncludePlanningStage}
-              onResetFromRoster={handleResetFromRoster}
-              onSubmit={() => void handleSubmit()}
-            />
-          )}
+          <TaskCreateStepInput
+            title={draft.title}
+            rawInput={draft.rawInput}
+            workspaceId={draft.workspaceId}
+            workspaceName={currentWsName}
+            duePreset={draft.duePreset}
+            urgencyLevel={draft.urgencyLevel || "normal"}
+            executionMode={draft.executionMode || "chief_auto"}
+            humanOwnerMemberId={draft.humanOwnerMemberId || ""}
+            squadId={draft.squadId || ""}
+            singleAgentId={draft.singleAgentId || ""}
+            borrowOfferId={draft.borrowOfferId || ""}
+            borrowMemberId={draft.borrowMemberId || ""}
+            policy={draft.policy}
+            isolation={draft.isolation}
+            selectedDocIds={draft.selectedDocIds}
+            workspaces={workspaces}
+            agents={agents}
+            agentSquads={agentSquads}
+            borrowedLeases={borrowedLeases}
+            humanTeams={humanTeams}
+            humanMembers={humanMembers}
+            projectDocs={projectDocs}
+            onChangeTitle={(title) => setDraft((prev) => ({ ...prev, title }))}
+            onChangeRawInput={(rawInput) => setDraft((prev) => ({ ...prev, rawInput }))}
+            onChangeWorkspaceId={handleWorkspaceChange}
+            onChangeDuePreset={(duePreset: TaskDuePreset) =>
+              setDraft((prev) => ({ ...prev, duePreset }))
+            }
+            onChangeUrgencyLevel={(urgencyLevel: TaskUrgencyLevel) =>
+              setDraft((prev) => ({ ...prev, urgencyLevel }))
+            }
+            onSelectExecutionTarget={handleSelectExecutionTarget}
+            onOpenHumanTeamsSetup={() => {
+              onClose();
+              setActiveHumanTeamId(null);
+            }}
+            onOpenSquadsSetup={() => {
+              onClose();
+              setTeamSubView("squads");
+            }}
+            onChangePolicy={(policy: ApprovalPolicy) =>
+              setDraft((prev) => ({ ...prev, policy }))
+            }
+            onChangeIsolation={(isolation: IsolationMode) =>
+              setDraft((prev) => ({ ...prev, isolation }))
+            }
+            onToggleDocId={(docId) =>
+              setDraft((prev) => ({
+                ...prev,
+                selectedDocIds: prev.selectedDocIds.includes(docId)
+                  ? prev.selectedDocIds.filter((id) => id !== docId)
+                  : [...prev.selectedDocIds, docId],
+              }))
+            }
+            onPickerOpenChange={setAssigneePickerOpen}
+            onNext={() => void handleSubmit()}
+          />
         </div>
 
-        {/* Footer Bar */}
+        {/* Single-Step Footer Bar */}
         <footer className="tkc-footer">
-          {step === "input" ? (
-            <>
-              <div className="tkc-footer-left">
-                <button
-                  type="button"
-                  className="tkc-tool-icon-btn"
-                  title={t("work:createV2.attachFileTip")}
-                  aria-label={t("work:createV2.attachFileTip")}
-                  onClick={() => void handleAttachDirFromFooter()}
-                >
-                  <PaperclipIcon size={14} />
-                </button>
-                <div className="tkc-pop-anchor" ref={docPickerRef}>
-                  <button
-                    type="button"
-                    className={`tkc-cite-btn ${docPickerOpen ? "is-open" : ""}`}
-                    onClick={() => setDocPickerOpen((v) => !v)}
-                  >
-                    {t("work:createV2.attachDocBtn")}
-                  </button>
-                  {docPickerOpen && (
-                    <div className="tkc-menu tkc-menu-up tkc-menu-scroll tkc-menu-wide one-popover-up">
-                      {availableDocs.length === 0 ? (
-                        <div className="tkc-menu-empty">{t("common:search.emptyMatch")}</div>
-                      ) : (
-                        availableDocs.map((doc) => {
-                          const picked = draft.selectedDocIds.includes(doc.id);
-                          return (
-                            <button
-                              key={doc.id}
-                              type="button"
-                              className={`tkc-menu-item ${picked ? "active" : ""}`}
-                              onClick={() => {
-                                setDraft((prev) => ({
-                                  ...prev,
-                                  selectedDocIds: prev.selectedDocIds.includes(doc.id)
-                                    ? prev.selectedDocIds.filter((id) => id !== doc.id)
-                                    : [...prev.selectedDocIds, doc.id],
-                                }));
-                                closeDocPicker();
-                              }}
-                            >
-                              <BookOpenIcon size={12.5} />
-                              <span className="tkc-menu-item-name">{doc.title}</span>
-                            </button>
-                          );
-                        })
-                      )}
-                    </div>
+          <div className="tkc-footer-left">
+            {!isHumanDirect && (
+              <button
+                type="button"
+                className="tkc-tool-icon-btn"
+                title={t("work:createV2.attachFileTip")}
+                aria-label={t("work:createV2.attachFileTip")}
+                onClick={() => void handleAttachDirFromFooter()}
+              >
+                <PaperclipIcon size={14} />
+              </button>
+            )}
+            <div className="tkc-pop-anchor" ref={docPickerRef}>
+              <button
+                type="button"
+                className={`tkc-cite-btn ${docPickerOpen ? "is-open" : ""}`}
+                onClick={() => setDocPickerOpen((v) => !v)}
+              >
+                {t("work:createV2.attachDocBtn")}
+              </button>
+              {docPickerOpen && (
+                <div className="tkc-menu tkc-menu-up tkc-menu-scroll tkc-menu-wide one-popover-up">
+                  {availableDocs.length === 0 ? (
+                    <div className="tkc-menu-empty">{t("common:search.emptyMatch")}</div>
+                  ) : (
+                    availableDocs.map((doc) => {
+                      const picked = draft.selectedDocIds.includes(doc.id);
+                      return (
+                        <button
+                          key={doc.id}
+                          type="button"
+                          className={`tkc-menu-item ${picked ? "active" : ""}`}
+                          onClick={() => {
+                            setDraft((prev) => ({
+                              ...prev,
+                              selectedDocIds: prev.selectedDocIds.includes(doc.id)
+                                ? prev.selectedDocIds.filter((id) => id !== doc.id)
+                                : [...prev.selectedDocIds, doc.id],
+                            }));
+                            closeDocPicker();
+                          }}
+                        >
+                          <BookOpenIcon size={12.5} />
+                          <span className="tkc-menu-item-name">{doc.title}</span>
+                        </button>
+                      );
+                    })
                   )}
                 </div>
-              </div>
+              )}
+            </div>
+            {editingDraft && (
+              <button
+                type="button"
+                className="btn btn-danger-ghost btn-sm"
+                disabled={submitting}
+                onClick={handleDeleteDraft}
+              >
+                {t("work:createV2.deleteDraftBtn")}
+              </button>
+            )}
+          </div>
 
-              <div className="tkc-footer-right">
-                <button
-                  type="button"
-                  className="tkc-cta-btn"
-                  disabled={!draft.rawInput.trim()}
-                  onClick={handleProceedToConfirm}
-                >
-                  {t("work:createV2.nextStepBtn")}
-                </button>
-              </div>
-            </>
-          ) : (
-            <>
-              <div className="tkc-footer-left">
-                <button
-                  type="button"
-                  className="tkc-sec-btn"
-                  disabled={submitting}
-                  onClick={() => setStep("input")}
-                >
-                  {t("work:createV2.prevStepBtn")}
-                </button>
-                {editingDraft && (
-                  <button
-                    type="button"
-                    className="btn btn-danger-ghost btn-sm"
-                    disabled={submitting}
-                    onClick={handleDeleteDraft}
-                  >
-                    {t("work:createV2.deleteDraftBtn")}
-                  </button>
-                )}
-              </div>
+          <div className="tkc-footer-right">
+            <label className="tkc-continue-toggle">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={continueCreating}
+                className={`one-toggle ${continueCreating ? "is-on" : ""}`}
+                onClick={() => setContinueCreating((v) => !v)}
+              >
+                <span className="one-toggle-knob" />
+              </button>
+              <span>{t("work:createV2.continueCreateLabel")}</span>
+            </label>
 
-              <div className="tkc-footer-right">
-                <label className="tkc-continue-toggle">
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={continueCreating}
-                    className={`one-toggle ${continueCreating ? "is-on" : ""}`}
-                    onClick={() => setContinueCreating((v) => !v)}
-                  >
-                    <span className="one-toggle-knob" />
-                  </button>
-                  <span>{t("work:createV2.continueCreateLabel")}</span>
-                </label>
+            <button
+              type="button"
+              className="tkc-sec-btn"
+              disabled={submitting || !hasContent}
+              onClick={handleSaveAsDraft}
+            >
+              {editingDraft
+                ? t("work:createV2.updateDraftBtn")
+                : t("work:createV2.saveDraftBtn")}
+            </button>
 
-                <button
-                  type="button"
-                  className="tkc-sec-btn"
-                  disabled={submitting}
-                  onClick={handleSaveAsDraft}
-                >
-                  {editingDraft
-                    ? t("work:createV2.updateDraftBtn")
-                    : t("work:createV2.saveDraftBtn")}
-                </button>
-
-                <button
-                  type="button"
-                  className="tkc-cta-btn"
-                  disabled={submitting}
-                  onClick={() => void handleSubmit()}
-                >
-                  {t("work:createV2.launchNowBtn")}
-                </button>
-              </div>
-            </>
-          )}
+            <button
+              type="button"
+              className="tkc-cta-btn"
+              disabled={submitting || !hasContent}
+              onClick={() => void handleSubmit()}
+            >
+              {isHumanDirect
+                ? activeHumanOwner
+                  ? t("work:createV2.assignToHumanBtn", { name: activeHumanOwner.name })
+                  : t("work:createV2.assignToHumanFallbackBtn")
+                : t("work:createV2.launchNowBtn")}
+            </button>
+          </div>
         </footer>
       </div>
     </div>

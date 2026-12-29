@@ -56,8 +56,8 @@ export const createPlatformSlice: AppSliceCreator<PlatformSlice> = (set, get) =>
           if (busy.length) thinkingByRoom[r.id] = busy;
         }
 
-        // On fresh launch, land directly on the 04-D Chief Workbench Home (`activeRoomId: null`)
-        // unless a room is already active in-memory during a live refresh.
+        // On fresh launch, keep activeRoomId null so entering Chat opens 04-D Chief Home
+        // while the app itself lands on the primary Tasks board (`tab: "work"`).
         const curRoomId = get().activeRoomId;
         const initialRoom =
           curRoomId ? data.rooms.find((r) => r.id === curRoomId) || null : null;

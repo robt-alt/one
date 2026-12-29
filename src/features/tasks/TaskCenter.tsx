@@ -7,7 +7,7 @@ import { collectAllTasks } from "@/features/tasks/registry";
 import type { BackgroundTaskItem, TaskCollectActions } from "@/features/tasks/types";
 import { ipc } from "@/shared/api/ipcClient";
 import { useDismissibleLayer } from "@/shared/hooks/useDismissibleLayer";
-import { TasksRailIcon } from "@/shared/ui/Icons";
+import { BellIcon } from "@/shared/ui/Icons";
 import { computeElapsedSeconds } from "@/shared/utils/formatters";
 
 type TaskFilter = "all" | "running" | "chat" | "install";
@@ -229,7 +229,7 @@ export const TaskCenterButton: React.FC = () => {
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
       >
-        <TasksRailIcon size={20} />
+        <BellIcon size={19} />
         {aggregated.runningCount > 0 ? (
           <span className="rail-task-badge">{aggregated.runningCount}</span>
         ) : aggregated.errorCount > 0 ? (
@@ -290,7 +290,7 @@ export const TaskCenterButton: React.FC = () => {
               {visibleTasks.length === 0 ? (
                 <div className="tc-empty">
                   <div className="tc-empty-icon" aria-hidden="true">
-                    <TasksRailIcon size={22} />
+                    <BellIcon size={21} />
                   </div>
                   <div className="tc-empty-title">{t("tasks.emptyTitle")}</div>
                 </div>

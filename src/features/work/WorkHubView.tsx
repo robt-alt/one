@@ -27,13 +27,16 @@ export const WorkHubView: React.FC<WorkHubViewProps> = ({
   const { t } = useTranslation(["work", "common"]);
   const workOrders = useAppStore((s) => s.workOrders);
   const taskDrafts = useAppStore((s) => s.taskDrafts);
+  const taskOrderMetas = useAppStore((s) => s.taskOrderMetas);
   const rooms = useAppStore((s) => s.rooms);
   const workspaces = useAppStore((s) => s.workspaces);
   const agents = useAppStore((s) => s.agents);
+  const humanMembers = useAppStore((s) => s.humanMembers);
   const pendingInteractions = useAppStore((s) => s.pendingInteractions);
   const activeWorkOrderId = useAppStore((s) => s.activeWorkOrderId);
   const tasksViewMode = useAppStore((s) => s.tasksViewMode);
   const tasksColumnFilter = useAppStore((s) => s.tasksColumnFilter);
+  const tasksColumnFocusSeq = useAppStore((s) => s.tasksColumnFocusSeq);
   const tasksWorkspaceFilter = useAppStore((s) => s.tasksWorkspaceFilter);
   const tasksSearchQuery = useAppStore((s) => s.tasksSearchQuery);
   const pinnedFlyoutTabs = useAppStore((s) => s.pinnedFlyoutTabs);
@@ -49,6 +52,8 @@ export const WorkHubView: React.FC<WorkHubViewProps> = ({
     () =>
       buildTaskProjection({
         taskDrafts,
+        taskOrderMetas,
+        humanMembers,
         workOrders,
         rooms,
         workspaces,
@@ -56,7 +61,17 @@ export const WorkHubView: React.FC<WorkHubViewProps> = ({
         pendingInteractions,
         defaultWorkspaceLabel: t("common:labels.defaultWorkspace"),
       }),
-    [taskDrafts, workOrders, rooms, workspaces, agents, pendingInteractions, t]
+    [
+      taskDrafts,
+      taskOrderMetas,
+      humanMembers,
+      workOrders,
+      rooms,
+      workspaces,
+      agents,
+      pendingInteractions,
+      t,
+    ]
   );
 
   const selectedCard = useMemo(
@@ -115,13 +130,15 @@ export const WorkHubView: React.FC<WorkHubViewProps> = ({
       {selectedCard && !mobilePane ? (
         <TaskDetailView
           card={selectedCard}
-          onBack={() => selectWorkOrder(null)}
+          allCards={projection.cards}
+          onSelectOrder={handleSelectOrder}
         />
       ) : (
         <TaskKanbanBoard
           projection={projection}
           viewMode={tasksViewMode}
           columnFilter={tasksColumnFilter}
+          columnFocusSeq={tasksColumnFocusSeq}
           workspaceFilter={tasksWorkspaceFilter}
           searchQuery={tasksSearchQuery}
           onChangeViewMode={setTasksViewMode}
