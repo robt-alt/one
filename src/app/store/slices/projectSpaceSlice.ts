@@ -17,7 +17,6 @@ export const createProjectSpaceSlice: AppSliceCreator<ProjectSpaceSlice> = (set)
   localFileDockHistory: [],
   dismissedDocCitations: loadDismissedDocCitations(),
   remoteDocPresences: [],
-  docContextWeights: {},
 
   dismissDocCitation: (docId, roomId) =>
     set((s) => {
@@ -46,14 +45,6 @@ export const createProjectSpaceSlice: AppSliceCreator<ProjectSpaceSlice> = (set)
     }),
 
   setRemoteDocPresences: (presences) => set({ remoteDocPresences: presences }),
-
-  setDocContextWeight: (docId, weight) =>
-    set((s) => ({
-      docContextWeights: {
-        ...s.docContextWeights,
-        [docId]: weight,
-      },
-    })),
 
   openProjectSpace: (rootWorkspaceId, docId = null) =>
     set({

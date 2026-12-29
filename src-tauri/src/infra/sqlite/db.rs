@@ -326,6 +326,7 @@ impl Database {
                 sort_order INTEGER NOT NULL DEFAULT 0,
                 title TEXT NOT NULL,
                 category TEXT NOT NULL DEFAULT 'design',
+                context_weight TEXT NOT NULL DEFAULT 'on_demand',
                 summary TEXT NOT NULL DEFAULT '',
                 content TEXT NOT NULL DEFAULT '',
                 source_workspace_id TEXT NOT NULL DEFAULT '',
@@ -873,6 +874,12 @@ impl Database {
         if !pdoc_cols.contains("draft_updated_at") {
             conn.execute(
                 "ALTER TABLE project_docs ADD COLUMN draft_updated_at REAL NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
+        if !pdoc_cols.contains("context_weight") {
+            conn.execute(
+                "ALTER TABLE project_docs ADD COLUMN context_weight TEXT NOT NULL DEFAULT 'on_demand'",
                 [],
             )?;
         }

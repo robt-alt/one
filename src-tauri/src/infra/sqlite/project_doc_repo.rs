@@ -2,8 +2,8 @@ use rusqlite::{params, OptionalExtension, Row};
 
 use crate::domain::doc_diff::DocRevision;
 use crate::domain::project_doc::{
-    normalize_doc_category, normalize_doc_node_type, normalize_doc_status, CreateProjectDocInput,
-    ProjectDoc, UpdateProjectDocInput,
+    normalize_doc_category, normalize_doc_context_weight, normalize_doc_node_type,
+    normalize_doc_status, CreateProjectDocInput, ProjectDoc, UpdateProjectDocInput,
 };
 use crate::infra::sqlite::db::Database;
 use crate::shared::error::{AppError, AppResult};
@@ -36,6 +36,9 @@ fn decode_project_doc(row: &Row<'_>) -> rusqlite::Result<ProjectDoc> {
     let raw_status: String = row
         .get("status")
         .unwrap_or_else(|_| "published".to_string());
+    let raw_weight: String = row
+        .get("context_weight")
+        .unwrap_or_else(|_| "on_demand".to_string());
     let has_draft_int: i64 = row.get("has_draft").unwrap_or(0);
     let draft_parent_set_int: i64 = row.get("draft_parent_set").unwrap_or(0);
     Ok(ProjectDoc {
@@ -46,6 +49,7 @@ fn decode_project_doc(row: &Row<'_>) -> rusqlite::Result<ProjectDoc> {
         sort_order: row.get("sort_order").unwrap_or(0),
         title: row.get("title")?,
         category: row.get("category")?,
+        context_weight: normalize_doc_context_weight(&raw_weight).to_string(),
         summary: row.get("summary")?,
         content: row.get("content")?,
         source_workspace_id: row.get("source_workspace_id")?,
@@ -97,9 +101,8 @@ impl ProjectDocRepo {
     }
 
     /// Formal root-project listing for Agents, MCP tools, `@` mentions, and Work Orders:
-    /// excludes unpublished `status = 'draft'` documents so unconfirmed drafts stay invisible
-    /// to formal readers. Published docs with pending `has_draft` shadow edits still expose
-    /// only their formal published fields (`title`, `summary`, `content`, `version`).
+    /// excludes unpublished `status = 'draft'` documents and `context_weight = 'excluded'` docs
+    /// so unconfirmed drafts & human-only excluded docs stay invisible to Agent readers.
     pub fn list_published_by_root(
         &self,
         root_workspace_id: &str,
@@ -110,8 +113,33 @@ impl ProjectDocRepo {
             r#"
             SELECT * FROM project_docs
             WHERE root_workspace_id = ?1
-              AND (node_type = 'folder' OR status = 'published')
+              AND (node_type = 'folder' OR (status = 'published' AND context_weight != 'excluded'))
             ORDER BY sort_order ASC, created_at ASC, id ASC
+            LIMIT ?2
+            "#,
+        )?;
+        let rows = stmt
+            .query_map(params![root_workspace_id, limit as i64], decode_project_doc)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Priority Core Context documents (`context_weight = 'core'`) for Chief planning,
+    /// WorkUnit execution, and high-priority chat context injection.
+    pub fn list_core_by_root(
+        &self,
+        root_workspace_id: &str,
+        limit: usize,
+    ) -> AppResult<Vec<ProjectDoc>> {
+        let conn = self.db.lock();
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT * FROM project_docs
+            WHERE root_workspace_id = ?1
+              AND node_type != 'folder'
+              AND status = 'published'
+              AND context_weight = 'core'
+            ORDER BY sort_order ASC, updated_at DESC, id ASC
             LIMIT ?2
             "#,
         )?;
@@ -147,7 +175,8 @@ impl ProjectDocRepo {
     }
 
     /// Strict root-project scoped formal lookup used by Agent `[READ_DOC]`, MCP `read_project_doc`,
-    /// `@` reference resolution, and Work Orders: rejects unpublished drafts (`status = 'draft'`).
+    /// `@` reference resolution, and Work Orders: rejects unpublished drafts (`status = 'draft'`)
+    /// and `context_weight = 'excluded'` human-only documents.
     pub fn get_published_in_root(
         &self,
         root_workspace_id: &str,
@@ -159,7 +188,7 @@ impl ProjectDocRepo {
                 r#"
                 SELECT * FROM project_docs
                 WHERE id = ?1 AND root_workspace_id = ?2
-                  AND (node_type = 'folder' OR status = 'published')
+                  AND (node_type = 'folder' OR (status = 'published' AND context_weight != 'excluded'))
                 "#,
                 params![doc_id, root_workspace_id],
                 decode_project_doc,
@@ -763,6 +792,16 @@ impl ProjectDocRepo {
             .map(normalize_doc_category)
             .unwrap_or_else(|| normalize_doc_category(&existing.category))
             .to_string();
+        let next_context_weight = if is_folder {
+            "on_demand".to_string()
+        } else {
+            patch
+                .context_weight
+                .as_deref()
+                .map(normalize_doc_context_weight)
+                .unwrap_or_else(|| normalize_doc_context_weight(&existing.context_weight))
+                .to_string()
+        };
         let next_content = patch
             .content
             .as_deref()
@@ -835,16 +874,17 @@ impl ProjectDocRepo {
                 r#"
                 UPDATE project_docs
                 SET parent_id = ?1, sort_order = ?2,
-                    title = ?3, category = ?4, summary = ?5, content = ?6,
-                    source_room_id = ?7, source_room_name = ?8, source_msg_id = ?9,
-                    author_name = ?10, version = ?11, updated_at = ?12
-                WHERE id = ?13
+                    title = ?3, category = ?4, context_weight = ?5, summary = ?6, content = ?7,
+                    source_room_id = ?8, source_room_name = ?9, source_msg_id = ?10,
+                    author_name = ?11, version = ?12, updated_at = ?13
+                WHERE id = ?14
                 "#,
                 params![
                     next_parent_id,
                     next_sort_order,
                     next_title,
                     next_category,
+                    next_context_weight,
                     next_summary,
                     next_content,
                     next_room_id,

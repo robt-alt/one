@@ -23,7 +23,6 @@ export interface KnowledgeProjectOverviewProps {
   workspace: Workspace | null;
   rootDocs: ProjectDoc[];
   childrenMap: Map<number | null, ProjectDoc[]>;
-  docContextWeights: Record<number, DocContextWeight>;
   directoryOpen: boolean;
   directoryPane?: React.ReactNode;
   sidebarCollapsed: boolean;
@@ -42,7 +41,6 @@ export const KnowledgeProjectOverview: React.FC<KnowledgeProjectOverviewProps> =
   workspace,
   rootDocs,
   childrenMap,
-  docContextWeights,
   directoryOpen,
   directoryPane,
   sidebarCollapsed,
@@ -65,7 +63,10 @@ export const KnowledgeProjectOverview: React.FC<KnowledgeProjectOverviewProps> =
   const renderTocItem = (doc: ProjectDoc, depth: number): React.ReactNode => {
     const folder = isDocFolder(doc);
     const children = childrenMap.get(doc.id) || [];
-    const weight = docContextWeights[doc.id] || "on_demand";
+    const weight: DocContextWeight =
+      doc.context_weight === "core" || doc.context_weight === "excluded"
+        ? doc.context_weight
+        : "on_demand";
     const hasPending = !folder && (Boolean(doc.has_draft) || isDocDraftOnly(doc));
 
     return (

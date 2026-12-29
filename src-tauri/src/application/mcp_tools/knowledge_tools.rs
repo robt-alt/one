@@ -83,18 +83,22 @@ impl KnowledgeToolGroup {
             .map(|n| (n as usize).clamp(1, 50))
             .unwrap_or(24);
         let repo = ProjectDocRepo::new(self.db.clone());
-        let docs = repo
+        let mut docs: Vec<ProjectDoc> = repo
             .list_published_by_root(&scope.root_workspace_id, limit)
-            .map_err(|e| format!("Failed to list project documents: {}", e.detail))?;
+            .map_err(|e| format!("Failed to list project documents: {}", e.detail))?
+            .into_iter()
+            .filter(|d| !d.is_folder() && !d.is_excluded_from_agent())
+            .collect();
+        docs.sort_by_key(|d| (!d.is_core_context(), d.sort_order, d.id));
         let rows: Vec<Value> = docs
             .into_iter()
-            .filter(|d| !d.is_folder())
             .map(|d| {
                 let read_ver = effective_project_doc_read_version(d.id, scope, effects);
                 let mut row = json!({
                     "id": d.id,
                     "title": d.title,
                     "category": d.category,
+                    "context_weight": d.context_weight,
                     "version": d.version,
                     "summary": d.summary,
                     "char_count": d.content.trim().chars().count(),

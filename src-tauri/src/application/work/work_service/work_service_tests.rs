@@ -2211,6 +2211,7 @@ fn sidebar_order_discussion_resolves_targets_builds_readonly_prompts_and_appends
         sort_order: 0,
         title: "支付超时规范".to_string(),
         category: "contract".to_string(),
+        context_weight: "core".to_string(),
         summary: String::new(),
         content: "P99 冷启动耗时约 320ms，建议阈值不低于 500ms。".to_string(),
         source_workspace_id: String::new(),

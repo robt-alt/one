@@ -708,6 +708,7 @@ impl WorkService {
             &self.agent_repo,
             &self.work_repo,
             &self.ws_repo,
+            &self.doc_repo,
             &self.settings_repo,
             &self.sidecar,
             self.paths.runtime_dir.clone(),

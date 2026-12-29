@@ -549,6 +549,16 @@ export const KnowledgeDocStage: React.FC<KnowledgeDocStageProps> = ({
                           ord.status === "awaiting_stage_gate"
                         ? t("work:board.colNeedsMe")
                         : t("work:board.colQueued");
+                  const rawCitations = Array.isArray(ord.task_meta?.docCitations)
+                    ? (ord.task_meta.docCitations as Array<{
+                        docId?: number;
+                        docVersion?: number;
+                        quote?: string;
+                      }>)
+                    : [];
+                  const citation = rawCitations.find((c) => c.docId === doc.id) || null;
+                  const isStale =
+                    Boolean(citation?.docVersion) && Number(citation?.docVersion) < doc.version;
                   return (
                     <button
                       key={ord.id}
@@ -566,6 +576,14 @@ export const KnowledgeDocStage: React.FC<KnowledgeDocStageProps> = ({
                         >
                           {statusText}
                         </span>
+                        {isStale && citation?.docVersion && (
+                          <span className="kb-status-pill is-amber">
+                            {t("projectSpace:hub.citedOutdatedBadge", {
+                              oldVersion: citation.docVersion,
+                              currentVersion: doc.version,
+                            })}
+                          </span>
+                        )}
                       </span>
                       <span className="kb-bidir-task-link">
                         {t("projectSpace:hub.openTaskDetailLink")} ›

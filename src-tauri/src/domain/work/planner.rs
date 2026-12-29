@@ -7,8 +7,10 @@ use crate::domain::agent::normalize_role_key;
 use crate::domain::agent_templates::{find_agent_template, list_agent_templates};
 use crate::domain::orchestration::prompt_templates::PromptLocale;
 use crate::domain::orchestration::routing_rules::extract_json_object;
+use crate::domain::project_doc::ProjectDoc;
 use crate::domain::work::launch_planner::is_non_pipeline_role;
 use crate::shared::error::{AppError, AppResult};
+use crate::shared::text::take_chars;
 
 pub const MAX_DYNAMIC_SPAWNS_PER_ORDER: usize = 3;
 pub const MAX_PLANNED_UNITS_PER_ORDER: usize = 12;
@@ -154,12 +156,66 @@ pub struct ValidatedWorkPlan {
     pub warnings: Vec<String>,
 }
 
+fn format_planner_context_docs(docs: &[ProjectDoc], locale: PromptLocale) -> String {
+    const MAX_DOCS: usize = 5;
+    const MAX_CHARS_EACH: usize = 1_600;
+    const MAX_TOTAL_CHARS: usize = 6_000;
+
+    let visible: Vec<&ProjectDoc> = docs
+        .iter()
+        .filter(|d| !d.is_folder() && d.is_published() && !d.is_excluded_from_agent())
+        .take(MAX_DOCS)
+        .collect();
+    if visible.is_empty() {
+        return String::new();
+    }
+
+    let mut used = 0usize;
+    let mut blocks = Vec::new();
+    for doc in visible {
+        let remaining = MAX_TOTAL_CHARS.saturating_sub(used);
+        if remaining < 120 {
+            break;
+        }
+        let body = if !doc.content.trim().is_empty() {
+            doc.content.trim()
+        } else {
+            doc.summary.trim()
+        };
+        if body.is_empty() {
+            continue;
+        }
+        let excerpt = take_chars(body, MAX_CHARS_EACH.min(remaining));
+        used += excerpt.chars().count();
+        let tag = match (locale, doc.is_core_context()) {
+            (PromptLocale::ZhCn, true) => "核心上下文",
+            (PromptLocale::ZhCn, false) => "引用文档",
+            (PromptLocale::EnUs, true) => "Core Context",
+            (PromptLocale::EnUs, false) => "Cited Doc",
+        };
+        blocks.push(format!(
+            "### [#{id} | {tag} | v{ver}] {title}\n{excerpt}",
+            id = doc.id,
+            ver = doc.version,
+            title = doc.title.trim(),
+        ));
+    }
+    if blocks.is_empty() {
+        return String::new();
+    }
+    match locale {
+        PromptLocale::ZhCn => format!("\n\n项目引用与核心上下文文档：\n{}", blocks.join("\n\n")),
+        PromptLocale::EnUs => format!("\n\nCited & Core Project Context Docs:\n{}", blocks.join("\n\n")),
+    }
+}
+
 /// Build role-neutral `(system_prompt, user_prompt)` for a strong-model Roster-Aware planning pass.
 /// Local small models stay strictly limited to group-chat roll-call/stop and never run this prompt.
 pub fn build_roster_aware_plan_prompts(
     task_title: &str,
     task_input: &str,
     roster: &WorkRosterSnapshot,
+    context_docs: &[ProjectDoc],
     locale: PromptLocale,
 ) -> (String, String) {
     let system_prompt = match locale {
@@ -222,11 +278,13 @@ pub fn build_roster_aware_plan_prompts(
     });
     let contract = serde_json::to_string_pretty(&example_shape).unwrap_or_default();
 
+    let docs_block = format_planner_context_docs(context_docs, locale);
     let user_prompt = match locale {
         PromptLocale::ZhCn => format!(
-            "任务标题：{title}\n任务原话与要求：\n{body}\n\n工作区一级目录：{dirs}\n名册范围：{scope}\n候选智能体名册（JSON）：\n{roster}\n\n可用动态专职底板模板（仅在 assignment.kind == \"spawn\" 时选用 template_id）：\n{templates}\n\nJSON 输出契约：\n{contract}",
+            "任务标题：{title}\n任务原话与要求：\n{body}{docs_block}\n\n工作区一级目录：{dirs}\n名册范围：{scope}\n候选智能体名册（JSON）：\n{roster}\n\n可用动态专职底板模板（仅在 assignment.kind == \"spawn\" 时选用 template_id）：\n{templates}\n\nJSON 输出契约：\n{contract}",
             title = task_title.trim(),
             body = task_input.trim(),
+            docs_block = docs_block,
             dirs = dirs_json,
             scope = roster.scope,
             roster = roster_json,
@@ -234,9 +292,10 @@ pub fn build_roster_aware_plan_prompts(
             contract = contract,
         ),
         PromptLocale::EnUs => format!(
-            "Task Title: {title}\nTask Requirement:\n{body}\n\nWorkspace Top-Level Directories: {dirs}\nRoster Scope: {scope}\nCandidate Agent Roster (JSON):\n{roster}\n\nAvailable Identity Templates (pick `template_id` ONLY when `assignment.kind == \"spawn\"`):\n{templates}\n\nJSON Output Contract:\n{contract}",
+            "Task Title: {title}\nTask Requirement:\n{body}{docs_block}\n\nWorkspace Top-Level Directories: {dirs}\nRoster Scope: {scope}\nCandidate Agent Roster (JSON):\n{roster}\n\nAvailable Identity Templates (pick `template_id` ONLY when `assignment.kind == \"spawn\"`):\n{templates}\n\nJSON Output Contract:\n{contract}",
             title = task_title.trim(),
             body = task_input.trim(),
+            docs_block = docs_block,
             dirs = dirs_json,
             scope = roster.scope,
             roster = roster_json,

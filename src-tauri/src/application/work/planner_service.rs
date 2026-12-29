@@ -18,8 +18,8 @@ use crate::infra::providers::process_runner::run_provider_turn;
 use crate::infra::providers::registry::adapter_capabilities;
 use crate::infra::providers::LocalProviderContext;
 use crate::infra::sqlite::{
-    agent_repo::AgentRepo, settings_repo::SettingsRepo, work_repo::WorkRepo,
-    workspace_repo::WorkspaceRepo,
+    agent_repo::AgentRepo, project_doc_repo::ProjectDocRepo, settings_repo::SettingsRepo,
+    work_repo::WorkRepo, workspace_repo::WorkspaceRepo,
 };
 use crate::shared::error::{AppError, AppResult};
 use crate::shared::time::now_epoch;
@@ -220,6 +220,7 @@ pub async fn run_chief_plan_for_order<F>(
     agent_repo: &AgentRepo,
     work_repo: &WorkRepo,
     ws_repo: &WorkspaceRepo,
+    doc_repo: &ProjectDocRepo,
     settings_repo: &SettingsRepo,
     sidecar: &BuiltinSidecarManager,
     runtime_dir: PathBuf,
@@ -276,13 +277,36 @@ where
     let in_progress = persist_plan_state(work_repo, &order.id, &planning_state)?;
     on_order_updated(&in_progress);
 
+    let mut context_docs = Vec::new();
+    let mut seen_doc_ids: HashSet<i64> = HashSet::new();
+    for &doc_id in &order.source_doc_ids {
+        if let Ok(Some(doc)) = doc_repo.get(doc_id) {
+            if !doc.is_folder()
+                && doc.is_published()
+                && !doc.is_excluded_from_agent()
+                && seen_doc_ids.insert(doc.id)
+            {
+                context_docs.push(doc);
+            }
+        }
+    }
+    if !order.root_workspace_id.trim().is_empty() {
+        if let Ok(core_docs) = doc_repo.list_core_by_root(&order.root_workspace_id, 4) {
+            for doc in core_docs {
+                if seen_doc_ids.insert(doc.id) {
+                    context_docs.push(doc);
+                }
+            }
+        }
+    }
+
     let raw_body = if !order.raw_input.trim().is_empty() {
         order.raw_input.as_str()
     } else {
         order.brief.as_str()
     };
     let (sys_prompt, usr_prompt) =
-        build_roster_aware_plan_prompts(&order.title, raw_body, &roster, locale);
+        build_roster_aware_plan_prompts(&order.title, raw_body, &roster, &context_docs, locale);
 
     let mut planner_agent = planner.clone();
     planner_agent.role_prompt = sys_prompt;

@@ -13,6 +13,7 @@ export interface Workspace {
 }
 
 export type ProjectDocCategory = "design" | "contract" | "decision" | "experience" | "note";
+export type DocContextWeight = "core" | "on_demand" | "excluded";
 export type ProjectDocNodeType = "doc" | "folder";
 export type ProjectDocStatus = "draft" | "published";
 
@@ -24,6 +25,7 @@ export interface ProjectDoc {
   sort_order: number;
   title: string;
   category: ProjectDocCategory | string;
+  context_weight?: DocContextWeight | string;
   summary: string;
   content: string;
   source_workspace_id: string;

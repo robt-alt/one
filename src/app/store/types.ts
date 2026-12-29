@@ -60,6 +60,12 @@ export interface ToastItem {
   text: string;
 }
 
+export interface CreateWorkOrderDocCitation {
+  docId: number;
+  docVersion: number;
+  quote?: string;
+}
+
 export interface CreateWorkOrderPrefill {
   draftId?: string;
   squadId?: string;
@@ -70,11 +76,12 @@ export interface CreateWorkOrderPrefill {
   roomId?: string;
   sourceMsgId?: number;
   sourceDocIds?: number[];
+  docCitation?: CreateWorkOrderDocCitation;
   suggestedRoles?: string[];
   initialPickerMode?: "owner" | "agent";
 }
 
-export type DocContextWeight = "core" | "on_demand" | "excluded";
+export type { DocContextWeight } from "@/shared/types/domain";
 
 export interface ChiefChatPrefill {
   workspaceId?: string | null;
@@ -318,11 +325,9 @@ export interface ProjectSpaceSlice {
   localFileDockHistory: LocalFileDockTarget[];
   dismissedDocCitations: Record<string, number>;
   remoteDocPresences: DocCollaboratorPresence[];
-  docContextWeights: Record<number, DocContextWeight>;
 
   dismissDocCitation: (docId: number, roomId?: string | null) => void;
   setRemoteDocPresences: (presences: DocCollaboratorPresence[]) => void;
-  setDocContextWeight: (docId: number, weight: DocContextWeight) => void;
   openProjectSpace: (rootWorkspaceId: string, docId?: number | null) => void;
   backToProjectSpaceHome: () => void;
   closeProjectSpace: () => void;

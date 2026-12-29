@@ -254,20 +254,44 @@ export const KnowledgeRevisionDrawer: React.FC<KnowledgeRevisionDrawerProps> = (
             : order.status === "ready_to_deliver" || order.status === "awaiting_stage_gate"
               ? t("work:board.colNeedsMe")
               : t("work:board.colQueued");
+      const rawCitations = Array.isArray(order.task_meta?.docCitations)
+        ? (order.task_meta.docCitations as Array<{
+            docId?: number;
+            docVersion?: number;
+            quote?: string;
+          }>)
+        : [];
+      const citation = rawCitations.find((c) => c.docId === doc.id) || null;
+      const isStale =
+        Boolean(citation?.docVersion) && Number(citation?.docVersion) < doc.version;
+
       items.push(
         <button
           key={`ord-${order.id}`}
           type="button"
-          className="kb-rev-link-row"
+          className={`kb-rev-link-row ${citation?.quote || isStale ? "has-detail" : ""}`}
           onClick={() => onOpenWorkOrder(order.id)}
         >
-          <span className="kb-rev-link-left">
-            <BranchIcon size={13} className="kb-rev-link-ico is-brand" />
-            <span className="kb-rev-link-title">{order.title}</span>
-          </span>
-          <span className="kb-rev-link-meta">
-            {t("projectSpace:hub.linkedTaskMeta", { status: statusLabel })} ›
-          </span>
+          <div className="kb-rev-link-top-line">
+            <span className="kb-rev-link-left">
+              <BranchIcon size={13} className="kb-rev-link-ico is-brand" />
+              <span className="kb-rev-link-title">{order.title}</span>
+            </span>
+            <span className="kb-rev-link-meta">
+              {isStale && citation?.docVersion ? (
+                <span className="kb-status-pill is-amber">
+                  {t("projectSpace:hub.citedOutdatedBadge", {
+                    oldVersion: citation.docVersion,
+                    currentVersion: doc.version,
+                  })}
+                </span>
+              ) : null}
+              <span>{t("projectSpace:hub.linkedTaskMeta", { status: statusLabel })} ›</span>
+            </span>
+          </div>
+          {citation?.quote && (
+            <div className="kb-rev-link-quote">“{citation.quote}”</div>
+          )}
         </button>
       );
     }

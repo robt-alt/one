@@ -716,6 +716,7 @@ export const ipc = {
       sort_order?: number;
       title?: string;
       category?: string;
+      context_weight?: string;
       summary?: string;
       content?: string;
       source_room_id?: string;
@@ -731,6 +732,7 @@ export const ipc = {
       parent_id?: number | null;
       title?: string;
       category?: string;
+      context_weight?: string;
       summary?: string;
       content?: string;
     }
@@ -741,6 +743,7 @@ export const ipc = {
       parent_id?: number | null;
       title?: string;
       category?: string;
+      context_weight?: string;
       summary?: string;
       content?: string;
     }

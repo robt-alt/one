@@ -82,6 +82,7 @@
     "lineageSectionTitle": "Bidirectional Links ({{count}})",
     "viewAllLinks": "View all",
     "linkedTaskMeta": "Task · {{status}}",
+    "citedOutdatedBadge": "Cited v{{oldVersion}} · Now v{{currentVersion}}",
     "sourceChatMeta": "Source chat",
     "crossRefDocMeta": "Project cross-ref",
     "noLinksYet": "No linked tasks or documents yet. Select text or create a task below.",

@@ -518,6 +518,24 @@ export const CreateWorkOrderModal: React.FC<CreateWorkOrderModalProps> = ({
       }
     }
 
+    if (draft.selectedDocIds.length > 0) {
+      const citations = draft.selectedDocIds.map((docId) => {
+        if (prefill?.docCitation && prefill.docCitation.docId === docId) {
+          return {
+            docId,
+            docVersion: prefill.docCitation.docVersion,
+            ...(prefill.docCitation.quote ? { quote: prefill.docCitation.quote.slice(0, 320) } : {}),
+          };
+        }
+        const matched = projectDocs.find((d) => d.id === docId);
+        return {
+          docId,
+          docVersion: matched?.version ?? 1,
+        };
+      });
+      initialTaskMeta.docCitations = citations;
+    }
+
     setSubmitting(true);
     try {
       const created = await ipc.createWorkOrder({

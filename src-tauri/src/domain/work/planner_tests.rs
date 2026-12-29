@@ -41,6 +41,7 @@ fn prompt_embeds_full_roster_subdirs_and_tagged_assignment_contract() {
         "ERP upgrade",
         "Update IAM RBAC and order checkout",
         &roster,
+        &[],
         PromptLocale::ZhCn,
     );
     assert!(sys.contains("\"kind\":\"existing\""));
@@ -289,4 +290,61 @@ fn coalesces_redundant_same_assignee_same_scope_units_and_remaps_deps() {
     assert_eq!(res.draft.units[1].assignee_id, "ag_2");
     assert_eq!(res.draft.units[1].depends_on_indices, vec![0]);
     assert!(!res.warnings.is_empty());
+}
+
+#[test]
+fn planner_prompt_injects_core_and_cited_docs_while_skipping_excluded() {
+    use crate::domain::project_doc::ProjectDoc;
+
+    let mk_doc = |id: i64, title: &str, weight: &str, content: &str| ProjectDoc {
+        id,
+        root_workspace_id: "ws_1".to_string(),
+        parent_id: None,
+        node_type: "doc".to_string(),
+        sort_order: id,
+        title: title.to_string(),
+        category: "decision".to_string(),
+        context_weight: weight.to_string(),
+        summary: String::new(),
+        content: content.to_string(),
+        source_workspace_id: String::new(),
+        source_workspace_name: String::new(),
+        source_room_id: String::new(),
+        source_room_name: String::new(),
+        source_msg_id: None,
+        author_name: "me".to_string(),
+        version: 2,
+        status: "published".to_string(),
+        has_draft: false,
+        draft_parent_id: None,
+        draft_parent_set: false,
+        draft_title: String::new(),
+        draft_category: String::new(),
+        draft_summary: String::new(),
+        draft_content: String::new(),
+        draft_updated_at: 0.0,
+        created_at: 0.0,
+        updated_at: 0.0,
+    };
+
+    let roster = sample_roster();
+    let docs = vec![
+        mk_doc(1, "多租户架构底线", "core", "所有表必须包含 tenant_id 隔离"),
+        mk_doc(2, "订单接口契约", "on_demand", "POST /v2/orders 需带幂等键"),
+        mk_doc(3, "敏感个人备注", "excluded", "绝不暴露给模型的私有内容"),
+    ];
+    let (_sys, usr) = build_roster_aware_plan_prompts(
+        "升级订单结算",
+        "支持多租户订单结算",
+        &roster,
+        &docs,
+        PromptLocale::ZhCn,
+    );
+    assert!(usr.contains("核心上下文"));
+    assert!(usr.contains("多租户架构底线"));
+    assert!(usr.contains("tenant_id"));
+    assert!(usr.contains("引用文档"));
+    assert!(usr.contains("订单接口契约"));
+    assert!(!usr.contains("敏感个人备注"));
+    assert!(!usr.contains("绝不暴露给模型的私有内容"));
 }

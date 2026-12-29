@@ -238,11 +238,32 @@ impl WorkService {
         cancel_flag: Arc<AtomicBool>,
     ) {
         let linked_docs: Vec<ProjectDoc> = match self.work_repo.get_order(order_id) {
-            Ok(Some(o)) => o
-                .source_doc_ids
-                .iter()
-                .filter_map(|id| self.doc_repo.get(*id).ok().flatten())
-                .collect(),
+            Ok(Some(o)) => {
+                let mut docs = Vec::new();
+                let mut seen = std::collections::HashSet::new();
+                for id in &o.source_doc_ids {
+                    if let Ok(Some(doc)) = self.doc_repo.get(*id) {
+                        if !doc.is_folder()
+                            && doc.is_published()
+                            && !doc.is_excluded_from_agent()
+                            && seen.insert(doc.id)
+                        {
+                            docs.push(doc);
+                        }
+                    }
+                }
+                if !o.root_workspace_id.trim().is_empty() {
+                    if let Ok(core_docs) = self.doc_repo.list_core_by_root(&o.root_workspace_id, 4)
+                    {
+                        for doc in core_docs {
+                            if seen.insert(doc.id) {
+                                docs.push(doc);
+                            }
+                        }
+                    }
+                }
+                docs
+            }
             _ => return,
         };
 

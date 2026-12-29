@@ -82,6 +82,7 @@
     "lineageSectionTitle": "双向关联（{{count}}）",
     "viewAllLinks": "查看全部",
     "linkedTaskMeta": "关联任务 · {{status}}",
+    "citedOutdatedBadge": "引自 v{{oldVersion}} · 已更新至 v{{currentVersion}}",
     "sourceChatMeta": "来源对话",
     "crossRefDocMeta": "项目空间互引",
     "noLinksYet": "暂未关联任务或其他文档，划词或点击下方按钮即可快速发起。",

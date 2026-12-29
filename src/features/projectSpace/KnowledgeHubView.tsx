@@ -65,12 +65,10 @@ export const KnowledgeHubView: React.FC = () => {
   const knowledgeSubView = useAppStore((s) => s.knowledgeSubView);
   const activeProjectSpaceRootId = useAppStore((s) => s.activeProjectSpaceRootId);
   const selectedDocId = useAppStore((s) => s.projectSpaceSelectedDocId);
-  const docContextWeights = useAppStore((s) => s.docContextWeights);
   const pinnedFlyoutTabs = useAppStore((s) => s.pinnedFlyoutTabs);
 
   const openProjectSpace = useAppStore((s) => s.openProjectSpace);
   const selectProjectSpaceDoc = useAppStore((s) => s.selectProjectSpaceDoc);
-  const setDocContextWeight = useAppStore((s) => s.setDocContextWeight);
   const toggleFlyoutPinned = useAppStore((s) => s.toggleFlyoutPinned);
   const upsertProjectDoc = useAppStore((s) => s.upsertProjectDoc);
   const dismissDocCitation = useAppStore((s) => s.dismissDocCitation);
@@ -460,6 +458,22 @@ export const KnowledgeHubView: React.FC = () => {
     [activeDoc, upsertProjectDoc, toast]
   );
 
+  const handleChangeContextWeight = useCallback(
+    async (weight: "core" | "on_demand" | "excluded") => {
+      if (!activeDoc) return;
+      try {
+        const updated = await ipc.updateProjectDoc(activeDoc.id, {
+          context_weight: weight,
+          bump_version: false,
+        });
+        upsertProjectDoc(updated);
+      } catch (e) {
+        toast((e as Error).message);
+      }
+    },
+    [activeDoc, upsertProjectDoc, toast]
+  );
+
   // Selection Bar Action 1: 询问主管
   const handleAskChiefSelection = useCallback(
     (selectedText: string) => {
@@ -485,6 +499,11 @@ export const KnowledgeHubView: React.FC = () => {
         prefill: {
           rootWorkspaceId: effectiveRootId || undefined,
           sourceDocIds: [activeDoc.id],
+          docCitation: {
+            docId: activeDoc.id,
+            docVersion: activeDoc.version,
+            quote: selectedText,
+          },
           title: deriveShortTitle(selectedText, activeDoc.title),
           brief: t("projectSpace:hub.createTaskQuoteTemplate", {
             docTitle: activeDoc.title,
@@ -505,6 +524,11 @@ export const KnowledgeHubView: React.FC = () => {
         prefill: {
           rootWorkspaceId: effectiveRootId || undefined,
           sourceDocIds: [activeDoc.id],
+          docCitation: {
+            docId: activeDoc.id,
+            docVersion: activeDoc.version,
+            quote: selectedText,
+          },
           title: t("projectSpace:hub.askConfirmTitleTemplate", {
             topic: deriveShortTitle(selectedText, activeDoc.title),
           }),
@@ -778,7 +802,6 @@ export const KnowledgeHubView: React.FC = () => {
             workspace={rootWorkspace}
             rootDocs={rootDocs}
             childrenMap={childrenMap}
-            docContextWeights={docContextWeights}
             directoryOpen={showDirectoryPane}
             directoryPane={renderDirectoryPane()}
             sidebarCollapsed={showRestorePinnedBtn}
@@ -850,7 +873,11 @@ export const KnowledgeHubView: React.FC = () => {
             rooms={rooms}
             activeRoomId={activeRoomId}
             presence={activePresence}
-            contextWeight={docContextWeights[activeDoc.id] || "on_demand"}
+            contextWeight={
+              activeDoc.context_weight === "core" || activeDoc.context_weight === "excluded"
+                ? activeDoc.context_weight
+                : "on_demand"
+            }
             sidebarCollapsed={showRestorePinnedBtn}
             drawerTab={drawerTab}
             showToc={showToc}
@@ -858,7 +885,7 @@ export const KnowledgeHubView: React.FC = () => {
             directoryPane={renderDirectoryPane()}
             onToggleDirectory={handleToggleDirectory}
             onExpandSidebar={handleRestorePinnedSidebar}
-            onChangeContextWeight={(w) => setDocContextWeight(activeDoc.id, w)}
+            onChangeContextWeight={(w) => void handleChangeContextWeight(w)}
             onToggleDrawerTab={handleToggleDrawerTab}
             onToggleToc={() => setShowToc((v) => !v)}
             onSelectProjectHome={() => openProjectSpace(effectiveRootId, null)}
@@ -905,9 +932,13 @@ export const KnowledgeHubView: React.FC = () => {
             linkedOrders={linkedOrders}
             rooms={rooms}
             activeTab={drawerTab}
-            contextWeight={docContextWeights[activeDoc.id] || "on_demand"}
+            contextWeight={
+              activeDoc.context_weight === "core" || activeDoc.context_weight === "excluded"
+                ? activeDoc.context_weight
+                : "on_demand"
+            }
             onChangeTab={setDrawerTab}
-            onChangeContextWeight={(w) => setDocContextWeight(activeDoc.id, w)}
+            onChangeContextWeight={(w) => void handleChangeContextWeight(w)}
             onChangeCategory={handleChangeCategory}
             onPublishDraft={handlePublishDraftFromDrawer}
             onDiscardDraft={handleDiscardDraftFromDrawer}

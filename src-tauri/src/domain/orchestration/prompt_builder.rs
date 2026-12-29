@@ -135,7 +135,7 @@ fn build_project_doc_toc_lines(project_docs: &[ProjectDoc], locale: PromptLocale
 
     let visible_docs: Vec<&ProjectDoc> = project_docs
         .iter()
-        .filter(|d| d.is_published())
+        .filter(|d| d.is_published() && !d.is_excluded_from_agent())
         .collect();
     if visible_docs.is_empty() {
         return Vec::new();
@@ -221,9 +221,10 @@ fn build_project_doc_toc_lines(project_docs: &[ProjectDoc], locale: PromptLocale
                     } else {
                         format!("｜来自：{src_part}")
                     };
+                    let core_tag = if d.is_core_context() { "｜★核心" } else { "" };
                     format!(
-                        "{indent}- [文档 #{}｜{}｜v{}{}] {}{}",
-                        d.id, cat_label, d.version, from, d.title, sum_part
+                        "{indent}- [文档 #{}｜{}｜v{}{}{}] {}{}",
+                        d.id, cat_label, d.version, core_tag, from, d.title, sum_part
                     )
                 }
                 PromptLocale::EnUs => {
@@ -232,9 +233,10 @@ fn build_project_doc_toc_lines(project_docs: &[ProjectDoc], locale: PromptLocale
                     } else {
                         format!(" | from: {src_part}")
                     };
+                    let core_tag = if d.is_core_context() { " | ★CORE" } else { "" };
                     format!(
-                        "{indent}- [Doc #{} | {} | v{}{}] {}{}",
-                        d.id, cat_label, d.version, from, d.title, sum_part
+                        "{indent}- [Doc #{} | {} | v{}{}{}] {}{}",
+                        d.id, cat_label, d.version, core_tag, from, d.title, sum_part
                     )
                 }
             };
@@ -247,6 +249,47 @@ fn build_project_doc_toc_lines(project_docs: &[ProjectDoc], locale: PromptLocale
     let mut visited = HashSet::new();
     walk(None, 0, &children_map, locale, &mut visited, &mut out);
     out
+}
+
+/// Build a bounded inline excerpt block for `context_weight = "core"` project documents
+/// so Chief and collaborating Agents prioritize core architectural decisions without blowing up context.
+fn build_core_project_docs_block(project_docs: &[ProjectDoc], locale: PromptLocale) -> String {
+    const MAX_CORE_DOCS: usize = 3;
+    const MAX_CHARS_PER_DOC: usize = 1_400;
+    const MAX_TOTAL_CHARS: usize = 3_800;
+
+    let core_docs: Vec<&ProjectDoc> = project_docs
+        .iter()
+        .filter(|d| d.is_core_context() && !d.content.trim().is_empty())
+        .take(MAX_CORE_DOCS)
+        .collect();
+    if core_docs.is_empty() {
+        return String::new();
+    }
+
+    let mut used = 0usize;
+    let mut blocks = Vec::new();
+    for doc in core_docs {
+        let remaining = MAX_TOTAL_CHARS.saturating_sub(used);
+        if remaining < 120 {
+            break;
+        }
+        let budget = MAX_CHARS_PER_DOC.min(remaining);
+        let excerpt = take_chars(doc.content.trim(), budget);
+        used += excerpt.chars().count();
+        let header = match locale {
+            PromptLocale::ZhCn => format!("### [核心文档 #{}｜v{}] {}", doc.id, doc.version, doc.title.trim()),
+            PromptLocale::EnUs => format!("### [Core Doc #{} | v{}] {}", doc.id, doc.version, doc.title.trim()),
+        };
+        blocks.push(format!("{header}\n{excerpt}"));
+    }
+    if blocks.is_empty() {
+        return String::new();
+    }
+    match locale {
+        PromptLocale::ZhCn => format!("【项目核心上下文（优先遵循）】\n{}", blocks.join("\n\n")),
+        PromptLocale::EnUs => format!("[Project Core Context (Priority)]\n{}", blocks.join("\n\n")),
+    }
 }
 
 /// Format a concise per-session read-state badge for a room document TOC line.
@@ -442,7 +485,13 @@ pub fn compute_static_context_fingerprints(
         agent.personality.trim(),
         members_desc
     );
-    let doc_toc = build_project_doc_toc_lines(project_docs, locale).join("\n");
+    let doc_toc_raw = build_project_doc_toc_lines(project_docs, locale).join("\n");
+    let core_docs_block = build_core_project_docs_block(project_docs, locale);
+    let doc_toc = if core_docs_block.is_empty() {
+        doc_toc_raw
+    } else {
+        format!("{doc_toc_raw}\n{core_docs_block}")
+    };
     let room_doc_toc = build_room_doc_toc_lines(room_docs, locale).join("\n");
     let mem_blob = memories
         .iter()
@@ -1620,6 +1669,10 @@ pub fn build_turn_prompt_with_memory(
                 the full content will be supplied immediately before your final reply. Additionally, whenever your final reply relies on or discusses any document above (even if read earlier), append `[CITE_DOC: #ID]` on a separate final line (auto-hidden by the platform to track active citations; omit if unrelated).",
                 doc_lines.join("\n")
             )),
+        }
+        let core_block = build_core_project_docs_block(project_docs, locale);
+        if !core_block.is_empty() {
+            sections.push(core_block);
         }
     }
 

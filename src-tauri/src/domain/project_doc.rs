@@ -1,6 +1,15 @@
 use serde::{Deserialize, Deserializer, Serialize};
 
 pub const DOC_CATEGORIES: &[&str] = &["design", "contract", "decision", "experience", "note"];
+pub const DOC_CONTEXT_WEIGHTS: &[&str] = &["core", "on_demand", "excluded"];
+
+pub fn normalize_doc_context_weight(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "core" | "核心" | "核心上下文" => "core",
+        "excluded" | "exclude" | "排除" | "排除检索" => "excluded",
+        _ => "on_demand",
+    }
+}
 
 pub fn normalize_doc_node_type(raw: &str) -> &'static str {
     match raw.trim().to_ascii_lowercase().as_str() {
@@ -67,6 +76,7 @@ pub struct ProjectDoc {
     pub sort_order: i64,
     pub title: String,
     pub category: String,
+    pub context_weight: String,
     pub summary: String,
     pub content: String,
     pub source_workspace_id: String,
@@ -101,6 +111,17 @@ impl ProjectDoc {
     pub fn is_draft_only(&self) -> bool {
         !self.is_folder() && normalize_doc_status(&self.status) == "draft"
     }
+
+    pub fn is_core_context(&self) -> bool {
+        !self.is_folder()
+            && self.is_published()
+            && normalize_doc_context_weight(&self.context_weight) == "core"
+    }
+
+    pub fn is_excluded_from_agent(&self) -> bool {
+        !self.is_folder()
+            && normalize_doc_context_weight(&self.context_weight) == "excluded"
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -134,6 +155,7 @@ pub struct UpdateProjectDocInput {
     pub sort_order: Option<i64>,
     pub title: Option<String>,
     pub category: Option<String>,
+    pub context_weight: Option<String>,
     pub summary: Option<String>,
     pub content: Option<String>,
     pub source_room_id: Option<String>,
