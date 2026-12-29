@@ -94,6 +94,8 @@ pub struct McpTurnScope {
     pub agent_id: String,
     pub agent_name: String,
     pub root_workspace_id: String,
+    /// Work Order ID when the turn executes inside a Workbench Work Unit (`""` in chat rooms).
+    pub work_order_id: String,
     pub is_group_chat: bool,
     pub allow_workbench: bool,
     pub allow_profile: bool,

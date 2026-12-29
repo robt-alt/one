@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use serde_json::{json, Map, Value};
 
 use crate::domain::doc_diff::{format_versioned_doc_read, DocReadMode, DocRevision};
@@ -8,7 +10,7 @@ use crate::domain::journal::{local_iso_week_key, select_tiered_journals_for_reca
 use crate::domain::message::Message;
 use crate::domain::orchestration::prompt_templates::PromptLocale;
 use crate::domain::orchestration::unread_minutes::format_message_header;
-use crate::domain::project_doc::ProjectDoc;
+use crate::domain::project_doc::{CreateProjectDocProposalInput, ProjectDoc};
 use crate::infra::mcp::{
     McpToolAnnotations, McpToolSpec, McpTurnEffects, McpTurnScope, PlatformToolGroup,
 };
@@ -16,6 +18,7 @@ use crate::infra::sqlite::{
     journal_repo::JournalRepo, message_repo::MessageRepo, milestone_repo::MilestoneRepo,
     project_doc_repo::ProjectDocRepo, room_doc_repo::RoomDocRepo, topic_repo::TopicRepo, Database,
 };
+use crate::shared::events::{DomainEvent, EventBus};
 use crate::shared::text::take_chars;
 use crate::shared::time::now_epoch;
 
@@ -29,11 +32,17 @@ const MAX_TOPIC_MSG_CHARS: usize = 2_400;
 /// and `propose_learning` strictly produces user-confirmed suggestion chips (never silent writes).
 pub struct KnowledgeToolGroup {
     db: Database,
+    events: Option<Arc<dyn EventBus>>,
 }
 
 impl KnowledgeToolGroup {
     pub fn new(db: Database) -> Self {
-        Self { db }
+        Self { db, events: None }
+    }
+
+    pub fn with_events(mut self, events: Arc<dyn EventBus>) -> Self {
+        self.events = Some(events);
+        self
     }
 
     fn is_huddle_turn(scope: &McpTurnScope) -> bool {
@@ -172,6 +181,114 @@ impl KnowledgeToolGroup {
             }
         }
         Ok(sections.join("\n\n"))
+    }
+
+    fn handle_propose_project_doc_update(
+        &self,
+        args: &Map<String, Value>,
+        scope: &McpTurnScope,
+    ) -> Result<String, String> {
+        if !scope.allow_project_docs || scope.root_workspace_id.trim().is_empty() {
+            return Err("This turn does not have Project Space document access.".to_string());
+        }
+        let doc_id = args
+            .get("doc_id")
+            .and_then(|v| v.as_i64())
+            .filter(|&id| id > 0)
+            .ok_or_else(|| "Provide a positive integer `doc_id`.".to_string())?;
+        let reason = take_chars(
+            args.get("reason")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim(),
+            400,
+        );
+        if reason.is_empty() {
+            return Err("Provide a non-empty `reason` explaining why this update is proposed.".to_string());
+        }
+        let proposed_content = args
+            .get("proposed_content")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if proposed_content.is_empty() {
+            return Err("Provide non-empty `proposed_content` with the full updated Markdown document.".to_string());
+        }
+
+        let repo = ProjectDocRepo::new(self.db.clone());
+        let Some(doc) = repo
+            .get_published_in_root(&scope.root_workspace_id, doc_id)
+            .map_err(|e| format!("Failed to read project document: {}", e.detail))?
+        else {
+            return Err(format!(
+                "Project Doc #{doc_id} was not found or is not accessible in this Project Space (drafts and excluded documents cannot be proposed against)."
+            ));
+        };
+        if doc.is_folder() {
+            return Err(format!(
+                "Project Doc #{doc_id} is a folder node; revision proposals can only target documents."
+            ));
+        }
+
+        let raw_title = args
+            .get("proposed_title")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("");
+        let proposed_title = if raw_title.is_empty() || raw_title == doc.title.trim() {
+            String::new()
+        } else {
+            take_chars(raw_title, 120)
+        };
+
+        let raw_summary = args
+            .get("proposed_summary")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("");
+        let proposed_summary = if raw_summary.is_empty() || raw_summary == doc.summary.trim() {
+            String::new()
+        } else {
+            take_chars(raw_summary, 80)
+        };
+
+        if proposed_title.is_empty()
+            && proposed_summary.is_empty()
+            && proposed_content == doc.content.trim()
+        {
+            return Err(
+                "Proposed revision is identical to the current formal document; no changes detected."
+                    .to_string(),
+            );
+        }
+
+        let proposal = repo
+            .create_proposal(&CreateProjectDocProposalInput {
+                doc_id: doc.id,
+                root_workspace_id: scope.root_workspace_id.clone(),
+                base_version: doc.version,
+                author_agent_id: scope.agent_id.clone(),
+                author_name: scope.agent_name.clone(),
+                source_room_id: scope.room_id.clone(),
+                source_work_order_id: scope.work_order_id.clone(),
+                reason,
+                proposed_title,
+                proposed_summary,
+                proposed_content,
+            })
+            .map_err(|e| format!("Failed to save revision proposal: {}", e.detail))?;
+
+        if let Some(ref bus) = self.events {
+            if let Ok(proposals) = repo.list_proposals(None, Some("pending"), 200) {
+                bus.emit(DomainEvent::ProjectDocProposalsChanged { proposals });
+            }
+        }
+
+        Ok(format!(
+            "Submitted revision proposal #{} for Project Doc #{} («{}», base v{}). The formal published document remains unchanged until the human reviews and accepts it in the Knowledge Base.",
+            proposal.id, doc.id, doc.title, doc.version
+        ))
     }
 
     fn handle_fetch_room_topic(
@@ -561,6 +678,37 @@ impl PlatformToolGroup for KnowledgeToolGroup {
                 }),
                 annotations: McpToolAnnotations::READ_ONLY,
             });
+            tools.push(McpToolSpec {
+                name: "propose_project_doc_update",
+                description: "Submit a reviewable revision proposal against an existing published Project Space document without modifying its formal content. The human inspects the diff in the Knowledge Base Revision Drawer and decides whether to accept (publishing vN+1) or reject. Always supply the complete updated Markdown document in `proposed_content` and a concise `reason`.",
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "doc_id": {
+                            "type": "integer",
+                            "description": "Positive integer ID of the published Project Space document to propose an update for."
+                        },
+                        "reason": {
+                            "type": "string",
+                            "description": "Concise explanation of why this update is needed (<= 400 chars)."
+                        },
+                        "proposed_content": {
+                            "type": "string",
+                            "description": "Complete proposed Markdown body for the document."
+                        },
+                        "proposed_title": {
+                            "type": "string",
+                            "description": "Optional updated title (omit or leave empty to keep the existing title)."
+                        },
+                        "proposed_summary": {
+                            "type": "string",
+                            "description": "Optional updated short summary (omit or leave empty to keep the existing summary)."
+                        }
+                    },
+                    "required": ["doc_id", "reason", "proposed_content"]
+                }),
+                annotations: McpToolAnnotations::PLATFORM_ACTION,
+            });
         }
         let huddle_turn = Self::is_huddle_turn(scope);
         if scope.allow_room_topics && !huddle_turn {
@@ -691,6 +839,9 @@ impl PlatformToolGroup for KnowledgeToolGroup {
             "propose_learning" => Some(self.handle_propose_learning(args, effects)),
             "list_project_docs" => Some(self.handle_list_project_docs(args, scope, effects)),
             "read_project_doc" => Some(self.handle_read_project_doc(args, scope, effects)),
+            "propose_project_doc_update" => {
+                Some(self.handle_propose_project_doc_update(args, scope))
+            }
             "fetch_room_topic" => Some(self.handle_fetch_room_topic(args, scope, effects)),
             "search_room_history" => Some(self.handle_search_room_history(args, scope)),
             "fetch_message_range" => Some(self.handle_fetch_message_range(args, scope)),

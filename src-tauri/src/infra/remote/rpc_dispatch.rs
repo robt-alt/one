@@ -198,6 +198,29 @@ pub async fn dispatch(
                 run_blocking(move || svc.diff_revisions(doc_id, from_version, to_version)).await?,
             )
         }
+        "cmd_list_project_doc_proposals" => {
+            let doc_id = opt_i64(&args, "docId", "doc_id");
+            let status = opt_str(&args, "status", "status");
+            let svc = services.project_docs.clone();
+            to_val(
+                run_blocking(move || svc.list_proposals(doc_id, status.as_deref())).await?,
+            )
+        }
+        "cmd_diff_project_doc_proposal" => {
+            let proposal_id = req_i64(&args, "proposalId", "proposal_id")?;
+            let svc = services.project_docs.clone();
+            to_val(run_blocking(move || svc.diff_proposal(proposal_id)).await?)
+        }
+        "cmd_accept_project_doc_proposal" => {
+            let proposal_id = req_i64(&args, "proposalId", "proposal_id")?;
+            let svc = services.project_docs.clone();
+            to_val(run_blocking(move || svc.accept_proposal(proposal_id)).await?)
+        }
+        "cmd_reject_project_doc_proposal" => {
+            let proposal_id = req_i64(&args, "proposalId", "proposal_id")?;
+            let svc = services.project_docs.clone();
+            to_val(run_blocking(move || svc.reject_proposal(proposal_id)).await?)
+        }
 
         // Room Docs
         "cmd_list_room_docs" => {
@@ -1074,6 +1097,7 @@ async fn run_bootstrap(services: &AppServices) -> AppResult<BootstrapPayload> {
         Ok((
             svc_db.workspaces.list()?,
             svc_db.project_docs.list_all()?,
+            svc_db.project_docs.list_proposals(None, Some("pending"))?,
             svc_db.agents.list()?,
             svc_db.rooms.list()?,
             svc_db.vault.list_memories(None, None)?,
@@ -1088,6 +1112,7 @@ async fn run_bootstrap(services: &AppServices) -> AppResult<BootstrapPayload> {
     let (
         workspaces,
         project_docs,
+        project_doc_proposals,
         agents,
         rooms,
         memories,
@@ -1103,6 +1128,7 @@ async fn run_bootstrap(services: &AppServices) -> AppResult<BootstrapPayload> {
         settings,
         workspaces,
         project_docs,
+        project_doc_proposals,
         agents,
         rooms,
         memories,

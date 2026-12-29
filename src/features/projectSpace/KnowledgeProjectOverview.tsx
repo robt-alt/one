@@ -23,6 +23,7 @@ export interface KnowledgeProjectOverviewProps {
   workspace: Workspace | null;
   rootDocs: ProjectDoc[];
   childrenMap: Map<number | null, ProjectDoc[]>;
+  pendingProposalCountByDoc?: Map<number, number>;
   directoryOpen: boolean;
   directoryPane?: React.ReactNode;
   sidebarCollapsed: boolean;
@@ -41,6 +42,7 @@ export const KnowledgeProjectOverview: React.FC<KnowledgeProjectOverviewProps> =
   workspace,
   rootDocs,
   childrenMap,
+  pendingProposalCountByDoc,
   directoryOpen,
   directoryPane,
   sidebarCollapsed,
@@ -68,6 +70,7 @@ export const KnowledgeProjectOverview: React.FC<KnowledgeProjectOverviewProps> =
         ? doc.context_weight
         : "on_demand";
     const hasPending = !folder && (Boolean(doc.has_draft) || isDocDraftOnly(doc));
+    const proposalCount = !folder ? pendingProposalCountByDoc?.get(doc.id) || 0 : 0;
 
     return (
       <div key={doc.id} className={`kb-yuque-node depth-${Math.min(depth, 3)}`}>
@@ -89,11 +92,15 @@ export const KnowledgeProjectOverview: React.FC<KnowledgeProjectOverviewProps> =
                 aria-hidden="true"
               />
             )}
-            {hasPending && (
+            {proposalCount > 0 ? (
+              <span className="kb-status-pill is-amber">
+                {t("projectSpace:hub.revisionBtnCount", { count: proposalCount })}
+              </span>
+            ) : hasPending ? (
               <span className="kb-status-pill is-amber">
                 {t("projectSpace:inline.draftBadge")}
               </span>
-            )}
+            ) : null}
           </span>
 
           <span className="kb-yuque-leader" aria-hidden="true" />

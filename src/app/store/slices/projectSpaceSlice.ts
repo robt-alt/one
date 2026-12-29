@@ -8,6 +8,7 @@ import type { LocalFileDockTarget } from "@/shared/types/domain";
 export const createProjectSpaceSlice: AppSliceCreator<ProjectSpaceSlice> = (set) => ({
   workspaces: [],
   projectDocs: [],
+  projectDocProposals: [],
   roomDocsByRoom: {},
   roomDocDockTarget: null,
   activeProjectSpaceRootId: null,
@@ -91,6 +92,7 @@ export const createProjectSpaceSlice: AppSliceCreator<ProjectSpaceSlice> = (set)
       }
       return { projectDocs: [...s.projectDocs, doc] };
     }),
+  setProjectDocProposals: (proposals) => set({ projectDocProposals: proposals }),
 
   setRoomDocs: (roomId, docs) =>
     set((s) => {

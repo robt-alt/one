@@ -276,3 +276,138 @@ fn project_doc_revisions_and_versioned_diff_reads_work_and_isolate_roots() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn mcp_propose_project_doc_update_enforces_guardrails_and_isolates_formal_doc() {
+    use crate::domain::project_doc::{CreateProjectDocInput, UpdateProjectDocInput};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountingBus(AtomicUsize);
+    impl EventBus for CountingBus {
+        fn emit(&self, event: DomainEvent) {
+            if matches!(event, DomainEvent::ProjectDocProposalsChanged { .. }) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }
+
+    let dir = std::env::temp_dir().join(format!(
+        "one-mcp-propose-doc-test-{}",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = Database::open(&dir.join("test.sqlite3")).unwrap();
+    let repo = ProjectDocRepo::new(db.clone());
+    let bus = Arc::new(CountingBus(AtomicUsize::new(0)));
+    let group = KnowledgeToolGroup::new(db.clone()).with_events(bus.clone());
+
+    let mk_doc = |root: &str, node_type: &str, title: &str, content: &str| CreateProjectDocInput {
+        workspace_id: root.into(),
+        parent_id: None,
+        node_type: node_type.into(),
+        title: title.into(),
+        category: "design".into(),
+        summary: "原摘要".into(),
+        content: content.into(),
+        source_room_id: String::new(),
+        source_room_name: String::new(),
+        source_msg_id: None,
+        author_name: "我".into(),
+    };
+
+    let pub_doc = repo
+        .create("ws_a", "ws_a", "Proj A", &mk_doc("ws_a", "doc", "接口契约", "v1 内容"))
+        .unwrap();
+    let folder = repo
+        .create("ws_a", "ws_a", "Proj A", &mk_doc("ws_a", "folder", "目录", ""))
+        .unwrap();
+    let draft_doc = repo
+        .create_with_status(
+            "ws_a",
+            "ws_a",
+            "Proj A",
+            &mk_doc("ws_a", "doc", "草稿", "草稿内容"),
+            "draft",
+        )
+        .unwrap();
+    let excl_doc = repo
+        .create("ws_a", "ws_a", "Proj A", &mk_doc("ws_a", "doc", "私密文档", "不给 Agent"))
+        .unwrap();
+    repo.update(
+        excl_doc.id,
+        &UpdateProjectDocInput {
+            context_weight: Some("excluded".into()),
+            bump_version: Some(false),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let other_root_doc = repo
+        .create("ws_b", "ws_b", "Proj B", &mk_doc("ws_b", "doc", "隔离文档", "外部内容"))
+        .unwrap();
+
+    let scope = McpTurnScope {
+        room_id: "rm_a".into(),
+        agent_id: "ag_arch".into(),
+        agent_name: "架构师".into(),
+        root_workspace_id: "ws_a".into(),
+        work_order_id: "wo_42".into(),
+        allow_project_docs: true,
+        ..Default::default()
+    };
+    let disabled_scope = McpTurnScope {
+        root_workspace_id: "ws_a".into(),
+        allow_project_docs: false,
+        ..Default::default()
+    };
+    let mut effects = McpTurnEffects::default();
+
+    // Tool visibility obeys allow_project_docs scope
+    assert!(group
+        .list_tools(&scope)
+        .iter()
+        .any(|t| t.name == "propose_project_doc_update"));
+    assert!(!group
+        .list_tools(&disabled_scope)
+        .iter()
+        .any(|t| t.name == "propose_project_doc_update"));
+
+    let call_propose = |doc_id: i64, reason: &str, content: &str, effects: &mut McpTurnEffects| {
+        let mut args = Map::new();
+        args.insert("doc_id".into(), json!(doc_id));
+        args.insert("reason".into(), json!(reason));
+        args.insert("proposed_content".into(), json!(content));
+        group
+            .call_tool("propose_project_doc_update", &args, &scope, effects)
+            .expect("tool exists")
+    };
+
+    // Guardrails reject cross-root, excluded, draft, folder, empty, and no-op proposals
+    assert!(call_propose(other_root_doc.id, "跨项目试探", "篡改", &mut effects).is_err());
+    assert!(call_propose(excl_doc.id, "私密试探", "篡改", &mut effects).is_err());
+    assert!(call_propose(draft_doc.id, "草稿试探", "篡改", &mut effects).is_err());
+    assert!(call_propose(folder.id, "目录试探", "篡改", &mut effects).is_err());
+    assert!(call_propose(pub_doc.id, "   ", "新内容", &mut effects).is_err());
+    assert!(call_propose(pub_doc.id, "空改动", "v1 内容", &mut effects).is_err());
+
+    // Valid proposal succeeds, stores provenance, emits event, and leaves formal doc untouched
+    let ok_msg = call_propose(pub_doc.id, "对齐新增错误码字段", "v1 内容\n新增 429 限流码", &mut effects)
+        .expect("proposal should succeed");
+    assert!(ok_msg.contains("remains unchanged"));
+    assert_eq!(bus.0.load(Ordering::SeqCst), 1);
+
+    let formal = repo.get(pub_doc.id).unwrap().unwrap();
+    assert_eq!(formal.version, 1);
+    assert_eq!(formal.content, "v1 内容");
+
+    let pending = repo.list_proposals(Some(pub_doc.id), Some("pending"), 20).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].author_agent_id, "ag_arch");
+    assert_eq!(pending[0].author_name, "架构师");
+    assert_eq!(pending[0].source_room_id, "rm_a");
+    assert_eq!(pending[0].source_work_order_id, "wo_42");
+    assert_eq!(pending[0].base_version, 1);
+    assert_eq!(pending[0].reason, "对齐新增错误码字段");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -32,7 +32,7 @@ pub fn build_default_platform_tool_groups(
 ) -> Vec<Arc<dyn PlatformToolGroup>> {
     vec![
         Arc::new(ProfileToolGroup::new(db.clone(), events.clone())),
-        Arc::new(KnowledgeToolGroup::new(db.clone())),
+        Arc::new(KnowledgeToolGroup::new(db.clone()).with_events(events.clone())),
         Arc::new(RoomDocToolGroup::new(db.clone(), events)),
         Arc::new(HandoffToolGroup::new(db.clone())),
         Arc::new(HuddleToolGroup::new(db)),

@@ -3,7 +3,9 @@ use rusqlite::{params, OptionalExtension, Row};
 use crate::domain::doc_diff::DocRevision;
 use crate::domain::project_doc::{
     normalize_doc_category, normalize_doc_context_weight, normalize_doc_node_type,
-    normalize_doc_status, CreateProjectDocInput, ProjectDoc, UpdateProjectDocInput,
+    normalize_doc_status, normalize_proposal_status, AcceptProjectDocProposalResult,
+    CreateProjectDocInput, CreateProjectDocProposalInput, ProjectDoc, ProjectDocProposal,
+    UpdateProjectDocInput,
 };
 use crate::infra::sqlite::db::Database;
 use crate::shared::error::{AppError, AppResult};
@@ -70,6 +72,27 @@ fn decode_project_doc(row: &Row<'_>) -> rusqlite::Result<ProjectDoc> {
         draft_updated_at: row.get("draft_updated_at").unwrap_or(0.0),
         created_at: row.get("created_at")?,
         updated_at: row.get("updated_at")?,
+    })
+}
+
+fn decode_project_doc_proposal(row: &Row<'_>) -> rusqlite::Result<ProjectDocProposal> {
+    let raw_status: String = row.get("status").unwrap_or_else(|_| "pending".to_string());
+    Ok(ProjectDocProposal {
+        id: row.get("id")?,
+        doc_id: row.get("doc_id")?,
+        root_workspace_id: row.get("root_workspace_id").unwrap_or_default(),
+        base_version: row.get("base_version").unwrap_or(1),
+        author_agent_id: row.get("author_agent_id").unwrap_or_default(),
+        author_name: row.get("author_name").unwrap_or_default(),
+        source_room_id: row.get("source_room_id").unwrap_or_default(),
+        source_work_order_id: row.get("source_work_order_id").unwrap_or_default(),
+        reason: row.get("reason").unwrap_or_default(),
+        proposed_title: row.get("proposed_title").unwrap_or_default(),
+        proposed_summary: row.get("proposed_summary").unwrap_or_default(),
+        proposed_content: row.get("proposed_content").unwrap_or_default(),
+        status: normalize_proposal_status(&raw_status).to_string(),
+        created_at: row.get("created_at")?,
+        resolved_at: row.get("resolved_at").unwrap_or(0.0),
     })
 }
 
@@ -1015,7 +1038,262 @@ impl ProjectDocRepo {
                 "DELETE FROM project_doc_revisions WHERE doc_id = ?1",
                 params![doc_id],
             );
+            let _ = conn.execute(
+                "DELETE FROM project_doc_proposals WHERE doc_id = ?1",
+                params![doc_id],
+            );
         }
         Ok(n > 0)
+    }
+
+    pub fn create_proposal(
+        &self,
+        input: &CreateProjectDocProposalInput,
+    ) -> AppResult<ProjectDocProposal> {
+        let ts = now_epoch();
+        let title = truncate_chars(input.proposed_title.trim(), 120);
+        let summary = truncate_chars(input.proposed_summary.trim(), 80);
+        let reason = truncate_chars(input.reason.trim(), 400);
+        let content = input.proposed_content.trim();
+        let proposal_id = {
+            let conn = self.db.lock();
+            conn.execute(
+                r#"
+                INSERT INTO project_doc_proposals (
+                    doc_id, root_workspace_id, base_version,
+                    author_agent_id, author_name, source_room_id, source_work_order_id,
+                    reason, proposed_title, proposed_summary, proposed_content,
+                    status, created_at, resolved_at
+                ) VALUES (
+                    ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'pending', ?12, 0
+                )
+                "#,
+                params![
+                    input.doc_id,
+                    input.root_workspace_id.trim(),
+                    input.base_version.max(1),
+                    input.author_agent_id.trim(),
+                    input.author_name.trim(),
+                    input.source_room_id.trim(),
+                    input.source_work_order_id.trim(),
+                    reason,
+                    title,
+                    summary,
+                    content,
+                    ts
+                ],
+            )?;
+            conn.last_insert_rowid()
+        };
+        Ok(self
+            .get_proposal(proposal_id)?
+            .expect("project doc proposal just inserted"))
+    }
+
+    pub fn get_proposal(&self, proposal_id: i64) -> AppResult<Option<ProjectDocProposal>> {
+        let conn = self.db.lock();
+        let row = conn
+            .query_row(
+                "SELECT * FROM project_doc_proposals WHERE id = ?1",
+                params![proposal_id],
+                decode_project_doc_proposal,
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    pub fn list_proposals(
+        &self,
+        doc_id: Option<i64>,
+        status: Option<&str>,
+        limit: usize,
+    ) -> AppResult<Vec<ProjectDocProposal>> {
+        let conn = self.db.lock();
+        let lim = limit.clamp(1, 500) as i64;
+        let normalized_status = status
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(normalize_proposal_status);
+        let rows = match (doc_id.filter(|&id| id > 0), normalized_status) {
+            (Some(did), Some(st)) => {
+                let mut stmt = conn.prepare(
+                    "SELECT * FROM project_doc_proposals WHERE doc_id = ?1 AND status = ?2 ORDER BY created_at DESC, id DESC LIMIT ?3",
+                )?;
+                let collected = stmt
+                    .query_map(params![did, st, lim], decode_project_doc_proposal)?
+                    .collect::<Result<Vec<_>, _>>()?;
+                collected
+            }
+            (Some(did), None) => {
+                let mut stmt = conn.prepare(
+                    "SELECT * FROM project_doc_proposals WHERE doc_id = ?1 ORDER BY created_at DESC, id DESC LIMIT ?2",
+                )?;
+                let collected = stmt
+                    .query_map(params![did, lim], decode_project_doc_proposal)?
+                    .collect::<Result<Vec<_>, _>>()?;
+                collected
+            }
+            (None, Some(st)) => {
+                let mut stmt = conn.prepare(
+                    "SELECT * FROM project_doc_proposals WHERE status = ?1 ORDER BY created_at DESC, id DESC LIMIT ?2",
+                )?;
+                let collected = stmt
+                    .query_map(params![st, lim], decode_project_doc_proposal)?
+                    .collect::<Result<Vec<_>, _>>()?;
+                collected
+            }
+            (None, None) => {
+                let mut stmt = conn.prepare(
+                    "SELECT * FROM project_doc_proposals ORDER BY created_at DESC, id DESC LIMIT ?1",
+                )?;
+                let collected = stmt
+                    .query_map(params![lim], decode_project_doc_proposal)?
+                    .collect::<Result<Vec<_>, _>>()?;
+                collected
+            }
+        };
+        Ok(rows)
+    }
+
+    /// Atomically accept a pending proposal: bump the target formal doc to `vN+1`,
+    /// write old & new snapshots into `project_doc_revisions`, and mark the proposal `accepted`
+    /// inside a single SQLite transaction without touching manual `draft_*` shadow columns.
+    pub fn accept_proposal(&self, proposal_id: i64) -> AppResult<AcceptProjectDocProposalResult> {
+        let Some(proposal) = self.get_proposal(proposal_id)? else {
+            return Err(AppError::not_found("project_doc.proposal_not_found"));
+        };
+        if proposal.status != "pending" {
+            return Err(AppError::invalid("project_doc.proposal_already_resolved"));
+        }
+        let Some(existing) = self.get(proposal.doc_id)? else {
+            return Err(AppError::not_found("project_doc.not_found"));
+        };
+        if existing.is_folder() || existing.is_draft_only() {
+            return Err(AppError::invalid("project_doc.proposal_target_invalid"));
+        }
+
+        let next_title = if !proposal.proposed_title.trim().is_empty() {
+            truncate_chars(proposal.proposed_title.trim(), 120)
+        } else {
+            existing.title.clone()
+        };
+        let next_content = proposal.proposed_content.trim().to_string();
+        let next_summary = if !proposal.proposed_summary.trim().is_empty() {
+            derive_doc_summary(&proposal.proposed_summary, &next_content, false)
+        } else if existing.summary.trim().is_empty() {
+            derive_doc_summary("", &next_content, false)
+        } else {
+            existing.summary.clone()
+        };
+        let next_author = if !proposal.author_name.trim().is_empty() {
+            proposal.author_name.trim().to_string()
+        } else {
+            existing.author_name.clone()
+        };
+        let next_version = existing.version.max(1) + 1;
+        let ts = now_epoch();
+
+        {
+            let conn = self.db.lock();
+            let tx = conn.unchecked_transaction()?;
+            let updated_rows = tx.execute(
+                "UPDATE project_doc_proposals SET status = 'accepted', resolved_at = ?1 WHERE id = ?2 AND status = 'pending'",
+                params![ts, proposal_id],
+            )?;
+            if updated_rows == 0 {
+                return Err(AppError::invalid("project_doc.proposal_already_resolved"));
+            }
+            if existing.version > 0 {
+                tx.execute(
+                    r#"
+                    INSERT OR IGNORE INTO project_doc_revisions (
+                        doc_id, version, title, category, summary, content, author_name, created_at
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                    "#,
+                    params![
+                        existing.id,
+                        existing.version,
+                        existing.title,
+                        existing.category,
+                        existing.summary,
+                        existing.content,
+                        existing.author_name,
+                        existing.updated_at
+                    ],
+                )?;
+            }
+            tx.execute(
+                r#"
+                UPDATE project_docs
+                SET title = ?1,
+                    summary = ?2,
+                    content = ?3,
+                    author_name = ?4,
+                    version = ?5,
+                    updated_at = ?6
+                WHERE id = ?7
+                "#,
+                params![
+                    next_title,
+                    next_summary,
+                    next_content,
+                    next_author,
+                    next_version,
+                    ts,
+                    existing.id
+                ],
+            )?;
+            tx.execute(
+                r#"
+                INSERT OR REPLACE INTO project_doc_revisions (
+                    doc_id, version, title, category, summary, content, author_name, created_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                "#,
+                params![
+                    existing.id,
+                    next_version,
+                    next_title,
+                    existing.category,
+                    next_summary,
+                    next_content,
+                    next_author,
+                    ts
+                ],
+            )?;
+            tx.commit()?;
+        }
+
+        let updated_doc = self
+            .get(existing.id)?
+            .ok_or_else(|| AppError::not_found("project_doc.not_found"))?;
+        let resolved_proposal = self
+            .get_proposal(proposal_id)?
+            .ok_or_else(|| AppError::not_found("project_doc.proposal_not_found"))?;
+        Ok(AcceptProjectDocProposalResult {
+            doc: updated_doc,
+            proposal: resolved_proposal,
+        })
+    }
+
+    pub fn reject_proposal(&self, proposal_id: i64) -> AppResult<ProjectDocProposal> {
+        let Some(proposal) = self.get_proposal(proposal_id)? else {
+            return Err(AppError::not_found("project_doc.proposal_not_found"));
+        };
+        if proposal.status != "pending" {
+            return Err(AppError::invalid("project_doc.proposal_already_resolved"));
+        }
+        let ts = now_epoch();
+        {
+            let conn = self.db.lock();
+            let updated_rows = conn.execute(
+                "UPDATE project_doc_proposals SET status = 'rejected', resolved_at = ?1 WHERE id = ?2 AND status = 'pending'",
+                params![ts, proposal_id],
+            )?;
+            if updated_rows == 0 {
+                return Err(AppError::invalid("project_doc.proposal_already_resolved"));
+            }
+        }
+        self.get_proposal(proposal_id)?
+            .ok_or_else(|| AppError::not_found("project_doc.proposal_not_found"))
     }
 }

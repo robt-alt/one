@@ -11,6 +11,7 @@ export type PlatformDomainEvent = Extract<
       | "agents_changed"
       | "workspaces_changed"
       | "project_docs_changed"
+      | "project_doc_proposals_changed"
       | "room_docs_changed"
       | "settings_changed"
       | "memories_changed"
@@ -41,6 +42,10 @@ export async function handlePlatformDomainEvent(
     }
     case "project_docs_changed": {
       set({ projectDocs: payload.data.docs });
+      break;
+    }
+    case "project_doc_proposals_changed": {
+      set({ projectDocProposals: payload.data.proposals });
       break;
     }
     case "room_docs_changed": {

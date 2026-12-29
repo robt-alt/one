@@ -2,7 +2,10 @@ use tauri::State;
 
 use crate::application::AppServices;
 use crate::domain::doc_diff::{DocRevisionSummary, DocStructuredDiff};
-use crate::domain::project_doc::{CreateProjectDocInput, ProjectDoc, UpdateProjectDocInput};
+use crate::domain::project_doc::{
+    AcceptProjectDocProposalResult, CreateProjectDocInput, ProjectDoc, ProjectDocProposal,
+    UpdateProjectDocInput,
+};
 use crate::ipc::run_blocking;
 use crate::shared::error::AppResult;
 
@@ -103,4 +106,41 @@ pub async fn cmd_diff_project_doc_revisions(
 ) -> AppResult<DocStructuredDiff> {
     let svc = services.project_docs.clone();
     run_blocking(move || svc.diff_revisions(doc_id, from_version, to_version)).await
+}
+
+#[tauri::command]
+pub async fn cmd_list_project_doc_proposals(
+    services: State<'_, AppServices>,
+    doc_id: Option<i64>,
+    status: Option<String>,
+) -> AppResult<Vec<ProjectDocProposal>> {
+    let svc = services.project_docs.clone();
+    run_blocking(move || svc.list_proposals(doc_id, status.as_deref())).await
+}
+
+#[tauri::command]
+pub async fn cmd_diff_project_doc_proposal(
+    services: State<'_, AppServices>,
+    proposal_id: i64,
+) -> AppResult<DocStructuredDiff> {
+    let svc = services.project_docs.clone();
+    run_blocking(move || svc.diff_proposal(proposal_id)).await
+}
+
+#[tauri::command]
+pub async fn cmd_accept_project_doc_proposal(
+    services: State<'_, AppServices>,
+    proposal_id: i64,
+) -> AppResult<AcceptProjectDocProposalResult> {
+    let svc = services.project_docs.clone();
+    run_blocking(move || svc.accept_proposal(proposal_id)).await
+}
+
+#[tauri::command]
+pub async fn cmd_reject_project_doc_proposal(
+    services: State<'_, AppServices>,
+    proposal_id: i64,
+) -> AppResult<ProjectDocProposal> {
+    let svc = services.project_docs.clone();
+    run_blocking(move || svc.reject_proposal(proposal_id)).await
 }

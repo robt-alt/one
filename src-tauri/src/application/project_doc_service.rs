@@ -3,7 +3,10 @@ use std::sync::Arc;
 use crate::domain::doc_diff::{
     compute_structured_doc_diff, DocRevision, DocRevisionSummary, DocStructuredDiff,
 };
-use crate::domain::project_doc::{CreateProjectDocInput, ProjectDoc, UpdateProjectDocInput};
+use crate::domain::project_doc::{
+    AcceptProjectDocProposalResult, CreateProjectDocInput, ProjectDoc, ProjectDocProposal,
+    UpdateProjectDocInput,
+};
 use crate::infra::sqlite::{
     project_doc_repo::ProjectDocRepo, room_doc_repo::RoomDocRepo, workspace_repo::WorkspaceRepo,
     Database,
@@ -150,6 +153,10 @@ impl ProjectDocService {
         self.events.emit(DomainEvent::ProjectDocsChanged {
             docs: self.doc_repo.list_all()?,
         });
+        if let Ok(proposals) = self.doc_repo.list_proposals(None, Some("pending"), 200) {
+            self.events
+                .emit(DomainEvent::ProjectDocProposalsChanged { proposals });
+        }
         for rid in affected_rooms {
             if let Ok(rdocs) = self.room_doc_repo.list_by_room(&rid, 100) {
                 self.events.emit(DomainEvent::RoomDocsChanged {
@@ -191,6 +198,66 @@ impl ProjectDocService {
             .resolve_revision(&doc, to_version)?
             .ok_or_else(|| AppError::not_found("project_doc.revision_not_found"))?;
         Ok(compute_structured_doc_diff(&old_rev, &new_rev))
+    }
+
+    pub fn list_proposals(
+        &self,
+        doc_id: Option<i64>,
+        status: Option<&str>,
+    ) -> AppResult<Vec<ProjectDocProposal>> {
+        self.doc_repo.list_proposals(doc_id, status, 200)
+    }
+
+    pub fn diff_proposal(&self, proposal_id: i64) -> AppResult<DocStructuredDiff> {
+        let Some(proposal) = self.doc_repo.get_proposal(proposal_id)? else {
+            return Err(AppError::not_found("project_doc.proposal_not_found"));
+        };
+        let Some(doc) = self.doc_repo.get(proposal.doc_id)? else {
+            return Err(AppError::not_found("project_doc.not_found"));
+        };
+        let old_rev = project_doc_to_revision(&doc);
+        let proposed_rev = DocRevision {
+            doc_id: doc.id,
+            version: doc.version.max(1) + 1,
+            title: if proposal.proposed_title.trim().is_empty() {
+                doc.title.clone()
+            } else {
+                proposal.proposed_title.clone()
+            },
+            category: doc.category.clone(),
+            summary: if proposal.proposed_summary.trim().is_empty() {
+                doc.summary.clone()
+            } else {
+                proposal.proposed_summary.clone()
+            },
+            content: proposal.proposed_content.clone(),
+            author_name: if proposal.author_name.trim().is_empty() {
+                doc.author_name.clone()
+            } else {
+                proposal.author_name.clone()
+            },
+            created_at: proposal.created_at,
+        };
+        Ok(compute_structured_doc_diff(&old_rev, &proposed_rev))
+    }
+
+    pub fn accept_proposal(&self, proposal_id: i64) -> AppResult<AcceptProjectDocProposalResult> {
+        let res = self.doc_repo.accept_proposal(proposal_id)?;
+        self.events.emit(DomainEvent::ProjectDocsChanged {
+            docs: self.doc_repo.list_all()?,
+        });
+        self.events.emit(DomainEvent::ProjectDocProposalsChanged {
+            proposals: self.doc_repo.list_proposals(None, Some("pending"), 200)?,
+        });
+        Ok(res)
+    }
+
+    pub fn reject_proposal(&self, proposal_id: i64) -> AppResult<ProjectDocProposal> {
+        let rejected = self.doc_repo.reject_proposal(proposal_id)?;
+        self.events.emit(DomainEvent::ProjectDocProposalsChanged {
+            proposals: self.doc_repo.list_proposals(None, Some("pending"), 200)?,
+        });
+        Ok(rejected)
     }
 
     fn resolve_revision(&self, doc: &ProjectDoc, version: i64) -> AppResult<Option<DocRevision>> {

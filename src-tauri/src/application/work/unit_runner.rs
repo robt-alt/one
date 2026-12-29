@@ -888,6 +888,7 @@ pub async fn execute_work_unit(
                     agent_id: agent.id.clone(),
                     agent_name: agent.name.clone(),
                     root_workspace_id: root_ws_id.clone(),
+                    work_order_id: order.id.clone(),
                     is_group_chat: false,
                     allow_workbench: false,
                     allow_profile: false,
@@ -1666,6 +1667,7 @@ pub async fn run_parent_synthesis(
                 agent_id: parent_agent.id.clone(),
                 agent_name: parent_agent.name.clone(),
                 root_workspace_id: order.root_workspace_id.clone(),
+                work_order_id: order.id.clone(),
                 workspace_read_root: workspace_read_root.clone(),
                 ..Default::default()
             });

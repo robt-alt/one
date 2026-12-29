@@ -2,6 +2,15 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 pub const DOC_CATEGORIES: &[&str] = &["design", "contract", "decision", "experience", "note"];
 pub const DOC_CONTEXT_WEIGHTS: &[&str] = &["core", "on_demand", "excluded"];
+pub const DOC_PROPOSAL_STATUSES: &[&str] = &["pending", "accepted", "rejected"];
+
+pub fn normalize_proposal_status(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "accepted" | "approved" => "accepted",
+        "rejected" | "declined" => "rejected",
+        _ => "pending",
+    }
+}
 
 pub fn normalize_doc_context_weight(raw: &str) -> &'static str {
     match raw.trim().to_ascii_lowercase().as_str() {
@@ -168,4 +177,53 @@ pub struct UpdateProjectDocInput {
     /// - `Some(true)`: explicitly bump version once when finalizing an edit session.
     #[serde(default)]
     pub bump_version: Option<bool>,
+}
+
+/// Agent-submitted revision proposal against a formal published `ProjectDoc`.
+/// Strictly isolated from the document's published content AND from the user's manual
+/// `draft_*` shadow columns until a human explicitly accepts it (`vN -> vN+1`) or rejects it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectDocProposal {
+    pub id: i64,
+    pub doc_id: i64,
+    pub root_workspace_id: String,
+    pub base_version: i64,
+    pub author_agent_id: String,
+    pub author_name: String,
+    pub source_room_id: String,
+    pub source_work_order_id: String,
+    pub reason: String,
+    pub proposed_title: String,
+    pub proposed_summary: String,
+    pub proposed_content: String,
+    pub status: String,
+    pub created_at: f64,
+    pub resolved_at: f64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CreateProjectDocProposalInput {
+    pub doc_id: i64,
+    pub root_workspace_id: String,
+    pub base_version: i64,
+    #[serde(default)]
+    pub author_agent_id: String,
+    #[serde(default)]
+    pub author_name: String,
+    #[serde(default)]
+    pub source_room_id: String,
+    #[serde(default)]
+    pub source_work_order_id: String,
+    pub reason: String,
+    #[serde(default)]
+    pub proposed_title: String,
+    #[serde(default)]
+    pub proposed_summary: String,
+    pub proposed_content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AcceptProjectDocProposalResult {
+    pub doc: ProjectDoc,
+    pub proposal: ProjectDocProposal,
 }

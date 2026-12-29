@@ -4,7 +4,7 @@ use tauri::State;
 use crate::application::AppServices;
 use crate::domain::{
     agent::Agent,
-    project_doc::ProjectDoc,
+    project_doc::{ProjectDoc, ProjectDocProposal},
     provider::{ProviderCatalog, ProviderInfo},
     room::Room,
     runtime_interaction::RuntimeInteractionRequest,
@@ -25,6 +25,7 @@ pub struct BootstrapPayload {
     pub settings: AppSettings,
     pub workspaces: Vec<Workspace>,
     pub project_docs: Vec<ProjectDoc>,
+    pub project_doc_proposals: Vec<ProjectDocProposal>,
     pub agents: Vec<Agent>,
     pub rooms: Vec<Room>,
     pub memories: Vec<Memory>,
@@ -61,6 +62,7 @@ pub async fn cmd_bootstrap(services: State<'_, AppServices>) -> AppResult<Bootst
         Ok((
             svc_db.workspaces.list()?,
             svc_db.project_docs.list_all()?,
+            svc_db.project_docs.list_proposals(None, Some("pending"))?,
             svc_db.agents.list()?,
             svc_db.rooms.list()?,
             svc_db.vault.list_memories(None, None)?,
@@ -75,6 +77,7 @@ pub async fn cmd_bootstrap(services: State<'_, AppServices>) -> AppResult<Bootst
     let (
         workspaces,
         project_docs,
+        project_doc_proposals,
         agents,
         rooms,
         memories,
@@ -90,6 +93,7 @@ pub async fn cmd_bootstrap(services: State<'_, AppServices>) -> AppResult<Bootst
         settings,
         workspaces,
         project_docs,
+        project_doc_proposals,
         agents,
         rooms,
         memories,

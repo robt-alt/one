@@ -55,6 +55,7 @@ export interface ProjectDocTreeProps {
   query: string;
   catFilter: "all" | ProjectDocCategory;
   presenceMap?: Map<number, DocPresenceSummary>;
+  pendingProposalCountByDoc?: Map<number, number>;
   onDismissCitation?: (doc: ProjectDoc, roomId?: string) => void;
   compact?: boolean;
   onSelect: (doc: ProjectDoc) => void;
@@ -76,6 +77,7 @@ export const ProjectDocTree: React.FC<ProjectDocTreeProps> = ({
   query,
   catFilter,
   presenceMap,
+  pendingProposalCountByDoc,
   onDismissCitation,
   compact = false,
   onSelect,
@@ -234,6 +236,7 @@ export const ProjectDocTree: React.FC<ProjectDocTreeProps> = ({
     const folder = isDocFolder(node);
     const draftOnly = isDocDraftOnly(node);
     const hasPendingDraft = !folder && !draftOnly && Boolean(node.has_draft);
+    const pendingProposalCount = !folder ? pendingProposalCountByDoc?.get(node.id) || 0 : 0;
     const displayTitle = getDocDisplayTitle(node);
     const displayCat = draftOnly ? node.draft_category || node.category : node.category;
     const allChildren = childrenMap.get(node.id) || [];
@@ -346,6 +349,10 @@ export const ProjectDocTree: React.FC<ProjectDocTreeProps> = ({
             </span>
           ) : draftOnly ? (
             <span className="ptree-draft-tag">{t("projectSpace:inline.draftBadge")}</span>
+          ) : pendingProposalCount > 0 ? (
+            <span className="ptree-draft-tag">
+              {t("projectSpace:hub.revisionBtnCount", { count: pendingProposalCount })}
+            </span>
           ) : hasPendingDraft ? (
             <span className="ptree-draft-tag">{t("projectSpace:inline.hasDraftBadge")}</span>
           ) : hasPresence ? (

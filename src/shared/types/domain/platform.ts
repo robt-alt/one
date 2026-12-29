@@ -9,7 +9,7 @@ import type {
   RuntimeInteractionRequest,
   WorkOrder,
 } from "@/shared/types/domain/work";
-import type { ProjectDoc, Workspace } from "@/shared/types/domain/workspace";
+import type { ProjectDoc, ProjectDocProposal, Workspace } from "@/shared/types/domain/workspace";
 
 export interface AppSettings {
   locale: string;
@@ -307,6 +307,7 @@ export interface BootstrapPayload {
   settings: AppSettings;
   workspaces: Workspace[];
   project_docs: ProjectDoc[];
+  project_doc_proposals?: ProjectDocProposal[];
   agents: Agent[];
   rooms: Room[];
   memories: Memory[];

@@ -366,6 +366,29 @@ impl Database {
             CREATE INDEX IF NOT EXISTS idx_project_doc_revisions_doc
                 ON project_doc_revisions(doc_id, version DESC);
 
+            CREATE TABLE IF NOT EXISTS project_doc_proposals (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                doc_id INTEGER NOT NULL,
+                root_workspace_id TEXT NOT NULL DEFAULT '',
+                base_version INTEGER NOT NULL DEFAULT 1,
+                author_agent_id TEXT NOT NULL DEFAULT '',
+                author_name TEXT NOT NULL DEFAULT '',
+                source_room_id TEXT NOT NULL DEFAULT '',
+                source_work_order_id TEXT NOT NULL DEFAULT '',
+                reason TEXT NOT NULL DEFAULT '',
+                proposed_title TEXT NOT NULL DEFAULT '',
+                proposed_summary TEXT NOT NULL DEFAULT '',
+                proposed_content TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'pending',
+                created_at REAL NOT NULL,
+                resolved_at REAL NOT NULL DEFAULT 0,
+                FOREIGN KEY (doc_id) REFERENCES project_docs(id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS idx_pdoc_proposals_doc_status
+                ON project_doc_proposals(doc_id, status, created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_pdoc_proposals_status_time
+                ON project_doc_proposals(status, created_at DESC);
+
             CREATE TABLE IF NOT EXISTS room_docs (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 room_id TEXT NOT NULL,

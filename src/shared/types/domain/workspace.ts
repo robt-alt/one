@@ -48,6 +48,31 @@ export interface ProjectDoc {
   updated_at: number;
 }
 
+export type ProjectDocProposalStatus = "pending" | "accepted" | "rejected";
+
+export interface ProjectDocProposal {
+  id: number;
+  doc_id: number;
+  root_workspace_id: string;
+  base_version: number;
+  author_agent_id: string;
+  author_name: string;
+  source_room_id: string;
+  source_work_order_id: string;
+  reason: string;
+  proposed_title: string;
+  proposed_summary: string;
+  proposed_content: string;
+  status: ProjectDocProposalStatus | string;
+  created_at: number;
+  resolved_at: number;
+}
+
+export interface AcceptProjectDocProposalResult {
+  doc: ProjectDoc;
+  proposal: ProjectDocProposal;
+}
+
 export type RoomDocRelation = "derived" | "review" | "reference" | "";
 
 export interface RoomDoc {

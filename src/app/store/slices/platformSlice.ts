@@ -114,6 +114,7 @@ export const createPlatformSlice: AppSliceCreator<PlatformSlice> = (set, get) =>
           settings: effectiveSettings,
           workspaces: data.workspaces,
           projectDocs: data.project_docs || [],
+          projectDocProposals: data.project_doc_proposals || [],
           agents: data.agents,
           rooms: data.rooms,
           memories: data.memories,

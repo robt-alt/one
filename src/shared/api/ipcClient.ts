@@ -8,6 +8,7 @@ import {
   setConnectionStatus,
 } from "@/shared/api/runtimeEnv";
 import type {
+  AcceptProjectDocProposalResult,
   Agent,
   AgentIdentityTemplate,
   AgentJournal,
@@ -39,6 +40,7 @@ import type {
   MessageReference,
   OllamaStatus,
   ProjectDoc,
+  ProjectDocProposal,
   PromoteRoomDocResult,
   ProviderCatalog,
   ProviderInfo,
@@ -759,6 +761,17 @@ export const ipc = {
       fromVersion,
       toVersion,
     }),
+  listProjectDocProposals: (docId?: number | null, status?: string | null) =>
+    call<ProjectDocProposal[]>("cmd_list_project_doc_proposals", {
+      docId: docId ?? null,
+      status: status ?? null,
+    }),
+  diffProjectDocProposal: (proposalId: number) =>
+    call<DocStructuredDiff>("cmd_diff_project_doc_proposal", { proposalId }),
+  acceptProjectDocProposal: (proposalId: number) =>
+    call<AcceptProjectDocProposalResult>("cmd_accept_project_doc_proposal", { proposalId }),
+  rejectProjectDocProposal: (proposalId: number) =>
+    call<ProjectDocProposal>("cmd_reject_project_doc_proposal", { proposalId }),
 
   // Room-Scoped Collaborative Documents (strictly isolated to room until user confirms promotion)
   listRoomDocs: (roomId: string, limit = 100) =>

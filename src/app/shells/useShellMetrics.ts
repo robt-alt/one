@@ -11,6 +11,7 @@ export function useShellMetrics() {
   const rooms = useAppStore((s) => s.rooms);
   const workspaces = useAppStore((s) => s.workspaces);
   const projectDocs = useAppStore((s) => s.projectDocs);
+  const projectDocProposals = useAppStore((s) => s.projectDocProposals);
   const memories = useAppStore((s) => s.memories);
   const workOrders = useAppStore((s) => s.workOrders);
   const pendingInteractions = useAppStore((s) => s.pendingInteractions);
@@ -52,6 +53,11 @@ export function useShellMetrics() {
   const pendingMemoriesCount = useMemo(
     () => memories.filter((m) => m.status === "pending").length,
     [memories]
+  );
+
+  const pendingDocProposalsCount = useMemo(
+    () => projectDocProposals.filter((p) => p.status === "pending").length,
+    [projectDocProposals]
   );
 
   const activeWorkBadgeCount = useMemo(() => {
@@ -136,6 +142,7 @@ export function useShellMetrics() {
     pendingWorkbenchInteractions,
     pendingChatInteractions,
     pendingMemoriesCount,
+    pendingDocProposalsCount,
     activeWorkBadgeCount,
     hasAppUpdateBadge,
     showFileDock,

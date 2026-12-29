@@ -7,7 +7,7 @@ use crate::domain::{
     local_runtime::DownloadTaskState,
     maintenance::MaintenanceRunState,
     message::Message,
-    project_doc::ProjectDoc,
+    project_doc::{ProjectDoc, ProjectDocProposal},
     provider::ProviderInstallState,
     remote::{RemoteEdgeWorkerStatus, RemoteNodeInfo, RemoteTunnelStatus},
     room::Room,
@@ -118,6 +118,9 @@ pub enum DomainEvent {
 
     #[serde(rename = "project_docs_changed")]
     ProjectDocsChanged { docs: Vec<ProjectDoc> },
+
+    #[serde(rename = "project_doc_proposals_changed")]
+    ProjectDocProposalsChanged { proposals: Vec<ProjectDocProposal> },
 
     #[serde(rename = "room_docs_changed")]
     RoomDocsChanged {

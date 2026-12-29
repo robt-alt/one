@@ -8,6 +8,7 @@ import type {
   DocStructuredDiff,
   ProjectDoc,
   ProjectDocCategory,
+  ProjectDocProposal,
   Room,
   WorkOrder,
   Workspace,
@@ -23,6 +24,9 @@ import { formatFullDateTime, formatTimestamp } from "@/shared/utils/formatters";
 import { isDocFolder } from "@/shared/utils/projectDocTree";
 
 export type KnowledgeDrawerTab = "revisions" | "links" | "context";
+export type PendingReviewTarget =
+  | { kind: "proposal"; proposalId: number }
+  | { kind: "draft" };
 
 export interface KnowledgeRevisionDrawerProps {
   doc: ProjectDoc;
@@ -30,12 +34,18 @@ export interface KnowledgeRevisionDrawerProps {
   rootWorkspace: Workspace | null;
   rootDocs: ProjectDoc[];
   linkedOrders: WorkOrder[];
+  allWorkOrders: WorkOrder[];
+  pendingProposals: ProjectDocProposal[];
+  reviewTarget: PendingReviewTarget | null;
   rooms: Room[];
   activeTab: KnowledgeDrawerTab;
   contextWeight: DocContextWeight;
   onChangeTab: (tab: KnowledgeDrawerTab) => void;
+  onSelectReviewTarget: (target: PendingReviewTarget) => void;
   onChangeContextWeight: (weight: DocContextWeight) => void;
   onChangeCategory: (category: ProjectDocCategory) => Promise<void>;
+  onAcceptProposal: (proposal: ProjectDocProposal) => Promise<void>;
+  onRejectProposal: (proposal: ProjectDocProposal) => Promise<void>;
   onPublishDraft: () => Promise<void>;
   onDiscardDraft: () => Promise<void>;
   onEditDoc: () => void;
@@ -97,12 +107,18 @@ export const KnowledgeRevisionDrawer: React.FC<KnowledgeRevisionDrawerProps> = (
   rootWorkspace,
   rootDocs,
   linkedOrders,
+  allWorkOrders,
+  pendingProposals,
+  reviewTarget,
   rooms,
   activeTab,
   contextWeight,
   onChangeTab,
+  onSelectReviewTarget,
   onChangeContextWeight,
   onChangeCategory,
+  onAcceptProposal,
+  onRejectProposal,
   onPublishDraft,
   onDiscardDraft,
   onEditDoc,
@@ -118,15 +134,56 @@ export const KnowledgeRevisionDrawer: React.FC<KnowledgeRevisionDrawerProps> = (
   const [selectedToVer, setSelectedToVer] = useState<number>(doc.version);
   const [structuredDiff, setStructuredDiff] = useState<DocStructuredDiff | null>(null);
   const [loadingDiff, setLoadingDiff] = useState(false);
-  const [busyAction, setBusyAction] = useState<"publish" | "discard" | "category" | null>(null);
+  const [proposalDiff, setProposalDiff] = useState<DocStructuredDiff | null>(null);
+  const [loadingProposalDiff, setLoadingProposalDiff] = useState(false);
+  const [busyAction, setBusyAction] = useState<
+    "publish" | "discard" | "acceptProposal" | "rejectProposal" | "category" | null
+  >(null);
 
   const hasDraft = Boolean(doc.has_draft);
+  const pendingRevisionCount = pendingProposals.length + (hasDraft ? 1 : 0);
+
+  const activeProposal = useMemo<ProjectDocProposal | null>(() => {
+    if (reviewTarget?.kind === "draft") return null;
+    if (reviewTarget?.kind === "proposal") {
+      const exact = pendingProposals.find((p) => p.id === reviewTarget.proposalId);
+      if (exact) return exact;
+    }
+    return pendingProposals[0] || null;
+  }, [reviewTarget, pendingProposals]);
+
+  const showingDraftReview = Boolean(hasDraft && !activeProposal);
 
   // Compute live draft diff when unpublished edits exist.
   const draftDiff = useMemo(() => {
     if (!hasDraft) return null;
     return computeSimpleLineDiff(doc.content || "", doc.draft_content || "");
   }, [hasDraft, doc.content, doc.draft_content]);
+
+  // Load real backend structured Myers diff for the selected Agent revision proposal.
+  useEffect(() => {
+    let cancelled = false;
+    if (!activeProposal) {
+      setProposalDiff(null);
+      setLoadingProposalDiff(false);
+      return;
+    }
+    setLoadingProposalDiff(true);
+    ipc
+      .diffProjectDocProposal(activeProposal.id)
+      .then((res) => {
+        if (!cancelled) setProposalDiff(res);
+      })
+      .catch(() => {
+        if (!cancelled) setProposalDiff(null);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingProposalDiff(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeProposal?.id, doc.version]);
 
   // Load persisted historical revisions when doc has version > 1.
   useEffect(() => {
@@ -158,7 +215,7 @@ export const KnowledgeRevisionDrawer: React.FC<KnowledgeRevisionDrawerProps> = (
   // Load structured diff for the selected historical version pair.
   useEffect(() => {
     let cancelled = false;
-    if (hasDraft || doc.version <= 1 || selectedToVer <= 1) {
+    if (pendingRevisionCount > 0 || doc.version <= 1 || selectedToVer <= 1) {
       setStructuredDiff(null);
       return;
     }
@@ -178,7 +235,7 @@ export const KnowledgeRevisionDrawer: React.FC<KnowledgeRevisionDrawerProps> = (
     return () => {
       cancelled = true;
     };
-  }, [doc.id, doc.version, hasDraft, selectedToVer]);
+  }, [doc.id, doc.version, pendingRevisionCount, selectedToVer]);
 
   const sourceRoom = useMemo(
     () => (doc.source_room_id ? rooms.find((r) => r.id === doc.source_room_id) || null : null),
@@ -228,6 +285,26 @@ export const KnowledgeRevisionDrawer: React.FC<KnowledgeRevisionDrawerProps> = (
       setBusyAction(null);
     }
   }, [busyAction, onDiscardDraft]);
+
+  const handleAcceptActiveProposal = useCallback(async () => {
+    if (busyAction || !activeProposal) return;
+    setBusyAction("acceptProposal");
+    try {
+      await onAcceptProposal(activeProposal);
+    } finally {
+      setBusyAction(null);
+    }
+  }, [busyAction, activeProposal, onAcceptProposal]);
+
+  const handleRejectActiveProposal = useCallback(async () => {
+    if (busyAction || !activeProposal) return;
+    setBusyAction("rejectProposal");
+    try {
+      await onRejectProposal(activeProposal);
+    } finally {
+      setBusyAction(null);
+    }
+  }, [busyAction, activeProposal, onRejectProposal]);
 
   const handlePickCategory = useCallback(
     async (cat: ProjectDocCategory) => {
@@ -384,10 +461,12 @@ export const KnowledgeRevisionDrawer: React.FC<KnowledgeRevisionDrawerProps> = (
           className={`kb-rev-tab ${activeTab === "revisions" ? "is-active" : ""}`}
           onClick={() => onChangeTab("revisions")}
         >
-          {hasDraft && <span className="kb-sb-dot is-amber" aria-hidden="true" />}
+          {pendingRevisionCount > 0 && (
+            <span className="kb-sb-dot is-amber" aria-hidden="true" />
+          )}
           <span>
-            {hasDraft
-              ? t("projectSpace:hub.tabPendingRevision", { count: 1 })
+            {pendingRevisionCount > 0
+              ? t("projectSpace:hub.tabPendingRevision", { count: pendingRevisionCount })
               : t("projectSpace:hub.tabVersionHistory", { version: doc.version })}
           </span>
         </button>
@@ -417,7 +496,211 @@ export const KnowledgeRevisionDrawer: React.FC<KnowledgeRevisionDrawerProps> = (
       <div className="kb-rev-body">
         {activeTab === "revisions" && (
           <>
-            {hasDraft && draftDiff ? (
+            {pendingRevisionCount > 1 && (
+              <div className="kb-rev-ver-strip">
+                {pendingProposals.map((prop) => {
+                  const label =
+                    prop.author_name || t("projectSpace:hub.proposalDefaultAuthor");
+                  const selected = activeProposal?.id === prop.id;
+                  return (
+                    <button
+                      key={`prop-${prop.id}`}
+                      type="button"
+                      className={`kb-rev-ver-pill ${selected ? "is-active" : ""}`}
+                      onClick={() =>
+                        onSelectReviewTarget({ kind: "proposal", proposalId: prop.id })
+                      }
+                    >
+                      {label} · #{prop.id}
+                    </button>
+                  );
+                })}
+                {hasDraft && (
+                  <button
+                    type="button"
+                    className={`kb-rev-ver-pill ${showingDraftReview ? "is-active" : ""}`}
+                    onClick={() => onSelectReviewTarget({ kind: "draft" })}
+                  >
+                    {t("projectSpace:hub.proposalSelectorDraft")}
+                  </button>
+                )}
+              </div>
+            )}
+
+            {activeProposal ? (
+              (() => {
+                const propAuthor =
+                  activeProposal.author_name || t("projectSpace:hub.proposalDefaultAuthor");
+                const propSourceOrder = activeProposal.source_work_order_id
+                  ? allWorkOrders.find((o) => o.id === activeProposal.source_work_order_id) ||
+                    null
+                  : null;
+                const propSourceRoom = activeProposal.source_room_id
+                  ? rooms.find((r) => r.id === activeProposal.source_room_id) || null
+                  : null;
+                const isBaseOutdated =
+                  activeProposal.base_version > 0 && activeProposal.base_version < doc.version;
+                return (
+                  <>
+                    <div className="kb-rev-attr-row">
+                      <span className="kb-rev-avatar-chip is-agent">
+                        {propAuthor.slice(0, 1)}
+                      </span>
+                      <div className="kb-rev-attr-main">
+                        <div className="kb-rev-attr-top">
+                          <span className="kb-rev-attr-title">
+                            {t("projectSpace:hub.proposalHeadline", {
+                              author: propAuthor,
+                              from: doc.version,
+                              to: doc.version + 1,
+                            })}
+                          </span>
+                          <span className="kb-rev-attr-time">
+                            {formatTimestamp(activeProposal.created_at)}
+                          </span>
+                        </div>
+                        {activeProposal.reason && (
+                          <p className="kb-rev-attr-sub">{activeProposal.reason}</p>
+                        )}
+                        {(propSourceOrder || propSourceRoom) && (
+                          <div className="kb-rev-origin-links">
+                            {propSourceOrder && (
+                              <button
+                                type="button"
+                                className="kb-rev-origin-chip"
+                                onClick={() => onOpenWorkOrder(propSourceOrder.id)}
+                              >
+                                <BranchIcon size={11.5} />
+                                <span>
+                                  {t("projectSpace:hub.proposalSourceTaskLink", {
+                                    title: propSourceOrder.title,
+                                  })}
+                                </span>
+                                <span aria-hidden="true">›</span>
+                              </button>
+                            )}
+                            {propSourceRoom && (
+                              <button
+                                type="button"
+                                className="kb-rev-origin-chip"
+                                onClick={() => onJumpToMessage(propSourceRoom.id, null)}
+                              >
+                                <ChatRailIcon size={11.5} />
+                                <span>
+                                  {t("projectSpace:hub.proposalSourceChatLink", {
+                                    name: propSourceRoom.name,
+                                  })}
+                                </span>
+                                <span aria-hidden="true">›</span>
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {isBaseOutdated && (
+                      <div className="kb-rev-warn-card">
+                        {t("projectSpace:hub.proposalBaseOutdated", {
+                          baseVersion: activeProposal.base_version,
+                          currentVersion: doc.version,
+                        })}
+                      </div>
+                    )}
+
+                    <div className="kb-rev-diff-head">
+                      <span className="kb-rev-diff-section-title">
+                        {activeProposal.proposed_title || doc.title}
+                      </span>
+                      {proposalDiff && (
+                        <span className="kb-rev-diff-stats">
+                          <span className="is-add">+{proposalDiff.added_lines}</span>
+                          <span className="is-del">-{proposalDiff.removed_lines}</span>
+                        </span>
+                      )}
+                    </div>
+
+                    {loadingProposalDiff ? (
+                      <div className="kb-rev-empty-card">
+                        <p>{t("projectSpace:hub.loadingDiff")}</p>
+                      </div>
+                    ) : proposalDiff ? (
+                      <>
+                        {proposalDiff.meta_changes.length > 0 && (
+                          <div className="kb-rev-meta-changes">
+                            {proposalDiff.meta_changes.map((mc, idx) => (
+                              <div key={idx} className="kb-rev-meta-change-pill">
+                                {mc.field === "title"
+                                  ? t("projectSpace:hub.proposalMetaTitleChanged", {
+                                      old: mc.old_value,
+                                      next: mc.new_value,
+                                    })
+                                  : t("projectSpace:hub.proposalMetaSummaryChanged", {
+                                      next: mc.new_value,
+                                    })}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                        {proposalDiff.status === "too_large" ? (
+                          <div className="kb-rev-empty-card">
+                            <p>{t("projectSpace:hub.proposalTooLargeHint")}</p>
+                          </div>
+                        ) : proposalDiff.hunks.length === 0 ? (
+                          <div className="kb-rev-empty-card">
+                            <p>{t("projectSpace:hub.diffNoContentDelta")}</p>
+                          </div>
+                        ) : (
+                          <div className="kb-rev-diff-rows">
+                            {proposalDiff.hunks.map((hunk, hi) => (
+                              <div key={hi} className="kb-rev-diff-hunk">
+                                {hunk.heading && (
+                                  <div className="kb-rev-diff-hunk-heading">
+                                    {hunk.heading}
+                                  </div>
+                                )}
+                                {hunk.lines
+                                  .filter((ln) => ln.kind === "add" || ln.kind === "del")
+                                  .map((ln, li) => (
+                                    <div
+                                      key={`${hi}-${li}`}
+                                      className={`kb-rev-diff-line is-${ln.kind}`}
+                                    >
+                                      {ln.kind === "add" ? "+ " : "- "}
+                                      {ln.text}
+                                    </div>
+                                  ))}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      <div className="kb-rev-empty-card">
+                        <p>{t("projectSpace:hub.diffNoContentDelta")}</p>
+                      </div>
+                    )}
+
+                    <div className="kb-rev-check-card">
+                      <span className="kb-rev-check-dot" aria-hidden="true">
+                        <CheckIcon size={10} />
+                      </span>
+                      <div className="kb-rev-check-body">
+                        <div className="kb-rev-check-title">
+                          {t("projectSpace:hub.proposalIsolationVerifiedTitle")}
+                        </div>
+                        <div className="kb-rev-check-sub">
+                          {t("projectSpace:hub.proposalIsolationVerifiedSub", {
+                            version: doc.version,
+                            nextVersion: doc.version + 1,
+                          })}
+                        </div>
+                      </div>
+                    </div>
+                  </>
+                );
+              })()
+            ) : showingDraftReview && draftDiff ? (
               <>
                 <div className="kb-rev-attr-row">
                   <span className="kb-rev-avatar-chip">{authorBadge}</span>
@@ -693,7 +976,36 @@ export const KnowledgeRevisionDrawer: React.FC<KnowledgeRevisionDrawerProps> = (
 
       {/* Sticky Footer (h=66) */}
       <footer className="kb-rev-footer">
-        {hasDraft ? (
+        {activeProposal ? (
+          <>
+            <button
+              type="button"
+              className="kb-rev-footer-text-btn"
+              disabled={busyAction !== null}
+              onClick={() => void handleRejectActiveProposal()}
+            >
+              {t("projectSpace:hub.rejectProposalBtn")}
+            </button>
+            <div className="kb-rev-footer-right">
+              <button
+                type="button"
+                className="kb-rev-btn-secondary"
+                disabled={busyAction !== null}
+                onClick={onDiscussInChat}
+              >
+                {t("projectSpace:hub.discussInChatBtn")}
+              </button>
+              <button
+                type="button"
+                className="kb-rev-btn-primary"
+                disabled={busyAction !== null}
+                onClick={() => void handleAcceptActiveProposal()}
+              >
+                {t("projectSpace:hub.acceptProposalBtn", { version: doc.version + 1 })}
+              </button>
+            </div>
+          </>
+        ) : showingDraftReview ? (
           <>
             <button
               type="button"

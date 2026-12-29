@@ -94,6 +94,7 @@ export const DesktopShell: React.FC = () => {
     pendingWorkbenchInteractions,
     pendingChatInteractions,
     pendingMemoriesCount,
+    pendingDocProposalsCount,
     activeWorkBadgeCount,
     hasAppUpdateBadge,
     showFileDock,
@@ -278,8 +279,13 @@ export const DesktopShell: React.FC = () => {
             flyout.hoveredTab === "projectSpace" ? "is-flyout-open" : ""
           }`}
           title={
-            FEATURE_FLAGS.VAULT_ENABLED && pendingMemoriesCount > 0
-              ? `${t("common:nav.projectSpace")} (${pendingMemoriesCount})`
+            pendingDocProposalsCount +
+              (FEATURE_FLAGS.VAULT_ENABLED ? pendingMemoriesCount : 0) >
+            0
+              ? `${t("common:nav.projectSpace")} (${
+                  pendingDocProposalsCount +
+                  (FEATURE_FLAGS.VAULT_ENABLED ? pendingMemoriesCount : 0)
+                })`
               : t("common:nav.projectSpace")
           }
           aria-label={t("common:nav.projectSpace")}
@@ -288,7 +294,8 @@ export const DesktopShell: React.FC = () => {
           onClick={() => handleRailClick("projectSpace")}
         >
           <BookOpenIcon size={18} />
-          {FEATURE_FLAGS.VAULT_ENABLED && pendingMemoriesCount > 0 && (
+          {(pendingDocProposalsCount > 0 ||
+            (FEATURE_FLAGS.VAULT_ENABLED && pendingMemoriesCount > 0)) && (
             <span className="rail-status-dot" aria-hidden="true" />
           )}
         </button>

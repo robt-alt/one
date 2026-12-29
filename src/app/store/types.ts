@@ -35,6 +35,7 @@ import type {
   ProjectDoc,
   ProjectDocCategory,
   ProjectDocNodeType,
+  ProjectDocProposal,
   ProviderInfo,
   ProviderInstallState,
   RemoteEdgeWorkerStatus,
@@ -316,6 +317,7 @@ export interface ChatSlice {
 export interface ProjectSpaceSlice {
   workspaces: Workspace[];
   projectDocs: ProjectDoc[];
+  projectDocProposals: ProjectDocProposal[];
   roomDocsByRoom: Record<string, RoomDoc[]>;
   roomDocDockTarget: RoomDocDockTarget | null;
   activeProjectSpaceRootId: string | null;
@@ -335,6 +337,7 @@ export interface ProjectSpaceSlice {
   closeProjectSpaceDrawer: () => void;
   selectProjectSpaceDoc: (docId: number | null) => void;
   upsertProjectDoc: (doc: ProjectDoc) => void;
+  setProjectDocProposals: (proposals: ProjectDocProposal[]) => void;
   setRoomDocs: (roomId: string, docs: RoomDoc[]) => void;
   upsertRoomDoc: (doc: RoomDoc) => void;
   removeRoomDoc: (roomId: string, docId: number) => void;

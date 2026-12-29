@@ -43,6 +43,7 @@ export const KnowledgeSideNav: React.FC<KnowledgeSideNavProps> = ({
   const tab = useAppStore((s) => s.tab);
   const workspaces = useAppStore((s) => s.workspaces);
   const projectDocs = useAppStore((s) => s.projectDocs);
+  const projectDocProposals = useAppStore((s) => s.projectDocProposals);
   const memories = useAppStore((s) => s.memories);
   const rooms = useAppStore((s) => s.rooms);
   const activeRoomId = useAppStore((s) => s.activeRoomId);
@@ -84,6 +85,15 @@ export const KnowledgeSideNav: React.FC<KnowledgeSideNavProps> = ({
     }
     return map;
   }, [projectDocs]);
+
+  const pendingProposalsByRoot = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const p of projectDocProposals) {
+      if (p.status !== "pending") continue;
+      map.set(p.root_workspace_id, (map.get(p.root_workspace_id) || 0) + 1);
+    }
+    return map;
+  }, [projectDocProposals]);
 
   const visibleProjects = useMemo(() => {
     if (!q) return projectWorkspaces;
@@ -214,6 +224,7 @@ export const KnowledgeSideNav: React.FC<KnowledgeSideNavProps> = ({
             visibleProjects.map((ws) => {
               const wsDocs = docsByRoot.get(ws.id) || [];
               const docCount = countReadableDocs(wsDocs);
+              const pendingProposalsCount = pendingProposalsByRoot.get(ws.id) || 0;
               const isSelected =
                 isInKb &&
                 knowledgeSubView === "docs" &&
@@ -235,7 +246,17 @@ export const KnowledgeSideNav: React.FC<KnowledgeSideNavProps> = ({
                   </button>
 
                   <div className="kb-sb-proj-right">
-                    <span className="kb-sb-proj-count">{docCount}</span>
+                    <span
+                      className={`kb-sb-proj-count ${
+                        pendingProposalsCount > 0 ? "is-amber" : ""
+                      }`}
+                    >
+                      {pendingProposalsCount > 0
+                        ? t("projectSpace:hub.revisionBtnCount", {
+                            count: pendingProposalsCount,
+                          })
+                        : docCount}
+                    </span>
                     <div className="kb-sb-proj-hover-ops">
                       {ws.cwd.trim() && (
                         <button

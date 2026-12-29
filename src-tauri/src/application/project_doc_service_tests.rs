@@ -225,3 +225,136 @@ fn context_weight_persists_without_version_bump_and_enforces_agent_visibility() 
     let all_for_human = repo.list_by_root(&d_core.root_workspace_id, 50).unwrap();
     assert_eq!(all_for_human.len(), 3);
 }
+
+#[test]
+fn proposal_diff_accept_reject_and_draft_isolation_lifecycle() {
+    use crate::domain::project_doc::CreateProjectDocProposalInput;
+    use std::sync::Mutex;
+
+    struct RecordingBus {
+        events: Mutex<Vec<String>>,
+    }
+    impl EventBus for RecordingBus {
+        fn emit(&self, event: DomainEvent) {
+            let name = match event {
+                DomainEvent::ProjectDocsChanged { .. } => "project_docs_changed",
+                DomainEvent::ProjectDocProposalsChanged { .. } => "project_doc_proposals_changed",
+                _ => "other",
+            };
+            self.events.lock().unwrap().push(name.to_string());
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(&dir.path().join("test.sqlite3")).unwrap();
+    let bus = Arc::new(RecordingBus {
+        events: Mutex::new(Vec::new()),
+    });
+    let svc = ProjectDocService::new(db.clone(), bus.clone());
+    let repo = ProjectDocRepo::new(db);
+
+    let doc = svc
+        .create(&CreateProjectDocInput {
+            workspace_id: String::new(),
+            parent_id: None,
+            node_type: "doc".to_string(),
+            title: "鉴权设计规范".to_string(),
+            category: "decision".to_string(),
+            summary: "旧摘要".to_string(),
+            content: "## 1. 令牌策略\n- 固定 24h 静态令牌\n- 无自动轮换".to_string(),
+            source_room_id: String::new(),
+            source_room_name: String::new(),
+            source_msg_id: None,
+            author_name: "我".to_string(),
+        })
+        .unwrap();
+    assert_eq!(doc.version, 1);
+
+    // Save an independent human shadow draft on v1; Agent proposal acceptance must NOT clobber it.
+    let _ = svc
+        .save_draft(
+            doc.id,
+            &UpdateProjectDocInput {
+                content: Some("用户正在写的手动草稿".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    let p1 = repo
+        .create_proposal(&CreateProjectDocProposalInput {
+            doc_id: doc.id,
+            root_workspace_id: doc.root_workspace_id.clone(),
+            base_version: doc.version,
+            author_agent_id: "ag_arch".to_string(),
+            author_name: "架构师".to_string(),
+            source_room_id: "rm_1".to_string(),
+            source_work_order_id: "wo_1".to_string(),
+            reason: "安全评审要求切换为短期 JWT + Refresh 轮换".to_string(),
+            proposed_title: "鉴权设计规范（v2 轮换版）".to_string(),
+            proposed_summary: "短期 JWT + Refresh 轮换".to_string(),
+            proposed_content: "## 1. 令牌策略\n- 15m 短期 JWT\n- 强制 Refresh Token 轮换".to_string(),
+        })
+        .unwrap();
+    let p2 = repo
+        .create_proposal(&CreateProjectDocProposalInput {
+            doc_id: doc.id,
+            root_workspace_id: doc.root_workspace_id.clone(),
+            base_version: doc.version,
+            author_agent_id: "ag_dev".to_string(),
+            author_name: "开发专家".to_string(),
+            source_room_id: "rm_1".to_string(),
+            source_work_order_id: "wo_2".to_string(),
+            reason: "补充错误码说明".to_string(),
+            proposed_title: String::new(),
+            proposed_summary: String::new(),
+            proposed_content: "## 1. 令牌策略\n- 固定 24h 静态令牌\n- 错误码 401".to_string(),
+        })
+        .unwrap();
+
+    // Structured diff compares live formal v1 against proposal p1 accurately
+    let diff = svc.diff_proposal(p1.id).unwrap();
+    assert_eq!(diff.status, "diff");
+    assert_eq!(diff.from_version, 1);
+    assert_eq!(diff.to_version, 2);
+    assert_eq!(diff.added_lines, 2);
+    assert_eq!(diff.removed_lines, 2);
+    assert!(diff.meta_changes.iter().any(|m| m.field == "title"));
+    assert!(diff.meta_changes.iter().any(|m| m.field == "summary"));
+
+    // Accept p1 -> formal doc atomically bumps v1 -> v2, snapshots preserved, human draft untouched
+    let accepted = svc.accept_proposal(p1.id).unwrap();
+    assert_eq!(accepted.doc.version, 2);
+    assert_eq!(accepted.doc.title, "鉴权设计规范（v2 轮换版）");
+    assert!(accepted.doc.content.contains("15m 短期 JWT"));
+    assert_eq!(accepted.doc.author_name, "架构师");
+    assert!(accepted.doc.has_draft);
+    assert_eq!(accepted.doc.draft_content, "用户正在写的手动草稿");
+    assert_eq!(accepted.proposal.status, "accepted");
+    assert!(accepted.proposal.resolved_at > 0.0);
+
+    // Revision history contains both v1 and v2
+    let revs = svc.list_revisions(doc.id).unwrap();
+    assert_eq!(revs.len(), 2);
+    assert_eq!(revs[0].version, 2);
+    assert_eq!(revs[1].version, 1);
+
+    // Double-accept is rejected cleanly
+    assert!(svc.accept_proposal(p1.id).is_err());
+
+    // Reject p2 -> leaves formal v2 untouched and drains pending queue
+    let rejected = svc.reject_proposal(p2.id).unwrap();
+    assert_eq!(rejected.status, "rejected");
+    assert!(rejected.resolved_at > 0.0);
+    let after = repo.get(doc.id).unwrap().unwrap();
+    assert_eq!(after.version, 2);
+    assert!(after.content.contains("15m 短期 JWT"));
+    assert!(svc
+        .list_proposals(Some(doc.id), Some("pending"))
+        .unwrap()
+        .is_empty());
+
+    let emitted = bus.events.lock().unwrap();
+    assert!(emitted.iter().any(|e| e == "project_docs_changed"));
+    assert!(emitted.iter().any(|e| e == "project_doc_proposals_changed"));
+}

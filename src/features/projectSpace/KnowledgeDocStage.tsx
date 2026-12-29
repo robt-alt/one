@@ -11,7 +11,13 @@ import type { KnowledgeDrawerTab } from "@/features/projectSpace/KnowledgeRevisi
 import { KnowledgeSelectionBar } from "@/features/projectSpace/KnowledgeSelectionBar";
 import { ProjectSpaceChildGrid } from "@/features/projectSpace/ProjectSpaceChildGrid";
 import { useDismissibleLayer } from "@/shared/hooks/useDismissibleLayer";
-import type { ProjectDoc, Room, WorkOrder, Workspace } from "@/shared/types/domain";
+import type {
+  ProjectDoc,
+  ProjectDocProposal,
+  Room,
+  WorkOrder,
+  Workspace,
+} from "@/shared/types/domain";
 import {
   BranchIcon,
   ChatRailIcon,
@@ -36,6 +42,8 @@ export interface KnowledgeDocStageProps {
   childrenList: ProjectDoc[];
   childrenMap: Map<number | null, ProjectDoc[]>;
   linkedOrders: WorkOrder[];
+  pendingProposals: ProjectDocProposal[];
+  activeReviewProposal: ProjectDocProposal | null;
   totalLinksCount: number;
   rooms: Room[];
   activeRoomId: string | null;
@@ -79,6 +87,8 @@ export const KnowledgeDocStage: React.FC<KnowledgeDocStageProps> = ({
   childrenList,
   childrenMap,
   linkedOrders,
+  pendingProposals,
+  activeReviewProposal,
   totalLinksCount,
   rooms,
   activeRoomId,
@@ -124,6 +134,7 @@ export const KnowledgeDocStage: React.FC<KnowledgeDocStageProps> = ({
   useDismissibleLayer(moreAnchorRef, moreMenuOpen, closeMoreMenu);
 
   const hasDraft = Boolean(doc.has_draft);
+  const pendingRevisionCount = (hasDraft ? 1 : 0) + pendingProposals.length;
   const effectiveShowToc = showToc && drawerTab === null;
 
   const headings = useMemo(() => extractOutlineFromMarkdown(doc.content), [doc.content]);
@@ -194,6 +205,18 @@ export const KnowledgeDocStage: React.FC<KnowledgeDocStageProps> = ({
     const clean = text.replace(/^#+\s*/gm, "").trim();
     return clean.length > 180 ? `${clean.slice(0, 180)}…` : clean;
   }, [hasDraft, doc.draft_content, doc.draft_summary]);
+
+  const proposalExcerpt = useMemo(() => {
+    if (!activeReviewProposal) return "";
+    const text = (
+      activeReviewProposal.proposed_content ||
+      activeReviewProposal.proposed_summary ||
+      ""
+    ).trim();
+    if (!text) return "";
+    const clean = text.replace(/^#+\s*/gm, "").trim();
+    return clean.length > 220 ? `${clean.slice(0, 220)}…` : clean;
+  }, [activeReviewProposal]);
 
   return (
     <div className="kb-doc-stage">
@@ -328,10 +351,12 @@ export const KnowledgeDocStage: React.FC<KnowledgeDocStageProps> = ({
             className={`kb-ctrl-btn ${drawerTab === "revisions" ? "is-active" : ""}`}
             onClick={() => onToggleDrawerTab("revisions")}
           >
-            {hasDraft ? (
+            {pendingRevisionCount > 0 ? (
               <>
                 <span className="kb-sb-dot is-amber" aria-hidden="true" />
-                <span>{t("projectSpace:hub.revisionBtnCount", { count: 1 })}</span>
+                <span>
+                  {t("projectSpace:hub.revisionBtnCount", { count: pendingRevisionCount })}
+                </span>
               </>
             ) : (
               <>
@@ -443,7 +468,7 @@ export const KnowledgeDocStage: React.FC<KnowledgeDocStageProps> = ({
                   {t("projectSpace:hub.activeDecisionPill")}
                 </span>
               )}
-              {hasDraft && drawerTab === "revisions" && (
+              {pendingRevisionCount > 0 && drawerTab === "revisions" && (
                 <span className="kb-status-pill is-amber">
                   {t("projectSpace:hub.comparingInDrawerPill")}
                 </span>
@@ -460,7 +485,7 @@ export const KnowledgeDocStage: React.FC<KnowledgeDocStageProps> = ({
               <span>{t("projectSpace:hub.collaboratorsMeta", { names: contributorsText })}</span>
               <span className="kb-meta-sep">·</span>
               <span>v{doc.version}</span>
-              {hasDraft && (
+              {pendingRevisionCount > 0 && (
                 <>
                   <span className="kb-meta-sep">·</span>
                   <button
@@ -468,7 +493,11 @@ export const KnowledgeDocStage: React.FC<KnowledgeDocStageProps> = ({
                     className="kb-meta-amber-link"
                     onClick={() => onToggleDrawerTab("revisions")}
                   >
-                    {t("projectSpace:hub.pendingDraftMeta")}
+                    {pendingProposals.length > 0
+                      ? t("projectSpace:hub.pendingRevisionsMeta", {
+                          count: pendingRevisionCount,
+                        })
+                      : t("projectSpace:hub.pendingDraftMeta")}
                   </button>
                 </>
               )}
@@ -476,14 +505,33 @@ export const KnowledgeDocStage: React.FC<KnowledgeDocStageProps> = ({
 
             <div className="kb-paper-divider" />
 
-            {/* Synced Pending Draft Callout Block (Penpot 06-B green preview) */}
-            {hasDraft && drawerTab === "revisions" && draftExcerpt && (
+            {/* Synced Pending Proposal / Draft Callout Block (Penpot 06-B green preview) */}
+            {drawerTab === "revisions" && activeReviewProposal && proposalExcerpt ? (
               <div className="kb-inline-rev-block">
                 <div className="kb-inline-rev-label">
-                  {t("projectSpace:hub.proposedUpdateHeading", { version: doc.version + 1 })}
+                  {t("projectSpace:hub.proposalInlineHeading", {
+                    author:
+                      activeReviewProposal.author_name ||
+                      t("projectSpace:hub.proposalDefaultAuthor"),
+                    version: doc.version + 1,
+                  })}
                 </div>
-                <p className="kb-inline-rev-text">{draftExcerpt}</p>
+                {activeReviewProposal.reason && (
+                  <p className="kb-inline-rev-reason">{activeReviewProposal.reason}</p>
+                )}
+                <p className="kb-inline-rev-text">{proposalExcerpt}</p>
               </div>
+            ) : (
+              hasDraft &&
+              drawerTab === "revisions" &&
+              draftExcerpt && (
+                <div className="kb-inline-rev-block">
+                  <div className="kb-inline-rev-label">
+                    {t("projectSpace:hub.proposedUpdateHeading", { version: doc.version + 1 })}
+                  </div>
+                  <p className="kb-inline-rev-text">{draftExcerpt}</p>
+                </div>
+              )
             )}
 
             {presence && (

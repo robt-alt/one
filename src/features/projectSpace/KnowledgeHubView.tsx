@@ -6,7 +6,11 @@ import { useDocPresenceMap } from "@/features/projectSpace/docPresence";
 import { KnowledgeDocStage } from "@/features/projectSpace/KnowledgeDocStage";
 import { KnowledgeExperienceView } from "@/features/projectSpace/KnowledgeExperienceView";
 import { KnowledgeProjectOverview } from "@/features/projectSpace/KnowledgeProjectOverview";
-import { KnowledgeRevisionDrawer, type KnowledgeDrawerTab } from "@/features/projectSpace/KnowledgeRevisionDrawer";
+import {
+  KnowledgeRevisionDrawer,
+  type KnowledgeDrawerTab,
+  type PendingReviewTarget,
+} from "@/features/projectSpace/KnowledgeRevisionDrawer";
 import { KnowledgeSideNav } from "@/features/projectSpace/KnowledgeSideNav";
 import { ProjectDocInlineEditor } from "@/features/projectSpace/ProjectDocInlineEditor";
 import { ProjectDocTree } from "@/features/projectSpace/ProjectDocTree";
@@ -18,6 +22,7 @@ import type {
   ProjectDoc,
   ProjectDocCategory,
   ProjectDocNodeType,
+  ProjectDocProposal,
 } from "@/shared/types/domain";
 import {
   BookOpenIcon,
@@ -59,6 +64,7 @@ export const KnowledgeHubView: React.FC = () => {
   const { t } = useTranslation(["projectSpace", "common", "chat"]);
   const workspaces = useAppStore((s) => s.workspaces);
   const projectDocs = useAppStore((s) => s.projectDocs);
+  const projectDocProposals = useAppStore((s) => s.projectDocProposals);
   const workOrders = useAppStore((s) => s.workOrders);
   const rooms = useAppStore((s) => s.rooms);
   const activeRoomId = useAppStore((s) => s.activeRoomId);
@@ -71,6 +77,7 @@ export const KnowledgeHubView: React.FC = () => {
   const selectProjectSpaceDoc = useAppStore((s) => s.selectProjectSpaceDoc);
   const toggleFlyoutPinned = useAppStore((s) => s.toggleFlyoutPinned);
   const upsertProjectDoc = useAppStore((s) => s.upsertProjectDoc);
+  const setProjectDocProposals = useAppStore((s) => s.setProjectDocProposals);
   const dismissDocCitation = useAppStore((s) => s.dismissDocCitation);
   const jumpToMessage = useAppStore((s) => s.jumpToMessage);
   const openWorkOrderInHub = useAppStore((s) => s.openWorkOrderInHub);
@@ -82,6 +89,7 @@ export const KnowledgeHubView: React.FC = () => {
   const [treeQuery, setTreeQuery] = useState("");
   const [directoryOpen, setDirectoryOpen] = useState(true);
   const [drawerTab, setDrawerTab] = useState<KnowledgeDrawerTab | null>(null);
+  const [reviewTarget, setReviewTarget] = useState<PendingReviewTarget | null>(null);
   const [drawerWidth, setDrawerWidth] = useState<number>(() => {
     try {
       const saved = Number(localStorage.getItem("one_kb_drawer_width"));
@@ -181,6 +189,31 @@ export const KnowledgeHubView: React.FC = () => {
       .sort((a, b) => b.updated_at - a.updated_at);
   }, [workOrders, activeDoc]);
 
+  const pendingProposalCountByDoc = useMemo(() => {
+    const map = new Map<number, number>();
+    for (const p of projectDocProposals) {
+      if (p.status !== "pending") continue;
+      map.set(p.doc_id, (map.get(p.doc_id) || 0) + 1);
+    }
+    return map;
+  }, [projectDocProposals]);
+
+  const activeDocProposals = useMemo<ProjectDocProposal[]>(() => {
+    if (!activeDoc) return [];
+    return projectDocProposals
+      .filter((p) => p.doc_id === activeDoc.id && p.status === "pending")
+      .sort((a, b) => b.created_at - a.created_at);
+  }, [projectDocProposals, activeDoc]);
+
+  const activeReviewProposal = useMemo<ProjectDocProposal | null>(() => {
+    if (reviewTarget?.kind === "draft") return null;
+    if (reviewTarget?.kind === "proposal") {
+      const exact = activeDocProposals.find((p) => p.id === reviewTarget.proposalId);
+      if (exact) return exact;
+    }
+    return activeDocProposals[0] || null;
+  }, [reviewTarget, activeDocProposals]);
+
   const totalLinksCount = useMemo(() => {
     if (!activeDoc) return 0;
     const hasSourceRoom =
@@ -207,6 +240,10 @@ export const KnowledgeHubView: React.FC = () => {
       setJustCreatedDocId(null);
     }
   }, [activeDoc?.id, editingDocId]);
+
+  useEffect(() => {
+    setReviewTarget(null);
+  }, [activeDoc?.id]);
 
   useEffect(() => {
     if (knowledgeSubView === "experiences") {
@@ -445,6 +482,44 @@ export const KnowledgeHubView: React.FC = () => {
     }
   }, [activeDoc, upsertProjectDoc, toast, t]);
 
+  const handleAcceptProposalFromDrawer = useCallback(
+    async (proposal: ProjectDocProposal) => {
+      try {
+        const res = await ipc.acceptProjectDocProposal(proposal.id);
+        upsertProjectDoc(res.doc);
+        setProjectDocProposals(
+          projectDocProposals.filter((p) => p.id !== proposal.id && p.status === "pending")
+        );
+        setReviewTarget(null);
+        toast(
+          t("projectSpace:toast.proposalAccepted", {
+            title: res.doc.title,
+            version: res.doc.version,
+          })
+        );
+      } catch (e) {
+        toast((e as Error).message);
+      }
+    },
+    [upsertProjectDoc, setProjectDocProposals, projectDocProposals, toast, t]
+  );
+
+  const handleRejectProposalFromDrawer = useCallback(
+    async (proposal: ProjectDocProposal) => {
+      try {
+        await ipc.rejectProjectDocProposal(proposal.id);
+        setProjectDocProposals(
+          projectDocProposals.filter((p) => p.id !== proposal.id && p.status === "pending")
+        );
+        setReviewTarget(null);
+        toast(t("projectSpace:toast.proposalRejected"));
+      } catch (e) {
+        toast((e as Error).message);
+      }
+    },
+    [setProjectDocProposals, projectDocProposals, toast, t]
+  );
+
   const handleChangeCategory = useCallback(
     async (category: ProjectDocCategory) => {
       if (!activeDoc) return;
@@ -545,11 +620,19 @@ export const KnowledgeHubView: React.FC = () => {
 
   const handleDiscussDocInChat = useCallback(() => {
     if (!activeDoc) return;
+    const prompt = activeReviewProposal
+      ? t("projectSpace:hub.discussProposalTemplate", {
+          author:
+            activeReviewProposal.author_name || t("projectSpace:hub.proposalDefaultAuthor"),
+          docTitle: activeDoc.title,
+          reason: activeReviewProposal.reason || activeDoc.title,
+        })
+      : t("projectSpace:hub.discussDocTemplate", { docTitle: activeDoc.title });
     startNewChiefChat(effectiveRootId || null, {
-      prompt: t("projectSpace:hub.discussDocTemplate", { docTitle: activeDoc.title }),
+      prompt,
       docIds: [activeDoc.id],
     });
-  }, [activeDoc, effectiveRootId, startNewChiefChat, t]);
+  }, [activeDoc, activeReviewProposal, effectiveRootId, startNewChiefChat, t]);
 
   const handleCreateTaskFromDoc = useCallback(() => {
     if (!activeDoc) return;
@@ -710,6 +793,7 @@ export const KnowledgeHubView: React.FC = () => {
             query={treeQuery}
             catFilter="all"
             presenceMap={presenceMap}
+            pendingProposalCountByDoc={pendingProposalCountByDoc}
             onDismissCitation={(doc, roomId) => dismissDocCitation(doc.id, roomId)}
             onSelect={(doc) => {
               setEditingDocId(null);
@@ -802,6 +886,7 @@ export const KnowledgeHubView: React.FC = () => {
             workspace={rootWorkspace}
             rootDocs={rootDocs}
             childrenMap={childrenMap}
+            pendingProposalCountByDoc={pendingProposalCountByDoc}
             directoryOpen={showDirectoryPane}
             directoryPane={renderDirectoryPane()}
             sidebarCollapsed={showRestorePinnedBtn}
@@ -869,6 +954,8 @@ export const KnowledgeHubView: React.FC = () => {
             childrenList={activeChildren}
             childrenMap={childrenMap}
             linkedOrders={linkedOrders}
+            pendingProposals={activeDocProposals}
+            activeReviewProposal={activeReviewProposal}
             totalLinksCount={totalLinksCount}
             rooms={rooms}
             activeRoomId={activeRoomId}
@@ -930,6 +1017,9 @@ export const KnowledgeHubView: React.FC = () => {
             rootWorkspace={rootWorkspace}
             rootDocs={rootDocs}
             linkedOrders={linkedOrders}
+            allWorkOrders={workOrders}
+            pendingProposals={activeDocProposals}
+            reviewTarget={reviewTarget}
             rooms={rooms}
             activeTab={drawerTab}
             contextWeight={
@@ -938,8 +1028,11 @@ export const KnowledgeHubView: React.FC = () => {
                 : "on_demand"
             }
             onChangeTab={setDrawerTab}
+            onSelectReviewTarget={setReviewTarget}
             onChangeContextWeight={(w) => void handleChangeContextWeight(w)}
             onChangeCategory={handleChangeCategory}
+            onAcceptProposal={handleAcceptProposalFromDrawer}
+            onRejectProposal={handleRejectProposalFromDrawer}
             onPublishDraft={handlePublishDraftFromDrawer}
             onDiscardDraft={handleDiscardDraftFromDrawer}
             onEditDoc={() => {
