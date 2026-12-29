@@ -135,13 +135,21 @@ export const TaskCausalSwimlane: React.FC<TaskCausalSwimlaneProps> = ({
   const planDraft = meta?.planDraft;
   const isChiefMode =
     order.execution_mode === "chief_auto" || order.execution_mode === "squad";
+  const hasQuestionLane = Boolean(activeQuestion || firstPendingInteraction);
+  const hasSubtaskLane = childCards.length > 0;
+  const isFractalParent =
+    card.totalUnits === 0 && hasSubtaskLane && !card.humanOwnerName;
+  const hasTeamLane = !isFractalParent;
+
   const isPlanningActive =
     !isFinished &&
+    !hasSubtaskLane &&
     card.totalUnits === 0 &&
     !card.humanOwnerName &&
     (planDraft?.status === "planning" || (!planDraft && isChiefMode));
   const isPlanningFailed =
     !isFinished &&
+    !hasSubtaskLane &&
     card.totalUnits === 0 &&
     !card.humanOwnerName &&
     planDraft?.status === "failed";
@@ -155,18 +163,15 @@ export const TaskCausalSwimlane: React.FC<TaskCausalSwimlaneProps> = ({
       order.status === "ready_to_deliver" ||
       (order.status === "pending_approval" && card.totalUnits > 0));
 
-  const hasQuestionLane = Boolean(activeQuestion || firstPendingInteraction);
-  const hasSubtaskLane = childCards.length > 0;
-
   type VisibleLaneKind = "source" | "question" | "team" | "subtasks" | "outcome";
   const visibleLanes = useMemo<VisibleLaneKind[]>(() => {
     const out: VisibleLaneKind[] = ["source"];
     if (hasQuestionLane) out.push("question");
-    out.push("team");
+    if (hasTeamLane) out.push("team");
     if (hasSubtaskLane) out.push("subtasks");
     out.push("outcome");
     return out;
-  }, [hasQuestionLane, hasSubtaskLane]);
+  }, [hasQuestionLane, hasTeamLane, hasSubtaskLane]);
 
   const laneCenterY = (kind: VisibleLaneKind) => {
     const idx = visibleLanes.indexOf(kind);
@@ -314,20 +319,24 @@ export const TaskCausalSwimlane: React.FC<TaskCausalSwimlaneProps> = ({
             )}
 
             {/* Branch into Team lane (brand blue) & converge into Outcome */}
-            <path
-              d={`M 150 ${laneCenterY("team")} L 318 ${laneCenterY("team")}`}
-              fill="none"
-              stroke="#3366CC"
-              strokeWidth="1.55"
-              vectorEffect="non-scaling-stroke"
-            />
-            <path
-              d={`M 582 ${laneCenterY("team")} L 750 ${laneCenterY("team")} L 750 ${outcomeTopY}`}
-              fill="none"
-              stroke={convergeStroke}
-              strokeWidth="1.55"
-              vectorEffect="non-scaling-stroke"
-            />
+            {hasTeamLane && (
+              <>
+                <path
+                  d={`M 150 ${laneCenterY("team")} L 318 ${laneCenterY("team")}`}
+                  fill="none"
+                  stroke="#3366CC"
+                  strokeWidth="1.55"
+                  vectorEffect="non-scaling-stroke"
+                />
+                <path
+                  d={`M 582 ${laneCenterY("team")} L 750 ${laneCenterY("team")} L 750 ${outcomeTopY}`}
+                  fill="none"
+                  stroke={convergeStroke}
+                  strokeWidth="1.55"
+                  vectorEffect="non-scaling-stroke"
+                />
+              </>
+            )}
 
             {hasSubtaskLane && (
               <>
@@ -335,18 +344,28 @@ export const TaskCausalSwimlane: React.FC<TaskCausalSwimlaneProps> = ({
                   d={`M 150 ${laneCenterY("subtasks")} L 318 ${laneCenterY("subtasks")}`}
                   fill="none"
                   stroke="#0F9D58"
-                  strokeWidth="1.45"
-                  strokeDasharray="4 3"
+                  strokeWidth={hasTeamLane ? "1.45" : "1.55"}
+                  strokeDasharray={hasTeamLane ? "4 3" : undefined}
                   vectorEffect="non-scaling-stroke"
                 />
-                <path
-                  d={`M 582 ${laneCenterY("subtasks")} L 606 ${laneCenterY("subtasks")} L 606 ${outcomeY} L 618 ${outcomeY}`}
-                  fill="none"
-                  stroke="#0F9D58"
-                  strokeWidth="1.4"
-                  strokeDasharray="4 3"
-                  vectorEffect="non-scaling-stroke"
-                />
+                {hasTeamLane ? (
+                  <path
+                    d={`M 582 ${laneCenterY("subtasks")} L 606 ${laneCenterY("subtasks")} L 606 ${outcomeY} L 618 ${outcomeY}`}
+                    fill="none"
+                    stroke="#0F9D58"
+                    strokeWidth="1.4"
+                    strokeDasharray="4 3"
+                    vectorEffect="non-scaling-stroke"
+                  />
+                ) : (
+                  <path
+                    d={`M 582 ${laneCenterY("subtasks")} L 750 ${laneCenterY("subtasks")} L 750 ${outcomeTopY}`}
+                    fill="none"
+                    stroke={convergeStroke}
+                    strokeWidth="1.55"
+                    vectorEffect="non-scaling-stroke"
+                  />
+                )}
               </>
             )}
           </svg>
@@ -539,7 +558,8 @@ export const TaskCausalSwimlane: React.FC<TaskCausalSwimlaneProps> = ({
           </div>
           )}
 
-          {/* Lane 2 · 执行团队 / 对方负责 -> Slot 1 */}
+          {/* Lane 2 · 执行团队 / 对方负责 -> Slot 1 (Omitted on fractal parent whose work lives in outer child tasks) */}
+          {hasTeamLane && (
           <div className="tr-sl-lane">
             {card.humanOwnerName && card.totalUnits === 0 ? (
               <>
@@ -726,6 +746,7 @@ export const TaskCausalSwimlane: React.FC<TaskCausalSwimlaneProps> = ({
               </>
             )}
           </div>
+          )}
 
           {/* Lane 3 · 子任务 -> Slot 1 (Rendered ONLY when real child branches exist) */}
           {hasSubtaskLane && (
@@ -791,6 +812,38 @@ export const TaskCausalSwimlane: React.FC<TaskCausalSwimlaneProps> = ({
                     style={{ width: `${subtaskPct}%` }}
                   />
                 </div>
+
+                {childCards.length > 0 && (
+                  <div className="tr-team-mini-chips">
+                    {childCards.slice(0, 4).map((ch) => {
+                      const chipSt =
+                        ch.column === "done"
+                          ? "done"
+                          : ch.column === "running"
+                            ? "active"
+                            : "wait";
+                      const shortTitle =
+                        ch.order.title.length > 10
+                          ? `${ch.order.title.slice(0, 10)}…`
+                          : ch.order.title;
+                      return (
+                        <button
+                          key={ch.order.id}
+                          type="button"
+                          className={`tr-team-mini-chip is-${chipSt}`}
+                          title={ch.order.title}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSelectChildOrder(ch.order.id);
+                          }}
+                        >
+                          <span className={`tr-mini-dot is-${chipSt}`} aria-hidden="true" />
+                          <span>{shortTitle}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
 
                 <div className="tr-node-divider" />
                 <div className="tr-node-foot">

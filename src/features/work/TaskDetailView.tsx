@@ -737,6 +737,10 @@ export const TaskDetailView: React.FC<TaskDetailViewProps> = ({
                             ))}
                             <span className="tr-node-muted">
                               {child.assignees.map((a) => a.name).join("、") ||
+                                (child.meta?.dynamicSpawns || [])
+                                  .map((sp) => sp.name)
+                                  .filter(Boolean)
+                                  .join("、") ||
                                 t("work:taskRoom.laneTeamName")}
                             </span>
                           </div>

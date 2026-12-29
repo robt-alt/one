@@ -593,6 +593,23 @@ export function buildTaskProjection(params: {
       const child = orderById.get(cid);
       return child && (child.status === "delivered" || child.status === "cancelled");
     }).length;
+    let rolledUpArtifactCount = countOrderArtifacts(order);
+    if (order.stages.length === 0 && childOrderIds.length > 0) {
+      for (const cid of childOrderIds) {
+        const child = orderById.get(cid);
+        if (!child) continue;
+        rolledUpArtifactCount += countOrderArtifacts(child);
+        for (const st of child.stages) {
+          for (const u of st.units) {
+            if (u.agent_id && !assigneeIds.has(u.agent_id)) {
+              assigneeIds.add(u.agent_id);
+              const ag = agentById.get(u.agent_id);
+              if (ag) assignees.push(ag);
+            }
+          }
+        }
+      }
+    }
     const dynamicSpawnCount = (meta?.dynamicSpawns || []).filter((sp) => !sp.promotedAgentId).length;
 
     const liveHumanOwner = meta?.humanOwnerMemberId
@@ -613,7 +630,7 @@ export function buildTaskProjection(params: {
       sourceRoomName: sourceRoom?.name || null,
       isSourceRoomDissolved,
       pendingCount,
-      artifactCount: countOrderArtifacts(order),
+      artifactCount: rolledUpArtifactCount,
       completedStages: isPureHumanHandoff ? 0 : completedStages,
       totalStages: isPureHumanHandoff ? 0 : order.stages.length,
       completedUnits: isPureHumanHandoff ? 0 : completedUnits,

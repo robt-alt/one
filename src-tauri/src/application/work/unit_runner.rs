@@ -829,10 +829,20 @@ pub async fn execute_work_unit(
         Vec::new()
     };
 
+    let predecessor_handoff = if prior_stage.is_none() && !order.depends_on_order_ids.is_empty() {
+        crate::application::work::order_lifecycle::build_predecessors_handoff_summary(
+            &work_repo,
+            &order.depends_on_order_ids,
+            prompt_locale,
+        )
+    } else {
+        String::new()
+    };
     let prior_join_summary = prior_stage
         .as_ref()
         .map(|s| s.join_summary.as_str())
-        .unwrap_or("");
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(predecessor_handoff.as_str());
 
     let mut verify_failure_tail: Option<String> = None;
     let mut retries = unit.retry_count;

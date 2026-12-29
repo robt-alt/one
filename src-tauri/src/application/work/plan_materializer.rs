@@ -16,7 +16,7 @@ use crate::domain::work::{
 };
 use crate::infra::sqlite::{
     agent_repo::AgentRepo,
-    work_repo::{NewWorkStageRecord, NewWorkUnitRecord, WorkRepo},
+    work_repo::{NewWorkOrderRecord, NewWorkStageRecord, NewWorkUnitRecord, WorkRepo},
     workspace_repo::WorkspaceRepo,
 };
 use crate::infra::work::registry::detect_best_driver;
@@ -29,11 +29,15 @@ pub struct InstantiatedEphemeral {
     pub meta_entry: Value,
 }
 
-/// Output of materializing a validated `WorkPlanDraft` into real SQLite stages & units.
+/// Output of materializing a validated `WorkPlanDraft`:
+/// - Single-unit plan: attaches 1 stage directly on `order` (`launch_order_ids = [order.id]`);
+/// - Multi-unit plan: spawns real fractal child `WorkOrder`s linked via `parent_order_id` &
+///   `depends_on_order_ids`, setting `launch_order_ids` to all ready Wave-0 child order IDs.
 #[derive(Debug, Clone)]
 pub struct MaterializedPlan {
     pub order: WorkOrder,
-    pub should_launch: bool,
+    pub launch_order_ids: Vec<String>,
+    pub spawned_children: Vec<WorkOrder>,
 }
 
 /// Partition `units` into deterministic topological execution waves (Kahn BFS layering) from
@@ -235,13 +239,13 @@ pub fn build_dynamic_spawns_meta_patch(
     patch
 }
 
-/// Materialize a validated `WorkPlanDraft` into real `work_stages` and `work_units` on an
-/// empty-stage `WorkOrder`:
-/// 1. Converts `depends_on_indices` into deterministic Kahn topological waves;
-/// 2. Silently instantiates any `spawn_spec` units via two-layer preset template composition;
-/// 3. Appends stages/units with exact `agent_id`, driver detection, and `suggested_target_subdir`;
-/// 4. Persists `dynamicSpawns` metadata and updates `effect_level`;
-/// 5. Transitions to `Running` (ready for `spawn_pipeline`) unless waiting on unfinished predecessors.
+/// Materialize a validated `WorkPlanDraft` into real executable SQLite WorkOrders:
+/// - **Single-unit plan (`draft.units.len() == 1`)**: attaches 1 stage directly inside `order`
+///   (clean single-task UX with no unnecessary subtask lane);
+/// - **Multi-unit plan (`draft.units.len() >= 2`)**: creates real outer fractal child `WorkOrder`s
+///   ordered by Kahn topological waves with exact `parent_order_id` + `depends_on_order_ids` so
+///   the parent's L1 Subtasks swimlane lights up, independent branches run in parallel, dependent
+///   branches auto-wake on predecessor delivery, and completed children roll conclusions back up.
 pub fn materialize_plan_into_order(
     order: &WorkOrder,
     draft: &WorkPlanDraft,
@@ -251,10 +255,15 @@ pub fn materialize_plan_into_order(
     ws_repo: &WorkspaceRepo,
     locale: PromptLocale,
 ) -> AppResult<MaterializedPlan> {
-    if !order.stages.is_empty() {
+    let already_has_children = work_repo
+        .list_orders()?
+        .iter()
+        .any(|o| o.parent_order_id.trim() == order.id && o.id != order.id);
+    if !order.stages.is_empty() || already_has_children {
         return Ok(MaterializedPlan {
             order: order.clone(),
-            should_launch: false,
+            launch_order_ids: Vec::new(),
+            spawned_children: Vec::new(),
         });
     }
 
@@ -270,8 +279,8 @@ pub fn materialize_plan_into_order(
         "knowledge_doc".to_string()
     };
 
-    // Pre-validate every existing assignee_id and spawn count before mutating SQLite so failures
-    // leave the order cleanly with 0 stages for retry.
+    // Pre-validate every existing assignee_id and total spawn cap before mutating SQLite so
+    // failures leave the order cleanly untouched for retry.
     let mut spawn_total = 0usize;
     for unit in &draft.units {
         if !unit.assignee_id.trim().is_empty() {
@@ -304,128 +313,241 @@ pub fn materialize_plan_into_order(
         ));
     }
 
-    let mut dynamic_spawn_entries: Vec<Value> = Vec::new();
-    let mut stage_unit_subdirs: Vec<Vec<String>> = Vec::with_capacity(waves.len());
-    let mut seen_produce = false;
+    // Path A: Single-unit plan stays directly inside the parent order (zero extra child card noise).
+    if draft.units.len() == 1 {
+        let spec = &draft.units[0];
+        let clean_subdir = sanitize_relative_subdir(&spec.target_subdir);
+        let mut dynamic_spawn_entries: Vec<Value> = Vec::new();
+        let resolved_agent_id = if !spec.assignee_id.trim().is_empty() {
+            spec.assignee_id.trim().to_string()
+        } else {
+            let spawn_spec = spec.spawn_spec.as_ref().expect("pre-validated spawn_spec");
+            let inst = instantiate_ephemeral_specialist(
+                agent_repo,
+                &order.id,
+                spawn_spec,
+                &clean_subdir,
+                planner_agent,
+                locale,
+            )?;
+            dynamic_spawn_entries.push(inst.meta_entry);
+            inst.agent.id
+        };
+
+        let driver_id = if default_driver_for_role(&spec.role_key) == "knowledge_doc" {
+            "knowledge_doc".to_string()
+        } else {
+            detected_mutating_driver
+        };
+        let stage_role = if spec.role_key.trim().is_empty() {
+            "execution".to_string()
+        } else {
+            spec.role_key.trim().to_string()
+        };
+        work_repo.append_stage(
+            &order.id,
+            &NewWorkStageRecord {
+                title: role_label(&stage_role, locale).to_string(),
+                role_key: stage_role,
+                stage_kind: WorkStageKind::Produce,
+                units: vec![NewWorkUnitRecord {
+                    title: spec.title.trim().to_string(),
+                    brief_override: spec.brief.trim().to_string(),
+                    workspace_id: order.root_workspace_id.clone(),
+                    target_cwd: root_cwd,
+                    driver_id,
+                    agent_id: resolved_agent_id,
+                }],
+            },
+        )?;
+
+        let mut refreshed = work_repo.get_order(&order.id)?.ok_or_else(|| {
+            AppError::not_found("work.not_found").with_param("order_id", order.id.as_str())
+        })?;
+        if !clean_subdir.is_empty() {
+            if let Some(unit) = refreshed.stages.first_mut().and_then(|s| s.units.first_mut()) {
+                unit.sandbox_meta
+                    .insert("suggested_target_subdir".to_string(), json!(clean_subdir));
+                work_repo.update_unit_sandbox_meta(&unit.id, &unit.sandbox_meta)?;
+            }
+        }
+        let resolved_effect = if refreshed.has_mutating_produce_stage() {
+            EffectLevel::Mutating
+        } else {
+            EffectLevel::ReadOnly
+        };
+        work_repo.update_order_effect_level(&order.id, &resolved_effect)?;
+
+        if !dynamic_spawn_entries.is_empty() {
+            let patch =
+                build_dynamic_spawns_meta_patch(&refreshed.task_meta, dynamic_spawn_entries);
+            work_repo.update_order_meta(
+                &order.id,
+                &UpdateWorkOrderMetaInput {
+                    task_meta_patch: Some(patch),
+                    ..Default::default()
+                },
+            )?;
+        }
+
+        let waiting_on_deps =
+            has_unfinished_predecessors(work_repo, &refreshed.depends_on_order_ids)?;
+        let launch_order_ids = if !waiting_on_deps {
+            work_repo.update_order_state(
+                &order.id,
+                &WorkOrderStatus::Running,
+                0,
+                refreshed.rework_count,
+                None,
+            )?;
+            vec![order.id.clone()]
+        } else {
+            Vec::new()
+        };
+        let final_order = work_repo.get_order(&order.id)?.ok_or_else(|| {
+            AppError::not_found("work.not_found").with_param("order_id", order.id.as_str())
+        })?;
+        return Ok(MaterializedPlan {
+            order: final_order,
+            launch_order_ids,
+            spawned_children: Vec::new(),
+        });
+    }
+
+    // Path B: Multi-unit plan (>= 2 units) spawns real outer fractal child WorkOrders linked
+    // via `parent_order_id` and topological `depends_on_order_ids`.
+    let parent_waiting_on_deps =
+        has_unfinished_predecessors(work_repo, &order.depends_on_order_ids)?;
+    let mut index_to_child_id = vec![String::new(); draft.units.len()];
+    let mut parent_dynamic_spawns: Vec<Value> = Vec::new();
+    let mut spawned_children: Vec<WorkOrder> = Vec::new();
+    let mut launch_order_ids: Vec<String> = Vec::new();
 
     for (wave_idx, unit_indices) in waves.iter().enumerate() {
-        let all_review = seen_produce
-            && unit_indices
-                .iter()
-                .all(|&idx| normalize_role_key(&draft.units[idx].role_key) == "review");
-        let stage_kind = if all_review {
-            WorkStageKind::Review
-        } else {
-            seen_produce = true;
-            WorkStageKind::Produce
-        };
-        let stage_role = if all_review {
-            "review".to_string()
-        } else {
-            draft.units[unit_indices[0]].role_key.trim().to_string()
-        };
-
-        let mut unit_records = Vec::with_capacity(unit_indices.len());
-        let mut subdirs_for_wave = Vec::with_capacity(unit_indices.len());
-
         for &u_idx in unit_indices {
             let spec = &draft.units[u_idx];
             let clean_subdir = sanitize_relative_subdir(&spec.target_subdir);
-            let resolved_agent_id = if !spec.assignee_id.trim().is_empty() {
-                spec.assignee_id.trim().to_string()
+            let mut child_deps: Vec<String> = Vec::new();
+            if wave_idx == 0 && parent_waiting_on_deps {
+                for dep_id in &order.depends_on_order_ids {
+                    let trimmed = dep_id.trim();
+                    if !trimmed.is_empty() && !child_deps.iter().any(|x| x == trimmed) {
+                        child_deps.push(trimmed.to_string());
+                    }
+                }
+            }
+            for &dep_idx in &spec.depends_on_indices {
+                let dep_child_id = index_to_child_id[dep_idx].trim();
+                if !dep_child_id.is_empty() && !child_deps.iter().any(|x| x == dep_child_id) {
+                    child_deps.push(dep_child_id.to_string());
+                }
+            }
+
+            let driver_id = if default_driver_for_role(&spec.role_key) == "knowledge_doc" {
+                "knowledge_doc".to_string()
             } else {
+                detected_mutating_driver.clone()
+            };
+            let effect_level = if driver_id == "knowledge_doc" {
+                EffectLevel::ReadOnly
+            } else {
+                EffectLevel::Mutating
+            };
+            let stage_role = if spec.role_key.trim().is_empty() {
+                "execution".to_string()
+            } else {
+                spec.role_key.trim().to_string()
+            };
+            let child_waiting = has_unfinished_predecessors(work_repo, &child_deps)?;
+            let child_status = if child_waiting {
+                WorkOrderStatus::PendingApproval
+            } else {
+                WorkOrderStatus::Running
+            };
+
+            let child_rec = NewWorkOrderRecord {
+                title: spec.title.trim().to_string(),
+                brief: spec.brief.trim().to_string(),
+                root_workspace_id: order.root_workspace_id.clone(),
+                source_room_id: order.source_room_id.clone(),
+                source_msg_id: None,
+                source_doc_ids: order.source_doc_ids.clone(),
+                isolation_mode: order.isolation_mode.clone(),
+                approval_policy: order.approval_policy.clone(),
+                effect_level,
+                status: child_status,
+                max_rework_rounds: order.max_rework_rounds,
+                parent_agent_id: String::new(),
+                next_role: String::new(),
+                target_order_id: String::new(),
+                parent_order_id: order.id.clone(),
+                depends_on_order_ids: child_deps,
+                execution_mode: "single_agent".to_string(),
+                raw_input: spec.brief.trim().to_string(),
+                task_meta: Map::new(),
+                stages: vec![NewWorkStageRecord {
+                    title: role_label(&stage_role, locale).to_string(),
+                    role_key: stage_role,
+                    stage_kind: WorkStageKind::Produce,
+                    units: vec![NewWorkUnitRecord {
+                        title: spec.title.trim().to_string(),
+                        brief_override: spec.brief.trim().to_string(),
+                        workspace_id: order.root_workspace_id.clone(),
+                        target_cwd: root_cwd.clone(),
+                        driver_id,
+                        agent_id: spec.assignee_id.trim().to_string(),
+                    }],
+                }],
+            };
+
+            let mut child = work_repo.create_order(&child_rec)?;
+
+            if spec.assignee_id.trim().is_empty() {
                 let spawn_spec = spec.spawn_spec.as_ref().expect("pre-validated spawn_spec");
                 let inst = instantiate_ephemeral_specialist(
                     agent_repo,
-                    &order.id,
+                    &child.id,
                     spawn_spec,
                     &clean_subdir,
                     planner_agent,
                     locale,
                 )?;
-                dynamic_spawn_entries.push(inst.meta_entry);
-                inst.agent.id
-            };
-
-            let driver_id = if stage_kind == WorkStageKind::Review
-                || default_driver_for_role(&spec.role_key) == "knowledge_doc"
-            {
-                "knowledge_doc".to_string()
-            } else {
-                detected_mutating_driver.clone()
-            };
-
-            unit_records.push(NewWorkUnitRecord {
-                title: spec.title.trim().to_string(),
-                brief_override: spec.brief.trim().to_string(),
-                workspace_id: order.root_workspace_id.clone(),
-                target_cwd: root_cwd.clone(),
-                driver_id,
-                agent_id: resolved_agent_id,
-            });
-            subdirs_for_wave.push(clean_subdir);
-        }
-
-        let stage_title = if waves.len() == 1 {
-            role_label(&stage_role, locale).to_string()
-        } else if unit_records.len() == 1 {
-            unit_records[0].title.clone()
-        } else {
-            match locale {
-                PromptLocale::ZhCn => {
-                    format!("第 {} 波 · {}", wave_idx + 1, role_label(&stage_role, locale))
+                if let Some(unit) = child.stages.first().and_then(|s| s.units.first()) {
+                    work_repo.update_unit_agent_id(&unit.id, &inst.agent.id)?;
                 }
-                PromptLocale::EnUs => {
-                    format!("Wave {} · {}", wave_idx + 1, role_label(&stage_role, locale))
+                let child_patch =
+                    build_dynamic_spawns_meta_patch(&child.task_meta, vec![inst.meta_entry.clone()]);
+                work_repo.update_order_meta(
+                    &child.id,
+                    &UpdateWorkOrderMetaInput {
+                        task_meta_patch: Some(child_patch),
+                        ..Default::default()
+                    },
+                )?;
+                parent_dynamic_spawns.push(inst.meta_entry);
+            }
+
+            if !clean_subdir.is_empty() {
+                if let Some(unit) = child.stages.first_mut().and_then(|s| s.units.first_mut()) {
+                    unit.sandbox_meta
+                        .insert("suggested_target_subdir".to_string(), json!(clean_subdir));
+                    work_repo.update_unit_sandbox_meta(&unit.id, &unit.sandbox_meta)?;
                 }
             }
-        };
 
-        work_repo.append_stage(
-            &order.id,
-            &NewWorkStageRecord {
-                title: stage_title,
-                role_key: if stage_role.is_empty() {
-                    "execution".to_string()
-                } else {
-                    stage_role
-                },
-                stage_kind,
-                units: unit_records,
-            },
-        )?;
-        stage_unit_subdirs.push(subdirs_for_wave);
-    }
-
-    let mut refreshed = work_repo
-        .get_order(&order.id)?
-        .ok_or_else(|| AppError::not_found("work.not_found").with_param("order_id", order.id.as_str()))?;
-
-    // Attach sanitized `suggested_target_subdir` to each materialized unit's `sandbox_meta`.
-    for (s_idx, st) in refreshed.stages.iter_mut().enumerate() {
-        let Some(wave_subdirs) = stage_unit_subdirs.get(s_idx) else {
-            continue;
-        };
-        for (u_idx, unit) in st.units.iter_mut().enumerate() {
-            if let Some(sub) = wave_subdirs.get(u_idx).filter(|s| !s.is_empty()) {
-                unit.sandbox_meta
-                    .insert("suggested_target_subdir".to_string(), json!(sub));
-                work_repo.update_unit_sandbox_meta(&unit.id, &unit.sandbox_meta)?;
+            let fresh_child = work_repo.get_order(&child.id)?.ok_or_else(|| {
+                AppError::not_found("work.not_found").with_param("order_id", child.id.as_str())
+            })?;
+            index_to_child_id[u_idx] = fresh_child.id.clone();
+            if !child_waiting {
+                launch_order_ids.push(fresh_child.id.clone());
             }
+            spawned_children.push(fresh_child);
         }
     }
 
-    let resolved_effect = if refreshed.has_mutating_produce_stage() {
-        EffectLevel::Mutating
-    } else if refreshed.is_direct_action_only() {
-        EffectLevel::Action
-    } else {
-        EffectLevel::ReadOnly
-    };
-    work_repo.update_order_effect_level(&order.id, &resolved_effect)?;
-
-    if !dynamic_spawn_entries.is_empty() {
-        let patch = build_dynamic_spawns_meta_patch(&refreshed.task_meta, dynamic_spawn_entries);
+    if !parent_dynamic_spawns.is_empty() {
+        let patch = build_dynamic_spawns_meta_patch(&order.task_meta, parent_dynamic_spawns);
         work_repo.update_order_meta(
             &order.id,
             &UpdateWorkOrderMetaInput {
@@ -435,24 +557,23 @@ pub fn materialize_plan_into_order(
         )?;
     }
 
-    let waiting_on_deps = has_unfinished_predecessors(work_repo, &refreshed.depends_on_order_ids)?;
-    let should_launch = !waiting_on_deps;
-    if should_launch {
+    if !parent_waiting_on_deps {
         work_repo.update_order_state(
             &order.id,
             &WorkOrderStatus::Running,
             0,
-            refreshed.rework_count,
+            order.rework_count,
             None,
         )?;
     }
 
-    let final_order = work_repo
-        .get_order(&order.id)?
-        .ok_or_else(|| AppError::not_found("work.not_found").with_param("order_id", order.id.as_str()))?;
+    let final_parent = work_repo.get_order(&order.id)?.ok_or_else(|| {
+        AppError::not_found("work.not_found").with_param("order_id", order.id.as_str())
+    })?;
     Ok(MaterializedPlan {
-        order: final_order,
-        should_launch,
+        order: final_parent,
+        launch_order_ids,
+        spawned_children,
     })
 }
 

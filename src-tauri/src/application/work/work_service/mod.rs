@@ -15,7 +15,8 @@ use crate::application::runtime_interaction_hub::RuntimeInteractionHub;
 use crate::application::work::handoff::ChatHandoffSink;
 use crate::application::work::order_discussion_service::run_order_agent_discussion;
 use crate::application::work::order_lifecycle::{
-    find_ready_dependent_orders, record_child_rollup_on_parent, WakeupAction,
+    check_parent_all_children_settled, find_ready_dependent_orders, record_child_rollup_on_parent,
+    WakeupAction,
 };
 use crate::application::work::plan_materializer::{
     build_dynamic_spawns_meta_patch, has_unfinished_predecessors, instantiate_ephemeral_specialist,
@@ -752,10 +753,13 @@ impl WorkService {
 
         match materialize_res {
             Ok(materialized) => {
+                for child in &materialized.spawned_children {
+                    self.emit_order_update(child);
+                }
                 self.emit_order_update(&materialized.order);
                 self.emit_orders_list();
-                if materialized.should_launch {
-                    self.spawn_pipeline(materialized.order.id.clone(), None);
+                for oid in materialized.launch_order_ids {
+                    self.spawn_pipeline(oid, None);
                 }
                 Ok(materialized.order)
             }
@@ -1459,6 +1463,22 @@ impl WorkService {
         )?;
         self.reap_order_sessions(&order);
         let updated = self.get_order(order_id)?;
+        // When cancelling a fractal parent order, also cancel any active non-terminal child branches
+        // so no orphaned child pipelines keep running in the background.
+        if updated.stages.is_empty() {
+            if let Ok(all_orders) = self.work_repo.list_orders() {
+                for child in all_orders {
+                    if child.parent_order_id.trim() == updated.id
+                        && !matches!(
+                            child.status,
+                            WorkOrderStatus::Delivered | WorkOrderStatus::Cancelled
+                        )
+                    {
+                        let _ = self.cancel_order(&child.id, cleanup_sandboxes);
+                    }
+                }
+            }
+        }
         self.emit_order_update(&updated);
         self.emit_orders_list();
         self.on_order_terminal_settled(&updated);
@@ -1467,7 +1487,8 @@ impl WorkService {
 
     /// Post-settlement coordination hook triggered when an order reaches `Delivered` or `Cancelled`:
     /// 1. When a child branch delivers, rolls up a distilled conclusion entry into its parent order;
-    /// 2. Wakes any queued downstream order whose `depends_on_order_ids` are now all satisfied.
+    /// 2. When all direct children of a fractal parent have settled, advances the parent to `ReadyToDeliver`;
+    /// 3. Wakes any queued downstream order whose `depends_on_order_ids` are now all satisfied.
     pub(super) fn on_order_terminal_settled(&self, settled: &WorkOrder) {
         let mut list_dirty = false;
         if settled.status == WorkOrderStatus::Delivered {
@@ -1476,6 +1497,17 @@ impl WorkService {
             {
                 self.emit_order_update(&updated_parent);
                 list_dirty = true;
+            }
+        }
+        if !settled.parent_order_id.trim().is_empty() {
+            if let Ok(Some((parent_ready, should_auto_deliver))) =
+                check_parent_all_children_settled(&self.work_repo, &settled.parent_order_id)
+            {
+                self.emit_order_update(&parent_ready);
+                list_dirty = true;
+                if should_auto_deliver {
+                    self.spawn_auto_deliver(parent_ready.id.clone());
+                }
             }
         }
         if let Ok(ready_list) = find_ready_dependent_orders(&self.work_repo, &settled.id) {

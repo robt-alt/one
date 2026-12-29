@@ -758,6 +758,34 @@ impl WorkService {
                 }
             }
         }
+        if sections.len() == 1 {
+            if let Some(rollups) = order.task_meta.get("childRollups").and_then(|v| v.as_array()) {
+                let mut child_lines = Vec::new();
+                for item in rollups {
+                    let title = item
+                        .get("childTitle")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim();
+                    let summary = item
+                        .get("summary")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim();
+                    if !title.is_empty() && !summary.is_empty() {
+                        child_lines.push(format!("#### {title}\n{summary}"));
+                    } else if !summary.is_empty() {
+                        child_lines.push(summary.to_string());
+                    }
+                }
+                if !child_lines.is_empty() {
+                    sections.push(child_lines.join("\n\n"));
+                }
+            }
+            if sections.len() == 1 && !order.delivery_summary.trim().is_empty() {
+                sections.push(order.delivery_summary.trim().to_string());
+            }
+        }
         sections.join("\n\n")
     }
 }

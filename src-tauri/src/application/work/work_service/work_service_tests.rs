@@ -1341,21 +1341,38 @@ fn materialize_plan_creates_dag_waves_spawns_templated_ephemeral_and_promotes_cl
     )
     .unwrap();
 
-    assert!(mat.should_launch);
     assert_eq!(mat.order.status, WorkOrderStatus::Running);
-    assert_eq!(mat.order.stages.len(), 3);
-    assert_eq!(mat.order.stages[0].stage_kind, WorkStageKind::Produce);
-    assert_eq!(mat.order.stages[0].units[0].agent_id, dev_iam.id);
+    assert!(
+        mat.order.stages.is_empty(),
+        "Multi-unit plan must delegate execution to real outer child WorkOrders"
+    );
+    assert_eq!(mat.spawned_children.len(), 3);
+
+    let child_iam = &mat.spawned_children[0];
+    let child_catalog = &mat.spawned_children[1];
+    let child_qa = &mat.spawned_children[2];
+
+    // Wave 0 child (IAM): starts Running immediately with no predecessors
+    assert_eq!(child_iam.parent_order_id, order.id);
+    assert!(child_iam.depends_on_order_ids.is_empty());
+    assert_eq!(child_iam.status, WorkOrderStatus::Running);
+    assert_eq!(mat.launch_order_ids, vec![child_iam.id.clone()]);
+    assert_eq!(child_iam.stages.len(), 1);
+    assert_eq!(child_iam.stages[0].stage_kind, WorkStageKind::Produce);
+    assert_eq!(child_iam.stages[0].units[0].agent_id, dev_iam.id);
     assert_eq!(
-        mat.order.stages[0].units[0]
+        child_iam.stages[0].units[0]
             .sandbox_meta
             .get("suggested_target_subdir")
             .and_then(|v| v.as_str()),
         Some("services/iam")
     );
 
-    // Wave 1: silently spawned backend specialist inherits planner runtime + two-layer template prompt
-    let catalog_unit = &mat.order.stages[1].units[0];
+    // Wave 1 child (Catalog): depends on Wave 0 child ID, queued in PendingApproval, silently spawned backend specialist
+    assert_eq!(child_catalog.parent_order_id, order.id);
+    assert_eq!(child_catalog.depends_on_order_ids, vec![child_iam.id.clone()]);
+    assert_eq!(child_catalog.status, WorkOrderStatus::PendingApproval);
+    let catalog_unit = &child_catalog.stages[0].units[0];
     assert_eq!(
         catalog_unit
             .sandbox_meta
@@ -1364,7 +1381,7 @@ fn materialize_plan_creates_dag_waves_spawns_templated_ephemeral_and_promotes_cl
         Some("services/catalog")
     );
     let catalog_agent = svc.agent_repo.get(&catalog_unit.agent_id).unwrap().unwrap();
-    assert_eq!(catalog_agent.ephemeral_order_id, order.id);
+    assert_eq!(catalog_agent.ephemeral_order_id, child_catalog.id);
     assert_eq!(catalog_agent.provider, "claude");
     assert_eq!(catalog_agent.model, "claude-sonnet");
     assert_eq!(catalog_agent.reasoning_effort, "high");
@@ -1374,22 +1391,35 @@ fn materialize_plan_creates_dag_waves_spawns_templated_ephemeral_and_promotes_cl
     assert!(catalog_agent.role_prompt.contains("所有库存写接口必须幂等"));
     assert!(catalog_agent.role_prompt.contains("services/catalog"));
 
-    // Wave 2: review stage maps cleanly to `WorkStageKind::Review` & `tpl_qa_reviewer`
-    assert_eq!(mat.order.stages[2].stage_kind, WorkStageKind::Review);
-    assert_eq!(mat.order.stages[2].units[0].driver_id, "knowledge_doc");
+    // Wave 2 child (QA): depends on Catalog child ID, read-only knowledge_doc + `tpl_qa_reviewer`
+    assert_eq!(child_qa.parent_order_id, order.id);
+    assert_eq!(child_qa.depends_on_order_ids, vec![child_catalog.id.clone()]);
+    assert_eq!(child_qa.status, WorkOrderStatus::PendingApproval);
+    assert_eq!(child_qa.stages[0].units[0].driver_id, "knowledge_doc");
     let qa_agent = svc
         .agent_repo
-        .get(&mat.order.stages[2].units[0].agent_id)
+        .get(&child_qa.stages[0].units[0].agent_id)
         .unwrap()
         .unwrap();
+    assert_eq!(qa_agent.ephemeral_order_id, child_qa.id);
     let qa_tpl = find_agent_template("tpl_qa_reviewer", PromptLocale::ZhCn).unwrap();
     assert!(qa_agent.role_prompt.contains(&qa_tpl.prompt));
 
-    // Permanent global roster stays unpolluted; ephemeral query & dynamicSpawns metadata match
+    // Permanent global roster stays unpolluted; parent + child dynamicSpawns metadata match
     assert_eq!(svc.agent_repo.list().unwrap().len(), 2);
     assert_eq!(
-        svc.agent_repo.list_ephemeral_by_order(&order.id).unwrap().len(),
-        2
+        svc.agent_repo
+            .list_ephemeral_by_order(&child_catalog.id)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        svc.agent_repo
+            .list_ephemeral_by_order(&child_qa.id)
+            .unwrap()
+            .len(),
+        1
     );
     let spawns_arr = mat
         .order
@@ -1407,6 +1437,105 @@ fn materialize_plan_creates_dag_waves_spawns_templated_ephemeral_and_promotes_cl
         Some("tpl_backend_dev")
     );
 
+    // End-to-end chain: settle all 3 children -> parent receives rollups + auto-advances to ReadyToDeliver!
+    use crate::application::work::order_lifecycle::build_predecessors_handoff_summary;
+    use crate::domain::work::{DeliverWorkOrderInput, WorkUnitStatus};
+    svc.work_repo
+        .update_unit_state(
+            &child_iam.stages[0].units[0].id,
+            &WorkUnitStatus::Completed,
+            Some(1),
+            None,
+            None,
+            Some("IAM 多租户 RBAC 接口完成"),
+            None,
+        )
+        .unwrap();
+    svc.work_repo
+        .update_order_state(&child_iam.id, &WorkOrderStatus::ReadyToDeliver, 0, 0, None)
+        .unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        svc.deliver_order(
+            &child_iam.id,
+            &DeliverWorkOrderInput {
+                mode: "squash".to_string(),
+                commit_message: String::new(),
+                apply_deletes: false,
+                cleanup_sandboxes: true,
+                target_subdir: String::new(),
+            },
+        )
+        .unwrap();
+        svc.abort_all_running();
+    });
+    // Catalog child auto-woke to Running and receives IAM's handoff summary!
+    assert_eq!(
+        svc.get_order(&child_catalog.id).unwrap().status,
+        WorkOrderStatus::Running
+    );
+    let handoff_for_catalog = build_predecessors_handoff_summary(
+        &svc.work_repo,
+        &child_catalog.depends_on_order_ids,
+        PromptLocale::ZhCn,
+    );
+    assert!(handoff_for_catalog.contains("升级 IAM 权限模型"));
+    assert!(handoff_for_catalog.contains("IAM 多租户 RBAC 接口完成"));
+    assert_eq!(
+        svc.get_order(&order.id).unwrap().status,
+        WorkOrderStatus::Running
+    );
+
+    // Settle remaining children -> fractal parent auto-transitions to ReadyToDeliver with aggregated summary!
+    rt.block_on(async {
+        svc.cancel_order(&child_catalog.id, true).unwrap();
+        svc.abort_all_running();
+        assert_eq!(
+            svc.get_order(&child_qa.id).unwrap().status,
+            WorkOrderStatus::Running
+        );
+        svc.work_repo
+            .update_order_state(&child_qa.id, &WorkOrderStatus::ReadyToDeliver, 0, 0, None)
+            .unwrap();
+        svc.deliver_order(
+            &child_qa.id,
+            &DeliverWorkOrderInput {
+                mode: "squash".to_string(),
+                commit_message: String::new(),
+                apply_deletes: false,
+                cleanup_sandboxes: true,
+                target_subdir: String::new(),
+            },
+        )
+        .unwrap();
+    });
+    let parent_ready = svc.get_order(&order.id).unwrap();
+    assert_eq!(parent_ready.status, WorkOrderStatus::ReadyToDeliver);
+    assert!(parent_ready.delivery_summary.contains("升级 IAM 权限模型"));
+    assert!(parent_ready.delivery_summary.contains("回归验收审查"));
+
+    // Final parent delivery preserves aggregated summary cleanly
+    let parent_delivered = svc
+        .deliver_order(
+            &order.id,
+            &DeliverWorkOrderInput {
+                mode: "squash".to_string(),
+                commit_message: String::new(),
+                apply_deletes: false,
+                cleanup_sandboxes: true,
+                target_subdir: String::new(),
+            },
+        )
+        .unwrap();
+    assert_eq!(parent_delivered.order.status, WorkOrderStatus::Delivered);
+    assert!(parent_delivered
+        .order
+        .delivery_summary
+        .contains("升级 IAM 权限模型"));
+    let parent_md = svc.build_order_conclusion_markdown(&parent_delivered.order);
+    assert!(parent_md.contains("升级 IAM 权限模型"));
+    assert!(parent_md.contains("IAM 多租户 RBAC 接口完成"));
+
     // 1-click promote turns ephemeral specialist into permanent member preserving ID & prompt
     let promoted = svc
         .agent_repo
@@ -1418,13 +1547,22 @@ fn materialize_plan_creates_dag_waves_spawns_templated_ephemeral_and_promotes_cl
     assert_eq!(promoted.name, "商品正式专家");
     assert_eq!(svc.agent_repo.list().unwrap().len(), 3);
 
-    // Predecessor dependency guard: order depending on unfinished predecessor stays PendingApproval
+    // Single-unit plan stays directly inside the order (no extra child) and respects unfinished predecessor
+    let blocker = svc
+        .create_order(&CreateWorkOrderInput {
+            title: "未完成前序单".to_string(),
+            brief: "阻挡测试".to_string(),
+            execution_mode: "human_member".to_string(),
+            stages: vec![],
+            ..Default::default()
+        })
+        .unwrap();
     let dep_order = svc
         .create_order(&CreateWorkOrderInput {
             title: "依赖前序任务".to_string(),
             brief: "等待前序交付后启动".to_string(),
             root_workspace_id: ws.id.clone(),
-            depends_on_order_ids: vec![order.id.clone()],
+            depends_on_order_ids: vec![blocker.id.clone()],
             execution_mode: "chief_auto".to_string(),
             stages: vec![],
             ..Default::default()
@@ -1454,7 +1592,8 @@ fn materialize_plan_creates_dag_waves_spawns_templated_ephemeral_and_promotes_cl
         PromptLocale::ZhCn,
     )
     .unwrap();
-    assert!(!dep_mat.should_launch);
+    assert!(dep_mat.spawned_children.is_empty());
+    assert!(dep_mat.launch_order_ids.is_empty());
     assert_eq!(dep_mat.order.status, WorkOrderStatus::PendingApproval);
     assert_eq!(dep_mat.order.stages.len(), 1);
 }

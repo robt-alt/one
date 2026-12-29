@@ -335,7 +335,11 @@ impl WorkService {
             }
         }
 
-        let joined = summaries.join(" · ");
+        let joined = if summaries.is_empty() && !order.delivery_summary.trim().is_empty() {
+            order.delivery_summary.clone()
+        } else {
+            summaries.join(" · ")
+        };
         self.work_repo.update_order_state(
             order_id,
             &WorkOrderStatus::Delivered,
