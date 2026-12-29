@@ -61,12 +61,14 @@ export const ChiefHomeView: React.FC = () => {
   const settings = useAppStore((s) => s.settings);
   const uploadsDir = useAppStore((s) => s.uploadsDir);
   const newChatWorkspaceId = useAppStore((s) => s.newChatWorkspaceId);
+  const newChatPrefill = useAppStore((s) => s.newChatPrefill);
   const pulseDrawerOpen = useAppStore((s) => s.pulseDrawerOpen);
 
   const selectRoom = useAppStore((s) => s.selectRoom);
   const setTab = useAppStore((s) => s.setTab);
   const openPulseDrawer = useAppStore((s) => s.openPulseDrawer);
   const setPulseDrawerOpen = useAppStore((s) => s.setPulseDrawerOpen);
+  const clearNewChatPrefill = useAppStore((s) => s.clearNewChatPrefill);
   const toast = useAppStore((s) => s.toast);
 
   const defaultWsId = useMemo(
@@ -102,6 +104,24 @@ export const ChiefHomeView: React.FC = () => {
       setWorkspaceId(defaultWsId);
     }
   }, [newChatWorkspaceId, workspaces, workspaceId, defaultWsId]);
+
+  useEffect(() => {
+    if (!newChatPrefill) return;
+    if (newChatPrefill.workspaceId && workspaces.some((w) => w.id === newChatPrefill.workspaceId)) {
+      setWorkspaceId(newChatPrefill.workspaceId);
+    }
+    if (newChatPrefill.prompt) {
+      setDraft(newChatPrefill.prompt);
+    }
+    if (newChatPrefill.docIds?.length) {
+      const matched = projectDocs.filter((d) => newChatPrefill.docIds!.includes(d.id));
+      if (matched.length > 0) {
+        setSelectedDocs(matched);
+      }
+    }
+    clearNewChatPrefill();
+    requestAnimationFrame(() => textareaRef.current?.focus());
+  }, [newChatPrefill, workspaces, projectDocs, clearNewChatPrefill]);
 
   const currentWsName = useMemo(
     () => workspaces.find((w) => w.id === workspaceId)?.name || t("chat:chiefHome.allProjects"),

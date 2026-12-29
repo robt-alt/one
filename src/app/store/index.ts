@@ -11,7 +11,9 @@ export type {
   ActiveModal,
   AppState,
   BootstrapStage,
+  ChiefChatPrefill,
   CreateWorkOrderPrefill,
+  DocContextWeight,
   ToastItem,
 } from "@/app/store/types";
 

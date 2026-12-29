@@ -12,10 +12,8 @@ import { ChatView } from "@/features/chat/ChatView";
 import { RoomDocDock } from "@/features/chat/RoomDocDock";
 import { TeamHubView } from "@/features/contacts/TeamHubView";
 import { LocalFileDock } from "@/features/files/LocalFileDock";
-import { KnowledgeExperienceView } from "@/features/projectSpace/KnowledgeExperienceView";
+import { KnowledgeHubView } from "@/features/projectSpace/KnowledgeHubView";
 import { ProjectSpaceDock } from "@/features/projectSpace/ProjectSpaceDock";
-import { ProjectSpaceHome } from "@/features/projectSpace/ProjectSpaceHome";
-import { ProjectSpaceView } from "@/features/projectSpace/ProjectSpaceView";
 import { PlatformSettingsView } from "@/features/settings/PlatformSettingsView";
 import { TaskCenterButton } from "@/features/tasks/TaskCenter";
 import { VaultSideList } from "@/features/vault/VaultSideList";
@@ -58,7 +56,6 @@ export const DesktopShell: React.FC = () => {
   const localFileDockHistory = useAppStore((s) => s.localFileDockHistory);
   const activeWorkOrderId = useAppStore((s) => s.activeWorkOrderId);
   const searchQuery = useAppStore((s) => s.searchQuery);
-  const knowledgeSubView = useAppStore((s) => s.knowledgeSubView);
 
   const setTab = useAppStore((s) => s.setTab);
   const setSearchQuery = useAppStore((s) => s.setSearchQuery);
@@ -107,11 +104,13 @@ export const DesktopShell: React.FC = () => {
     shouldAutoCollapseSidePanel,
     showDesktopSidePanel,
     showReopenSideBtn,
-    selectedSpaceRootId,
   } = metrics;
 
   // Suppress redundant hover flyout only when that exact tab's sidebar is currently docked on screen.
   const suppressedFlyoutTabs = useMemo<NavTab[]>(() => {
+    if (tab === "projectSpace" && metrics.pinnedFlyoutTabs.includes("projectSpace")) {
+      return ["projectSpace"];
+    }
     if (tab === "work" && metrics.pinnedFlyoutTabs.includes("work")) {
       return ["work"];
     }
@@ -543,14 +542,7 @@ export const DesktopShell: React.FC = () => {
         </div>
         {tab === "contacts" && <TeamHubView />}
         {FEATURE_FLAGS.VAULT_ENABLED && tab === "vault" && <VaultView />}
-        {tab === "projectSpace" &&
-          (knowledgeSubView === "experiences" ? (
-            <KnowledgeExperienceView />
-          ) : selectedSpaceRootId ? (
-            <ProjectSpaceView rootWorkspaceId={selectedSpaceRootId} />
-          ) : (
-            <ProjectSpaceHome />
-          ))}
+        {tab === "projectSpace" && <KnowledgeHubView />}
         {tab === "work" && <WorkHubView />}
         {tab === "apps" && <AppsHubView />}
         {tab === "settings" && <PlatformSettingsView />}

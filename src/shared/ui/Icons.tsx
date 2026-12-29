@@ -367,6 +367,21 @@ export const ExpandDiagonalIcon: React.FC<IconProps> = ({ size = 13, className }
   </svg>
 );
 
+export const SparkIcon: React.FC<IconProps> = ({ size = 15, className }) => (
+  <svg viewBox="0 0 24 24" width={size} height={size} className={className} fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M12 3l2.6 6.4L21 12l-6.4 2.6L12 21l-2.6-6.4L3 12l6.4-2.6z" />
+  </svg>
+);
+
+export const BranchIcon: React.FC<IconProps> = ({ size = 14, className }) => (
+  <svg viewBox="0 0 24 24" width={size} height={size} className={className} fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <circle cx="6" cy="6" r="2.5" />
+    <circle cx="6" cy="18" r="2.5" />
+    <circle cx="18" cy="12" r="2.5" />
+    <path d="M6 8.5v7M6 12h9.5" />
+  </svg>
+);
+
 export const BrandWatermarkIcon: React.FC = () => (
   <img
     src={oneLogo}

@@ -73,7 +73,9 @@ export const CreateWorkOrderModal: React.FC<CreateWorkOrderModalProps> = ({
   const setActiveHumanTeamId = useAppStore((s) => s.setActiveHumanTeamId);
   const toast = useAppStore((s) => s.toast);
 
-  const [assigneePickerOpen, setAssigneePickerOpen] = useState(false);
+  const [assigneePickerOpen, setAssigneePickerOpen] = useState(
+    Boolean(prefill?.initialPickerMode)
+  );
 
   useEscapeKey(!assigneePickerOpen, onClose);
 
@@ -672,6 +674,7 @@ export const CreateWorkOrderModal: React.FC<CreateWorkOrderModalProps> = ({
                   : [...prev.selectedDocIds, docId],
               }))
             }
+            initialPickerFocus={prefill?.initialPickerMode ?? null}
             onPickerOpenChange={setAssigneePickerOpen}
             onNext={() => void handleSubmit()}
           />

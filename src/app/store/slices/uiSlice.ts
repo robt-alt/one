@@ -71,6 +71,7 @@ export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
   pulseDrawerOpen: false,
   pulseDrawerTab: "approvals",
   newChatWorkspaceId: null,
+  newChatPrefill: null,
   memoryDrawerTab: "milestones",
   milestonePrefill: null,
   pinnedFlyoutTabs: loadPinnedFlyoutTabs(),
@@ -251,12 +252,19 @@ export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
       memoryDrawerOpen: false,
       leftSidebarOverrideOpen: false,
     })),
-  startNewChiefChat: (workspaceId = null) =>
+  startNewChiefChat: (workspaceId = null, prefill = null) =>
     set({
       tab: "messages",
       activeRoomId: null,
       messages: [],
       newChatWorkspaceId: workspaceId,
+      newChatPrefill: prefill
+        ? {
+            workspaceId,
+            prompt: prefill.prompt,
+            docIds: prefill.docIds,
+          }
+        : null,
       mobileView: "detail",
       settingsDrawerOpen: false,
       memoryDrawerOpen: false,
@@ -266,6 +274,7 @@ export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
       workDeliveryDrawerOpen: false,
       leftSidebarOverrideOpen: false,
     }),
+  clearNewChatPrefill: () => set({ newChatPrefill: null }),
   openMemoryDrawer: (tab, prefill = null) =>
     set((s) => ({
       settingsDrawerOpen: false,

@@ -71,6 +71,15 @@ export interface CreateWorkOrderPrefill {
   sourceMsgId?: number;
   sourceDocIds?: number[];
   suggestedRoles?: string[];
+  initialPickerMode?: "owner" | "agent";
+}
+
+export type DocContextWeight = "core" | "on_demand" | "excluded";
+
+export interface ChiefChatPrefill {
+  workspaceId?: string | null;
+  prompt?: string;
+  docIds?: number[];
 }
 
 export type ActiveModal =
@@ -188,6 +197,7 @@ export interface UiSlice {
   pulseDrawerOpen: boolean;
   pulseDrawerTab: PulseDrawerTab;
   newChatWorkspaceId: string | null;
+  newChatPrefill: ChiefChatPrefill | null;
   memoryDrawerTab: RoomMemoryTab;
   milestonePrefill: MilestonePrefill | null;
   pinnedFlyoutTabs: NavTab[];
@@ -221,7 +231,11 @@ export interface UiSlice {
   setSettingsDrawerOpen: (open: boolean) => void;
   setPulseDrawerOpen: (open: boolean) => void;
   openPulseDrawer: (tab?: PulseDrawerTab) => void;
-  startNewChiefChat: (workspaceId?: string | null) => void;
+  startNewChiefChat: (
+    workspaceId?: string | null,
+    prefill?: { prompt?: string; docIds?: number[] } | null
+  ) => void;
+  clearNewChatPrefill: () => void;
   openMemoryDrawer: (tab?: RoomMemoryTab, prefill?: MilestonePrefill | null) => void;
   closeMemoryDrawer: () => void;
   clearMilestonePrefill: () => void;
@@ -304,9 +318,11 @@ export interface ProjectSpaceSlice {
   localFileDockHistory: LocalFileDockTarget[];
   dismissedDocCitations: Record<string, number>;
   remoteDocPresences: DocCollaboratorPresence[];
+  docContextWeights: Record<number, DocContextWeight>;
 
   dismissDocCitation: (docId: number, roomId?: string | null) => void;
   setRemoteDocPresences: (presences: DocCollaboratorPresence[]) => void;
+  setDocContextWeight: (docId: number, weight: DocContextWeight) => void;
   openProjectSpace: (rootWorkspaceId: string, docId?: number | null) => void;
   backToProjectSpaceHome: () => void;
   closeProjectSpace: () => void;

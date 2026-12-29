@@ -1,20 +1,17 @@
-import { useMemo } from "react";
 import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
 import { AppsSideNav } from "@/features/apps/AppsSideNav";
 import { TeamSideNav } from "@/features/contacts/TeamSideNav";
+import { KnowledgeSideNav } from "@/features/projectSpace/KnowledgeSideNav";
 import { SettingsSideNav } from "@/features/settings/SettingsSideNav";
 import { TasksSideNav } from "@/features/work/TasksSideNav";
 import { WorkspaceTree } from "@/features/workspaces/WorkspaceTree";
 import { FEATURE_FLAGS } from "@/shared/config/features";
 import type { NavTab } from "@/shared/types/domain";
 import {
-  BookOpenIcon,
-  FolderIcon,
   PlusIcon,
   SquarePenIcon,
-  VaultRailIcon,
 } from "@/shared/ui/Icons";
 import { RailHoverFlyout } from "@/shared/ui/RailHoverFlyout";
 
@@ -35,34 +32,20 @@ export interface DesktopRailFlyoutProps {
 export const DesktopRailFlyout: React.FC<DesktopRailFlyoutProps> = ({
   hoveredTab,
   activeTab,
-  pendingMemoriesCount,
   onPointerEnter,
   onPointerLeave,
   onClose,
 }) => {
-  const { t } = useTranslation(["common", "chat", "settings", "apps"]);
+  const { t } = useTranslation(["common", "chat", "settings", "apps", "projectSpace"]);
   const appUpdateState = useAppStore((s) => s.appUpdateState);
-  const workspaces = useAppStore((s) => s.workspaces);
   const pinnedFlyoutTabs = useAppStore((s) => s.pinnedFlyoutTabs);
-  const knowledgeSubView = useAppStore((s) => s.knowledgeSubView);
   const searchQuery = useAppStore((s) => s.searchQuery);
 
   const setTab = useAppStore((s) => s.setTab);
   const setSearchQuery = useAppStore((s) => s.setSearchQuery);
   const toggleFlyoutPinned = useAppStore((s) => s.toggleFlyoutPinned);
   const openModal = useAppStore((s) => s.openModal);
-  const openProjectSpace = useAppStore((s) => s.openProjectSpace);
-  const openProjectVault = useAppStore((s) => s.openProjectVault);
-  const setKnowledgeSubView = useAppStore((s) => s.setKnowledgeSubView);
   const startNewChiefChat = useAppStore((s) => s.startNewChiefChat);
-
-  const rootWorkspaces = useMemo(
-    () =>
-      workspaces
-        .filter((w) => !w.parent_id)
-        .sort((a, b) => a.sort_order - b.sort_order || a.created_at - b.created_at),
-    [workspaces]
-  );
 
   if (!hoveredTab || hoveredTab === "vault") {
     return null;
@@ -84,6 +67,7 @@ export const DesktopRailFlyout: React.FC<DesktopRailFlyoutProps> = ({
     if (
       hoveredTab !== activeTab &&
       (hoveredTab === "work" ||
+        hoveredTab === "projectSpace" ||
         hoveredTab === "messages" ||
         hoveredTab === "contacts" ||
         hoveredTab === "settings" ||
@@ -173,73 +157,9 @@ export const DesktopRailFlyout: React.FC<DesktopRailFlyoutProps> = ({
 
     if (hoveredTab === "projectSpace") {
       return (
-        <>
-          <button
-            type="button"
-            className={`rail-flyout-nav-item ${
-              activeTab === "projectSpace" && knowledgeSubView === "docs" ? "active" : ""
-            }`}
-            onClick={() => {
-              setKnowledgeSubView("docs", null);
-              onClose();
-            }}
-          >
-            <span className="rail-flyout-nav-left">
-              <BookOpenIcon size={15} />
-              <span className="rail-flyout-nav-label">{t("common:shell.knowledgeSpaces")}</span>
-            </span>
-            <span className="rail-flyout-nav-meta">{rootWorkspaces.length}</span>
-          </button>
-
-          {FEATURE_FLAGS.VAULT_ENABLED && (
-            <button
-              type="button"
-              className={`rail-flyout-nav-item ${
-                activeTab === "projectSpace" && knowledgeSubView === "experiences" ? "active" : ""
-              }`}
-              onClick={() => {
-                openProjectVault(null);
-                onClose();
-              }}
-            >
-              <span className="rail-flyout-nav-left">
-                <VaultRailIcon size={15} />
-                <span className="rail-flyout-nav-label">
-                  {t("common:shell.knowledgeExperiences")}
-                </span>
-              </span>
-              {pendingMemoriesCount > 0 && (
-                <span className="rail-flyout-nav-meta">
-                  <span className="rail-flyout-warn-dot" aria-hidden="true" />
-                  {pendingMemoriesCount}
-                </span>
-              )}
-            </button>
-          )}
-
-          <div className="rail-flyout-divider" />
-          <div className="rail-flyout-section-label">{t("common:shell.knowledgeSpaces")}</div>
-          {rootWorkspaces.length === 0 ? (
-            <div className="rail-flyout-empty">{t("common:shell.knowledgeEmpty")}</div>
-          ) : (
-            rootWorkspaces.slice(0, 8).map((ws) => (
-              <button
-                key={ws.id}
-                type="button"
-                className="rail-flyout-nav-item"
-                onClick={() => {
-                  openProjectSpace(ws.id);
-                  onClose();
-                }}
-              >
-                <span className="rail-flyout-nav-left">
-                  <FolderIcon size={14} />
-                  <span className="rail-flyout-nav-label">{ws.name}</span>
-                </span>
-              </button>
-            ))
-          )}
-        </>
+        <div className="rail-flyout-rich-wrap">
+          <KnowledgeSideNav onItemActivated={onClose} />
+        </div>
       );
     }
 
@@ -320,6 +240,8 @@ export const DesktopRailFlyout: React.FC<DesktopRailFlyoutProps> = ({
           </span>
         ) : hoveredTab === "apps" ? (
           t("apps:marketplace.footerHint")
+        ) : hoveredTab === "projectSpace" ? (
+          t("projectSpace:hub.sidebarFooterHint")
         ) : (
           t("common:shell.flyoutFooter")
         )

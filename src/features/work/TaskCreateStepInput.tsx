@@ -77,6 +77,7 @@ interface TaskCreateStepInputProps {
   onChangePolicy: (policy: ApprovalPolicy) => void;
   onChangeIsolation: (mode: IsolationMode) => void;
   onToggleDocId: (docId: number) => void;
+  initialPickerFocus?: "owner" | "agent" | null;
   onPickerOpenChange?: (open: boolean) => void;
   onNext: () => void;
 }
@@ -138,6 +139,7 @@ export const TaskCreateStepInput: React.FC<TaskCreateStepInputProps> = ({
   onChangePolicy,
   onChangeIsolation,
   onToggleDocId,
+  initialPickerFocus = null,
   onPickerOpenChange,
   onNext,
 }) => {
@@ -145,7 +147,7 @@ export const TaskCreateStepInput: React.FC<TaskCreateStepInputProps> = ({
   const uploadsDir = useAppStore((s) => s.uploadsDir);
   const userProfile = useAppStore((s) => s.userProfile);
   const [openMenu, setOpenMenu] = useState<OpenMenu>(null);
-  const [pickerFocus, setPickerFocus] = useState<"owner" | "agent" | null>(null);
+  const [pickerFocus, setPickerFocus] = useState<"owner" | "agent" | null>(initialPickerFocus);
   const activeAnchorRef = useRef<HTMLDivElement | null>(null);
   const closeMenu = useCallback(() => {
     setOpenMenu(null);
