@@ -872,6 +872,13 @@ pub fn collect_local_session_usage(
             }
             None
         }
+        "claude" => {
+            let exact = format!("{sid}.jsonl");
+            let root = home_dir().join(".claude").join("projects");
+            let path = find_exact_session_file(&root, 3, &|name| name == exact)?;
+            let content = std::fs::read_to_string(&path).ok()?;
+            parse_claude_stream_usage(&content)
+        }
         "qodercli" => {
             let exact = format!("{sid}.jsonl");
             let root = home_dir().join(".qoder").join("projects");

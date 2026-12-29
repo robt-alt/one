@@ -333,6 +333,10 @@ export const TaskDetailView: React.FC<TaskDetailViewProps> = ({
           setDetailLayer("l1");
           if (openSidebar) setSidebarOpen(true);
         }}
+        onOpenL1Artifacts={() => {
+          setDetailLayer("l1");
+          setActiveTab("artifacts");
+        }}
         onPromoteDynamicSpawn={handlePromoteDynamicSpawn}
         promotingSpawnId={promotingSpawnId}
       />

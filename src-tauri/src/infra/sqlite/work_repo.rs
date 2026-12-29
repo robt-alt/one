@@ -589,6 +589,22 @@ impl WorkRepo {
         Ok(())
     }
 
+    /// Update only `sandbox_meta_json` (e.g. token/cache/I/O observability telemetry) without
+    /// mutating `sandbox_path`, `driver_id`, or historical `updated_at` timestamps.
+    pub fn update_unit_sandbox_meta(
+        &self,
+        unit_id: &str,
+        sandbox_meta: &Map<String, Value>,
+    ) -> AppResult<()> {
+        let meta_json = serde_json::to_string(sandbox_meta)?;
+        let conn = self.db.lock();
+        conn.execute(
+            "UPDATE work_units SET sandbox_meta_json = ?1 WHERE id = ?2",
+            params![meta_json, unit_id],
+        )?;
+        Ok(())
+    }
+
     /// Clear a unit's sandbox directory path after its temporary worktree/sandbox has been removed,
     /// while preserving `sandbox_meta_json` (such as delivered branch name) for audit inspection.
     pub fn clear_unit_sandbox_path(&self, unit_id: &str) -> AppResult<()> {

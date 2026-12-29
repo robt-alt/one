@@ -14,6 +14,7 @@ use crate::domain::orchestration::prompt_templates::PromptLocale;
 use crate::domain::project_doc::ProjectDoc;
 use crate::domain::provider::ProviderTurnResult;
 use crate::domain::room::Room;
+use crate::domain::usage::{SessionUsage, TurnUsage};
 use crate::domain::work::decider::effective_cli_sandbox_mode_for_unit;
 use crate::domain::work::{
     IsolationMode, WorkOrder, WorkStage, WorkStageKind, WorkUnit, WorkUnitStatus,
@@ -38,6 +39,87 @@ use crate::infra::work::verifier::run_shell_command;
 use crate::shared::error::{AppError, AppResult};
 use crate::shared::events::{DomainEvent, EventBus};
 use crate::shared::paths::{default_workspace_dir, AppPaths};
+
+fn truncate_utf8_chars(s: &str, max_chars: usize) -> String {
+    let trimmed = s.trim();
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_string();
+    }
+    trimmed.chars().take(max_chars).collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn persist_unit_turn_telemetry(
+    work_repo: &WorkRepo,
+    unit: &mut WorkUnit,
+    provider: &str,
+    turn_usage: Option<&TurnUsage>,
+    wall_ms: u64,
+    prompt_text: &str,
+    output_text: &str,
+    thinking_text: &str,
+) {
+    let existing_session: Option<SessionUsage> = unit
+        .sandbox_meta
+        .get("usage")
+        .and_then(|v| serde_json::from_value::<TurnUsage>(v.clone()).ok())
+        .and_then(|prev| prev.session);
+
+    let mut effective_usage = turn_usage.cloned().unwrap_or_else(|| TurnUsage {
+        provider: provider.to_string(),
+        calls: 1,
+        duration_ms: wall_ms,
+        ..Default::default()
+    });
+    if effective_usage.provider.trim().is_empty() {
+        effective_usage.provider = provider.to_string();
+    }
+    if effective_usage.duration_ms == 0 && wall_ms > 0 {
+        effective_usage.duration_ms = wall_ms;
+    }
+
+    let now_ts = (now_epoch_ms() as f64) / 1000.0;
+    let mut acc_session = existing_session.unwrap_or_default();
+    acc_session.merge_turn(&effective_usage, now_ts);
+    if !acc_session.is_empty() {
+        effective_usage.session = Some(acc_session);
+    }
+
+    if let Ok(val) = serde_json::to_value(&effective_usage) {
+        unit.sandbox_meta.insert("usage".to_string(), val);
+    }
+    unit.sandbox_meta
+        .insert("usage_checked".to_string(), serde_json::Value::Bool(true));
+
+    if !prompt_text.trim().is_empty() {
+        unit.sandbox_meta.insert(
+            "io_input_chars".to_string(),
+            serde_json::json!(prompt_text.chars().count() as u64),
+        );
+        unit.sandbox_meta.insert(
+            "io_input_preview".to_string(),
+            serde_json::Value::String(truncate_utf8_chars(prompt_text, 12_000)),
+        );
+    }
+    if !output_text.trim().is_empty() {
+        unit.sandbox_meta.insert(
+            "io_output_chars".to_string(),
+            serde_json::json!(output_text.chars().count() as u64),
+        );
+        unit.sandbox_meta.insert(
+            "io_output_preview".to_string(),
+            serde_json::Value::String(truncate_utf8_chars(output_text, 12_000)),
+        );
+    }
+    if !thinking_text.trim().is_empty() {
+        unit.sandbox_meta.insert(
+            "io_thinking_preview".to_string(),
+            serde_json::Value::String(truncate_utf8_chars(thinking_text, 6_000)),
+        );
+    }
+
+    let _ = work_repo.update_unit_sandbox_meta(&unit.id, &unit.sandbox_meta);
+}
 
 const MAX_AUTO_VERIFY_RETRIES: i32 = 2;
 
@@ -994,6 +1076,7 @@ pub async fn execute_work_unit(
             });
         });
 
+        let turn_started = std::time::Instant::now();
         let mut turn = run_provider_turn(
             &agent.provider,
             &agent,
@@ -1007,6 +1090,7 @@ pub async fn execute_work_unit(
             Some(on_stream),
         )
         .await;
+        let mut turn_wall_ms = turn_started.elapsed().as_millis() as u64;
 
         unit.current_round = next_round;
         let returned_sid = turn.session_id.trim();
@@ -1067,6 +1151,7 @@ pub async fn execute_work_unit(
                     step_update,
                 });
             });
+            let rec_started = std::time::Instant::now();
             let mut rec_turn = run_provider_turn(
                 &agent.provider,
                 &agent,
@@ -1080,6 +1165,7 @@ pub async fn execute_work_unit(
                 Some(on_rec_stream),
             )
             .await;
+            turn_wall_ms = turn_wall_ms.saturating_add(rec_started.elapsed().as_millis() as u64);
             if !rec_turn.session_id.trim().is_empty() {
                 unit.provider_session_id = rec_turn.session_id.clone();
             }
@@ -1087,11 +1173,24 @@ pub async fn execute_work_unit(
                 st.id = format!("r{next_round}_rec:{}", st.id);
                 let _ = upsert_execution_step(&mut unit_steps, st, MAX_LIVE_EXECUTION_STEPS);
             }
+            let merged_usage = rec_turn.usage.take().or_else(|| turn.usage.take());
             turn = ProviderTurnResult {
                 activity_steps: Vec::new(),
+                usage: merged_usage,
                 ..rec_turn
             };
         }
+
+        persist_unit_turn_telemetry(
+            &work_repo,
+            &mut unit,
+            &agent.provider,
+            turn.usage.as_ref(),
+            turn_wall_ms,
+            &prompt,
+            &turn.text,
+            &turn.thinking,
+        );
 
         let mcp_effects = mcp_lease.map(|l| l.finish()).unwrap_or_default();
 

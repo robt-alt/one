@@ -27,6 +27,7 @@ use crate::domain::work::{
 use crate::infra::work::drivers::direct_action::resolve_safe_additive_subdir;
 use crate::infra::local_runtime::sidecar::BuiltinSidecarManager;
 use crate::infra::mcp::OnePlatformMcpServer;
+use crate::infra::providers::usage_collector::collect_local_session_usage;
 use crate::infra::sqlite::{
     agent_repo::AgentRepo, message_repo::MessageRepo, project_doc_repo::ProjectDocRepo,
     room_repo::RoomRepo, settings_repo::SettingsRepo,
@@ -190,9 +191,81 @@ impl WorkService {
     }
 
     pub fn get_order(&self, order_id: &str) -> AppResult<WorkOrder> {
-        self.work_repo
+        let mut order = self
+            .work_repo
             .get_order(order_id)?
-            .ok_or_else(|| AppError::not_found("work.not_found").with_param("order_id", order_id))
+            .ok_or_else(|| {
+                AppError::not_found("work.not_found").with_param("order_id", order_id)
+            })?;
+
+        let mut hydrated_any = false;
+        for stage in &mut order.stages {
+            for unit in &mut stage.units {
+                let has_usage = unit.sandbox_meta.get("usage").is_some();
+                let already_checked = unit
+                    .sandbox_meta
+                    .get("usage_checked")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                if has_usage || already_checked || unit.provider_session_id.trim().is_empty() {
+                    continue;
+                }
+                let is_terminal = matches!(
+                    unit.status,
+                    WorkUnitStatus::Completed
+                        | WorkUnitStatus::Delivered
+                        | WorkUnitStatus::Failed
+                        | WorkUnitStatus::Cancelled
+                );
+                let provider = self
+                    .agent_repo
+                    .get(&unit.agent_id)
+                    .ok()
+                    .flatten()
+                    .map(|a| a.provider)
+                    .unwrap_or_default();
+                if provider.trim().is_empty() {
+                    continue;
+                }
+                if let Some(mut usage) = collect_local_session_usage(
+                    &provider,
+                    &unit.provider_session_id,
+                    Some(&self.paths.runtime_dir),
+                ) {
+                    if usage.duration_ms == 0 {
+                        if let (Some(first), Some(last)) =
+                            (unit.activity_steps.first(), unit.activity_steps.last())
+                        {
+                            let end = last.finished_at_ms.unwrap_or(last.started_at_ms);
+                            if end > first.started_at_ms {
+                                usage.duration_ms = (end - first.started_at_ms) as u64;
+                            }
+                        } else if unit.updated_at > unit.created_at {
+                            usage.duration_ms = ((unit.updated_at - unit.created_at) * 1000.0) as u64;
+                        }
+                    }
+                    if let Ok(val) = serde_json::to_value(&usage) {
+                        unit.sandbox_meta.insert("usage".to_string(), val);
+                        hydrated_any = true;
+                    }
+                }
+                if is_terminal {
+                    unit.sandbox_meta
+                        .insert("usage_checked".to_string(), serde_json::Value::Bool(true));
+                    let _ = self
+                        .work_repo
+                        .update_unit_sandbox_meta(&unit.id, &unit.sandbox_meta);
+                } else if unit.sandbox_meta.get("usage").is_some() {
+                    let _ = self
+                        .work_repo
+                        .update_unit_sandbox_meta(&unit.id, &unit.sandbox_meta);
+                }
+            }
+        }
+        if hydrated_any {
+            self.emit_order_update(&order);
+        }
+        Ok(order)
     }
 
     fn emit_order_update(&self, order: &WorkOrder) {
