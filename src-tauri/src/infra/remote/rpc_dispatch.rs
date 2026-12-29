@@ -908,6 +908,11 @@ pub async fn dispatch(
             let order_id = req_str(&args, "orderId", "order_id")?;
             to_val(services.work.plan_order_now(&order_id).await?)
         }
+        "cmd_ask_work_order_agent" => {
+            let input: crate::domain::work::AskWorkOrderAgentInput =
+                req_typed(&args, "input", "input")?;
+            to_val(services.work.ask_order_agent(&input).await?)
+        }
         "cmd_quick_launch_work_order" => {
             let input: QuickLaunchWorkOrderInput = req_typed(&args, "input", "input")?;
             let svc = services.work.clone();

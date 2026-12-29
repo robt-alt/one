@@ -617,7 +617,11 @@
     "cardPlanFailedBadge": "Failed",
     "cardPlanFailedFallback": "Unable to produce a valid execution plan. Check your strong-model agent configuration and retry.",
     "retryPlanBtn": "Retry Planning ›",
-    "retryingPlanBtn": "Retrying…"
+    "retryingPlanBtn": "Retrying…",
+    "childRollupLabel": "Rollup",
+    "childRollupArtifacts": "{{count}} artifacts",
+    "agentReplyingStatus": "Waiting for {{name}} to review task context and reply…",
+    "mentionEphemeralAgentSub": "Task Specialist"
   },
   "obs": {
     "roundBadge": "Round {{round}}",

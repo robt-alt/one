@@ -463,7 +463,7 @@ export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
     if (rawInput !== undefined) rpcPatch.raw_input = rawInput;
     if (Object.keys(taskMetaPatch).length > 0) rpcPatch.task_meta_patch = taskMetaPatch;
 
-    if (Object.keys(rpcPatch).length === 0) return;
+    if (Object.keys(rpcPatch).length === 0) return Promise.resolve();
 
     // Optimistic update directly on SQLite-backed `workOrders` state (single source of truth).
     set((s) => ({
@@ -489,7 +489,7 @@ export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
       }),
     }));
 
-    void ipc
+    return ipc
       .updateWorkOrderMeta(orderId, rpcPatch)
       .then((fresh) => {
         if (!fresh) return;

@@ -669,6 +669,30 @@ pub struct WorkDeliveryResult {
     pub unit_summaries: Vec<String>,
 }
 
+/// Request payload for invoking a real read-only backend Agent from the L1 task sidebar `@mention`.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct AskWorkOrderAgentInput {
+    pub order_id: String,
+    #[serde(default)]
+    pub question_id: String,
+    /// Explicit permanent or task-scoped ephemeral Agent ID; empty resolves strong Chief/Planner.
+    #[serde(default)]
+    pub target_agent_id: String,
+    pub prompt: String,
+    #[serde(default)]
+    pub evidence_ref: String,
+}
+
+/// Result returned after persisting a read-only Agent reply onto a task's QuestionCard discussions.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AskWorkOrderAgentResult {
+    pub order: WorkOrder,
+    pub reply_agent_id: String,
+    pub reply_agent_name: String,
+    pub reply_content: String,
+}
+
 /// Infer universal `artifact_kind` purely from file path basename/extension.
 pub fn classify_artifact_kind(relative_path: &str) -> &'static str {
     let basename = relative_path

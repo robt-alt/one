@@ -182,7 +182,7 @@ export const TaskDetailView: React.FC<TaskDetailViewProps> = ({
     const cur = meta?.questionCards || [];
     const exists = cur.some((q) => q.id === next.id);
     const updated = exists ? cur.map((q) => (q.id === next.id ? next : q)) : [next, ...cur];
-    saveTaskOrderMeta(order.id, { questionCards: updated });
+    return saveTaskOrderMeta(order.id, { questionCards: updated });
   };
 
   const handleToggleQuestionFlag = (
@@ -680,6 +680,9 @@ export const TaskDetailView: React.FC<TaskDetailViewProps> = ({
                         : child.column === "done"
                           ? 100
                           : 0;
+                    const rollup = (meta?.childRollups || []).find(
+                      (r) => r.childOrderId === child.order.id
+                    );
                     return (
                       <button
                         key={child.order.id}
@@ -705,6 +708,22 @@ export const TaskDetailView: React.FC<TaskDetailViewProps> = ({
                             )}
                           </span>
                         </div>
+
+                        {rollup?.summary && (
+                          <div className="tr-subtask-rollup">
+                            <span className="tr-subtask-rollup-tag">
+                              {t("work:taskRoom.childRollupLabel")}
+                            </span>
+                            <span className="tr-subtask-rollup-text">{rollup.summary}</span>
+                            {rollup.artifactCount > 0 && (
+                              <span className="tr-subtask-rollup-cnt">
+                                {t("work:taskRoom.childRollupArtifacts", {
+                                  count: rollup.artifactCount,
+                                })}
+                              </span>
+                            )}
+                          </div>
+                        )}
 
                         <div className="tr-subtask-row-foot">
                           <div className="tr-subtask-row-owners">
@@ -789,6 +808,7 @@ export const TaskDetailView: React.FC<TaskDetailViewProps> = ({
               card={card}
               linkedDocs={linkedDocs}
               pendingInteractions={orderPendingInteractions}
+              ephemeralAgents={ephemeralAgents}
               activeQuestionId={activeQuestion?.id || null}
               isFocusWide={sidebarFocusWide}
               onToggleFocusWide={() => setSidebarFocusWide((v) => !v)}

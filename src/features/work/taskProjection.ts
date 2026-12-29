@@ -75,11 +75,21 @@ export interface TaskDiscussionNote {
   authorName: string;
   authorRole?: string;
   authorAvatarText?: string;
+  authorAgentId?: string;
   mode: "participants" | "chief" | "dispatch_agent";
   content: string;
   evidenceRef?: string;
   createdAt: number;
   confirmed?: boolean;
+}
+
+export interface TaskChildRollup {
+  childOrderId: string;
+  childTitle: string;
+  status: string;
+  summary: string;
+  artifactCount: number;
+  deliveredAt: number;
 }
 
 export interface TaskQuestionCard {
@@ -115,6 +125,7 @@ export interface TaskOrderMeta {
   contractItems?: TaskContractItem[];
   dynamicSpawns?: TaskDynamicSpawnSpec[];
   questionCards?: TaskQuestionCard[];
+  childRollups?: TaskChildRollup[];
 }
 
 /**

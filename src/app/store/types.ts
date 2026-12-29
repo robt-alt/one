@@ -258,7 +258,7 @@ export interface UiSlice {
   setTasksSearchQuery: (query: string) => void;
   saveTaskDraft: (draft: SavedTaskDraft) => void;
   deleteTaskDraft: (draftId: string) => void;
-  saveTaskOrderMeta: (orderId: string, patch: Partial<TaskOrderMeta>) => void;
+  saveTaskOrderMeta: (orderId: string, patch: Partial<TaskOrderMeta>) => Promise<void>;
   openProviderSetup: (providerId: string) => void;
   closeProviderSetup: () => void;
   openModal: (modal: ActiveModal) => void;

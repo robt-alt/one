@@ -8,9 +8,11 @@ import type {
   TaskDiscussionNote,
   TaskQuestionCard,
 } from "@/features/work/taskProjection";
+import { ipc } from "@/shared/api/ipcClient";
 import { useDismissibleLayer } from "@/shared/hooks/useDismissibleLayer";
 import { useImeInput } from "@/shared/hooks/useImeInput";
 import type {
+  Agent,
   ProjectDoc,
   RuntimeInteractionRequest,
 } from "@/shared/types/domain";
@@ -24,12 +26,13 @@ interface TaskQuestionSidebarProps {
   card: ProjectedTaskCard;
   linkedDocs: ProjectDoc[];
   pendingInteractions: RuntimeInteractionRequest[];
+  ephemeralAgents?: Agent[];
   activeQuestionId: string | null;
   isFocusWide: boolean;
   onToggleFocusWide: () => void;
   onClose: () => void;
   onSelectQuestionId: (id: string | null) => void;
-  onUpsertQuestionCard: (next: TaskQuestionCard) => void;
+  onUpsertQuestionCard: (next: TaskQuestionCard) => Promise<void> | void;
   onApproveOrder: () => Promise<void>;
   onDeliverOrder: () => Promise<void>;
   onReworkOrder: (feedback: string) => Promise<void>;
@@ -67,6 +70,7 @@ export const TaskQuestionSidebar: React.FC<TaskQuestionSidebarProps> = ({
   card,
   linkedDocs,
   pendingInteractions,
+  ephemeralAgents = [],
   activeQuestionId,
   isFocusWide,
   onToggleFocusWide,
@@ -109,6 +113,7 @@ export const TaskQuestionSidebar: React.FC<TaskQuestionSidebarProps> = ({
 
   // Runtime interaction user-input state
   const [interactionBusy, setInteractionBusy] = useState(false);
+  const [askingAgentName, setAskingAgentName] = useState<string | null>(null);
   const [reworkNoteOpen, setReworkNoteOpen] = useState(false);
   const [reworkDraft, setReworkDraft] = useState("");
 
@@ -270,21 +275,53 @@ export const TaskQuestionSidebar: React.FC<TaskQuestionSidebarProps> = ({
       });
     }
     const orderAgentIds = new Set(card.assignees.map((a) => a.id));
-    const sortedAgents = [...agents]
-      .filter((a) => normalizeAgentRoleKey(a.title) !== "coordination")
-      .sort((a, b) => Number(orderAgentIds.has(b.id)) - Number(orderAgentIds.has(a.id)));
+    const ephemeralIds = new Set(ephemeralAgents.map((a) => a.id));
+    const mergedAgents = new Map<string, Agent>();
+    for (const a of agents) {
+      if (normalizeAgentRoleKey(a.title) !== "coordination") {
+        mergedAgents.set(a.id, a);
+      }
+    }
+    for (const ea of ephemeralAgents) {
+      mergedAgents.set(ea.id, ea);
+    }
+    const sortedAgents = Array.from(mergedAgents.values()).sort(
+      (a, b) =>
+        Number(orderAgentIds.has(b.id) || ephemeralIds.has(b.id)) -
+        Number(orderAgentIds.has(a.id) || ephemeralIds.has(a.id))
+    );
     for (const ag of sortedAgents) {
       out.push({
         id: `agent:${ag.id}`,
         kind: "agent",
         name: ag.name,
-        sub: orderAgentIds.has(ag.id) ? t("work:taskRoom.mentionOrderAgentSub") : undefined,
+        sub: ephemeralIds.has(ag.id)
+          ? t("work:taskRoom.mentionEphemeralAgentSub")
+          : orderAgentIds.has(ag.id)
+            ? t("work:taskRoom.mentionOrderAgentSub")
+            : undefined,
         avatarEmoji: ag.avatar_emoji,
         avatarColor: ag.avatar_color,
       });
     }
     return out;
-  }, [chiefName, humanMembers, agents, card.assignees, t]);
+  }, [chiefName, humanMembers, agents, ephemeralAgents, card.assignees, t]);
+
+  const allAskableAgents = useMemo(() => {
+    const map = new Map<string, Agent>();
+    for (const a of agents) {
+      if (normalizeAgentRoleKey(a.title) !== "coordination") map.set(a.id, a);
+    }
+    for (const ea of ephemeralAgents) map.set(ea.id, ea);
+    return Array.from(map.values()).sort((a, b) => b.name.length - a.name.length);
+  }, [agents, ephemeralAgents]);
+
+  const agentById = useMemo(() => {
+    const map = new Map<string, Agent>();
+    for (const a of agents) map.set(a.id, a);
+    for (const ea of ephemeralAgents) map.set(ea.id, ea);
+    return map;
+  }, [agents, ephemeralAgents]);
 
   const filteredMentions = useMemo(() => {
     if (!mentionTrigger) return [];
@@ -336,17 +373,19 @@ export const TaskQuestionSidebar: React.FC<TaskQuestionSidebarProps> = ({
     });
   };
 
-  const handleSendDiscussion = () => {
+  const handleSendDiscussion = async () => {
     const content = composerText.trim();
-    if (!content) return;
+    if (!content || askingAgentName) return;
     const me = meLabel;
+    const evidenceSnapshot = attachedEvidence;
     const mentionsChief = content.includes(`@${chiefName}`);
-    const mentionsAgent = agents.some(
-      (a) => normalizeAgentRoleKey(a.title) !== "coordination" && content.includes(`@${a.name}`)
-    );
+    const matchedAgent = mentionsChief
+      ? null
+      : allAskableAgents.find((a) => a.name.trim() && content.includes(`@${a.name.trim()}`)) ||
+        null;
     const inferredMode: TaskDiscussionNote["mode"] = mentionsChief
       ? "chief"
-      : mentionsAgent
+      : matchedAgent
         ? "dispatch_agent"
         : "participants";
     const note: TaskDiscussionNote = {
@@ -361,19 +400,22 @@ export const TaskQuestionSidebar: React.FC<TaskQuestionSidebarProps> = ({
       authorAvatarText: me.slice(0, 1),
       mode: inferredMode,
       content,
-      evidenceRef: attachedEvidence || undefined,
+      evidenceRef: evidenceSnapshot || undefined,
       createdAt: Math.floor(Date.now() / 1000),
     };
 
+    let targetQuestionId: string;
     if (activeQuestion) {
-      onUpsertQuestionCard({
+      targetQuestionId = activeQuestion.id;
+      await onUpsertQuestionCard({
         ...activeQuestion,
         discussions: [...activeQuestion.discussions, note],
       });
     } else {
       // Auto-bootstrap a real QuestionCard from the user's first discussion note
+      targetQuestionId = `qc_${Date.now()}`;
       const created: TaskQuestionCard = {
-        id: `qc_${Date.now()}`,
+        id: targetQuestionId,
         code: `Q${questionCards.length + 1}`,
         title: content.length > 24 ? `${content.slice(0, 24)}…` : content,
         originalProblem: meta?.rawInput || order.brief || content,
@@ -385,12 +427,30 @@ export const TaskQuestionSidebar: React.FC<TaskQuestionSidebarProps> = ({
         discussions: [note],
         createdAt: Math.floor(Date.now() / 1000),
       };
-      onUpsertQuestionCard(created);
+      await onUpsertQuestionCard(created);
       onSelectQuestionId(created.id);
     }
 
     setComposerText("");
     setAttachedEvidence("");
+
+    if (mentionsChief || matchedAgent) {
+      const targetLabel = mentionsChief ? chiefName : matchedAgent!.name;
+      setAskingAgentName(targetLabel);
+      try {
+        await ipc.askWorkOrderAgent({
+          order_id: order.id,
+          question_id: targetQuestionId,
+          target_agent_id: mentionsChief ? "" : matchedAgent!.id,
+          prompt: content,
+          evidence_ref: evidenceSnapshot || "",
+        });
+      } catch (err) {
+        toast((err as Error).message);
+      } finally {
+        setAskingAgentName(null);
+      }
+    }
   };
 
   const isHumanOnlyOrder =
@@ -870,30 +930,57 @@ export const TaskQuestionSidebar: React.FC<TaskQuestionSidebarProps> = ({
                 </button>
               </div>
 
-              {displayedDiscussions.length === 0 ? (
+              {displayedDiscussions.length === 0 && !askingAgentName ? (
                 <div className="tr-discuss-empty">{t("work:taskRoom.emptyDiscussionHint")}</div>
               ) : (
                 <div className="tr-discuss-list">
-                  {displayedDiscussions.map((msg) => (
-                    <div key={msg.id} className="tr-discuss-row">
-                      <span className="tr-discuss-avatar">
-                        {msg.authorAvatarText || msg.authorName.slice(0, 1)}
-                      </span>
-                      <div className="tr-discuss-body">
-                        <div className="tr-discuss-meta">
-                          <span className="tr-discuss-author">{msg.authorName}</span>
-                          {msg.authorRole && (
-                            <span className="tr-discuss-role">{msg.authorRole}</span>
-                          )}
-                          <span className="tr-discuss-time">{formatTimestamp(msg.createdAt)}</span>
-                        </div>
-                        <p className="tr-discuss-text">{msg.content}</p>
-                        {msg.evidenceRef && (
-                          <span className="tr-discuss-ev-chip">{msg.evidenceRef}</span>
+                  {displayedDiscussions.map((msg) => {
+                    const replyAgent = msg.authorAgentId
+                      ? agentById.get(msg.authorAgentId)
+                      : undefined;
+                    return (
+                      <div key={msg.id} className="tr-discuss-row">
+                        {replyAgent ? (
+                          <AgentAvatar
+                            emoji={replyAgent.avatar_emoji}
+                            color={replyAgent.avatar_color}
+                            size="sm"
+                          />
+                        ) : (
+                          <span className="tr-discuss-avatar">
+                            {msg.authorAvatarText || msg.authorName.slice(0, 1)}
+                          </span>
                         )}
+                        <div className="tr-discuss-body">
+                          <div className="tr-discuss-meta">
+                            <span className="tr-discuss-author">{msg.authorName}</span>
+                            {msg.authorRole && (
+                              <span className="tr-discuss-role">{msg.authorRole}</span>
+                            )}
+                            <span className="tr-discuss-time">{formatTimestamp(msg.createdAt)}</span>
+                          </div>
+                          {msg.authorAgentId ? (
+                            <div className="tr-discuss-md">
+                              <MarkdownView content={msg.content} />
+                            </div>
+                          ) : (
+                            <p className="tr-discuss-text">{msg.content}</p>
+                          )}
+                          {msg.evidenceRef && (
+                            <span className="tr-discuss-ev-chip">{msg.evidenceRef}</span>
+                          )}
+                        </div>
                       </div>
+                    );
+                  })}
+                  {askingAgentName && (
+                    <div className="tr-discuss-thinking">
+                      <span className="tr-node-dot is-blue" aria-hidden="true" />
+                      <span>
+                        {t("work:taskRoom.agentReplyingStatus", { name: askingAgentName })}
+                      </span>
                     </div>
-                  ))}
+                  )}
                 </div>
               )}
             </section>
@@ -988,7 +1075,7 @@ export const TaskQuestionSidebar: React.FC<TaskQuestionSidebarProps> = ({
                 }
                 if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && composerText.trim()) {
                   e.preventDefault();
-                  handleSendDiscussion();
+                  void handleSendDiscussion();
                 }
               }}
             />
@@ -1053,9 +1140,9 @@ export const TaskQuestionSidebar: React.FC<TaskQuestionSidebarProps> = ({
               <button
                 type="button"
                 className="tr-send-circle-btn"
-                disabled={!composerText.trim()}
+                disabled={!composerText.trim() || Boolean(askingAgentName)}
                 aria-label={t("common:actions.send")}
-                onClick={handleSendDiscussion}
+                onClick={() => void handleSendDiscussion()}
               >
                 <ArrowUpIcon size={13} />
               </button>

@@ -421,6 +421,7 @@ impl WorkService {
         if let Some(distiller) = self.experience_distiller.get() {
             distiller.spawn_distill_from_verified_rework(updated.clone());
         }
+        self.on_order_terminal_settled(&updated);
 
         Ok(WorkDeliveryResult {
             order: updated,

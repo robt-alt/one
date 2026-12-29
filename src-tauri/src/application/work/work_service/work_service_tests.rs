@@ -1692,3 +1692,497 @@ fn chat_subtask_dispatch_uses_three_tier_deterministic_binding_instead_of_round_
     // Admin ID cannot be assigned as execution worker; falls back safely to parent
     assert_eq!(stage.units[3].agent_id, "ag_parent");
 }
+
+#[test]
+fn delivery_and_cancel_rollup_child_conclusions_and_wakeup_ready_dependents() {
+    use crate::application::work::order_lifecycle::{
+        find_ready_dependent_orders, WakeupAction,
+    };
+    use crate::domain::agent::CreateAgentInput;
+    use crate::domain::work::{
+        ApprovalPolicy, CreateWorkOrderInput, CreateWorkStageInput, CreateWorkUnitInput,
+        DeliverWorkOrderInput, WorkOrderStatus, WorkStageKind, WorkUnitStatus,
+    };
+    use crate::infra::work::driver::CapturedArtifact;
+
+    let (_dir, _db, svc) = make_test_work_service();
+    let dev = svc
+        .agent_repo
+        .create(&CreateAgentInput {
+            name: "核心开发".to_string(),
+            provider: "claude".to_string(),
+            title: "execution".to_string(),
+            personality: String::new(),
+            avatar_emoji: "🛠️".to_string(),
+            avatar_color: "#2563eb".to_string(),
+            model: String::new(),
+            reasoning_effort: String::new(),
+            role_prompt: "负责模块实现".to_string(),
+            default_cwd: String::new(),
+            sandbox_mode: "safe".to_string(),
+            enabled_skills: vec![],
+            node_id: String::new(),
+        })
+        .unwrap();
+
+    let parent = svc
+        .create_order(&CreateWorkOrderInput {
+            title: "ERP 主任务".to_string(),
+            brief: "统筹所有子分支".to_string(),
+            execution_mode: "human_member".to_string(),
+            stages: vec![],
+            ..Default::default()
+        })
+        .unwrap();
+
+    // Predecessor A: knowledge child branch belonging to `parent`
+    let pred_a = svc
+        .create_order(&CreateWorkOrderInput {
+            title: "子分支A · IAM 调研".to_string(),
+            brief: "产出 IAM 边界结论".to_string(),
+            parent_order_id: parent.id.clone(),
+            approval_policy: ApprovalPolicy::Supervised,
+            execution_mode: "single_agent".to_string(),
+            stages: vec![CreateWorkStageInput {
+                title: "调研".to_string(),
+                role_key: "research".to_string(),
+                stage_kind: WorkStageKind::Produce,
+                units: vec![CreateWorkUnitInput {
+                    title: "IAM 调研".to_string(),
+                    driver_id: "knowledge_doc".to_string(),
+                    agent_id: dev.id.clone(),
+                    ..Default::default()
+                }],
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+    let u_a = &pred_a.stages[0].units[0];
+    svc.work_repo
+        .record_checkpoint(
+            &u_a.id,
+            1,
+            "cp1",
+            "IAM 边界已确认",
+            &[CapturedArtifact {
+                relative_path: "docs/iam-spec.md".to_string(),
+                change_kind: "added".to_string(),
+                artifact_kind: "markdown".to_string(),
+                size_bytes: 256,
+                meta: serde_json::Map::new(),
+            }],
+        )
+        .unwrap();
+    svc.work_repo
+        .update_unit_state(
+            &u_a.id,
+            &WorkUnitStatus::Completed,
+            Some(1),
+            None,
+            None,
+            Some("IAM 方案结论：采用多租户 RBAC 令牌校验"),
+            None,
+        )
+        .unwrap();
+    svc.work_repo
+        .update_order_state(&pred_a.id, &WorkOrderStatus::ReadyToDeliver, 0, 0, None)
+        .unwrap();
+
+    // Predecessor B: another branch that will settle later
+    let pred_b = svc
+        .create_order(&CreateWorkOrderInput {
+            title: "子分支B · 审批流前置".to_string(),
+            brief: "确认审批规则".to_string(),
+            parent_order_id: parent.id.clone(),
+            execution_mode: "human_member".to_string(),
+            stages: vec![],
+            ..Default::default()
+        })
+        .unwrap();
+
+    // Downstream 1: depends on BOTH pred_a and pred_b (staged AI branch)
+    let dep_both = svc
+        .create_order(&CreateWorkOrderInput {
+            title: "下游联调分支".to_string(),
+            brief: "等 A 和 B 都完结再启动".to_string(),
+            parent_order_id: parent.id.clone(),
+            depends_on_order_ids: vec![pred_a.id.clone(), pred_b.id.clone()],
+            approval_policy: ApprovalPolicy::FullAuto,
+            execution_mode: "single_agent".to_string(),
+            stages: vec![CreateWorkStageInput {
+                title: "联调".to_string(),
+                role_key: "research".to_string(),
+                stage_kind: WorkStageKind::Produce,
+                units: vec![CreateWorkUnitInput {
+                    title: "联调检查".to_string(),
+                    driver_id: "knowledge_doc".to_string(),
+                    agent_id: dev.id.clone(),
+                    ..Default::default()
+                }],
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(
+        dep_both.status,
+        WorkOrderStatus::PendingApproval,
+        "Order with unfinished predecessors must start queued in PendingApproval"
+    );
+
+    // Downstream 2: chief_auto order depending only on pred_a (empty stages -> PlanAndLaunch)
+    let dep_chief = svc
+        .create_order(&CreateWorkOrderInput {
+            title: "下游自动规划单".to_string(),
+            brief: "A 完成后自动规划执行".to_string(),
+            depends_on_order_ids: vec![pred_a.id.clone()],
+            execution_mode: "chief_auto".to_string(),
+            stages: vec![],
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(dep_chief.status, WorkOrderStatus::PendingApproval);
+    assert!(
+        dep_chief.task_meta.get("planDraft").is_none(),
+        "Dependent chief_auto order must defer planning until predecessors finish"
+    );
+
+    // Downstream 3: pure human order depending on pred_a (must NEVER auto-wake as AI)
+    let dep_human = svc
+        .create_order(&CreateWorkOrderInput {
+            title: "下游人工验收单".to_string(),
+            brief: "交由同事人工验收".to_string(),
+            depends_on_order_ids: vec![pred_a.id.clone()],
+            execution_mode: "human_member".to_string(),
+            stages: vec![],
+            ..Default::default()
+        })
+        .unwrap();
+
+    // Deliver pred_a -> rolls up distilled conclusion into `parent`, wakes `dep_chief` only!
+    let delivered_a = svc
+        .deliver_order(
+            &pred_a.id,
+            &DeliverWorkOrderInput {
+                mode: "squash".to_string(),
+                commit_message: String::new(),
+                apply_deletes: false,
+                cleanup_sandboxes: true,
+                target_subdir: String::new(),
+            },
+        )
+        .unwrap();
+    assert_eq!(delivered_a.order.status, WorkOrderStatus::Delivered);
+
+    let parent_after_a = svc.get_order(&parent.id).unwrap();
+    let rollups = parent_after_a
+        .task_meta
+        .get("childRollups")
+        .and_then(|v| v.as_array())
+        .expect("parent should receive childRollups on child delivery");
+    assert_eq!(rollups.len(), 1);
+    assert_eq!(
+        rollups[0].get("childOrderId").and_then(|v| v.as_str()),
+        Some(pred_a.id.as_str())
+    );
+    assert_eq!(
+        rollups[0].get("artifactCount").and_then(|v| v.as_u64()),
+        Some(1)
+    );
+
+    // Verify readiness detection directly: dep_chief is PlanAndLaunch, dep_both still blocked by pred_b, dep_human excluded
+    let ready_after_a = find_ready_dependent_orders(&svc.work_repo, &pred_a.id).unwrap();
+    assert_eq!(ready_after_a.len(), 1);
+    assert_eq!(ready_after_a[0].0.id, dep_chief.id);
+    assert_eq!(ready_after_a[0].1, WakeupAction::PlanAndLaunch);
+    assert_eq!(
+        svc.get_order(&dep_both.id).unwrap().status,
+        WorkOrderStatus::PendingApproval
+    );
+    assert_eq!(
+        svc.get_order(&dep_human.id).unwrap().status,
+        WorkOrderStatus::PendingApproval
+    );
+
+    // Settle pred_b via cancel_order -> now ALL predecessors of dep_both are settled -> auto-wakes to Running!
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let cancelled_b = svc.cancel_order(&pred_b.id, true).unwrap();
+        assert_eq!(cancelled_b.status, WorkOrderStatus::Cancelled);
+        // Immediately abort spawned background pipeline so test stays fast & deterministic
+        svc.abort_all_running();
+    });
+    assert_eq!(
+        svc.get_order(&dep_both.id).unwrap().status,
+        WorkOrderStatus::Running,
+        "Downstream order should automatically transition to Running once its last predecessor settles"
+    );
+    assert_eq!(
+        svc.get_order(&dep_human.id).unwrap().status,
+        WorkOrderStatus::PendingApproval,
+        "Pure human downstream order must remain queued without launching AI"
+    );
+}
+
+#[test]
+fn sidebar_order_discussion_resolves_targets_builds_readonly_prompts_and_appends_reply_safely() {
+    use crate::application::work::order_discussion_service::{
+        append_agent_reply_to_question_cards, build_order_discussion_prompts,
+        resolve_discussion_target_agent,
+    };
+    use crate::domain::agent::CreateAgentInput;
+    use crate::domain::orchestration::prompt_templates::PromptLocale;
+    use crate::domain::project_doc::ProjectDoc;
+    use crate::domain::work::planner::DynamicSpawnSpec;
+    use crate::domain::work::{
+        ApprovalPolicy, CreateWorkOrderInput, CreateWorkStageInput, CreateWorkUnitInput,
+        UpdateWorkOrderMetaInput, WorkStageKind,
+    };
+
+    let (_dir, _db, svc) = make_test_work_service();
+    let settings = svc.settings_repo.get("").unwrap();
+
+    // Configure local small-model router + strong planning specialist
+    let _local_router = svc
+        .agent_repo
+        .create(&CreateAgentInput {
+            name: "点名小模型".to_string(),
+            provider: "builtin".to_string(),
+            title: "coordination".to_string(),
+            personality: String::new(),
+            avatar_emoji: "🧭".to_string(),
+            avatar_color: "#111827".to_string(),
+            model: String::new(),
+            reasoning_effort: String::new(),
+            role_prompt: "仅群聊点名".to_string(),
+            default_cwd: String::new(),
+            sandbox_mode: "safe".to_string(),
+            enabled_skills: vec![],
+            node_id: String::new(),
+        })
+        .unwrap();
+    let strong_planner = svc
+        .agent_repo
+        .create(&CreateAgentInput {
+            name: "方案专家".to_string(),
+            provider: "claude".to_string(),
+            title: "planning".to_string(),
+            personality: String::new(),
+            avatar_emoji: "📐".to_string(),
+            avatar_color: "#7c3aed".to_string(),
+            model: String::new(),
+            reasoning_effort: String::new(),
+            role_prompt: "严格守护架构边界与接口契约".to_string(),
+            default_cwd: String::new(),
+            sandbox_mode: "safe".to_string(),
+            enabled_skills: vec![],
+            node_id: String::new(),
+        })
+        .unwrap();
+
+    let mut init_meta = serde_json::Map::new();
+    init_meta.insert(
+        "childRollups".to_string(),
+        serde_json::json!([{
+            "childOrderId": "wo_child_1",
+            "childTitle": "IAM 子分支",
+            "status": "delivered",
+            "summary": "已完成 JWT 刷新与租户隔离",
+            "artifactCount": 3,
+            "deliveredAt": 1700000000.0
+        }]),
+    );
+    init_meta.insert(
+        "questionCards".to_string(),
+        serde_json::json!([{
+            "id": "qc_1",
+            "code": "Q1",
+            "title": "确认熔断阈值",
+            "originalProblem": "下游支付超时是按 200ms 还是 500ms 熔断？",
+            "initiatorName": "我",
+            "understood": true,
+            "agreed": false,
+            "decided": false,
+            "alignmentItems": [
+                {"id": "al_1", "title": "保留幂等重试键", "status": "confirmed"},
+                {"id": "al_2", "title": "确定超时阈值", "status": "pending"}
+            ],
+            "discussions": [
+                {
+                    "id": "dn_u1",
+                    "authorName": "我",
+                    "mode": "chief",
+                    "content": "@我的主管 200ms 会不会误伤冷启动请求？",
+                    "createdAt": 1700000001.0
+                }
+            ],
+            "createdAt": 1700000000.0
+        }]),
+    );
+
+    let order = svc
+        .create_order(&CreateWorkOrderInput {
+            title: "支付网关稳定性改造".to_string(),
+            brief: "实现幂等支付回调与熔断策略".to_string(),
+            approval_policy: ApprovalPolicy::Supervised,
+            execution_mode: "single_agent".to_string(),
+            task_meta: init_meta,
+            stages: vec![CreateWorkStageInput {
+                title: "回调实现".to_string(),
+                role_key: "execution".to_string(),
+                stage_kind: WorkStageKind::Produce,
+                units: vec![CreateWorkUnitInput {
+                    title: "支付回调专员".to_string(),
+                    driver_id: "knowledge_doc".to_string(),
+                    agent_id: String::new(),
+                    target_subdir: "services/payment".to_string(),
+                    spawn_spec: Some(DynamicSpawnSpec {
+                        name: "支付专员".to_string(),
+                        role_key: "execution".to_string(),
+                        specialty: "支付回调与熔断".to_string(),
+                        template_id: "tpl_backend_dev".to_string(),
+                        extra_prompt: String::new(),
+                        skills: vec![],
+                    }),
+                    ..Default::default()
+                }],
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+
+    // 1. `@我的主管` (empty target_agent_id) resolves strong planner, excluding local `builtin` router
+    let (chief_agent, is_chief) =
+        resolve_discussion_target_agent(&svc.agent_repo, &settings, &order, "").unwrap();
+    assert!(is_chief);
+    assert_eq!(chief_agent.id, strong_planner.id);
+
+    // 2. Explicit `@支付专员` resolves task-scoped ephemeral specialist seamlessly
+    let ephem_id = order.stages[0].units[0].agent_id.clone();
+    let (ephem_agent, is_chief_ephem) =
+        resolve_discussion_target_agent(&svc.agent_repo, &settings, &order, &ephem_id).unwrap();
+    assert!(!is_chief_ephem);
+    assert_eq!(ephem_agent.id, ephem_id);
+
+    // 3. Read-only prompts embed brief, rollup, linked doc, question card, and cited evidence
+    let doc = ProjectDoc {
+        id: 7,
+        root_workspace_id: String::new(),
+        parent_id: None,
+        node_type: "doc".to_string(),
+        sort_order: 0,
+        title: "支付超时规范".to_string(),
+        category: "contract".to_string(),
+        summary: String::new(),
+        content: "P99 冷启动耗时约 320ms，建议阈值不低于 500ms。".to_string(),
+        source_workspace_id: String::new(),
+        source_workspace_name: String::new(),
+        source_room_id: String::new(),
+        source_room_name: String::new(),
+        source_msg_id: None,
+        author_name: "user".to_string(),
+        version: 1,
+        status: "published".to_string(),
+        has_draft: false,
+        draft_parent_id: None,
+        draft_parent_set: false,
+        draft_title: String::new(),
+        draft_category: String::new(),
+        draft_summary: String::new(),
+        draft_content: String::new(),
+        draft_updated_at: 0.0,
+        created_at: 0.0,
+        updated_at: 0.0,
+    };
+    let (sys, usr) = build_order_discussion_prompts(
+        &order,
+        &chief_agent,
+        &[doc],
+        "qc_1",
+        "@我的主管 200ms 会不会误伤冷启动请求？",
+        "支付超时规范",
+        PromptLocale::ZhCn,
+    );
+    assert!(sys.contains("只读协作模式"));
+    assert!(sys.contains("严格守护架构边界与接口契约"));
+    assert!(usr.contains("已完成 JWT 刷新与租户隔离"));
+    assert!(usr.contains("P99 冷启动耗时约 320ms"));
+    assert!(usr.contains("确定超时阈值"));
+    assert!(usr.contains("支付超时规范"));
+
+    // 4. Simulate concurrent user edit while Agent was thinking, then append reply -> zero clobbering!
+    let mut concurrent_cards = order
+        .task_meta
+        .get("questionCards")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap();
+    concurrent_cards[0]
+        .as_object_mut()
+        .unwrap()
+        .get_mut("discussions")
+        .unwrap()
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "id": "dn_u2_concurrent",
+            "authorName": "我",
+            "mode": "participants",
+            "content": "补充：高峰期也会有偶发抖动",
+            "createdAt": 1700000005.0
+        }));
+    let mut patch = serde_json::Map::new();
+    patch.insert(
+        "questionCards".to_string(),
+        serde_json::Value::Array(concurrent_cards),
+    );
+    svc.work_repo
+        .update_order_meta(
+            &order.id,
+            &UpdateWorkOrderMetaInput {
+                task_meta_patch: Some(patch),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    let updated = append_agent_reply_to_question_cards(
+        &svc.work_repo,
+        &order.id,
+        "qc_1",
+        &chief_agent,
+        true,
+        "建议熔断阈值定为 500ms（避开 P99 320ms 冷启动抖动），并保持幂等重试键。",
+        "支付超时规范",
+        PromptLocale::ZhCn,
+    )
+    .unwrap();
+
+    let final_discussions = updated
+        .task_meta
+        .get("questionCards")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| arr.first())
+        .and_then(|c| c.get("discussions"))
+        .and_then(|v| v.as_array())
+        .unwrap();
+    assert_eq!(final_discussions.len(), 3);
+    assert_eq!(
+        final_discussions[1].get("id").and_then(|v| v.as_str()),
+        Some("dn_u2_concurrent")
+    );
+    assert_eq!(
+        final_discussions[2]
+            .get("authorAgentId")
+            .and_then(|v| v.as_str()),
+        Some(strong_planner.id.as_str())
+    );
+    assert_eq!(
+        final_discussions[2].get("mode").and_then(|v| v.as_str()),
+        Some("chief")
+    );
+    assert!(final_discussions[2]
+        .get("content")
+        .and_then(|v| v.as_str())
+        .unwrap()
+        .contains("500ms"));
+}

@@ -13,6 +13,10 @@ use tokio::task::AbortHandle;
 use crate::application::memory::{ExperienceDistiller, ProviderActivityHub};
 use crate::application::runtime_interaction_hub::RuntimeInteractionHub;
 use crate::application::work::handoff::ChatHandoffSink;
+use crate::application::work::order_discussion_service::run_order_agent_discussion;
+use crate::application::work::order_lifecycle::{
+    find_ready_dependent_orders, record_child_rollup_on_parent, WakeupAction,
+};
 use crate::application::work::plan_materializer::{
     build_dynamic_spawns_meta_patch, has_unfinished_predecessors, instantiate_ephemeral_specialist,
     materialize_plan_into_order,
@@ -31,9 +35,10 @@ use crate::domain::work::planner::{
     sanitize_relative_subdir, DynamicSpawnSpec, WorkPlanState, MAX_DYNAMIC_SPAWNS_PER_ORDER,
 };
 use crate::domain::work::{
-    CreateWorkOrderInput, DriverDetectionInfo, EffectLevel, IsolationMode, ReworkWorkOrderInput,
-    UpdateWorkOrderMetaInput, WorkOrder, WorkOrderStatus, WorkRosterSnapshot, WorkStageKind,
-    WorkStageStatus, WorkUnitStatus, WritePermissionRequest,
+    AskWorkOrderAgentInput, AskWorkOrderAgentResult, CreateWorkOrderInput, DriverDetectionInfo,
+    EffectLevel, IsolationMode, ReworkWorkOrderInput, UpdateWorkOrderMetaInput, WorkOrder,
+    WorkOrderStatus, WorkRosterSnapshot, WorkStageKind, WorkStageStatus, WorkUnitStatus,
+    WritePermissionRequest,
 };
 use crate::infra::work::drivers::direct_action::resolve_safe_additive_subdir;
 use crate::infra::local_runtime::sidecar::BuiltinSidecarManager;
@@ -651,7 +656,10 @@ impl WorkService {
 
         if init_status == WorkOrderStatus::Running {
             self.spawn_pipeline(order.id.clone(), None);
-        } else if order.stages.is_empty() && should_run_chief_planning(&order.execution_mode) {
+        } else if !waiting_on_deps
+            && order.stages.is_empty()
+            && should_run_chief_planning(&order.execution_mode)
+        {
             self.spawn_plan_order(order.id.clone());
         }
 
@@ -1453,7 +1461,80 @@ impl WorkService {
         let updated = self.get_order(order_id)?;
         self.emit_order_update(&updated);
         self.emit_orders_list();
+        self.on_order_terminal_settled(&updated);
         Ok(updated)
+    }
+
+    /// Post-settlement coordination hook triggered when an order reaches `Delivered` or `Cancelled`:
+    /// 1. When a child branch delivers, rolls up a distilled conclusion entry into its parent order;
+    /// 2. Wakes any queued downstream order whose `depends_on_order_ids` are now all satisfied.
+    pub(super) fn on_order_terminal_settled(&self, settled: &WorkOrder) {
+        let mut list_dirty = false;
+        if settled.status == WorkOrderStatus::Delivered {
+            if let Ok(Some(updated_parent)) =
+                record_child_rollup_on_parent(&self.work_repo, settled)
+            {
+                self.emit_order_update(&updated_parent);
+                list_dirty = true;
+            }
+        }
+        if let Ok(ready_list) = find_ready_dependent_orders(&self.work_repo, &settled.id) {
+            for (dep_order, action) in ready_list {
+                if self.is_source_room_dissolved(&dep_order.source_room_id) {
+                    continue;
+                }
+                match action {
+                    WakeupAction::LaunchPipeline => {
+                        if self
+                            .work_repo
+                            .update_order_state(
+                                &dep_order.id,
+                                &WorkOrderStatus::Running,
+                                0,
+                                dep_order.rework_count,
+                                None,
+                            )
+                            .is_ok()
+                        {
+                            if let Ok(fresh) = self.get_order(&dep_order.id) {
+                                self.emit_order_update(&fresh);
+                                list_dirty = true;
+                            }
+                            self.spawn_pipeline(dep_order.id, None);
+                        }
+                    }
+                    WakeupAction::PlanAndLaunch => {
+                        self.spawn_plan_order(dep_order.id);
+                    }
+                }
+            }
+        }
+        if list_dirty {
+            self.emit_orders_list();
+        }
+    }
+
+    /// Invoke a real read-only backend Agent (explicit permanent/ephemeral Agent or strong Chief)
+    /// from the L1 task sidebar `@mention` composer and persist its reply onto the QuestionCard.
+    pub async fn ask_order_agent(
+        &self,
+        input: &AskWorkOrderAgentInput,
+    ) -> AppResult<AskWorkOrderAgentResult> {
+        let svc = self.clone();
+        run_order_agent_discussion(
+            input,
+            &self.agent_repo,
+            &self.work_repo,
+            &self.ws_repo,
+            &self.doc_repo,
+            &self.settings_repo,
+            &self.sidecar,
+            self.paths.runtime_dir.clone(),
+            move |updated| {
+                svc.emit_order_update(updated);
+            },
+        )
+        .await
     }
 
     pub fn delete_order(&self, order_id: &str) -> AppResult<bool> {

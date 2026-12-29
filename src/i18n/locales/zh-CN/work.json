@@ -617,7 +617,11 @@
     "cardPlanFailedBadge": "规划失败",
     "cardPlanFailedFallback": "未能生成有效的分工方案，请检查已配置的强模型智能体后重试。",
     "retryPlanBtn": "重新规划 ›",
-    "retryingPlanBtn": "重新规划中…"
+    "retryingPlanBtn": "重新规划中…",
+    "childRollupLabel": "回流结论",
+    "childRollupArtifacts": "{{count}} 项产物",
+    "agentReplyingStatus": "正在等待 {{name}} 结合任务上下文只读核实回复…",
+    "mentionEphemeralAgentSub": "任务补位"
   },
   "obs": {
     "roundBadge": "第 {{round}} 轮",

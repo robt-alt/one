@@ -361,6 +361,21 @@ export interface WorkDeliveryResult {
   unit_summaries: string[];
 }
 
+export interface AskWorkOrderAgentInput {
+  order_id: string;
+  question_id?: string;
+  target_agent_id?: string;
+  prompt: string;
+  evidence_ref?: string;
+}
+
+export interface AskWorkOrderAgentResult {
+  order: WorkOrder;
+  replyAgentId: string;
+  replyAgentName: string;
+  replyContent: string;
+}
+
 export interface LiveWorkUnitProgress {
   order_id: string;
   unit_id: string;

@@ -14,6 +14,8 @@ import type {
   AppSettings,
   AppUpdateState,
   ArtifactPreview,
+  AskWorkOrderAgentInput,
+  AskWorkOrderAgentResult,
   Attachment,
   BootstrapPayload,
   CreateMilestoneInput,
@@ -1042,6 +1044,8 @@ export const ipc = {
     }),
   planWorkOrder: (orderId: string) =>
     call<WorkOrder>("cmd_plan_work_order", { orderId }),
+  askWorkOrderAgent: (input: AskWorkOrderAgentInput) =>
+    call<AskWorkOrderAgentResult>("cmd_ask_work_order_agent", { input }),
   quickLaunchWorkOrder: (input: QuickLaunchWorkOrderInput) =>
     call<WorkOrder>("cmd_quick_launch_work_order", { input }),
   approveWorkOrder: (orderId: string) =>

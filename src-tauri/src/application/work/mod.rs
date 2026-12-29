@@ -1,4 +1,6 @@
 pub mod handoff;
+pub mod order_discussion_service;
+pub mod order_lifecycle;
 pub mod plan_materializer;
 pub mod planner_service;
 pub mod prompt_builder;
