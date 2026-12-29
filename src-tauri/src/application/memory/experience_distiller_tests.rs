@@ -186,17 +186,56 @@ fn rework_distillation_triggers_only_when_changes_requested_reviews_exist() {
     assert_eq!(list[0].source_kind, "critique");
     assert_eq!(list[0].root_workspace_id, "ws_default");
     assert!(
-        VaultRepo::new(db)
+        VaultRepo::new(db.clone())
             .has_evidence_for_work_order("wo_rework")
             .unwrap(),
         "DB idempotency guard must detect previously distilled work order after restart"
     );
 
+    // Policy-aware rework distillation honors `off` (0) -> `review` (pending) -> `auto_save` (approved)
+    let settings_repo = SettingsRepo::new(db.clone());
+    let order_off = make_order("wo_rework_off", "changes_requested");
+    assert_eq!(
+        distiller.auto_distill_rework_rule_only(
+            &order_off,
+            &["关闭模式下返工不应生成任何自动提炼经验记录，必须跳过。".to_string()],
+        ),
+        0
+    );
+
+    settings_repo
+        .update(
+            &crate::domain::settings::UpdateSettingsInput {
+                auto_distill_experience_mode: Some("auto_save".to_string()),
+                ..Default::default()
+            },
+            "",
+        )
+        .unwrap();
+    let mut order_auto = make_order("wo_rework_auto", "changes_requested");
+    order_auto.title = "优化图片压缩管线".to_string();
+    assert_eq!(
+        distiller.auto_distill_rework_rule_only(
+            &order_auto,
+            &["WebP 透明通道编码前必须做颜色边界预乘，防止半透明边缘出现黑边。".to_string()],
+        ),
+        1
+    );
+    let after_auto = VaultRepo::new(db).list_memories(None, None, false).unwrap();
+    let auto_item = after_auto
+        .iter()
+        .find(|m| m.title.contains("优化图片压缩管线"))
+        .expect("auto_save rework lesson persisted");
+    assert_eq!(auto_item.status, "approved");
+    assert!(auto_item.enabled);
+
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
-fn v1_disables_automatic_experience_distillation_while_keeping_user_triggered_proposals() {
+fn auto_distill_experience_mode_respects_off_review_and_auto_save_settings() {
+    use crate::domain::settings::UpdateSettingsInput;
+
     let dir = std::env::temp_dir().join(format!("one-v1-manual-exp-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     let paths = AppPaths::from_data_dir(dir.clone());
@@ -205,22 +244,22 @@ fn v1_disables_automatic_experience_distillation_while_keeping_user_triggered_pr
     let bus = Arc::new(DummyBus::default());
     let sidecar = BuiltinSidecarManager::new(paths);
     let distiller = ExperienceDistiller::new(db.clone(), sidecar, bus);
+    let settings_repo = SettingsRepo::new(db.clone());
+    let vault_repo = VaultRepo::new(db.clone());
 
-    assert!(!AUTO_DISTILL_EXPERIENCES_ENABLED);
+    // 1. Default mode is `"off"`: background piggyback lessons are skipped,
+    //    while explicit user-triggered proposals (`propose_learning`) still land in pending review.
+    assert_eq!(distiller.auto_distill_mode(), "off");
     let piggyback = vec![PiggybackLesson {
-        title: "自动阶段报告不应入队".to_string(),
-        content: "第一版关闭阶段报告自动顺带提炼经验。".to_string(),
+        title: "自动阶段报告默认不入队".to_string(),
+        content: "当自动提炼开关处于关闭状态时不应自动入库。".to_string(),
     }];
     assert_eq!(
         distiller.ingest_piggyback_lessons("r1", "测试群", "ws_default", 10, &piggyback),
         0
     );
-    assert!(VaultRepo::new(db.clone())
-        .list_memories(None, None, false)
-        .unwrap()
-        .is_empty());
+    assert!(vault_repo.list_memories(None, None, false).unwrap().is_empty());
 
-    // User explicitly asks an agent in chat -> `propose_learning` / `[LEARN]` still lands in pending review.
     let proposals = vec![(
         "对账公式必须覆盖所有分流出口".to_string(),
         "接收总数必须等于唯一有效数 + 重复数 + 无效隔离数，避免容错被误判为漏拉。".to_string(),
@@ -229,10 +268,63 @@ fn v1_disables_automatic_experience_distillation_while_keeping_user_triggered_pr
         distiller.ingest_agent_proposals("r1", "测试群", "ws_default", 11, &proposals),
         1
     );
-    let list = VaultRepo::new(db).list_memories(None, None, false).unwrap();
+    let list = vault_repo.list_memories(None, None, false).unwrap();
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].status, "pending");
     assert_eq!(list[0].source_kind, "agent_proposal");
+
+    // 2. Switch mode to `"review"`: automatic piggyback distillation creates `pending` memories for confirmation.
+    settings_repo
+        .update(
+            &UpdateSettingsInput {
+                auto_distill_experience_mode: Some("review".to_string()),
+                ..Default::default()
+            },
+            "",
+        )
+        .unwrap();
+    assert_eq!(distiller.auto_distill_mode(), "review");
+    let review_lessons = vec![PiggybackLesson {
+        title: "异步队列回调必须带取消令牌".to_string(),
+        content: "后台异步任务在取消后禁止继续写回旧状态，避免竞态污染。".to_string(),
+    }];
+    assert_eq!(
+        distiller.ingest_piggyback_lessons("r1", "测试群", "ws_default", 12, &review_lessons),
+        1
+    );
+    let list_review = vault_repo.list_memories(None, None, false).unwrap();
+    let review_mem = list_review
+        .iter()
+        .find(|m| m.title == "异步队列回调必须带取消令牌")
+        .expect("review lesson created");
+    assert_eq!(review_mem.status, "pending");
+
+    // 3. Switch mode to `"auto_save"`: automatic distillation saves directly as `approved` & active.
+    settings_repo
+        .update(
+            &UpdateSettingsInput {
+                auto_distill_experience_mode: Some("auto_save".to_string()),
+                ..Default::default()
+            },
+            "",
+        )
+        .unwrap();
+    assert_eq!(distiller.auto_distill_mode(), "auto_save");
+    let auto_lessons = vec![PiggybackLesson {
+        title: "流式解析前先做 UTF-8 边界缓冲".to_string(),
+        content: "按字节分片读取 stdout 时必须保留跨片不完整多字节字符，防止中文截断乱码。".to_string(),
+    }];
+    assert_eq!(
+        distiller.ingest_piggyback_lessons("r1", "测试群", "ws_default", 13, &auto_lessons),
+        1
+    );
+    let list_auto = vault_repo.list_memories(None, None, false).unwrap();
+    let auto_mem = list_auto
+        .iter()
+        .find(|m| m.title == "流式解析前先做 UTF-8 边界缓冲")
+        .expect("auto_save lesson created");
+    assert_eq!(auto_mem.status, "approved");
+    assert!(auto_mem.enabled);
 
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -432,6 +432,7 @@ export const INITIAL_SETTINGS: AppSettings = {
   user_avatar_url: "",
   default_user_nickname: "",
   work_autonomy_policy: "gate_start_and_deliver",
+  auto_distill_experience_mode: "off",
   acp_agents: [],
   provider_configs: {},
 };

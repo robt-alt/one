@@ -284,6 +284,31 @@ impl VaultRepo {
         tags: &[String],
         evidence: &MemoryEvidenceRef,
     ) -> AppResult<Memory> {
+        self.create_candidate_for_agent(
+            root_workspace_id,
+            target_agent_id,
+            title,
+            content,
+            source_kind,
+            "pending",
+            tags,
+            evidence,
+        )
+    }
+
+    /// Create a distilled experience candidate with explicit initial status (`"pending"` or `"approved"`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_candidate_for_agent(
+        &self,
+        root_workspace_id: &str,
+        target_agent_id: Option<&str>,
+        title: &str,
+        content: &str,
+        source_kind: &str,
+        initial_status: &str,
+        tags: &[String],
+        evidence: &MemoryEvidenceRef,
+    ) -> AppResult<Memory> {
         let ts = now_epoch();
         let id = uid("mem");
         let root_ws = root_workspace_id.trim();
@@ -299,6 +324,7 @@ impl VaultRepo {
             "project"
         };
         let clean_source = normalize_source_kind(source_kind);
+        let clean_status = normalize_status(initial_status);
         let tags_json = serde_json::to_string(tags)?;
         let refs_json = serde_json::to_string(&vec![evidence])?;
         let source_room = if evidence.room_id.trim().is_empty() {
@@ -315,13 +341,14 @@ impl VaultRepo {
                     evidence_count, evidence_refs_json,
                     title, content, source_room_id, source_msg_id,
                     tags_json, enabled, created_at, updated_at
-                ) VALUES (?1, ?2, ?3, ?4, 'pending', ?5, 1, ?6, ?7, ?8, ?9, ?10, ?11, 1, ?12, ?12)
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8, ?9, ?10, ?11, ?12, 1, ?13, ?13)
                 "#,
                 params![
                     id,
                     scope,
                     clean_agent_id,
                     root_ws,
+                    clean_status,
                     clean_source,
                     refs_json,
                     title.trim(),
@@ -333,7 +360,7 @@ impl VaultRepo {
                 ],
             )?;
         }
-        Ok(self.get_memory(&id)?.expect("pending memory just inserted"))
+        Ok(self.get_memory(&id)?.expect("distilled memory just inserted"))
     }
 
     /// Increment `evidence_count` and append a deduplicated evidence reference onto an existing
@@ -530,6 +557,23 @@ impl VaultRepo {
         self.get_memory(mem_id)
     }
 
+    pub fn set_memory_linked_skill(
+        &self,
+        mem_id: &str,
+        skill_id: &str,
+        skill_name: &str,
+    ) -> AppResult<Option<Memory>> {
+        let ts = now_epoch();
+        {
+            let conn = self.db.lock();
+            conn.execute(
+                "UPDATE memories SET linked_skill_id = ?1, linked_skill_name = ?2, updated_at = ?3 WHERE id = ?4",
+                params![skill_id.trim(), skill_name.trim(), ts, mem_id],
+            )?;
+        }
+        self.get_memory(mem_id)
+    }
+
     pub fn delete_memory(&self, mem_id: &str) -> AppResult<bool> {
         let conn = self.db.lock();
         let n = conn.execute("DELETE FROM memories WHERE id = ?1", params![mem_id])?;
@@ -628,6 +672,12 @@ impl VaultRepo {
                 "UPDATE skills SET name = ?1, description = ?2, instructions = ?3, enabled = ?4, updated_at = ?5 WHERE id = ?6",
                 params![name, description, instructions, if enabled { 1 } else { 0 }, ts, skill_id],
             )?;
+            if name != existing.name {
+                let _ = conn.execute(
+                    "UPDATE memories SET linked_skill_name = ?1 WHERE linked_skill_id = ?2",
+                    params![name, skill_id],
+                );
+            }
         }
         self.get_skill(skill_id)
     }
@@ -635,6 +685,12 @@ impl VaultRepo {
     pub fn delete_skill(&self, skill_id: &str) -> AppResult<bool> {
         let conn = self.db.lock();
         let n = conn.execute("DELETE FROM skills WHERE id = ?1", params![skill_id])?;
+        if n > 0 {
+            let _ = conn.execute(
+                "UPDATE memories SET linked_skill_id = '', linked_skill_name = '' WHERE linked_skill_id = ?1",
+                params![skill_id],
+            );
+        }
         Ok(n > 0)
     }
 }

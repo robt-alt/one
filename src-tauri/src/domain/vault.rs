@@ -59,6 +59,11 @@ pub struct Memory {
     pub source_room_id: Option<String>,
     pub source_msg_id: Option<i64>,
     pub tags: Vec<String>,
+    /// Optional Skill ID & display name when this experience has been written back into a reusable Skill.
+    #[serde(default)]
+    pub linked_skill_id: String,
+    #[serde(default)]
+    pub linked_skill_name: String,
     pub enabled: bool,
     pub created_at: f64,
     pub updated_at: f64,
@@ -342,6 +347,78 @@ pub struct UpdateSkillInput {
     pub description: Option<String>,
     pub instructions: Option<String>,
     pub enabled: Option<bool>,
+}
+
+/// Request payload to write an Experience (`Memory`) into a reusable `Skill`
+/// (either appending into an existing Skill or creating a new Skill), optionally
+/// approving the memory and ensuring the owning agent's explicit skill allowlist includes it.
+#[derive(Debug, Clone, Deserialize)]
+pub struct AdoptMemoryToSkillInput {
+    pub mem_id: String,
+    /// Optional review action (`"approve_agent" | "approve_project" | "approve_global"`).
+    /// When omitted on a `pending` memory, automatically inferred from `agent_id` / `root_workspace_id`.
+    #[serde(default)]
+    pub review_action: Option<String>,
+    #[serde(default)]
+    pub root_workspace_id: Option<String>,
+    /// Existing Skill ID to append into (mutually preferred over `new_skill_name`).
+    #[serde(default)]
+    pub skill_id: Option<String>,
+    /// Name for a newly created Skill when `skill_id` is omitted or empty.
+    #[serde(default)]
+    pub new_skill_name: Option<String>,
+    #[serde(default)]
+    pub new_skill_description: Option<String>,
+    /// Optional edited Markdown block to append; defaults to formatted memory title + content.
+    #[serde(default)]
+    pub rule_markdown: Option<String>,
+    /// When true and the memory has an `agent_id` with an explicit skill allowlist, add the Skill ID to it.
+    #[serde(default = "default_true")]
+    pub bind_agent: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AdoptMemoryToSkillResult {
+    pub memory: Memory,
+    pub skill: Skill,
+    pub agent_updated: bool,
+}
+
+/// Format an experience item into a clean, self-contained Markdown rule section suitable
+/// for appending into a Skill's `instructions`.
+pub fn format_memory_skill_entry(
+    title: &str,
+    content: &str,
+    custom_markdown: Option<&str>,
+) -> String {
+    if let Some(raw) = custom_markdown.map(str::trim).filter(|s| !s.is_empty()) {
+        return raw.to_string();
+    }
+    let clean_title = title.trim();
+    let clean_content = content.trim();
+    if clean_title.is_empty() {
+        clean_content.to_string()
+    } else if clean_content.is_empty() {
+        format!("### {clean_title}")
+    } else {
+        format!("### {clean_title}\n{clean_content}")
+    }
+}
+
+/// Idempotently append a formatted experience rule entry onto an existing Skill's instructions.
+pub fn append_memory_entry_to_skill(existing_instructions: &str, entry: &str) -> String {
+    let base = existing_instructions.trim();
+    let block = entry.trim();
+    if block.is_empty() {
+        return base.to_string();
+    }
+    if base.is_empty() {
+        return block.to_string();
+    }
+    if base.contains(block) {
+        return base.to_string();
+    }
+    format!("{base}\n\n{block}")
 }
 
 #[cfg(test)]

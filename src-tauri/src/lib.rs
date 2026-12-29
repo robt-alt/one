@@ -279,6 +279,7 @@ pub fn run() {
             ipc::vault::cmd_create_memory,
             ipc::vault::cmd_update_memory,
             ipc::vault::cmd_review_memory,
+            ipc::vault::cmd_adopt_memory_to_skill,
             ipc::vault::cmd_delete_memory,
             ipc::vault::cmd_list_skills,
             ipc::vault::cmd_create_skill,

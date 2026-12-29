@@ -17,7 +17,8 @@ use crate::domain::room_doc::{CreateRoomDocInput, PromoteRoomDocInput, UpdateRoo
 use crate::domain::runtime_interaction::RuntimeInteractionResponse;
 use crate::domain::settings::{ProviderUserConfig, UpdateSettingsInput};
 use crate::domain::vault::{
-    CreateMemoryInput, CreateSkillInput, UpdateMemoryInput, UpdateSkillInput,
+    AdoptMemoryToSkillInput, CreateMemoryInput, CreateSkillInput, UpdateMemoryInput,
+    UpdateSkillInput,
 };
 use crate::domain::work::{
     CreateWorkOrderInput, DeliverWorkOrderInput, QuickLaunchWorkOrderInput, ReworkWorkOrderInput,
@@ -710,6 +711,11 @@ pub async fn dispatch(
                 run_blocking(move || svc.review_memory(&mem_id, &action, root_ws.as_deref()))
                     .await?,
             )
+        }
+        "cmd_adopt_memory_to_skill" => {
+            let input: AdoptMemoryToSkillInput = req_typed(&args, "input", "input")?;
+            let svc = services.vault.clone();
+            to_val(run_blocking(move || svc.adopt_memory_to_skill(&input)).await?)
         }
         "cmd_delete_memory" => {
             let mem_id = req_str(&args, "memId", "mem_id")?;

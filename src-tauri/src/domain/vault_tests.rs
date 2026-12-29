@@ -15,6 +15,8 @@ fn mk_mem(id: &str, status: &str, title: &str, content: &str) -> Memory {
         source_room_id: None,
         source_msg_id: None,
         tags: vec![],
+        linked_skill_id: String::new(),
+        linked_skill_name: String::new(),
         enabled: status == "approved",
         created_at: 100.0,
         updated_at: 100.0,

@@ -20,7 +20,7 @@ use crate::application::memory::{cleanup_disposable_cli_session, spawn_memory_ta
 use crate::domain::agent::role_label;
 use crate::domain::journal::PiggybackLesson;
 use crate::domain::orchestration::prompt_templates::{render_template, PromptId, PromptLocale};
-use crate::domain::settings::AppSettings;
+use crate::domain::settings::{normalize_auto_distill_experience_mode, AppSettings};
 use crate::domain::vault::{
     build_rule_based_rework_lesson, evaluate_memory_dedup, parse_distilled_lessons_output,
     DistilledLesson, Memory, MemoryDedupDecision, MemoryEvidenceRef,
@@ -49,14 +49,10 @@ use crate::shared::time::now_epoch;
 
 const DISTILL_TIMEOUT_SECS: u64 = 40;
 
-/// V1 policy: disable background automatic experience distillation (Workbench rework & Stage
-/// Report piggyback). Experiences are only captured when explicitly requested by the user
-/// (e.g. asking a member in chat via `propose_learning` / `[LEARN]`, or manually adding one).
-pub const AUTO_DISTILL_EXPERIENCES_ENABLED: bool = false;
-
 #[derive(Debug, Clone)]
 pub enum ExperienceIngestOutcome {
     CreatedPending(Memory),
+    CreatedApproved(Memory),
     ReinforcedExisting(Memory),
     BlockedByDismissed(String),
     SkippedTrivial,
@@ -94,6 +90,18 @@ impl ExperienceDistiller {
             distilled_orders: Arc::new(Mutex::new(HashSet::new())),
             promoting_agents: Arc::new(Mutex::new(HashSet::new())),
         }
+    }
+
+    /// Read the user's configured background experience distillation policy:
+    /// `"off"` (disabled), `"review"` (distill into pending review queue), or `"auto_save"`
+    /// (distill and auto-approve directly into active experiences).
+    pub fn auto_distill_mode(&self) -> &'static str {
+        let raw = self
+            .settings_repo
+            .get(&default_workspace_dir())
+            .map(|s| s.auto_distill_experience_mode)
+            .unwrap_or_else(|_| "off".to_string());
+        normalize_auto_distill_experience_mode(&raw)
     }
 
     /// Resolve a room's owning root project workspace ID (or `""` if none).
@@ -146,6 +154,30 @@ impl ExperienceDistiller {
         tags: &[String],
         evidence: &MemoryEvidenceRef,
     ) -> AppResult<ExperienceIngestOutcome> {
+        self.ingest_candidate_for_agent_with_status(
+            root_workspace_id,
+            target_agent_id,
+            title,
+            content,
+            source_kind,
+            "pending",
+            tags,
+            evidence,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn ingest_candidate_for_agent_with_status(
+        &self,
+        root_workspace_id: &str,
+        target_agent_id: Option<&str>,
+        title: &str,
+        content: &str,
+        source_kind: &str,
+        initial_status: &str,
+        tags: &[String],
+        evidence: &MemoryEvidenceRef,
+    ) -> AppResult<ExperienceIngestOutcome> {
         let clean_title = take_chars(title.trim(), 72);
         let clean_content = take_chars(content.trim(), 420);
         if clean_title.chars().count() < 4 || clean_content.chars().count() < 10 {
@@ -179,17 +211,24 @@ impl ExperienceDistiller {
                 Ok(ExperienceIngestOutcome::SkippedTrivial)
             }
             MemoryDedupDecision::InsertNewPending => {
-                let created = self.vault_repo.create_pending_candidate_for_agent(
+                let target_status = if initial_status == "approved" {
+                    "approved"
+                } else {
+                    "pending"
+                };
+                let created = self.vault_repo.create_candidate_for_agent(
                     root_workspace_id,
                     target_agent_id,
                     &clean_title,
                     &clean_content,
                     source_kind,
+                    target_status,
                     tags,
                     evidence,
                 )?;
                 tracing::info!(
-                    "[memory:distill] created pending experience {} ({}, scope={}, agent={:?}) for root_ws={}",
+                    "[memory:distill] created {} experience {} ({}, scope={}, agent={:?}) for root_ws={}",
+                    created.status,
                     created.id,
                     created.source_kind,
                     created.scope,
@@ -197,7 +236,11 @@ impl ExperienceDistiller {
                     created.root_workspace_id
                 );
                 self.emit_memory_updates(&evidence.room_id);
-                Ok(ExperienceIngestOutcome::CreatedPending(created))
+                if created.status == "approved" {
+                    Ok(ExperienceIngestOutcome::CreatedApproved(created))
+                } else {
+                    Ok(ExperienceIngestOutcome::CreatedPending(created))
+                }
             }
         }
     }
@@ -211,9 +254,15 @@ impl ExperienceDistiller {
         msg_id: i64,
         lessons: &[PiggybackLesson],
     ) -> usize {
-        if !AUTO_DISTILL_EXPERIENCES_ENABLED {
+        let mode = self.auto_distill_mode();
+        if mode == "off" {
             return 0;
         }
+        let target_status = if mode == "auto_save" {
+            "approved"
+        } else {
+            "pending"
+        };
         let mut accepted = 0usize;
         for item in lessons.iter().take(3) {
             let ev = MemoryEvidenceRef {
@@ -226,12 +275,15 @@ impl ExperienceDistiller {
             };
             if let Ok(
                 ExperienceIngestOutcome::CreatedPending(_)
+                | ExperienceIngestOutcome::CreatedApproved(_)
                 | ExperienceIngestOutcome::ReinforcedExisting(_),
-            ) = self.ingest_candidate(
+            ) = self.ingest_candidate_for_agent_with_status(
                 root_workspace_id,
+                None,
                 &item.title,
                 &item.content,
                 "critique",
+                target_status,
                 &[],
                 &ev,
             ) {
@@ -280,9 +332,11 @@ impl ExperienceDistiller {
     /// Path ①: Fire-and-forget experience distillation after a Workbench WorkOrder that experienced
     /// review change requests (`changes_requested`) successfully completes rework verification or delivery.
     pub fn spawn_distill_from_verified_rework(&self, order: WorkOrder) {
-        if !AUTO_DISTILL_EXPERIENCES_ENABLED {
+        let mode = self.auto_distill_mode();
+        if mode == "off" {
             return;
         }
+        let auto_approve = mode == "auto_save";
         let critique_notes = collect_rework_critiques(&order);
         if critique_notes.is_empty() {
             return;
@@ -306,11 +360,18 @@ impl ExperienceDistiller {
 
         let distiller = self.clone();
         spawn_memory_task(async move {
-            distiller.run_rework_distillation(order, critique_notes).await;
+            distiller
+                .run_rework_distillation(order, critique_notes, auto_approve)
+                .await;
         });
     }
 
-    async fn run_rework_distillation(&self, order: WorkOrder, critique_notes: Vec<String>) {
+    async fn run_rework_distillation(
+        &self,
+        order: WorkOrder,
+        critique_notes: Vec<String>,
+        auto_approve: bool,
+    ) {
         let (resolved_ws_id, room_name) = self.resolve_room_root_workspace(&order.source_room_id);
         let root_ws_id = if resolved_ws_id.is_empty() {
             order.root_workspace_id.clone()
@@ -449,16 +510,40 @@ impl ExperienceDistiller {
             snippet: take_chars(&order.title, 80),
             recorded_at: now_epoch(),
         };
+        let target_status = if auto_approve { "approved" } else { "pending" };
         for lesson in lessons {
-            let _ = self.ingest_candidate(
+            let _ = self.ingest_candidate_for_agent_with_status(
                 &root_ws_id,
+                None,
                 &lesson.title,
                 &lesson.content,
                 "critique",
+                target_status,
                 &lesson.tags,
                 &ev,
             );
         }
+    }
+
+    /// Policy-aware synchronous rule-only rework distillation (honors `off` / `review` / `auto_save`).
+    pub fn auto_distill_rework_rule_only(
+        &self,
+        order: &WorkOrder,
+        critique_notes: &[String],
+    ) -> usize {
+        let mode = self.auto_distill_mode();
+        if mode == "off" {
+            return 0;
+        }
+        self.distill_rework_rule_only_with_status(
+            order,
+            critique_notes,
+            if mode == "auto_save" {
+                "approved"
+            } else {
+                "pending"
+            },
+        )
     }
 
     /// Deterministic rule-only ingestion path (used when no Tokio runtime is active, e.g. unit tests).
@@ -466,6 +551,15 @@ impl ExperienceDistiller {
         &self,
         order: &WorkOrder,
         critique_notes: &[String],
+    ) -> usize {
+        self.distill_rework_rule_only_with_status(order, critique_notes, "pending")
+    }
+
+    fn distill_rework_rule_only_with_status(
+        &self,
+        order: &WorkOrder,
+        critique_notes: &[String],
+        initial_status: &str,
     ) -> usize {
         let (resolved_ws_id, room_name) = self.resolve_room_root_workspace(&order.source_room_id);
         let root_ws_id = if resolved_ws_id.is_empty() {
@@ -490,16 +584,19 @@ impl ExperienceDistiller {
             snippet: take_chars(&order.title, 80),
             recorded_at: now_epoch(),
         };
-        match self.ingest_candidate(
+        match self.ingest_candidate_for_agent_with_status(
             &root_ws_id,
+            None,
             &lesson.title,
             &lesson.content,
             "critique",
+            initial_status,
             &lesson.tags,
             &ev,
         ) {
             Ok(
                 ExperienceIngestOutcome::CreatedPending(_)
+                | ExperienceIngestOutcome::CreatedApproved(_)
                 | ExperienceIngestOutcome::ReinforcedExisting(_),
             ) => 1,
             _ => 0,
@@ -868,11 +965,12 @@ impl ExperienceDistiller {
             )
             .ok()?;
         let miss_ids: Vec<String> = misses.iter().map(|m| m.id.clone()).collect();
-        match &outcome {
-            ExperienceIngestOutcome::CreatedPending(m)
-            | ExperienceIngestOutcome::ReinforcedExisting(m) => {
-                let _ = self.calibration_repo.mark_promoted(&miss_ids, &m.id);
-            }
+            match &outcome {
+                ExperienceIngestOutcome::CreatedPending(m)
+                | ExperienceIngestOutcome::CreatedApproved(m)
+                | ExperienceIngestOutcome::ReinforcedExisting(m) => {
+                    let _ = self.calibration_repo.mark_promoted(&miss_ids, &m.id);
+                }
             ExperienceIngestOutcome::BlockedByDismissed(id) => {
                 let _ = self
                     .calibration_repo

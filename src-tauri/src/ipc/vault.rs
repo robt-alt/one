@@ -2,7 +2,8 @@ use tauri::State;
 
 use crate::application::AppServices;
 use crate::domain::vault::{
-    CreateMemoryInput, CreateSkillInput, Memory, Skill, UpdateMemoryInput, UpdateSkillInput,
+    AdoptMemoryToSkillInput, AdoptMemoryToSkillResult, CreateMemoryInput, CreateSkillInput, Memory,
+    Skill, UpdateMemoryInput, UpdateSkillInput,
 };
 use crate::ipc::run_blocking;
 use crate::shared::error::AppResult;
@@ -45,6 +46,15 @@ pub async fn cmd_review_memory(
 ) -> AppResult<Memory> {
     let svc = services.vault.clone();
     run_blocking(move || svc.review_memory(&mem_id, &action, root_workspace_id.as_deref())).await
+}
+
+#[tauri::command]
+pub async fn cmd_adopt_memory_to_skill(
+    services: State<'_, AppServices>,
+    input: AdoptMemoryToSkillInput,
+) -> AppResult<AdoptMemoryToSkillResult> {
+    let svc = services.vault.clone();
+    run_blocking(move || svc.adopt_memory_to_skill(&input)).await
 }
 
 #[tauri::command]

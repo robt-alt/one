@@ -9,6 +9,8 @@ import {
 } from "@/shared/api/runtimeEnv";
 import type {
   AcceptProjectDocProposalResult,
+  AdoptMemoryToSkillInput,
+  AdoptMemoryToSkillResult,
   Agent,
   AgentIdentityTemplate,
   AgentJournal,
@@ -948,6 +950,8 @@ export const ipc = {
       action,
       rootWorkspaceId: rootWorkspaceId || null,
     }),
+  adoptMemoryToSkill: (input: AdoptMemoryToSkillInput) =>
+    call<AdoptMemoryToSkillResult>("cmd_adopt_memory_to_skill", { input }),
   deleteMemory: (memId: string) => call<boolean>("cmd_delete_memory", { memId }),
   listSkills: () => call<Skill[]>("cmd_list_skills"),
   createSkill: (input: Record<string, unknown>) => call<Skill>("cmd_create_skill", { input }),

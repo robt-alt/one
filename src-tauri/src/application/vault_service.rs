@@ -1,22 +1,27 @@
 use std::sync::Arc;
 
+use crate::domain::agent::UpdateAgentInput;
 use crate::domain::vault::{
-    CreateMemoryInput, CreateSkillInput, Memory, Skill, UpdateMemoryInput, UpdateSkillInput,
+    append_memory_entry_to_skill, format_memory_skill_entry, AdoptMemoryToSkillInput,
+    AdoptMemoryToSkillResult, CreateMemoryInput, CreateSkillInput, Memory, Skill,
+    UpdateMemoryInput, UpdateSkillInput,
 };
-use crate::infra::sqlite::{vault_repo::VaultRepo, Database};
+use crate::infra::sqlite::{agent_repo::AgentRepo, vault_repo::VaultRepo, Database};
 use crate::shared::error::{AppError, AppResult};
 use crate::shared::events::{DomainEvent, EventBus};
 
 #[derive(Clone)]
 pub struct VaultService {
     repo: VaultRepo,
+    agent_repo: AgentRepo,
     events: Arc<dyn EventBus>,
 }
 
 impl VaultService {
     pub fn new(db: Database, events: Arc<dyn EventBus>) -> Self {
         Self {
-            repo: VaultRepo::new(db),
+            repo: VaultRepo::new(db.clone()),
+            agent_repo: AgentRepo::new(db),
             events,
         }
     }
@@ -97,6 +102,7 @@ impl VaultService {
             .update_skill(skill_id, patch)?
             .ok_or_else(|| AppError::not_found("vault.skill_not_found"))?;
         self.events.emit(DomainEvent::SkillsChanged {});
+        self.events.emit(DomainEvent::MemoriesChanged {});
         Ok(updated)
     }
 
@@ -105,6 +111,156 @@ impl VaultService {
             return Err(AppError::not_found("vault.skill_not_found"));
         }
         self.events.emit(DomainEvent::SkillsChanged {});
+        self.events.emit(DomainEvent::MemoriesChanged {});
         Ok(())
     }
+
+    /// Atomically write an experience (`Memory`) into a reusable `Skill` (appending to an existing
+    /// Skill or creating a new one), approve the memory if pending, link `linked_skill_id`/`linked_skill_name`,
+    /// and add the Skill to the owning agent's explicit `enabled_skills` allowlist when present.
+    pub fn adopt_memory_to_skill(
+        &self,
+        input: &AdoptMemoryToSkillInput,
+    ) -> AppResult<AdoptMemoryToSkillResult> {
+        let mem = self
+            .repo
+            .get_memory(input.mem_id.trim())?
+            .ok_or_else(|| AppError::not_found("vault.memory_not_found"))?;
+
+        let entry = format_memory_skill_entry(
+            &mem.title,
+            &mem.content,
+            input.rule_markdown.as_deref(),
+        );
+        if entry.trim().is_empty() {
+            return Err(AppError::invalid("vault.memory_fields_required"));
+        }
+
+        let target_skill_id = input
+            .skill_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let skill = if let Some(sid) = target_skill_id {
+            let existing_skill = self
+                .repo
+                .get_skill(sid)?
+                .ok_or_else(|| AppError::not_found("vault.skill_not_found"))?;
+            let next_instructions =
+                append_memory_entry_to_skill(&existing_skill.instructions, &entry);
+            self.repo
+                .update_skill(
+                    sid,
+                    &UpdateSkillInput {
+                        instructions: Some(next_instructions),
+                        enabled: Some(true),
+                        ..Default::default()
+                    },
+                )?
+                .ok_or_else(|| AppError::not_found("vault.skill_not_found"))?
+        } else {
+            let name = input
+                .new_skill_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| AppError::invalid("vault.skill_name_required"))?;
+            let desc = input
+                .new_skill_description
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&mem.title);
+            self.repo.create_skill(&CreateSkillInput {
+                name: name.to_string(),
+                description: desc.to_string(),
+                instructions: entry,
+                enabled: true,
+            })?
+        };
+
+        let explicit_action = input
+            .review_action
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let effective_action = if let Some(act) = explicit_action {
+            if !matches!(act, "approve_project" | "approve_global" | "approve_agent") {
+                return Err(AppError::invalid("vault.invalid_review_action"));
+            }
+            Some(act)
+        } else if mem.status != "approved" {
+            Some(if mem.agent_id.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+                "approve_agent"
+            } else if !mem.root_workspace_id.trim().is_empty()
+                || input
+                    .root_workspace_id
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty())
+            {
+                "approve_project"
+            } else {
+                "approve_global"
+            })
+        } else {
+            None
+        };
+
+        if let Some(act) = effective_action {
+            let _ = self
+                .repo
+                .review_memory(&mem.id, act, input.root_workspace_id.as_deref())?;
+        }
+
+        let updated_mem = self
+            .repo
+            .set_memory_linked_skill(&mem.id, &skill.id, &skill.name)?
+            .ok_or_else(|| AppError::not_found("vault.memory_not_found"))?;
+
+        let mut agent_updated = false;
+        if input.bind_agent {
+            if let Some(ref aid) = updated_mem.agent_id {
+                if let Some(agent) = self.agent_repo.get(aid)? {
+                    // Only append to non-empty allowlists (`[]` already grants all enabled skills).
+                    if !agent.enabled_skills.is_empty()
+                        && !agent.enabled_skills.iter().any(|s| s == &skill.id)
+                    {
+                        let mut next_skills = agent.enabled_skills;
+                        next_skills.push(skill.id.clone());
+                        let _ = self.agent_repo.update(
+                            aid,
+                            &UpdateAgentInput {
+                                enabled_skills: Some(next_skills),
+                                ..Default::default()
+                            },
+                        )?;
+                        agent_updated = true;
+                        self.events.emit(DomainEvent::AgentsChanged {
+                            agents: self.agent_repo.list()?,
+                        });
+                    }
+                }
+            }
+        }
+
+        self.events.emit(DomainEvent::SkillsChanged {});
+        self.events.emit(DomainEvent::MemoriesChanged {});
+        if let Some(ref rid) = updated_mem.source_room_id {
+            if !rid.trim().is_empty() {
+                self.events
+                    .emit(DomainEvent::RoomMemoryChanged { room_id: rid.clone() });
+            }
+        }
+
+        Ok(AdoptMemoryToSkillResult {
+            memory: updated_mem,
+            skill,
+            agent_updated,
+        })
+    }
 }
+
+#[cfg(test)]
+#[path = "vault_service_tests.rs"]
+mod tests;

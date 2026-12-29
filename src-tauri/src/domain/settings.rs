@@ -36,6 +36,20 @@ fn default_work_autonomy_policy() -> String {
     "gate_start_and_deliver".to_string()
 }
 
+pub const AUTO_DISTILL_EXPERIENCE_MODES: &[&str] = &["off", "review", "auto_save"];
+
+pub fn normalize_auto_distill_experience_mode(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "review" | "confirm" | "pending" => "review",
+        "auto_save" | "auto" | "approved" => "auto_save",
+        _ => "off",
+    }
+}
+
+fn default_auto_distill_experience_mode() -> String {
+    "off".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
     pub locale: String,
@@ -68,6 +82,11 @@ pub struct AppSettings {
     pub default_user_nickname: String,
     #[serde(default = "default_work_autonomy_policy")]
     pub work_autonomy_policy: String,
+    /// Post-rework automatic experience distillation policy:
+    /// `"off"` (disabled), `"review"` (distill into pending review queue),
+    /// or `"auto_save"` (distill and auto-approve directly into active experiences).
+    #[serde(default = "default_auto_distill_experience_mode")]
+    pub auto_distill_experience_mode: String,
 }
 
 impl AppSettings {
@@ -94,6 +113,7 @@ impl AppSettings {
             user_avatar_url: String::new(),
             default_user_nickname: String::new(),
             work_autonomy_policy: default_work_autonomy_policy(),
+            auto_distill_experience_mode: default_auto_distill_experience_mode(),
         }
     }
 }
@@ -121,6 +141,7 @@ pub struct UpdateSettingsInput {
     pub user_avatar_url: Option<String>,
     pub default_user_nickname: Option<String>,
     pub work_autonomy_policy: Option<String>,
+    pub auto_distill_experience_mode: Option<String>,
 }
 
 /// Outcome returned after updating the global default user nickname and syncing eligible rooms.

@@ -321,9 +321,28 @@ export interface Memory {
   source_room_id: string | null;
   source_msg_id: number | null;
   tags: string[];
+  linked_skill_id?: string;
+  linked_skill_name?: string;
   enabled: boolean;
   created_at: number;
   updated_at: number;
+}
+
+export interface AdoptMemoryToSkillInput {
+  mem_id: string;
+  review_action?: "approve_agent" | "approve_project" | "approve_global" | null;
+  root_workspace_id?: string | null;
+  skill_id?: string | null;
+  new_skill_name?: string | null;
+  new_skill_description?: string | null;
+  rule_markdown?: string | null;
+  bind_agent?: boolean;
+}
+
+export interface AdoptMemoryToSkillResult {
+  memory: Memory;
+  skill: Skill;
+  agent_updated: boolean;
 }
 
 export interface Skill {

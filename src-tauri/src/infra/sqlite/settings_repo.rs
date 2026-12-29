@@ -3,7 +3,8 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
 use crate::domain::settings::{
-    AcpAgentConfig, AppSettings, ProviderUserConfig, UpdateSettingsInput,
+    normalize_auto_distill_experience_mode, AcpAgentConfig, AppSettings, ProviderUserConfig,
+    UpdateSettingsInput,
 };
 use crate::domain::work::ApprovalPolicy;
 use crate::infra::sqlite::db::Database;
@@ -149,6 +150,12 @@ impl SettingsRepo {
                             ApprovalPolicy::from_str_lossy(s).as_str().to_string();
                     }
                 }
+                "auto_distill_experience_mode" => {
+                    if let Some(s) = val.as_str() {
+                        settings.auto_distill_experience_mode =
+                            normalize_auto_distill_experience_mode(s).to_string();
+                    }
+                }
                 _ => {}
             }
         }
@@ -247,6 +254,10 @@ impl SettingsRepo {
             if let Some(ref policy) = patch.work_autonomy_policy {
                 let normalized = ApprovalPolicy::from_str_lossy(policy).as_str().to_string();
                 upsert("work_autonomy_policy", Value::String(normalized))?;
+            }
+            if let Some(ref mode) = patch.auto_distill_experience_mode {
+                let normalized = normalize_auto_distill_experience_mode(mode).to_string();
+                upsert("auto_distill_experience_mode", Value::String(normalized))?;
             }
         }
         self.get(default_workspace)

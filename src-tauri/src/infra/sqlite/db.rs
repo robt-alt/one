@@ -254,6 +254,8 @@ impl Database {
                 source_room_id TEXT,
                 source_msg_id INTEGER,
                 tags_json TEXT NOT NULL DEFAULT '[]',
+                linked_skill_id TEXT NOT NULL DEFAULT '',
+                linked_skill_name TEXT NOT NULL DEFAULT '',
                 enabled INTEGER NOT NULL DEFAULT 1,
                 created_at REAL NOT NULL,
                 updated_at REAL NOT NULL,
@@ -825,6 +827,18 @@ impl Database {
                 [],
             )?;
         }
+        if !mem_cols.contains("linked_skill_id") {
+            conn.execute(
+                "ALTER TABLE memories ADD COLUMN linked_skill_id TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
+        if !mem_cols.contains("linked_skill_name") {
+            conn.execute(
+                "ALTER TABLE memories ADD COLUMN linked_skill_name TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_memories_root_status ON memories(root_workspace_id, status, updated_at DESC)",
             [],
@@ -1372,6 +1386,8 @@ impl Database {
             source_room_id: row.get("source_room_id")?,
             source_msg_id: row.get("source_msg_id")?,
             tags,
+            linked_skill_id: row.get("linked_skill_id").unwrap_or_default(),
+            linked_skill_name: row.get("linked_skill_name").unwrap_or_default(),
             enabled: enabled_i != 0,
             created_at: row.get("created_at")?,
             updated_at: row.get("updated_at")?,

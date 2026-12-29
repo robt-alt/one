@@ -2,9 +2,14 @@ import { useCallback, useMemo, useRef, useState } from "react";
 import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
+import { AdoptMemoryToSkillModal } from "@/features/projectSpace/AdoptMemoryToSkillModal";
 import { ipc } from "@/shared/api/ipcClient";
 import { useDismissibleLayer } from "@/shared/hooks/useDismissibleLayer";
-import type { Memory, MemoryReviewAction } from "@/shared/types/domain";
+import type {
+  AutoDistillExperienceMode,
+  Memory,
+  MemoryReviewAction,
+} from "@/shared/types/domain";
 import {
   ArrowUpRightIcon,
   CheckIcon,
@@ -56,6 +61,8 @@ export const KnowledgeExperienceView: React.FC<KnowledgeExperienceViewProps> = (
 }) => {
   const { t } = useTranslation(["projectSpace", "vault", "common"]);
   const memories = useAppStore((s) => s.memories);
+  const skills = useAppStore((s) => s.skills);
+  const settings = useAppStore((s) => s.settings);
   const workspaces = useAppStore((s) => s.workspaces);
   const agents = useAppStore((s) => s.agents);
   const rooms = useAppStore((s) => s.rooms);
@@ -89,7 +96,34 @@ export const KnowledgeExperienceView: React.FC<KnowledgeExperienceViewProps> = (
   const [agentFilterId, setAgentFilterId] = useState<string>("all");
   const [agentMenuOpen, setAgentMenuOpen] = useState(false);
   const [expandedPendingId, setExpandedPendingId] = useState<string | null>(null);
+  const [skillModalMem, setSkillModalMem] = useState<Memory | null>(null);
+  const [savingDistillMode, setSavingDistillMode] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+
+  const autoDistillMode: AutoDistillExperienceMode =
+    settings.auto_distill_experience_mode === "review" ||
+    settings.auto_distill_experience_mode === "auto_save"
+      ? settings.auto_distill_experience_mode
+      : "off";
+
+  const handleChangeAutoDistillMode = async (mode: AutoDistillExperienceMode) => {
+    if (savingDistillMode || mode === autoDistillMode) return;
+    setSavingDistillMode(true);
+    try {
+      await ipc.updateSettings({ auto_distill_experience_mode: mode });
+      toast(
+        mode === "off"
+          ? t("projectSpace:hub.expDistillToastOff")
+          : mode === "review"
+            ? t("projectSpace:hub.expDistillToastReview")
+            : t("projectSpace:hub.expDistillToastAutoSave")
+      );
+    } catch (e) {
+      toast((e as Error).message);
+    } finally {
+      setSavingDistillMode(false);
+    }
+  };
 
   const agentMenuRef = useRef<HTMLDivElement>(null);
   const closeAgentMenu = useCallback(() => setAgentMenuOpen(false), []);
@@ -323,6 +357,43 @@ export const KnowledgeExperienceView: React.FC<KnowledgeExperienceViewProps> = (
             <span>{t("projectSpace:hub.expPrivacyBanner")}</span>
           </div>
 
+          {/* Post-Rework Auto-Distillation 3-Mode Control */}
+          <div className="kb-exp-policy-bar">
+            <div className="kb-exp-policy-info">
+              <div className="kb-exp-policy-title">
+                {t("projectSpace:hub.expDistillPolicyTitle")}
+              </div>
+              <div className="kb-exp-policy-desc">
+                {autoDistillMode === "off"
+                  ? t("projectSpace:hub.expDistillDescOff")
+                  : autoDistillMode === "review"
+                    ? t("projectSpace:hub.expDistillDescReview")
+                    : t("projectSpace:hub.expDistillDescAutoSave")}
+              </div>
+            </div>
+            <div className="kb-exp-seg-group" role="radiogroup" aria-label={t("projectSpace:hub.expDistillPolicyTitle")}>
+              {(
+                [
+                  ["off", t("projectSpace:hub.expDistillModeOff")],
+                  ["review", t("projectSpace:hub.expDistillModeReview")],
+                  ["auto_save", t("projectSpace:hub.expDistillModeAutoSave")],
+                ] as const
+              ).map(([modeId, label]) => (
+                <button
+                  key={modeId}
+                  type="button"
+                  role="radio"
+                  aria-checked={autoDistillMode === modeId}
+                  disabled={savingDistillMode}
+                  className={`kb-exp-seg-pill ${autoDistillMode === modeId ? "is-active" : ""}`}
+                  onClick={() => void handleChangeAutoDistillMode(modeId)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
           {/* Pending Candidate Cards */}
           {visiblePending.length > 0 && (
             <section className="kb-exp-pending-list">
@@ -381,6 +452,14 @@ export const KnowledgeExperienceView: React.FC<KnowledgeExperienceViewProps> = (
                             onClick={() => setExpandedPendingId(mem.id)}
                           >
                             {t("projectSpace:hub.expInspectDetail")}
+                          </button>
+                          <button
+                            type="button"
+                            className="kb-exp-text-btn"
+                            disabled={isBusy}
+                            onClick={() => setSkillModalMem(mem)}
+                          >
+                            {t("projectSpace:hub.expWriteSkillBtn")}
                           </button>
                           <button
                             type="button"
@@ -497,6 +576,14 @@ export const KnowledgeExperienceView: React.FC<KnowledgeExperienceViewProps> = (
                           onClick={() => void handleReview(mem, "dismiss")}
                         >
                           {t("vault:memories.dismissBtn")}
+                        </button>
+                        <button
+                          type="button"
+                          className="kb-rev-btn-secondary"
+                          disabled={isBusy}
+                          onClick={() => setSkillModalMem(mem)}
+                        >
+                          {t("projectSpace:hub.expWriteSkillBtn")}
                         </button>
                         {mem.root_workspace_id && (
                           <button
@@ -632,6 +719,18 @@ export const KnowledgeExperienceView: React.FC<KnowledgeExperienceViewProps> = (
                         </button>
 
                         <div className="kb-exp-row-right">
+                          {mem.linked_skill_name && (
+                            <span
+                              className="kb-status-pill is-green"
+                              title={t("projectSpace:hub.expLinkedSkillTip", {
+                                name: mem.linked_skill_name,
+                              })}
+                            >
+                              {t("projectSpace:hub.expLinkedSkillBadge", {
+                                name: mem.linked_skill_name,
+                              })}
+                            </span>
+                          )}
                           <span className="kb-exp-row-meta">
                             {t("projectSpace:hub.expVerifiedTimes", {
                               count: Math.max(1, mem.evidence_count),
@@ -647,6 +746,16 @@ export const KnowledgeExperienceView: React.FC<KnowledgeExperienceViewProps> = (
                               : t("projectSpace:hub.expPausedBadge")}
                           </span>
                           <div className="kb-exp-row-hover-ops">
+                            <button
+                              type="button"
+                              className="kb-exp-skill-btn"
+                              disabled={isBusy}
+                              onClick={() => setSkillModalMem(mem)}
+                            >
+                              {mem.linked_skill_name
+                                ? t("projectSpace:hub.expUpdateSkillBtn")
+                                : t("projectSpace:hub.expWriteSkillBtn")}
+                            </button>
                             <ToggleSwitch
                               checked={mem.enabled}
                               disabled={isBusy}
@@ -670,6 +779,29 @@ export const KnowledgeExperienceView: React.FC<KnowledgeExperienceViewProps> = (
           ) : null}
         </div>
       </div>
+      {skillModalMem && (
+        <AdoptMemoryToSkillModal
+          memory={skillModalMem}
+          skills={skills}
+          agentName={
+            skillModalMem.agent_id
+              ? agentById.get(skillModalMem.agent_id)?.name
+              : undefined
+          }
+          projectName={
+            skillModalMem.root_workspace_id
+              ? rootById.get(skillModalMem.root_workspace_id)
+              : undefined
+          }
+          onClose={() => setSkillModalMem(null)}
+          onAdopted={(res) => {
+            setSkillModalMem(null);
+            toast(
+              t("projectSpace:hub.skillModalSuccessToast", { name: res.skill.name })
+            );
+          }}
+        />
+      )}
     </div>
   );
 };

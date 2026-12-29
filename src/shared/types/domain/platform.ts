@@ -11,6 +11,8 @@ import type {
 } from "@/shared/types/domain/work";
 import type { ProjectDoc, ProjectDocProposal, Workspace } from "@/shared/types/domain/workspace";
 
+export type AutoDistillExperienceMode = "off" | "review" | "auto_save";
+
 export interface AppSettings {
   locale: string;
   default_workspace: string;
@@ -31,6 +33,7 @@ export interface AppSettings {
   user_avatar_url: string;
   default_user_nickname: string;
   work_autonomy_policy: ApprovalPolicy;
+  auto_distill_experience_mode?: AutoDistillExperienceMode | string;
   acp_agents: AcpAgentConfig[];
   provider_configs: Record<string, ProviderUserConfig>;
 }
