@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
@@ -14,7 +14,10 @@ import type {
   ProjectDoc,
   RuntimeInteractionRequest,
 } from "@/shared/types/domain";
-import { ArrowUpIcon, ChevronDownIcon, ExpandDiagonalIcon } from "@/shared/ui/Icons";
+import { AgentAvatar } from "@/shared/ui/Avatar";
+import { ArrowUpIcon, ExpandDiagonalIcon } from "@/shared/ui/Icons";
+import { MarkdownView } from "@/shared/ui/MarkdownView";
+import { normalizeAgentRoleKey } from "@/shared/utils/agentRoles";
 import { formatTimestamp } from "@/shared/utils/formatters";
 
 interface TaskQuestionSidebarProps {
@@ -33,7 +36,23 @@ interface TaskQuestionSidebarProps {
   busyAction: boolean;
 }
 
-type ComposerMode = "participants" | "chief" | "dispatch_agent";
+interface MentionCandidate {
+  id: string;
+  kind: "chief" | "human" | "agent";
+  name: string;
+  sub?: string;
+  avatarText?: string;
+  avatarEmoji?: string;
+  avatarColor?: string;
+}
+
+function detectAtMention(text: string, caret: number): { start: number; query: string } | null {
+  const before = text.slice(0, caret);
+  const match = /(^|\s)@([^\s@]*)$/.exec(before);
+  if (!match) return null;
+  const start = caret - match[2].length - 1;
+  return { start, query: match[2] };
+}
 
 /**
  * 01-E / 01-G / 01-H · Right 450px Decision & Question Sidebar.
@@ -59,21 +78,26 @@ export const TaskQuestionSidebar: React.FC<TaskQuestionSidebarProps> = ({
   onReworkOrder,
   busyAction,
 }) => {
-  const { t } = useTranslation(["work", "common"]);
+  const { t } = useTranslation(["work", "chat", "common"]);
   const respondRuntimeInteraction = useAppStore((s) => s.respondRuntimeInteraction);
   const userProfile = useAppStore((s) => s.userProfile);
   const humanMembers = useAppStore((s) => s.humanMembers);
+  const agents = useAppStore((s) => s.agents);
   const toast = useAppStore((s) => s.toast);
 
   const { order, meta } = card;
   const questionCards = meta?.questionCards || [];
+  const isFinished = order.status === "delivered" || order.status === "cancelled";
 
   const [viewMode, setViewMode] = useState<"detail" | "list" | "create">("detail");
+  const [origExpanded, setOrigExpanded] = useState(false);
   const [expandedConfirmed, setExpandedConfirmed] = useState(true);
   const [onlyOpenDiscussion, setOnlyOpenDiscussion] = useState(false);
-  const [composerMode, setComposerMode] = useState<ComposerMode>("participants");
-  const [modeMenuOpen, setModeMenuOpen] = useState(false);
   const [composerText, setComposerText] = useState("");
+  const [mentionTrigger, setMentionTrigger] = useState<{ start: number; query: string } | null>(
+    null
+  );
+  const [mentionIdx, setMentionIdx] = useState(0);
   const [attachedEvidence, setAttachedEvidence] = useState("");
   const [evidenceMenuOpen, setEvidenceMenuOpen] = useState(false);
   const [newClauseText, setNewClauseText] = useState("");
@@ -88,11 +112,12 @@ export const TaskQuestionSidebar: React.FC<TaskQuestionSidebarProps> = ({
   const [reworkNoteOpen, setReworkNoteOpen] = useState(false);
   const [reworkDraft, setReworkDraft] = useState("");
 
-  const modeRef = useRef<HTMLDivElement>(null);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
+  const composerBoxRef = useRef<HTMLDivElement>(null);
   const evRef = useRef<HTMLDivElement>(null);
-  const closeModeMenu = useCallback(() => setModeMenuOpen(false), []);
+  const closeMention = useCallback(() => setMentionTrigger(null), []);
   const closeEvMenu = useCallback(() => setEvidenceMenuOpen(false), []);
-  useDismissibleLayer(modeRef, modeMenuOpen, closeModeMenu);
+  useDismissibleLayer(composerBoxRef, mentionTrigger !== null, closeMention);
   useDismissibleLayer(evRef, evidenceMenuOpen, closeEvMenu);
   const ime = useImeInput();
 
@@ -105,6 +130,18 @@ export const TaskQuestionSidebar: React.FC<TaskQuestionSidebarProps> = ({
     }
     return questionCards.find((q) => !q.decided) || questionCards[0] || null;
   }, [questionCards, activeQuestionId]);
+
+  useEffect(() => {
+    setOrigExpanded(false);
+  }, [order.id, activeQuestion?.id]);
+
+  const origProblemText = (
+    activeQuestion
+      ? activeQuestion.originalProblem
+      : meta?.rawInput || order.brief || order.title
+  ).trim();
+  const isOrigLong =
+    origProblemText.length > 150 || origProblemText.split(/\r?\n/).length > 4;
 
   const evidenceCandidates = useMemo(() => {
     const out: string[] = [];
@@ -210,21 +247,119 @@ export const TaskQuestionSidebar: React.FC<TaskQuestionSidebarProps> = ({
     setAddingClause(false);
   };
 
+  const chiefName = t("work:createV2.chiefAgentLabel");
+
+  const mentionCandidates = useMemo<MentionCandidate[]>(() => {
+    const out: MentionCandidate[] = [
+      {
+        id: "chief",
+        kind: "chief",
+        name: chiefName,
+        sub: t("work:taskRoom.mentionChiefSub"),
+        avatarText: t("chat:chief.shortMark"),
+      },
+    ];
+    for (const m of humanMembers) {
+      if (m.isSelf) continue;
+      out.push({
+        id: `human:${m.id}`,
+        kind: "human",
+        name: m.name,
+        sub: m.roleTitle || t("work:taskRoom.mentionHumanSub"),
+        avatarText: m.avatarText || m.name.slice(0, 1),
+      });
+    }
+    const orderAgentIds = new Set(card.assignees.map((a) => a.id));
+    const sortedAgents = [...agents]
+      .filter((a) => normalizeAgentRoleKey(a.title) !== "coordination")
+      .sort((a, b) => Number(orderAgentIds.has(b.id)) - Number(orderAgentIds.has(a.id)));
+    for (const ag of sortedAgents) {
+      out.push({
+        id: `agent:${ag.id}`,
+        kind: "agent",
+        name: ag.name,
+        sub: orderAgentIds.has(ag.id) ? t("work:taskRoom.mentionOrderAgentSub") : undefined,
+        avatarEmoji: ag.avatar_emoji,
+        avatarColor: ag.avatar_color,
+      });
+    }
+    return out;
+  }, [chiefName, humanMembers, agents, card.assignees, t]);
+
+  const filteredMentions = useMemo(() => {
+    if (!mentionTrigger) return [];
+    const q = mentionTrigger.query.trim().toLowerCase();
+    if (!q) return mentionCandidates;
+    return mentionCandidates.filter(
+      (c) =>
+        c.name.toLowerCase().includes(q) || (c.sub || "").toLowerCase().includes(q)
+    );
+  }, [mentionTrigger, mentionCandidates]);
+
+  const insertMentionCandidate = (cand: MentionCandidate) => {
+    const el = composerRef.current;
+    const caret = el?.selectionStart ?? composerText.length;
+    const start = mentionTrigger ? mentionTrigger.start : caret;
+    const prefix = composerText.slice(0, start);
+    const suffix = composerText.slice(caret);
+    const inserted = `@${cand.name} `;
+    const nextVal = `${prefix}${inserted}${suffix}`;
+    const nextCaret = prefix.length + inserted.length;
+    setComposerText(nextVal);
+    setMentionTrigger(null);
+    setMentionIdx(0);
+    window.requestAnimationFrame(() => {
+      if (el) {
+        el.focus();
+        el.setSelectionRange(nextCaret, nextCaret);
+      }
+    });
+  };
+
+  const triggerAtFromToolbar = () => {
+    const el = composerRef.current;
+    const caret = el?.selectionStart ?? composerText.length;
+    const before = composerText.slice(0, caret);
+    const after = composerText.slice(caret);
+    const needSpace = before.length > 0 && !/\s$/.test(before);
+    const insertStr = needSpace ? " @" : "@";
+    const nextVal = `${before}${insertStr}${after}`;
+    const nextCaret = before.length + insertStr.length;
+    setComposerText(nextVal);
+    setMentionTrigger({ start: nextCaret - 1, query: "" });
+    setMentionIdx(0);
+    window.requestAnimationFrame(() => {
+      if (el) {
+        el.focus();
+        el.setSelectionRange(nextCaret, nextCaret);
+      }
+    });
+  };
+
   const handleSendDiscussion = () => {
     const content = composerText.trim();
     if (!content) return;
     const me = meLabel;
+    const mentionsChief = content.includes(`@${chiefName}`);
+    const mentionsAgent = agents.some(
+      (a) => normalizeAgentRoleKey(a.title) !== "coordination" && content.includes(`@${a.name}`)
+    );
+    const inferredMode: TaskDiscussionNote["mode"] = mentionsChief
+      ? "chief"
+      : mentionsAgent
+        ? "dispatch_agent"
+        : "participants";
     const note: TaskDiscussionNote = {
       id: `dn_${Date.now()}`,
       authorName: me,
       authorRole:
-        composerMode === "chief"
+        inferredMode === "chief"
           ? t("work:taskRoom.modeChief")
-          : composerMode === "dispatch_agent"
+          : inferredMode === "dispatch_agent"
             ? t("work:taskRoom.modeDispatchAgent")
             : t("work:taskRoom.laneDeciderSub"),
       authorAvatarText: me.slice(0, 1),
-      mode: composerMode,
+      mode: inferredMode,
       content,
       evidenceRef: attachedEvidence || undefined,
       createdAt: Math.floor(Date.now() / 1000),
@@ -523,14 +658,29 @@ export const TaskQuestionSidebar: React.FC<TaskQuestionSidebarProps> = ({
               {meta?.promisedTimeLabel ? ` · ${t("work:taskRoom.promisedPrefix")}${meta.promisedTimeLabel}` : ""}
             </div>
 
-            {/* Borderless Original Problem with 2.5px #111827 Left Rule */}
+            {/* Borderless Original Problem Anchor with Markdown rendering + default 4-line collapse */}
             <div className="tr-orig-problem">
               <div className="tr-orig-rule" aria-hidden="true" />
-              <p>
-                {activeQuestion
-                  ? activeQuestion.originalProblem
-                  : (meta?.rawInput || order.brief || order.title).trim()}
-              </p>
+              <div className="tr-orig-md-col">
+                <div
+                  className={`tr-orig-md-box ${
+                    isOrigLong && !origExpanded ? "is-collapsed" : ""
+                  }`}
+                >
+                  <MarkdownView content={origProblemText} />
+                </div>
+                {isOrigLong && (
+                  <button
+                    type="button"
+                    className="tr-orig-toggle-btn"
+                    onClick={() => setOrigExpanded((v) => !v)}
+                  >
+                    {origExpanded
+                      ? t("work:taskRoom.collapseFullText")
+                      : t("work:taskRoom.expandFullText")}
+                  </button>
+                )}
+              </div>
             </div>
 
             {/* Alignment Clauses Section (Supports Penpot 01-G Collapsed <-> 01-H Expanded!) */}
@@ -750,62 +900,88 @@ export const TaskQuestionSidebar: React.FC<TaskQuestionSidebarProps> = ({
       {/* Sticky Bottom Smart Composer & Decision Bar (Penpot 01-E exact geometry) */}
       {viewMode === "detail" && (
         <footer className="tr-qside-footer">
-          <div className="tr-smart-composer">
-            <div className="tr-composer-top">
-              <div className="tkc-pop-anchor" ref={modeRef}>
-                <button
-                  type="button"
-                  className="tr-composer-mode-pill"
-                  onClick={() => setModeMenuOpen((v) => !v)}
-                >
-                  <span>
-                    {composerMode === "participants"
-                      ? t("work:taskRoom.modeParticipants")
-                      : composerMode === "chief"
-                        ? t("work:taskRoom.modeChief")
-                        : t("work:taskRoom.modeDispatchAgent")}
-                  </span>
-                  <ChevronDownIcon size={10.5} />
-                </button>
-                {modeMenuOpen && (
-                  <div className="tkc-menu tkc-menu-up one-popover-up">
-                    {(
-                      [
-                        { id: "participants", label: t("work:taskRoom.modeParticipants") },
-                        { id: "chief", label: t("work:taskRoom.modeChief") },
-                        { id: "dispatch_agent", label: t("work:taskRoom.modeDispatchAgent") },
-                      ] as const
-                    ).map((m) => (
+          <div className="tr-smart-composer" ref={composerBoxRef}>
+            {mentionTrigger !== null && (
+              <div className="tkc-menu tkc-menu-up tr-mention-popover one-popover-up">
+                <div className="tkc-menu-scroll">
+                  {filteredMentions.length === 0 ? (
+                    <div className="tkc-menu-empty">{t("common:search.emptyMatch")}</div>
+                  ) : (
+                    filteredMentions.map((cand, idx) => (
                       <button
-                        key={m.id}
+                        key={cand.id}
                         type="button"
-                        className={`tkc-menu-item ${composerMode === m.id ? "active" : ""}`}
-                        onClick={() => {
-                          setComposerMode(m.id);
-                          setModeMenuOpen(false);
+                        className={`tkc-menu-item ${idx === mentionIdx ? "active" : ""}`}
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          insertMentionCandidate(cand);
                         }}
                       >
-                        <span>{m.label}</span>
+                        {cand.kind === "chief" ? (
+                          <span className="tkc-inline-chief-av is-sm">{cand.avatarText}</span>
+                        ) : cand.kind === "human" ? (
+                          <span className="tkc-human-dot">{cand.avatarText}</span>
+                        ) : (
+                          <AgentAvatar
+                            emoji={cand.avatarEmoji}
+                            color={cand.avatarColor}
+                            size="sm"
+                          />
+                        )}
+                        <span className="tkc-menu-item-name">{cand.name}</span>
+                        {cand.sub && <span className="tkc-menu-item-sub">{cand.sub}</span>}
                       </button>
-                    ))}
-                  </div>
-                )}
+                    ))
+                  )}
+                </div>
               </div>
-              <span className="tr-composer-switch-hint">
-                {t("work:taskRoom.modeSwitchHint")}
-              </span>
-            </div>
+            )}
 
             <textarea
+              ref={composerRef}
               className="tr-composer-input"
               rows={2}
               value={composerText}
-              onChange={(e) => setComposerText(e.target.value)}
+              onChange={(e) => {
+                const nextVal = e.target.value;
+                const caret = e.target.selectionStart ?? nextVal.length;
+                setComposerText(nextVal);
+                const hit = detectAtMention(nextVal, caret);
+                setMentionTrigger(hit);
+                setMentionIdx(0);
+              }}
+              onClick={(e) => {
+                const el = e.currentTarget;
+                setMentionTrigger(detectAtMention(el.value, el.selectionStart ?? el.value.length));
+              }}
               placeholder={t("work:taskRoom.composerPlaceholder")}
               onCompositionStart={ime.onCompositionStart}
               onCompositionEnd={ime.onCompositionEnd}
               onKeyDown={(e) => {
                 if (ime.isComposingEvent(e)) return;
+                if (mentionTrigger !== null && filteredMentions.length > 0) {
+                  if (e.key === "ArrowDown") {
+                    e.preventDefault();
+                    setMentionIdx((i) => (i + 1) % filteredMentions.length);
+                    return;
+                  }
+                  if (e.key === "ArrowUp") {
+                    e.preventDefault();
+                    setMentionIdx((i) => (i - 1 + filteredMentions.length) % filteredMentions.length);
+                    return;
+                  }
+                  if (e.key === "Enter" || e.key === "Tab") {
+                    e.preventDefault();
+                    const picked = filteredMentions[mentionIdx] || filteredMentions[0];
+                    if (picked) insertMentionCandidate(picked);
+                    return;
+                  }
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    setMentionTrigger(null);
+                    return;
+                  }
+                }
                 if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && composerText.trim()) {
                   e.preventDefault();
                   handleSendDiscussion();
@@ -861,20 +1037,13 @@ export const TaskQuestionSidebar: React.FC<TaskQuestionSidebarProps> = ({
                   )}
                 </div>
 
-                {humanMembers.length > 0 && (
-                  <button
-                    type="button"
-                    className="tr-composer-tool-link"
-                    onClick={() => {
-                      const first = humanMembers.find((m) => !m.isSelf) || humanMembers[0];
-                      if (first) {
-                        setComposerText((prev) => `${prev}${prev ? " " : ""}@${first.name} `);
-                      }
-                    }}
-                  >
-                    {t("work:taskRoom.mentionStakeholderBtn")}
-                  </button>
-                )}
+                <button
+                  type="button"
+                  className="tr-composer-tool-link"
+                  onClick={triggerAtFromToolbar}
+                >
+                  {t("work:taskRoom.mentionStakeholderBtn")}
+                </button>
               </div>
 
               <button
@@ -889,76 +1058,84 @@ export const TaskQuestionSidebar: React.FC<TaskQuestionSidebarProps> = ({
             </div>
           </div>
 
-          {reworkNoteOpen && (
-            <div className="tr-rework-inline">
-              <input
-                type="text"
-                className="tr-qside-input is-sm"
-                autoFocus
-                value={reworkDraft}
-                onChange={(e) => setReworkDraft(e.target.value)}
-                placeholder={t("work:detail.reworkPlaceholder")}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && reworkDraft.trim()) {
-                    void onReworkOrder(reworkDraft.trim()).then(() => {
-                      setReworkDraft("");
-                      setReworkNoteOpen(false);
-                    });
-                  }
-                }}
-              />
-              <button
-                type="button"
-                className="tr-qside-mini-link"
-                disabled={busyAction || !reworkDraft.trim()}
-                onClick={() => {
-                  void onReworkOrder(reworkDraft.trim()).then(() => {
-                    setReworkDraft("");
-                    setReworkNoteOpen(false);
-                  });
-                }}
-              >
-                {t("work:detail.reworkSubmit")}
-              </button>
-            </div>
+          {isFinished && !activeInteraction ? (
+            <div className="tr-archived-foot">{t("work:taskRoom.archivedSidebarFoot")}</div>
+          ) : (
+            <>
+              {reworkNoteOpen && (
+                <div className="tr-rework-inline">
+                  <input
+                    type="text"
+                    className="tr-qside-input is-sm"
+                    autoFocus
+                    value={reworkDraft}
+                    onChange={(e) => setReworkDraft(e.target.value)}
+                    placeholder={t("work:detail.reworkPlaceholder")}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && reworkDraft.trim()) {
+                        void onReworkOrder(reworkDraft.trim()).then(() => {
+                          setReworkDraft("");
+                          setReworkNoteOpen(false);
+                        });
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="tr-qside-mini-link"
+                    disabled={busyAction || !reworkDraft.trim()}
+                    onClick={() => {
+                      void onReworkOrder(reworkDraft.trim()).then(() => {
+                        setReworkDraft("");
+                        setReworkNoteOpen(false);
+                      });
+                    }}
+                  >
+                    {t("work:detail.reworkSubmit")}
+                  </button>
+                </div>
+              )}
+
+              <div className="tr-decision-hint">
+                {activeInteraction
+                  ? t("work:taskRoom.decisionInteractionHint", {
+                      agent: activeInteraction.agent_name,
+                    })
+                  : t("work:taskRoom.decisionBarHint")}
+              </div>
+
+              <div className="tr-decision-actions">
+                {activeInteraction ? (
+                  <button
+                    type="button"
+                    className="tr-btn-outline is-lg"
+                    disabled={interactionBusy}
+                    onClick={() => void handleResolveInteraction("deny")}
+                  >
+                    {t("work:taskRoom.ctaDeny")}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="tr-btn-outline is-lg"
+                    disabled={busyAction}
+                    onClick={() => setReworkNoteOpen((v) => !v)}
+                  >
+                    {t("work:detail.reworkBtn")}
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  className="tr-btn-obsidian is-lg"
+                  disabled={busyAction || interactionBusy}
+                  onClick={() => void handleConfirmDecision()}
+                >
+                  {primaryCtaLabel}
+                </button>
+              </div>
+            </>
           )}
-
-          <div className="tr-decision-hint">
-            {activeInteraction
-              ? t("work:taskRoom.decisionInteractionHint", { agent: activeInteraction.agent_name })
-              : t("work:taskRoom.decisionBarHint")}
-          </div>
-
-          <div className="tr-decision-actions">
-            {activeInteraction ? (
-              <button
-                type="button"
-                className="tr-btn-outline is-lg"
-                disabled={interactionBusy}
-                onClick={() => void handleResolveInteraction("deny")}
-              >
-                {t("work:taskRoom.ctaDeny")}
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="tr-btn-outline is-lg"
-                disabled={busyAction || order.status === "delivered" || order.status === "cancelled"}
-                onClick={() => setReworkNoteOpen((v) => !v)}
-              >
-                {t("work:detail.reworkBtn")}
-              </button>
-            )}
-
-            <button
-              type="button"
-              className="tr-btn-obsidian is-lg"
-              disabled={busyAction || interactionBusy || order.status === "delivered"}
-              onClick={() => void handleConfirmDecision()}
-            >
-              {primaryCtaLabel}
-            </button>
-          </div>
         </footer>
       )}
     </aside>

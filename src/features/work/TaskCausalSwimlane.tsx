@@ -30,8 +30,8 @@ interface TaskCausalSwimlaneProps {
   onCreateQuestionCard: () => void;
   onEnterObservability: () => void;
   onOpenSubtasksTab: () => void;
+  onOpenArtifactsTab: () => void;
   onSelectChildOrder: (orderId: string) => void;
-  onOpenSplitModal: () => void;
   onOpenDoc: (doc: ProjectDoc) => void;
   onJumpToRoom: () => void;
   onPromoteDynamicSpawn: (spec: TaskDynamicSpawnSpec) => Promise<void>;
@@ -63,8 +63,8 @@ export const TaskCausalSwimlane: React.FC<TaskCausalSwimlaneProps> = ({
   onCreateQuestionCard,
   onEnterObservability,
   onOpenSubtasksTab,
+  onOpenArtifactsTab,
   onSelectChildOrder,
-  onOpenSplitModal,
   onOpenDoc,
   onJumpToRoom,
   onPromoteDynamicSpawn,
@@ -120,12 +120,57 @@ export const TaskCausalSwimlane: React.FC<TaskCausalSwimlaneProps> = ({
 
   const firstPendingInteraction = pendingInteractions[0] || null;
   const openQuestionsCount = (meta?.questionCards || []).filter((q) => !q.decided).length;
+  const isFinished = order.status === "delivered" || order.status === "cancelled";
   const needsMyDecision =
-    Boolean(firstPendingInteraction) ||
-    openQuestionsCount > 0 ||
-    order.status === "awaiting_stage_gate" ||
-    order.status === "ready_to_deliver" ||
-    order.status === "pending_approval";
+    !isFinished &&
+    (Boolean(firstPendingInteraction) ||
+      openQuestionsCount > 0 ||
+      order.status === "awaiting_stage_gate" ||
+      order.status === "ready_to_deliver" ||
+      order.status === "pending_approval");
+
+  const hasQuestionLane = Boolean(activeQuestion || firstPendingInteraction);
+  const hasSubtaskLane = childCards.length > 0;
+
+  type VisibleLaneKind = "source" | "question" | "team" | "subtasks" | "outcome";
+  const visibleLanes = useMemo<VisibleLaneKind[]>(() => {
+    const out: VisibleLaneKind[] = ["source"];
+    if (hasQuestionLane) out.push("question");
+    out.push("team");
+    if (hasSubtaskLane) out.push("subtasks");
+    out.push("outcome");
+    return out;
+  }, [hasQuestionLane, hasSubtaskLane]);
+
+  const laneCenterY = (kind: VisibleLaneKind) => {
+    const idx = visibleLanes.indexOf(kind);
+    return idx >= 0 ? idx * 100 + 50 : 50;
+  };
+  const svgHeight = visibleLanes.length * 100;
+  const midLanes = visibleLanes.filter(
+    (k): k is "question" | "team" | "subtasks" =>
+      k === "question" || k === "team" || k === "subtasks"
+  );
+  const lastMidY = midLanes.length > 0 ? laneCenterY(midLanes[midLanes.length - 1]) : 150;
+  const outcomeY = laneCenterY("outcome");
+  const outcomeTopY = Math.max(80, outcomeY - 38);
+  const convergeStroke = needsMyDecision
+    ? "#D97706"
+    : isFinished
+      ? "#0F9D58"
+      : "#CBD5E1";
+
+  const deliveredSummaryText = useMemo(() => {
+    const raw = (order.delivery_summary || "").trim();
+    if (raw) {
+      const firstLine = raw.split(/\r?\n/).map((l) => l.trim()).find(Boolean) || raw;
+      return firstLine.length > 90 ? `${firstLine.slice(0, 90)}…` : firstLine;
+    }
+    return t("work:taskRoom.deliveredMetricsSummary", {
+      units: Math.max(card.completedUnits, card.totalUnits),
+      artifacts: card.artifactCount,
+    });
+  }, [order.delivery_summary, card.completedUnits, card.totalUnits, card.artifactCount, t]);
 
   const activeDynamicSpawns = meta?.dynamicSpawns || [];
   const meLabel = userProfile.defaultNickname.trim() || t("work:taskRoom.meLabel");
@@ -201,76 +246,83 @@ export const TaskCausalSwimlane: React.FC<TaskCausalSwimlaneProps> = ({
           </div>
         </div>
 
-        {/* 5-Lane Grid with Orthogonal SVG Connector Overlay */}
+        {/* Dynamic Real-Data-Only Lanes with Orthogonal SVG Connector Overlay */}
         <div className="tr-sl-grid">
           {/* Slot 2 subtle vertical wash (#FAFBFD) */}
           <div className="tr-sl-slot3-wash" aria-hidden="true" />
 
-          {/* Clean 90° Orthogonal SVG Connectors matching Penpot 01-E */}
+          {/* Exact 90° Orthogonal SVG Connectors computed from visible lanes */}
           <svg
             className="tr-sl-connectors"
-            viewBox="0 0 900 500"
+            viewBox={`0 0 900 ${svgHeight}`}
             preserveAspectRatio="none"
             aria-hidden="true"
           >
-            {/* Source (Slot 0, Lane 0 bottom center x=150, y=90) vertical spine down to Lane 3 (y=350) */}
+            {/* Vertical spine from Lane 0 bottom center (x=150, y=92) down to last middle lane */}
             <path
-              d="M 150 92 L 150 350"
+              d={`M 150 92 L 150 ${lastMidY}`}
               fill="none"
               stroke="#B4BCC8"
               strokeWidth="1.5"
               vectorEffect="non-scaling-stroke"
             />
             <circle cx="150" cy="92" r="3" fill="#B4BCC8" />
-            {/* Branch to Lane 1 QuestionCard (y=150) */}
+
+            {hasQuestionLane && (
+              <>
+                <path
+                  d={`M 150 ${laneCenterY("question")} L 318 ${laneCenterY("question")}`}
+                  fill="none"
+                  stroke="#9CA3AF"
+                  strokeWidth="1.5"
+                  vectorEffect="non-scaling-stroke"
+                />
+                <path
+                  d={`M 582 ${laneCenterY("question")} L 750 ${laneCenterY("question")} L 750 ${outcomeTopY}`}
+                  fill="none"
+                  stroke={convergeStroke}
+                  strokeWidth="1.55"
+                  vectorEffect="non-scaling-stroke"
+                />
+              </>
+            )}
+
+            {/* Branch into Team lane (brand blue) & converge into Outcome */}
             <path
-              d="M 150 150 L 318 150"
-              fill="none"
-              stroke="#9CA3AF"
-              strokeWidth="1.5"
-              vectorEffect="non-scaling-stroke"
-            />
-            {/* Branch to Lane 2 Team (y=250, brand blue) */}
-            <path
-              d="M 150 250 L 318 250"
+              d={`M 150 ${laneCenterY("team")} L 318 ${laneCenterY("team")}`}
               fill="none"
               stroke="#3366CC"
               strokeWidth="1.55"
               vectorEffect="non-scaling-stroke"
             />
-            {/* Branch to Lane 3 Subtasks (y=350, green dashed) */}
             <path
-              d="M 150 350 L 318 350"
+              d={`M 582 ${laneCenterY("team")} L 750 ${laneCenterY("team")} L 750 ${outcomeTopY}`}
               fill="none"
-              stroke="#0F9D58"
-              strokeWidth="1.45"
-              strokeDasharray="4 3"
-              vectorEffect="non-scaling-stroke"
-            />
-            {/* Convergence from QuestionCard + Team into Slot 2 Decision (x=750, y=412) */}
-            <path
-              d="M 582 150 L 750 150 L 750 412"
-              fill="none"
-              stroke={needsMyDecision ? "#D97706" : "#CBD5E1"}
+              stroke={convergeStroke}
               strokeWidth="1.55"
               vectorEffect="non-scaling-stroke"
             />
-            <path
-              d="M 582 250 L 750 250"
-              fill="none"
-              stroke={needsMyDecision ? "#D97706" : "#CBD5E1"}
-              strokeWidth="1.55"
-              vectorEffect="non-scaling-stroke"
-            />
-            {/* Subtask green dashed merge into Decision left side */}
-            <path
-              d="M 582 350 L 606 350 L 606 450 L 618 450"
-              fill="none"
-              stroke="#0F9D58"
-              strokeWidth="1.4"
-              strokeDasharray="4 3"
-              vectorEffect="non-scaling-stroke"
-            />
+
+            {hasSubtaskLane && (
+              <>
+                <path
+                  d={`M 150 ${laneCenterY("subtasks")} L 318 ${laneCenterY("subtasks")}`}
+                  fill="none"
+                  stroke="#0F9D58"
+                  strokeWidth="1.45"
+                  strokeDasharray="4 3"
+                  vectorEffect="non-scaling-stroke"
+                />
+                <path
+                  d={`M 582 ${laneCenterY("subtasks")} L 606 ${laneCenterY("subtasks")} L 606 ${outcomeY} L 618 ${outcomeY}`}
+                  fill="none"
+                  stroke="#0F9D58"
+                  strokeWidth="1.4"
+                  strokeDasharray="4 3"
+                  vectorEffect="non-scaling-stroke"
+                />
+              </>
+            )}
           </svg>
 
           {/* Lane 0 · 发起与负责 -> Slot 0 (内部来源与目标) */}
@@ -342,7 +394,8 @@ export const TaskCausalSwimlane: React.FC<TaskCausalSwimlaneProps> = ({
             <div className="tr-sl-cell" />
           </div>
 
-          {/* Lane 1 · 问题卡 -> Slot 1 (三态独立 QuestionCard) */}
+          {/* Lane 1 · 问题卡 -> Slot 1 (Rendered ONLY when real question cards or pending interactions exist) */}
+          {hasQuestionLane && (
           <div className="tr-sl-lane">
             <div className="tr-sl-rail">
               <span className="tr-lane-avatar is-square is-neutral">
@@ -458,6 +511,7 @@ export const TaskCausalSwimlane: React.FC<TaskCausalSwimlaneProps> = ({
             </div>
             <div className="tr-sl-cell" />
           </div>
+          )}
 
           {/* Lane 2 · 执行团队 / 对方负责 -> Slot 1 */}
           <div className="tr-sl-lane">
@@ -579,7 +633,8 @@ export const TaskCausalSwimlane: React.FC<TaskCausalSwimlaneProps> = ({
             )}
           </div>
 
-          {/* Lane 3 · 子任务 -> Slot 1 (Fractal Child Branches Card) */}
+          {/* Lane 3 · 子任务 -> Slot 1 (Rendered ONLY when real child branches exist) */}
+          {hasSubtaskLane && (
           <div className="tr-sl-lane">
             <div className="tr-sl-rail">
               <span className="tr-lane-avatar is-square is-green">
@@ -595,7 +650,7 @@ export const TaskCausalSwimlane: React.FC<TaskCausalSwimlaneProps> = ({
               <div
                 className="tr-node-card is-interactive"
                 onClick={() =>
-                  activeChildCard ? onSelectChildOrder(activeChildCard.order.id) : onOpenSplitModal()
+                  activeChildCard ? onSelectChildOrder(activeChildCard.order.id) : onOpenSubtasksTab()
                 }
               >
                 <div className="tr-node-head">
@@ -646,92 +701,135 @@ export const TaskCausalSwimlane: React.FC<TaskCausalSwimlaneProps> = ({
                 <div className="tr-node-divider" />
                 <div className="tr-node-foot">
                   <span className="tr-node-green-hint">{t("work:taskRoom.otherBranchesContinue")}</span>
-                  {childCards.length > 0 ? (
-                    <button
-                      type="button"
-                      className="tr-node-link-btn"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onOpenSubtasksTab();
-                      }}
-                    >
-                      {t("work:taskRoom.enterSubtasksLink")}
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      className="tr-node-link-btn"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onOpenSplitModal();
-                      }}
-                    >
-                      {t("work:taskRoom.splitBranchAction")}
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    className="tr-node-link-btn"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenSubtasksTab();
+                    }}
+                  >
+                    {t("work:taskRoom.enterSubtasksLink")}
+                  </button>
                 </div>
               </div>
             </div>
             <div className="tr-sl-cell" />
           </div>
+          )}
 
-          {/* Lane 4 · 你 -> Slot 2 (Decision & Delivery Card linked to Right Sidebar) */}
+          {/* Lane 4 · 决定与交付 -> Slot 2 */}
           <div className="tr-sl-lane">
             <div className="tr-sl-rail">
-              <span className="tr-lane-avatar is-obsidian">
-                {t("work:taskRoom.meLabel").slice(0, 1)}
+              <span className={`tr-lane-avatar ${isFinished ? "is-green" : "is-obsidian"}`}>
+                {isFinished ? "✓" : t("work:taskRoom.meLabel").slice(0, 1)}
               </span>
               <div className="tr-lane-meta">
                 <span className="tr-lane-name">{t("work:taskRoom.meLabel")}</span>
-                <span className={`tr-lane-sub ${needsMyDecision ? "is-amber" : ""}`}>
-                  {t("work:taskRoom.laneDeciderSub")}
+                <span
+                  className={`tr-lane-sub ${
+                    needsMyDecision ? "is-amber" : isFinished ? "is-green" : ""
+                  }`}
+                >
+                  {isFinished
+                    ? t("work:taskRoom.laneOutcomeDoneSub")
+                    : t("work:taskRoom.laneDeciderSub")}
                 </span>
               </div>
             </div>
             <div className="tr-sl-cell" />
             <div className="tr-sl-cell" />
             <div className="tr-sl-cell">
-              <div
-                className={`tr-node-card tr-decision-card is-interactive ${
-                  needsMyDecision ? "is-pending" : "is-calm"
-                } ${decisionCardSelected ? "is-selected" : ""}`}
-                onClick={onSelectDecisionCard}
-              >
-                <div className="tr-node-head">
-                  <span
-                    className={`tr-node-dot ${needsMyDecision ? "is-amber" : "is-green"}`}
-                    aria-hidden="true"
-                  />
-                  <span className="tr-node-title">
-                    {needsMyDecision
-                      ? t("work:taskRoom.cardDecisionTitle")
-                      : order.status === "delivered"
-                        ? t("work:board.badgeDone")
-                        : t("work:taskRoom.cardDecisionCalmTitle")}
-                  </span>
-                  {(meta?.promisedTimeLabel || meta?.expectedTimeLabel) && (
-                    <span className="tr-node-amber-time">
-                      {meta?.promisedTimeLabel || meta?.expectedTimeLabel}
+              {isFinished ? (
+                <div
+                  className="tr-node-card tr-outcome-done-card is-interactive"
+                  onClick={onOpenArtifactsTab}
+                >
+                  <div className="tr-node-head">
+                    <span className="tr-check-dot" aria-hidden="true">✓</span>
+                    <span className="tr-node-title">
+                      {order.status === "delivered"
+                        ? t("work:taskRoom.cardDeliveredTitle")
+                        : t("work:taskRoom.cardCancelledTitle")}
                     </span>
+                    <span className="tr-node-time">{formatTimestamp(order.updated_at)}</span>
+                  </div>
+                  <div className="tr-node-desc is-dark">{deliveredSummaryText}</div>
+                  <div className="tr-node-divider" />
+                  <div className="tr-node-foot">
+                    <button
+                      type="button"
+                      className="tr-node-muted-btn"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSelectDecisionCard();
+                      }}
+                    >
+                      {t("work:taskRoom.openNotesLink")}
+                    </button>
+                    <span className="tr-node-link">{t("work:taskRoom.viewArtifactsLink")}</span>
+                  </div>
+                </div>
+              ) : (
+                <div
+                  className={`tr-node-card tr-decision-card is-interactive ${
+                    needsMyDecision ? "is-pending" : "is-calm"
+                  } ${decisionCardSelected ? "is-selected" : ""}`}
+                  onClick={onSelectDecisionCard}
+                >
+                  <div className="tr-node-head">
+                    <span
+                      className={`tr-node-dot ${needsMyDecision ? "is-amber" : "is-green"}`}
+                      aria-hidden="true"
+                    />
+                    <span className="tr-node-title">
+                      {needsMyDecision
+                        ? t("work:taskRoom.cardDecisionTitle")
+                        : t("work:taskRoom.cardDecisionCalmTitle")}
+                    </span>
+                    {(meta?.promisedTimeLabel || meta?.expectedTimeLabel) && (
+                      <span className="tr-node-amber-time">
+                        {meta?.promisedTimeLabel || meta?.expectedTimeLabel}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="tr-node-desc is-dark">{decisionHeadline}</div>
+
+                  {needsMyDecision && (
+                    <div className="tr-guardrail-box">
+                      <span className="tr-node-dot is-green" aria-hidden="true" />
+                      <span>{t("work:taskRoom.guardrailParallelOnly")}</span>
+                    </div>
                   )}
-                </div>
 
-                <div className="tr-node-desc is-dark">{decisionHeadline}</div>
-
-                <div className="tr-guardrail-box">
-                  <span className="tr-node-dot is-green" aria-hidden="true" />
-                  <span>{t("work:taskRoom.guardrailParallelOnly")}</span>
+                  <div className="tr-node-foot">
+                    <span className="tr-node-muted">
+                      {needsMyDecision
+                        ? t("work:taskRoom.deciderOnlyHint")
+                        : t("work:taskRoom.openSidebarHint")}
+                    </span>
+                    <span className="tr-node-link">{t("work:taskRoom.handleInSidebarLink")}</span>
+                  </div>
                 </div>
-
-                <div className="tr-node-foot">
-                  <span className="tr-node-muted">{t("work:taskRoom.deciderOnlyHint")}</span>
-                  <span className="tr-node-link">{t("work:taskRoom.handleInSidebarLink")}</span>
-                </div>
-              </div>
+              )}
             </div>
           </div>
         </div>
       </div>
+
+      {/* Quiet on-demand question trigger when no question card exists yet */}
+      {!isFinished && !hasQuestionLane && (
+        <div className="tr-quick-extend-bar">
+          <button
+            type="button"
+            className="tr-quick-extend-btn"
+            onClick={onCreateQuestionCard}
+          >
+            {t("work:taskRoom.newQuestionCardAction")}
+          </button>
+        </div>
+      )}
 
       {/* Dynamic Spawn Task-Scoped Specialists Strip (1A: 1-Click Promote to Permanent Agent) */}
       {activeDynamicSpawns.length > 0 && (

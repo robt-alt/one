@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
-import { TaskBranchSplitModal } from "@/features/work/TaskBranchSplitModal";
 import { TaskCausalSwimlane } from "@/features/work/TaskCausalSwimlane";
 import { TaskObservabilityView } from "@/features/work/TaskObservabilityView";
 import { TaskQuestionSidebar } from "@/features/work/TaskQuestionSidebar";
@@ -16,7 +15,7 @@ import { ipc } from "@/shared/api/ipcClient";
 import { useDismissibleLayer } from "@/shared/hooks/useDismissibleLayer";
 import type { ProjectDoc } from "@/shared/types/domain";
 import { AgentAvatar } from "@/shared/ui/Avatar";
-import { PlusIcon } from "@/shared/ui/Icons";
+import { PlusIcon, RightPanelToggleIcon } from "@/shared/ui/Icons";
 import { formatTimestamp } from "@/shared/utils/formatters";
 
 interface TaskDetailViewProps {
@@ -55,13 +54,19 @@ export const TaskDetailView: React.FC<TaskDetailViewProps> = ({
   const toast = useAppStore((s) => s.toast);
 
   const { order, meta } = card;
+  const isFinished = order.status === "delivered" || order.status === "cancelled";
+  const initialHasPendingDecision =
+    !isFinished &&
+    (pendingInteractions.some((i) => i.order_id === order.id) ||
+      (meta?.questionCards || []).some((q) => !q.decided) ||
+      order.status === "awaiting_stage_gate" ||
+      order.status === "ready_to_deliver");
 
   const [activeTab, setActiveTab] = useState<TaskRoomTab>("overview");
-  const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [sidebarWidth, setSidebarWidth] = useState(450);
+  const [sidebarOpen, setSidebarOpen] = useState(initialHasPendingDecision);
+  const [sidebarWidth, setSidebarWidth] = useState(396);
   const [sidebarFocusWide, setSidebarFocusWide] = useState(false);
   const [activeQuestionId, setActiveQuestionId] = useState<string | null>(null);
-  const [splitModalOpen, setSplitModalOpen] = useState(false);
   const [timePopOpen, setTimePopOpen] = useState(false);
   const [invitePopOpen, setInvitePopOpen] = useState(false);
   const [expectedDraft, setExpectedDraft] = useState(meta?.expectedTimeLabel || "");
@@ -84,6 +89,17 @@ export const TaskDetailView: React.FC<TaskDetailViewProps> = ({
     setActiveQuestionId(null);
     setExpectedDraft(meta?.expectedTimeLabel || "");
     setPromisedDraft(meta?.promisedTimeLabel || "");
+    const finished = order.status === "delivered" || order.status === "cancelled";
+    const shouldAutoOpen =
+      !finished &&
+      (pendingInteractions.some((i) => i.order_id === order.id) ||
+        (meta?.questionCards || []).some((q) => !q.decided) ||
+        order.status === "awaiting_stage_gate" ||
+        order.status === "ready_to_deliver");
+    setSidebarOpen(shouldAutoOpen);
+    setSidebarFocusWide(false);
+    // Only re-evaluate default open state when switching to a different task order.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [order.id]);
 
   // Pointer drag resizing for the Penpot 1px + 6×32 pill split divider
@@ -97,8 +113,8 @@ export const TaskDetailView: React.FC<TaskDetailViewProps> = ({
       if (!draggingRef.current) return;
       const rect = container.getBoundingClientRect();
       const rawRight = rect.right - ev.clientX;
-      const minW = 360;
-      const maxW = Math.max(480, Math.round(rect.width * 0.62));
+      const minW = 340;
+      const maxW = Math.max(460, Math.round(rect.width * 0.56));
       const clamped = Math.min(maxW, Math.max(minW, Math.round(rawRight)));
       setSidebarFocusWide(false);
       setSidebarWidth(clamped);
@@ -160,9 +176,6 @@ export const TaskDetailView: React.FC<TaskDetailViewProps> = ({
   const pendingDecisionCount =
     orderPendingInteractions.length +
     questionCards.filter((q) => !q.decided).length;
-
-  const internalSourceCount =
-    1 + linkedDocs.length + (card.sourceRoomName ? 1 : 0);
 
   const handleUpsertQuestionCard = (next: TaskQuestionCard) => {
     const cur = meta?.questionCards || [];
@@ -327,43 +340,45 @@ export const TaskDetailView: React.FC<TaskDetailViewProps> = ({
   }
 
   const effectiveSidebarStyle: React.CSSProperties = sidebarFocusWide
-    ? { width: "58%", minWidth: 460 }
-    : { width: `${sidebarWidth}px`, minWidth: 360 };
+    ? { width: "52%", minWidth: 420 }
+    : { width: `${sidebarWidth}px`, minWidth: 340 };
+
+  const showTimeCapsule =
+    !isFinished || Boolean(meta?.expectedTimeLabel || meta?.promisedTimeLabel);
 
   return (
     <div className="tr-shell one-view-enter" ref={splitContainerRef}>
-      {/* Left Main Collaboration Workspace (01-E) */}
-      <div className="tr-main-col">
-        {/* Header Row 1 (Breadcrumb + Title + Status + Three-Time Capsule + Avatars + Actions) */}
-        <header className="tr-header-row1" data-tauri-drag-region>
-          <div className="tr-header-left">
-            {parentCard ? (
-              <>
-                <button
-                  type="button"
-                  className="tr-crumb-back"
-                  onClick={() => onSelectOrder(parentCard.order.id)}
-                >
-                  {parentCard.order.title}
-                </button>
-                <span className="tr-crumb-sep" aria-hidden="true">/</span>
-              </>
-            ) : (
-              <>
-                <span className="tr-crumb-proj">{card.workspaceName}</span>
-                <span className="tr-crumb-sep" aria-hidden="true">/</span>
-              </>
+      {/* Full-Width Header Row 1 (never crushed by the right sidebar!) */}
+      <header className="tr-header-row1" data-tauri-drag-region>
+        <div className="tr-header-left">
+          {parentCard ? (
+            <>
+              <button
+                type="button"
+                className="tr-crumb-back"
+                onClick={() => onSelectOrder(parentCard.order.id)}
+              >
+                {parentCard.order.title}
+              </button>
+              <span className="tr-crumb-sep" aria-hidden="true">/</span>
+            </>
+          ) : (
+            <>
+              <span className="tr-crumb-proj">{card.workspaceName}</span>
+              <span className="tr-crumb-sep" aria-hidden="true">/</span>
+            </>
+          )}
+          <h1 className="tr-task-title" title={order.title}>
+            {order.title}
+          </h1>
+          <span className={`tr-status-pill is-${card.column}`}>
+            {String(
+              t(`work:status.${order.status}` as never, { defaultValue: order.status } as never)
             )}
-            <h1 className="tr-task-title" title={order.title}>
-              {order.title}
-            </h1>
-            <span className={`tr-status-pill is-${card.column}`}>
-              {String(
-                t(`work:status.${order.status}` as never, { defaultValue: order.status } as never)
-              )}
-            </span>
+          </span>
 
-            {/* Three-Time Capsule (Penpot h=28px, r=7px, bg #FAFBFD, border #E2E5EA) */}
+          {/* Three-Time Capsule (hidden on finished tasks when unset to avoid noise) */}
+          {showTimeCapsule && (
             <div className="tkc-pop-anchor" ref={timePopRef}>
               <button
                 type="button"
@@ -437,38 +452,77 @@ export const TaskDetailView: React.FC<TaskDetailViewProps> = ({
                 </div>
               )}
             </div>
+          )}
+        </div>
+
+        <div className="tr-header-right">
+          {/* Compact View Switch (总览 / 子任务 / 成果) inside single top bar */}
+          <div
+            className="tr-view-switch"
+            role="tablist"
+            aria-label={t("work:taskRoom.tabOverview")}
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "overview"}
+              className={`tr-view-switch-btn ${activeTab === "overview" ? "active" : ""}`}
+              onClick={() => setActiveTab("overview")}
+            >
+              {t("work:taskRoom.tabOverview")}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "subtasks"}
+              className={`tr-view-switch-btn ${activeTab === "subtasks" ? "active" : ""}`}
+              onClick={() => setActiveTab("subtasks")}
+            >
+              {childCards.length > 0
+                ? t("work:taskRoom.tabSubtasksCount", {
+                    done: card.subtasksDone,
+                    total: childCards.length,
+                  })
+                : t("work:taskRoom.tabSubtasks")}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "artifacts"}
+              className={`tr-view-switch-btn ${activeTab === "artifacts" ? "active" : ""}`}
+              onClick={() => setActiveTab("artifacts")}
+            >
+              {t("work:taskRoom.tabArtifactsShort")}
+            </button>
           </div>
 
-          <div className="tr-header-right">
-            {/* Stacked 24px Participant Avatars + 24px `+` Invite Circle */}
-            <div className="tr-participants-wrap" ref={invitePopRef}>
-              <div className="tr-avatar-stack">
-                {card.humanOwnerName && (
-                  <span
-                    className="tr-stack-av is-owner"
-                    title={card.humanOwnerName}
-                  >
-                    {card.humanOwnerAvatarText || card.humanOwnerName.slice(0, 1)}
-                  </span>
-                )}
-                {designatedMembers.slice(0, 2).map((m) => (
-                  <span key={m.id} className="tr-stack-av is-human" title={m.name}>
-                    {m.avatarText || m.name.slice(0, 1)}
-                  </span>
-                ))}
-                {card.assignees.slice(0, 2).map((ag) => (
-                  <span key={ag.id} className="tr-stack-av-wrap" title={ag.name}>
-                    <AgentAvatar emoji={ag.avatar_emoji} color={ag.avatar_color} size="sm" />
-                  </span>
-                ))}
-                <span
-                  className="tr-stack-av is-me"
-                  title={userProfile.defaultNickname.trim() || t("work:taskRoom.meLabel")}
-                >
-                  {(userProfile.defaultNickname.trim() || t("work:taskRoom.meLabel")).slice(0, 1)}
+          {/* Stacked 24px Participant Avatars + Optional Invite Circle */}
+          <div className="tr-participants-wrap" ref={invitePopRef}>
+            <div className="tr-avatar-stack">
+              {card.humanOwnerName && (
+                <span className="tr-stack-av is-owner" title={card.humanOwnerName}>
+                  {card.humanOwnerAvatarText || card.humanOwnerName.slice(0, 1)}
                 </span>
-              </div>
+              )}
+              {designatedMembers.slice(0, 2).map((m) => (
+                <span key={m.id} className="tr-stack-av is-human" title={m.name}>
+                  {m.avatarText || m.name.slice(0, 1)}
+                </span>
+              ))}
+              {card.assignees.slice(0, 2).map((ag) => (
+                <span key={ag.id} className="tr-stack-av-wrap" title={ag.name}>
+                  <AgentAvatar emoji={ag.avatar_emoji} color={ag.avatar_color} size="sm" />
+                </span>
+              ))}
+              <span
+                className="tr-stack-av is-me"
+                title={userProfile.defaultNickname.trim() || t("work:taskRoom.meLabel")}
+              >
+                {(userProfile.defaultNickname.trim() || t("work:taskRoom.meLabel")).slice(0, 1)}
+              </span>
+            </div>
 
+            {!isFinished && (
               <div className="tkc-pop-anchor">
                 <button
                   type="button"
@@ -509,16 +563,10 @@ export const TaskDetailView: React.FC<TaskDetailViewProps> = ({
                   </div>
                 )}
               </div>
-            </div>
+            )}
+          </div>
 
-            {/* Outline Header Actions (Right sidebar holds THE ONLY obsidian primary CTA!) */}
-            <button
-              type="button"
-              className="tr-btn-outline"
-              onClick={() => setSplitModalOpen(true)}
-            >
-              {t("work:taskRoom.splitBranchBtn")}
-            </button>
+          {!isFinished && (
             <button
               type="button"
               className="tr-btn-outline"
@@ -527,125 +575,81 @@ export const TaskDetailView: React.FC<TaskDetailViewProps> = ({
             >
               {t("work:taskRoom.archiveBtn")}
             </button>
-          </div>
-        </header>
+          )}
 
-        {/* Header Row 2: 3 Penpot Underline Tabs + Right Summary / Reopen Sidebar Toggle */}
-        <div className="tr-header-tabs-row">
-          <div className="tr-tabs-left" role="tablist">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "overview"}
-              className={`tr-tab-btn ${activeTab === "overview" ? "active" : ""}`}
-              onClick={() => setActiveTab("overview")}
-            >
-              {t("work:taskRoom.tabOverview")}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "subtasks"}
-              className={`tr-tab-btn ${activeTab === "subtasks" ? "active" : ""}`}
-              onClick={() => setActiveTab("subtasks")}
-            >
-              {childCards.length > 0
-                ? t("work:taskRoom.tabSubtasksCount", {
-                    done: card.subtasksDone,
-                    total: childCards.length,
-                  })
-                : t("work:taskRoom.tabSubtasks")}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "artifacts"}
-              className={`tr-tab-btn ${activeTab === "artifacts" ? "active" : ""}`}
-              onClick={() => setActiveTab("artifacts")}
-            >
-              {t("work:taskRoom.tabArtifacts")}
-            </button>
-          </div>
-
-          <div className="tr-tabs-right">
-            <span className="tr-tabs-summary">
-              {t("work:taskRoom.tabsMetaSummary", {
-                sources: internalSourceCount,
-                branches: childCards.filter((c) => c.column !== "done").length,
-              })}
-            </span>
-            {!sidebarOpen && (
-              <button
-                type="button"
-                className="tr-reopen-sidebar-btn"
-                onClick={() => setSidebarOpen(true)}
-              >
-                {pendingDecisionCount > 0
-                  ? t("work:taskRoom.reopenDecisionCount", { count: pendingDecisionCount })
-                  : t("work:taskRoom.reopenDecisionSidebar")}
-              </button>
+          {/* Right Sidebar Collapse/Expand Toggle */}
+          <button
+            type="button"
+            className={`tr-panel-toggle-btn ${sidebarOpen ? "is-open" : ""}`}
+            title={
+              sidebarOpen
+                ? t("work:taskRoom.collapseDecisionSidebar")
+                : isFinished
+                  ? t("work:taskRoom.viewDiscussionLog")
+                  : t("work:taskRoom.reopenDecisionSidebar")
+            }
+            aria-label={
+              sidebarOpen
+                ? t("work:taskRoom.collapseDecisionSidebar")
+                : t("work:taskRoom.reopenDecisionSidebar")
+            }
+            aria-pressed={sidebarOpen}
+            onClick={() => setSidebarOpen((v) => !v)}
+          >
+            <RightPanelToggleIcon size={15} />
+            {!sidebarOpen && !isFinished && pendingDecisionCount > 0 && (
+              <span className="tr-panel-toggle-dot" aria-hidden="true" />
             )}
-          </div>
+          </button>
         </div>
+      </header>
 
-        {/* Left Tab Body */}
-        <div className="tr-main-body">
-          {activeTab === "overview" ? (
-            <div className="tr-overview-scroll">
-              <TaskCausalSwimlane
-                card={card}
-                childCards={childCards}
-                linkedDocs={linkedDocs}
-                pendingInteractions={orderPendingInteractions}
-                activeQuestion={activeQuestion}
-                decisionCardSelected={sidebarOpen}
-                onSelectDecisionCard={() => setSidebarOpen(true)}
-                onSelectQuestionCard={(qId) => {
-                  if (qId) setActiveQuestionId(qId);
-                  setSidebarOpen(true);
-                }}
-                onToggleQuestionFlag={handleToggleQuestionFlag}
-                onCreateQuestionCard={handleCreateQuickQuestion}
-                onEnterObservability={() => setDetailLayer("l2")}
-                onOpenSubtasksTab={() => setActiveTab("subtasks")}
-                onSelectChildOrder={(childId) => onSelectOrder(childId)}
-                onOpenSplitModal={() => setSplitModalOpen(true)}
-                onOpenDoc={(doc) => openProjectSpace(doc.root_workspace_id || card.workspaceId, doc.id)}
-                onJumpToRoom={() => {
-                  if (order.source_room_id) void selectRoom(order.source_room_id);
-                }}
-                onPromoteDynamicSpawn={handlePromoteDynamicSpawn}
-                promotingSpawnId={promotingSpawnId}
-              />
-            </div>
-          ) : activeTab === "subtasks" ? (
-            <div className="tr-subtasks-pane">
-              <div className="tr-subtasks-head">
-                <div>
-                  <h3>{t("work:taskRoom.subtasksPaneTitle")}</h3>
-                  <p>{t("work:taskRoom.subtasksPaneDesc")}</p>
-                </div>
-                <button
-                  type="button"
-                  className="tr-btn-outline"
-                  onClick={() => setSplitModalOpen(true)}
-                >
-                  {t("work:taskRoom.splitBranchBtn")}
-                </button>
+      {/* Split Workspace Body (Full-width canvas when sidebar collapsed; clean split when open) */}
+      <div className="tr-workspace-split">
+        <div className="tr-main-col">
+          <div className="tr-main-body">
+            {activeTab === "overview" ? (
+              <div className="tr-overview-scroll">
+                <TaskCausalSwimlane
+                  card={card}
+                  childCards={childCards}
+                  linkedDocs={linkedDocs}
+                  pendingInteractions={orderPendingInteractions}
+                  activeQuestion={activeQuestion}
+                  decisionCardSelected={sidebarOpen && !isFinished}
+                  onSelectDecisionCard={() => setSidebarOpen(true)}
+                  onSelectQuestionCard={(qId) => {
+                    if (qId) setActiveQuestionId(qId);
+                    setSidebarOpen(true);
+                  }}
+                  onToggleQuestionFlag={handleToggleQuestionFlag}
+                  onCreateQuestionCard={handleCreateQuickQuestion}
+                  onEnterObservability={() => setDetailLayer("l2")}
+                  onOpenSubtasksTab={() => setActiveTab("subtasks")}
+                  onOpenArtifactsTab={() => setActiveTab("artifacts")}
+                  onSelectChildOrder={(childId) => onSelectOrder(childId)}
+                  onOpenDoc={(doc) => openProjectSpace(doc.root_workspace_id || card.workspaceId, doc.id)}
+                  onJumpToRoom={() => {
+                    if (order.source_room_id) void selectRoom(order.source_room_id);
+                  }}
+                  onPromoteDynamicSpawn={handlePromoteDynamicSpawn}
+                  promotingSpawnId={promotingSpawnId}
+                />
               </div>
-
-              {childCards.length === 0 ? (
-                <div className="tr-subtasks-empty">
-                  <p>{t("work:taskRoom.subtasksEmptyGuide")}</p>
-                  <button
-                    type="button"
-                    className="tr-btn-outline"
-                    onClick={() => setSplitModalOpen(true)}
-                  >
-                    {t("work:taskRoom.splitFirstBranchBtn")}
-                  </button>
+            ) : activeTab === "subtasks" ? (
+              <div className="tr-subtasks-pane">
+                <div className="tr-subtasks-head">
+                  <div>
+                    <h3>{t("work:taskRoom.subtasksPaneTitle")}</h3>
+                    <p>{t("work:taskRoom.subtasksPaneDesc")}</p>
+                  </div>
                 </div>
-              ) : (
+
+                {childCards.length === 0 ? (
+                  <div className="tr-subtasks-empty">
+                    <p>{t("work:taskRoom.subtasksEmptyGuide")}</p>
+                  </div>
+                ) : (
                 <div className="tr-subtasks-list">
                   {childCards.map((child) => {
                     const pct =
@@ -741,7 +745,7 @@ export const TaskDetailView: React.FC<TaskDetailViewProps> = ({
         </div>
       </div>
 
-      {/* Draggable Split Divider + 3-State Right 450px Question/Decision Sidebar */}
+      {/* Draggable Split Divider + On-Demand Right Question/Decision Sidebar */}
       {sidebarOpen && (
         <>
           <div
@@ -777,18 +781,7 @@ export const TaskDetailView: React.FC<TaskDetailViewProps> = ({
           </div>
         </>
       )}
-
-      {splitModalOpen && (
-        <TaskBranchSplitModal
-          parentCard={card}
-          siblingCards={childCards}
-          onClose={() => setSplitModalOpen(false)}
-          onCreated={() => {
-            setSplitModalOpen(false);
-            setActiveTab("subtasks");
-          }}
-        />
-      )}
+      </div>
     </div>
   );
 };
