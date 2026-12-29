@@ -211,7 +211,9 @@ export interface CreateWorkUnitInput {
   workspace_id?: string;
   target_cwd?: string;
   driver_id?: string;
-  agent_id: string;
+  agent_id?: string;
+  target_subdir?: string;
+  spawn_spec?: DynamicSpawnSpec | null;
 }
 
 export interface CreateWorkStageInput {
@@ -270,6 +272,8 @@ export interface DynamicSpawnSpec {
   name: string;
   role_key: string;
   specialty: string;
+  template_id?: string;
+  extra_prompt?: string;
   skills: string[];
 }
 
@@ -304,6 +308,9 @@ export interface WorkPlanState {
 export interface WorkSubtaskSpec {
   title: string;
   brief: string;
+  assignee_id?: string;
+  target_subdir?: string;
+  spawn_spec?: DynamicSpawnSpec | null;
 }
 
 export interface WritePermissionRequestMeta {

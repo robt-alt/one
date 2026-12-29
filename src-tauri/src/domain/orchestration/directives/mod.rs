@@ -22,8 +22,8 @@ pub use text_cleanup::{
     strip_leading_speaker_prefix, strip_self_directives, strip_self_directives_allow_empty,
 };
 pub use work_directives::{
-    extract_ready_work, extract_work_order, extract_work_rework, ReadyWorkDirective,
-    WorkOrderDirective, WorkReworkDirective, WorkSubtaskSpec,
+    extract_ready_work, extract_work_order, extract_work_rework, parse_subtask_spawn_spec,
+    ReadyWorkDirective, WorkOrderDirective, WorkReworkDirective, WorkSubtaskSpec,
 };
 
 // Canonical fallback wire-protocol directives (single ASCII protocol token per directive;

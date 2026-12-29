@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::domain::agent::normalize_role_key;
+use crate::domain::agent_templates::{find_agent_template, list_agent_templates};
 use crate::domain::orchestration::prompt_templates::PromptLocale;
 use crate::domain::orchestration::routing_rules::extract_json_object;
 use crate::domain::work::launch_planner::is_non_pipeline_role;
@@ -47,6 +48,10 @@ pub struct DynamicSpawnSpec {
     pub name: String,
     pub role_key: String,
     pub specialty: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub template_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub extra_prompt: String,
     #[serde(default)]
     pub skills: Vec<String>,
 }
@@ -81,6 +86,10 @@ enum RawUnitAssignment {
         name: String,
         role_key: String,
         specialty: String,
+        #[serde(default)]
+        template_id: String,
+        #[serde(default)]
+        extra_prompt: String,
         #[serde(default)]
         skills: Vec<String>,
     },
@@ -160,7 +169,7 @@ pub fn build_roster_aware_plan_prompts(
                 "规则：\n",
                 "1. 先提炼任务核心目标；仅当不同部分需要不同执行人、不同角色阶段或不同目录时才拆多单元，同一执行人在同一目录内的连续工作合并为 1 个单元。\n",
                 "2. 每个单元先写清 title、brief、target_subdir（从工作区根目录起的相对路径，优先以工作区一级目录开头，无特定子目录时为空字符串 \"\"）、role_key，并在 match_reason 中对照候选人的 specialty、skills、recent_subdirs 判断是否真实覆盖该单元的业务域与技术栈。\n",
-                "3. 若现有候选人真实覆盖该单元，assignment 填 {{\"kind\":\"existing\",\"agent_id\":\"精确ID\"}}；若现有成员均不覆盖（禁止强行凑数绑定不相关成员），assignment 填 {{\"kind\":\"spawn\",\"name\":\"专职名称\",\"role_key\":\"...\",\"specialty\":\"...\",\"skills\":[...]}}（单次规划最多 {max_spawns} 个）。\n",
+                "3. 若现有候选人真实覆盖该单元，assignment 填 {{\"kind\":\"existing\",\"agent_id\":\"精确ID\"}}；若现有成员均不覆盖（禁止强行凑数绑定不相关成员），assignment 填 {{\"kind\":\"spawn\",\"name\":\"专职名称\",\"role_key\":\"...\",\"template_id\":\"预置身份模板ID\",\"specialty\":\"...\",\"extra_prompt\":\"针对本领域的补充执行规范\",\"skills\":[...]}}（单次规划最多 {max_spawns} 个）。\n",
                 "4. depends_on_indices 为 0 起始前置单元索引数组，无依赖为 []。严格只输出一个合法 JSON 对象，不要输出任何额外说明或工具调用。"
             ),
             max_spawns = MAX_DYNAMIC_SPAWNS_PER_ORDER,
@@ -171,7 +180,7 @@ pub fn build_roster_aware_plan_prompts(
                 "Rules:\n",
                 "1. Summarize the core goal first. Split into multiple units ONLY when parts require different assignees, role stages, or directory boundaries; merge consecutive work by the same assignee in the same directory.\n",
                 "2. For each unit, write title, brief, target_subdir (relative path from workspace root starting from a top-level directory when applicable, or \"\" if repo-wide), role_key, and a factual match_reason comparing the unit's domain/stack against every candidate's specialty, skills, and recent_subdirs.\n",
-                "3. If a candidate genuinely covers the unit, set assignment to {{\"kind\":\"existing\",\"agent_id\":\"<exact_id>\"}}; if no candidate covers that domain/stack (never force-bind an unrelated member), set assignment to {{\"kind\":\"spawn\",\"name\":\"...\",\"role_key\":\"...\",\"specialty\":\"...\",\"skills\":[...]}} (max {max_spawns}).\n",
+                "3. If a candidate genuinely covers the unit, set assignment to {{\"kind\":\"existing\",\"agent_id\":\"<exact_id>\"}}; if no candidate covers that domain/stack (never force-bind an unrelated member), set assignment to {{\"kind\":\"spawn\",\"name\":\"...\",\"role_key\":\"...\",\"template_id\":\"<preset_template_id>\",\"specialty\":\"...\",\"extra_prompt\":\"<domain-specific execution guidance>\",\"skills\":[...]}} (max {max_spawns}).\n",
                 "4. depends_on_indices is a 0-based prerequisite index array ([] if none). Output strictly one valid JSON object with no surrounding prose or tool calls."
             ),
             max_spawns = MAX_DYNAMIC_SPAWNS_PER_ORDER,
@@ -181,6 +190,19 @@ pub fn build_roster_aware_plan_prompts(
     let roster_json = serde_json::to_string_pretty(&roster.members).unwrap_or_else(|_| "[]".into());
     let dirs_json =
         serde_json::to_string(&roster.workspace_top_dirs).unwrap_or_else(|_| "[]".into());
+    let template_catalog: Vec<Value> = list_agent_templates(locale)
+        .iter()
+        .map(|tpl| {
+            json!({
+                "id": tpl.id,
+                "role_key": tpl.role_key,
+                "name": tpl.name,
+                "specialty": tpl.specialty,
+            })
+        })
+        .collect();
+    let templates_json =
+        serde_json::to_string_pretty(&template_catalog).unwrap_or_else(|_| "[]".into());
 
     let example_shape = json!({
         "goal_summary": "",
@@ -192,7 +214,7 @@ pub fn build_roster_aware_plan_prompts(
             "role_key": "research | planning | creative | execution | general | review",
             "match_reason": "",
             "assignment": {
-                "kind": "existing (with agent_id) | spawn (with name, role_key, specialty, skills)",
+                "kind": "existing (with agent_id) | spawn (with name, role_key, template_id, specialty, extra_prompt, skills)",
                 "agent_id": ""
             },
             "depends_on_indices": []
@@ -202,21 +224,23 @@ pub fn build_roster_aware_plan_prompts(
 
     let user_prompt = match locale {
         PromptLocale::ZhCn => format!(
-            "任务标题：{title}\n任务原话与要求：\n{body}\n\n工作区一级目录：{dirs}\n名册范围：{scope}\n候选智能体名册（JSON）：\n{roster}\n\nJSON 输出契约：\n{contract}",
+            "任务标题：{title}\n任务原话与要求：\n{body}\n\n工作区一级目录：{dirs}\n名册范围：{scope}\n候选智能体名册（JSON）：\n{roster}\n\n可用动态专职底板模板（仅在 assignment.kind == \"spawn\" 时选用 template_id）：\n{templates}\n\nJSON 输出契约：\n{contract}",
             title = task_title.trim(),
             body = task_input.trim(),
             dirs = dirs_json,
             scope = roster.scope,
             roster = roster_json,
+            templates = templates_json,
             contract = contract,
         ),
         PromptLocale::EnUs => format!(
-            "Task Title: {title}\nTask Requirement:\n{body}\n\nWorkspace Top-Level Directories: {dirs}\nRoster Scope: {scope}\nCandidate Agent Roster (JSON):\n{roster}\n\nJSON Output Contract:\n{contract}",
+            "Task Title: {title}\nTask Requirement:\n{body}\n\nWorkspace Top-Level Directories: {dirs}\nRoster Scope: {scope}\nCandidate Agent Roster (JSON):\n{roster}\n\nAvailable Identity Templates (pick `template_id` ONLY when `assignment.kind == \"spawn\"`):\n{templates}\n\nJSON Output Contract:\n{contract}",
             title = task_title.trim(),
             body = task_input.trim(),
             dirs = dirs_json,
             scope = roster.scope,
             roster = roster_json,
+            templates = templates_json,
             contract = contract,
         ),
     };
@@ -224,7 +248,7 @@ pub fn build_roster_aware_plan_prompts(
     (system_prompt, user_prompt)
 }
 
-fn sanitize_relative_subdir(raw: &str) -> String {
+pub fn sanitize_relative_subdir(raw: &str) -> String {
     let normalized = raw.trim().replace('\\', "/");
     let trimmed = normalized.trim_matches('/');
     if trimmed.is_empty() || trimmed == "." {
@@ -475,6 +499,8 @@ pub fn validate_and_normalize_plan_value(
                 name,
                 role_key,
                 specialty,
+                template_id,
+                extra_prompt,
                 skills,
             } => {
                 let spawn_name = name.trim().to_string();
@@ -495,6 +521,17 @@ pub fn validate_and_normalize_plan_value(
                     ));
                 }
                 let role = sanitize_pipeline_role(&role_key, &unit.role_key);
+                let raw_tid = template_id.trim();
+                let clean_template_id = if raw_tid.is_empty() {
+                    String::new()
+                } else if let Some(tpl) = find_agent_template(raw_tid, PromptLocale::ZhCn) {
+                    tpl.id.clone()
+                } else {
+                    warnings.push(format!(
+                        "Cleared unknown template_id '{raw_tid}' on unit '{title}'; falling back to role template"
+                    ));
+                    String::new()
+                };
                 let clean_skills: Vec<String> = skills
                     .into_iter()
                     .map(|s| s.trim().to_string())
@@ -504,6 +541,8 @@ pub fn validate_and_normalize_plan_value(
                     name: spawn_name,
                     role_key: role.clone(),
                     specialty: spawn_specialty,
+                    template_id: clean_template_id,
+                    extra_prompt: extra_prompt.trim().to_string(),
                     skills: clean_skills,
                 };
                 (String::new(), Some(clean_spawn), role)

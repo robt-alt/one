@@ -678,6 +678,24 @@ impl WorkRepo {
         Ok(())
     }
 
+    pub fn update_order_effect_level(&self, order_id: &str, effect: &EffectLevel) -> AppResult<()> {
+        let conn = self.db.lock();
+        conn.execute(
+            "UPDATE work_orders SET effect_level = ?1, updated_at = ?2 WHERE id = ?3",
+            params![effect.as_str(), now_epoch(), order_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_unit_agent_id(&self, unit_id: &str, agent_id: &str) -> AppResult<()> {
+        let conn = self.db.lock();
+        conn.execute(
+            "UPDATE work_units SET agent_id = ?1, updated_at = ?2 WHERE id = ?3",
+            params![agent_id.trim(), now_epoch(), unit_id],
+        )?;
+        Ok(())
+    }
+
     pub fn update_stage_state(
         &self,
         stage_id: &str,

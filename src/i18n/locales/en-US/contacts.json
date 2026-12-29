@@ -491,44 +491,6 @@
     "selfActiveTasks": "{{count}} active task(s)",
     "selfOpenAgentsLabel": "My shared borrowable agents",
     "selfDeviceLabel": "Local Workspace",
-    "manageBorrowFeedbackLink": "Manage Sharing",
-    "templates": {
-      "productPlanner": {
-        "name": "Product Planner",
-        "tag": "Specs & Flows",
-        "specialty": "Requirement breakdown, user flows, and verifiable acceptance criteria",
-        "prompt": "Define clear scope boundaries, user flows, and testable acceptance criteria without directly modifying production code."
-      },
-      "dataAnalyst": {
-        "name": "Data Analyst",
-        "tag": "Metrics & Audit",
-        "specialty": "Retention modeling, KPI verification, and factual benchmark analysis",
-        "prompt": "Perform objective data analysis, metric audits, and structured research backed by verifiable evidence."
-      },
-      "creativeEditor": {
-        "name": "Creative & Content",
-        "tag": "Copy & Visual",
-        "specialty": "Copywriting, design polish, and information clarity",
-        "prompt": "Craft concise, restrained copy and polish visual/interactive clarity across user-facing outputs."
-      },
-      "frontendDev": {
-        "name": "Frontend Engineer",
-        "tag": "UI & UX",
-        "specialty": "Desktop UI implementation, modular components, and interaction regression",
-        "prompt": "Build modular SRP components matching design specifications faithfully with clean typechecks and bilingual coverage."
-      },
-      "architect": {
-        "name": "Systems Architect",
-        "tag": "Architecture",
-        "specialty": "Module boundaries, data models, and API contracts",
-        "prompt": "Design clean domain boundaries and contracts, maximizing reuse of existing engines and avoiding patch accumulation."
-      },
-      "qaReviewer": {
-        "name": "QA & Reviewer",
-        "tag": "Verification",
-        "specialty": "Critical-path verification, edge-case testing, and root-cause triage",
-        "prompt": "Independently review implementations and artifacts against edge cases and provide clear sign-off or rework directives."
-      }
-    }
+    "manageBorrowFeedbackLink": "Manage Sharing"
   }
 }

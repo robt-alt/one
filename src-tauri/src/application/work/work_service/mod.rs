@@ -13,14 +13,22 @@ use tokio::task::AbortHandle;
 use crate::application::memory::{ExperienceDistiller, ProviderActivityHub};
 use crate::application::runtime_interaction_hub::RuntimeInteractionHub;
 use crate::application::work::handoff::ChatHandoffSink;
+use crate::application::work::plan_materializer::{
+    build_dynamic_spawns_meta_patch, has_unfinished_predecessors, instantiate_ephemeral_specialist,
+    materialize_plan_into_order,
+};
 use crate::application::work::planner_service::{
-    preview_roster, run_chief_plan_for_order, should_run_chief_planning,
+    is_strong_planner_provider, persist_plan_state, preview_roster, resolve_strong_planner_agent,
+    run_chief_plan_for_order, should_run_chief_planning,
 };
 use crate::domain::orchestration::prompt_templates::PromptLocale;
 use crate::domain::work::decider::{
     can_approve_or_resume, can_rework, decide_after_stage_complete,
     find_preceding_produce_stage_index, initial_order_status_for_effect,
     resolve_rework_produce_stage_index, validate_create_input, StageAdvanceDecision,
+};
+use crate::domain::work::planner::{
+    sanitize_relative_subdir, DynamicSpawnSpec, WorkPlanState, MAX_DYNAMIC_SPAWNS_PER_ORDER,
 };
 use crate::domain::work::{
     CreateWorkOrderInput, DriverDetectionInfo, EffectLevel, IsolationMode, ReworkWorkOrderInput,
@@ -350,10 +358,13 @@ impl WorkService {
         let mut stages = Vec::with_capacity(input.stages.len());
         let mut has_sandbox_mutating = false;
         let mut has_direct_action = false;
+        let mut unit_spawn_plans: Vec<(usize, usize, DynamicSpawnSpec, String)> = Vec::new();
+        let mut unit_subdirs: Vec<Vec<String>> = Vec::with_capacity(input.stages.len());
 
         for (idx, st) in input.stages.iter().enumerate() {
             let mut units = Vec::with_capacity(st.units.len());
-            for u in &st.units {
+            let mut stage_subdirs = Vec::with_capacity(st.units.len());
+            for (u_idx, u) in st.units.iter().enumerate() {
                 let resolved_cwd = if !u.target_cwd.trim().is_empty() {
                     u.target_cwd.trim().to_string()
                 } else if !u.workspace_id.trim().is_empty() {
@@ -382,6 +393,14 @@ impl WorkService {
                     }
                 }
 
+                let clean_unit_subdir = sanitize_relative_subdir(&u.target_subdir);
+                if u.agent_id.trim().is_empty() {
+                    if let Some(ref sp) = u.spawn_spec {
+                        unit_spawn_plans.push((idx, u_idx, sp.clone(), clean_unit_subdir.clone()));
+                    }
+                }
+                stage_subdirs.push(clean_unit_subdir);
+
                 units.push(NewWorkUnitRecord {
                     title: if u.title.trim().is_empty() {
                         format!("{} #{}", input.title.trim(), units.len() + 1)
@@ -399,6 +418,7 @@ impl WorkService {
                     agent_id: u.agent_id.clone(),
                 });
             }
+            unit_subdirs.push(stage_subdirs);
             let default_role = if st.stage_kind == WorkStageKind::Review {
                 "review"
             } else {
@@ -420,6 +440,36 @@ impl WorkService {
             });
         }
 
+        // Pre-validate dynamic specialist spawn cap and resolve strong runtime source BEFORE
+        // touching SQLite so failures never leave half-created orders with empty agent IDs.
+        let spawn_runtime_ctx = if unit_spawn_plans.is_empty() {
+            None
+        } else {
+            if unit_spawn_plans.len() > MAX_DYNAMIC_SPAWNS_PER_ORDER {
+                return Err(AppError::with_detail(
+                    "work.plan_spawn_cap_exceeded",
+                    format!(
+                        "Requested {} dynamic specialists, exceeding cap {MAX_DYNAMIC_SPAWNS_PER_ORDER}",
+                        unit_spawn_plans.len()
+                    ),
+                ));
+            }
+            let settings = self.settings_repo.get("")?;
+            let locale = PromptLocale::from_code(&settings.locale);
+            let parent_strong = if !input.parent_agent_id.trim().is_empty() {
+                self.agent_repo
+                    .get(input.parent_agent_id.trim())?
+                    .filter(|a| is_strong_planner_provider(&a.provider))
+            } else {
+                None
+            };
+            let runtime_source = match parent_strong {
+                Some(ag) => ag,
+                None => resolve_strong_planner_agent(&self.agent_repo, &settings, &[])?,
+            };
+            Some((runtime_source, locale))
+        };
+
         let resolved_effect = if has_sandbox_mutating {
             EffectLevel::Mutating
         } else if has_direct_action {
@@ -431,7 +481,9 @@ impl WorkService {
             EffectLevel::ReadOnly
         };
 
-        let init_status = if stages.is_empty() {
+        let waiting_on_deps =
+            has_unfinished_predecessors(&self.work_repo, &input.depends_on_order_ids)?;
+        let init_status = if stages.is_empty() || waiting_on_deps {
             WorkOrderStatus::PendingApproval
         } else {
             initial_order_status_for_effect(
@@ -466,16 +518,57 @@ impl WorkService {
 
         let mut order = self.work_repo.create_order(&rec)?;
 
-        let clean_subdir_hint = target_subdir_hint
-            .trim()
-            .replace('\\', "/")
-            .trim_matches('/')
-            .to_string();
-        for st in &mut order.stages {
+        if let Some((runtime_source, locale)) = spawn_runtime_ctx {
+            let mut spawn_entries = Vec::with_capacity(unit_spawn_plans.len());
+            for (s_idx, u_idx, spec, subdir) in unit_spawn_plans {
+                if let Some(unit) = order
+                    .stages
+                    .get_mut(s_idx)
+                    .and_then(|st| st.units.get_mut(u_idx))
+                {
+                    let inst = instantiate_ephemeral_specialist(
+                        &self.agent_repo,
+                        &order.id,
+                        &spec,
+                        &subdir,
+                        &runtime_source,
+                        locale,
+                    )?;
+                    self.work_repo.update_unit_agent_id(&unit.id, &inst.agent.id)?;
+                    unit.agent_id = inst.agent.id;
+                    spawn_entries.push(inst.meta_entry);
+                }
+            }
+            if !spawn_entries.is_empty() {
+                let patch = build_dynamic_spawns_meta_patch(&order.task_meta, spawn_entries);
+                if let Some(updated) = self.work_repo.update_order_meta(
+                    &order.id,
+                    &UpdateWorkOrderMetaInput {
+                        task_meta_patch: Some(patch),
+                        ..Default::default()
+                    },
+                )? {
+                    order = updated;
+                }
+            }
+        }
+
+        let clean_subdir_hint = sanitize_relative_subdir(target_subdir_hint);
+        for (s_idx, st) in order.stages.iter_mut().enumerate() {
             if st.stage_kind != WorkStageKind::Produce {
                 continue;
             }
-            for u in &mut st.units {
+            for (u_idx, u) in st.units.iter_mut().enumerate() {
+                let per_unit_subdir = unit_subdirs
+                    .get(s_idx)
+                    .and_then(|row| row.get(u_idx))
+                    .map(String::as_str)
+                    .unwrap_or("");
+                let effective_subdir = if !per_unit_subdir.is_empty() {
+                    per_unit_subdir
+                } else {
+                    clean_subdir_hint.as_str()
+                };
                 if u.driver_id.eq_ignore_ascii_case("direct_action") {
                     u.sandbox_meta
                         .insert("effect_level".to_string(), json!(resolved_effect.as_str()));
@@ -485,14 +578,14 @@ impl WorkService {
                             &order.title,
                             &order.id,
                             order.created_at,
-                            &clean_subdir_hint,
+                            effective_subdir,
                         ) {
                             u.sandbox_meta
                                 .insert("direct_subdir".to_string(), json!(safe_sub));
                         }
-                    } else if !clean_subdir_hint.is_empty() {
+                    } else if !effective_subdir.is_empty() {
                         u.sandbox_meta
-                            .insert("direct_subdir".to_string(), json!(clean_subdir_hint));
+                            .insert("direct_subdir".to_string(), json!(effective_subdir));
                     }
                     let _ = self.work_repo.update_unit_sandbox(
                         &u.id,
@@ -507,7 +600,7 @@ impl WorkService {
                         .insert("force_blank_sandbox".to_string(), json!(true));
                     u.sandbox_meta.insert(
                         "suggested_target_subdir".to_string(),
-                        json!(clean_subdir_hint),
+                        json!(effective_subdir),
                     );
                     let _ = self.work_repo.update_unit_sandbox(
                         &u.id,
@@ -515,6 +608,14 @@ impl WorkService {
                         &u.sandbox_path,
                         &u.sandbox_meta,
                     );
+                } else if !per_unit_subdir.is_empty() {
+                    u.sandbox_meta.insert(
+                        "suggested_target_subdir".to_string(),
+                        json!(per_unit_subdir),
+                    );
+                    let _ = self
+                        .work_repo
+                        .update_unit_sandbox_meta(&u.id, &u.sandbox_meta);
                 }
             }
         }
@@ -573,8 +674,9 @@ impl WorkService {
         )
     }
 
-    /// Run one Roster-Aware Chief planning pass on `order_id` asynchronously and persist the
-    /// validated `WorkPlanState` into `work_orders.task_meta_json["planDraft"]`.
+    /// Run one Roster-Aware Chief planning pass on `order_id` asynchronously, persist the
+    /// validated `WorkPlanState` into `work_orders.task_meta_json["planDraft"]`, and when ready on
+    /// an empty-stage order, materialize its DAG waves + silent ephemeral specialists and launch.
     pub async fn plan_order_now(&self, order_id: &str) -> AppResult<WorkOrder> {
         let _plan_guard = {
             let mut guard = self.planning_orders.lock().unwrap_or_else(|e| e.into_inner());
@@ -592,7 +694,7 @@ impl WorkService {
 
         let order = self.get_order(order_id)?;
         let svc = self.clone();
-        run_chief_plan_for_order(
+        let planned = run_chief_plan_for_order(
             &order,
             &self.agent_repo,
             &self.work_repo,
@@ -604,7 +706,69 @@ impl WorkService {
                 svc.emit_order_update(updated);
             },
         )
-        .await
+        .await?;
+
+        if !planned.stages.is_empty() {
+            return Ok(planned);
+        }
+
+        let Some(plan_state) = planned
+            .task_meta
+            .get("planDraft")
+            .and_then(|v| serde_json::from_value::<WorkPlanState>(v.clone()).ok())
+            .filter(|s| s.status == "ready")
+        else {
+            return Ok(planned);
+        };
+        let Some(draft) = plan_state.draft.clone() else {
+            return Ok(planned);
+        };
+
+        let settings = self.settings_repo.get("")?;
+        let locale = PromptLocale::from_code(&settings.locale);
+        let materialize_res = (|| -> AppResult<_> {
+            let planner_agent = self
+                .agent_repo
+                .get(&plan_state.planner_agent_id)?
+                .ok_or_else(|| AppError::not_found("agent.not_found"))?;
+            materialize_plan_into_order(
+                &planned,
+                &draft,
+                &planner_agent,
+                &self.agent_repo,
+                &self.work_repo,
+                &self.ws_repo,
+                locale,
+            )
+        })();
+
+        match materialize_res {
+            Ok(materialized) => {
+                self.emit_order_update(&materialized.order);
+                self.emit_orders_list();
+                if materialized.should_launch {
+                    self.spawn_pipeline(materialized.order.id.clone(), None);
+                }
+                Ok(materialized.order)
+            }
+            Err(err) => {
+                let failed_state = WorkPlanState {
+                    status: "failed".to_string(),
+                    planner_agent_id: plan_state.planner_agent_id,
+                    planner_provider: plan_state.planner_provider,
+                    updated_at: crate::shared::time::now_epoch(),
+                    error: err.to_string(),
+                    roster_count: plan_state.roster_count,
+                    warnings: plan_state.warnings,
+                    draft: None,
+                };
+                if let Ok(updated) = persist_plan_state(&self.work_repo, &planned.id, &failed_state)
+                {
+                    self.emit_order_update(&updated);
+                }
+                Err(err)
+            }
+        }
     }
 
     /// Fire-and-forget background Chief planning for newly created `chief_auto` / `squad` orders.

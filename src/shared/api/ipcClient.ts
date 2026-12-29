@@ -9,6 +9,7 @@ import {
 } from "@/shared/api/runtimeEnv";
 import type {
   Agent,
+  AgentIdentityTemplate,
   AgentJournal,
   AppSettings,
   AppUpdateState,
@@ -829,6 +830,8 @@ export const ipc = {
     call<Agent[]>("cmd_list_order_ephemeral_agents", { orderId }),
   promoteEphemeralAgent: (agentId: string, name?: string) =>
     call<Agent>("cmd_promote_ephemeral_agent", { agentId, name: name || null }),
+  listAgentTemplates: (locale?: string) =>
+    call<AgentIdentityTemplate[]>("cmd_list_agent_templates", { locale: locale || null }),
 
   // Rooms
   listRooms: () => call<Room[]>("cmd_list_rooms"),

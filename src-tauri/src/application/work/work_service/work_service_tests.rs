@@ -1197,3 +1197,498 @@ fn live_roster_aware_chief_planning_eval() {
         failures.join("\n")
     );
 }
+
+#[test]
+fn materialize_plan_creates_dag_waves_spawns_templated_ephemeral_and_promotes_cleanly() {
+    use crate::application::work::plan_materializer::materialize_plan_into_order;
+    use crate::domain::agent::CreateAgentInput;
+    use crate::domain::agent_templates::find_agent_template;
+    use crate::domain::orchestration::prompt_templates::PromptLocale;
+    use crate::domain::work::planner::{DynamicSpawnSpec, PlannedUnitSpec, WorkPlanDraft};
+    use crate::domain::work::{
+        ApprovalPolicy, CreateWorkOrderInput, WorkOrderStatus, WorkStageKind,
+    };
+    use crate::domain::workspace::CreateWorkspaceInput;
+
+    let (dir, _db, svc) = make_test_work_service();
+    let ws_root = dir.path().join("erp_mat");
+    std::fs::create_dir_all(ws_root.join("services/iam")).unwrap();
+    std::fs::create_dir_all(ws_root.join("services/catalog")).unwrap();
+    let ws = svc
+        .ws_repo
+        .create(
+            &CreateWorkspaceInput {
+                name: "ERP".to_string(),
+                cwd: ws_root.to_string_lossy().to_string(),
+                description: String::new(),
+                parent_id: String::new(),
+                setup_cmd: String::new(),
+                verify_cmd: String::new(),
+            },
+            "",
+        )
+        .unwrap();
+
+    let dev_iam = svc
+        .agent_repo
+        .create(&CreateAgentInput {
+            name: "IAM开发".to_string(),
+            provider: "codex".to_string(),
+            title: "execution".to_string(),
+            personality: String::new(),
+            avatar_emoji: "🛡️".to_string(),
+            avatar_color: "#2563eb".to_string(),
+            model: "gpt-5".to_string(),
+            reasoning_effort: String::new(),
+            role_prompt: "专职负责 IAM 权限体系".to_string(),
+            default_cwd: String::new(),
+            sandbox_mode: "safe".to_string(),
+            enabled_skills: vec![],
+            node_id: String::new(),
+        })
+        .unwrap();
+    let planner = svc
+        .agent_repo
+        .create(&CreateAgentInput {
+            name: "方案专家".to_string(),
+            provider: "claude".to_string(),
+            title: "planning".to_string(),
+            personality: String::new(),
+            avatar_emoji: "📐".to_string(),
+            avatar_color: "#7c3aed".to_string(),
+            model: "claude-sonnet".to_string(),
+            reasoning_effort: "high".to_string(),
+            role_prompt: "负责统筹规划".to_string(),
+            default_cwd: String::new(),
+            sandbox_mode: "safe".to_string(),
+            enabled_skills: vec![],
+            node_id: String::new(),
+        })
+        .unwrap();
+
+    let order = svc
+        .create_order(&CreateWorkOrderInput {
+            title: "ERP 多模块升级".to_string(),
+            brief: "先升级 IAM，再补建商品服务，最后验收".to_string(),
+            root_workspace_id: ws.id.clone(),
+            execution_mode: "chief_auto".to_string(),
+            approval_policy: ApprovalPolicy::GateStartAndDeliver,
+            stages: vec![],
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(order.stages.is_empty());
+
+    let draft = WorkPlanDraft {
+        goal_summary: "升级 IAM、补建商品服务并验收".to_string(),
+        complexity: "multi".to_string(),
+        units: vec![
+            PlannedUnitSpec {
+                title: "升级 IAM 权限模型".to_string(),
+                brief: "新增多租户 RBAC 校验".to_string(),
+                target_subdir: "services/iam".to_string(),
+                role_key: "execution".to_string(),
+                match_reason: "IAM开发专职负责 services/iam".to_string(),
+                assignee_id: dev_iam.id.clone(),
+                spawn_spec: None,
+                depends_on_indices: vec![],
+            },
+            PlannedUnitSpec {
+                title: "新建商品 SKU 服务".to_string(),
+                brief: "实现商品 SKU 增删改查与库存锁定".to_string(),
+                target_subdir: "services/catalog".to_string(),
+                role_key: "execution".to_string(),
+                match_reason: "现有成员无商品域经验".to_string(),
+                assignee_id: String::new(),
+                spawn_spec: Some(DynamicSpawnSpec {
+                    name: "商品域后端专家".to_string(),
+                    role_key: "execution".to_string(),
+                    specialty: "商品 SKU 建模、库存扣减与并发锁".to_string(),
+                    template_id: "tpl_backend_dev".to_string(),
+                    extra_prompt: "所有库存写接口必须幂等".to_string(),
+                    skills: vec!["sql".to_string()],
+                }),
+                depends_on_indices: vec![0],
+            },
+            PlannedUnitSpec {
+                title: "回归验收审查".to_string(),
+                brief: "核验权限与库存并发边界".to_string(),
+                target_subdir: String::new(),
+                role_key: "review".to_string(),
+                match_reason: "无独立测试成员".to_string(),
+                assignee_id: String::new(),
+                spawn_spec: Some(DynamicSpawnSpec {
+                    name: "并发验收专员".to_string(),
+                    role_key: "review".to_string(),
+                    specialty: "并发库存与权限越权回归测试".to_string(),
+                    template_id: String::new(),
+                    extra_prompt: String::new(),
+                    skills: vec![],
+                }),
+                depends_on_indices: vec![1],
+            },
+        ],
+    };
+
+    let mat = materialize_plan_into_order(
+        &order,
+        &draft,
+        &planner,
+        &svc.agent_repo,
+        &svc.work_repo,
+        &svc.ws_repo,
+        PromptLocale::ZhCn,
+    )
+    .unwrap();
+
+    assert!(mat.should_launch);
+    assert_eq!(mat.order.status, WorkOrderStatus::Running);
+    assert_eq!(mat.order.stages.len(), 3);
+    assert_eq!(mat.order.stages[0].stage_kind, WorkStageKind::Produce);
+    assert_eq!(mat.order.stages[0].units[0].agent_id, dev_iam.id);
+    assert_eq!(
+        mat.order.stages[0].units[0]
+            .sandbox_meta
+            .get("suggested_target_subdir")
+            .and_then(|v| v.as_str()),
+        Some("services/iam")
+    );
+
+    // Wave 1: silently spawned backend specialist inherits planner runtime + two-layer template prompt
+    let catalog_unit = &mat.order.stages[1].units[0];
+    assert_eq!(
+        catalog_unit
+            .sandbox_meta
+            .get("suggested_target_subdir")
+            .and_then(|v| v.as_str()),
+        Some("services/catalog")
+    );
+    let catalog_agent = svc.agent_repo.get(&catalog_unit.agent_id).unwrap().unwrap();
+    assert_eq!(catalog_agent.ephemeral_order_id, order.id);
+    assert_eq!(catalog_agent.provider, "claude");
+    assert_eq!(catalog_agent.model, "claude-sonnet");
+    assert_eq!(catalog_agent.reasoning_effort, "high");
+    let backend_tpl = find_agent_template("tpl_backend_dev", PromptLocale::ZhCn).unwrap();
+    assert!(catalog_agent.role_prompt.contains(&backend_tpl.prompt));
+    assert!(catalog_agent.role_prompt.contains("商品 SKU 建模、库存扣减与并发锁"));
+    assert!(catalog_agent.role_prompt.contains("所有库存写接口必须幂等"));
+    assert!(catalog_agent.role_prompt.contains("services/catalog"));
+
+    // Wave 2: review stage maps cleanly to `WorkStageKind::Review` & `tpl_qa_reviewer`
+    assert_eq!(mat.order.stages[2].stage_kind, WorkStageKind::Review);
+    assert_eq!(mat.order.stages[2].units[0].driver_id, "knowledge_doc");
+    let qa_agent = svc
+        .agent_repo
+        .get(&mat.order.stages[2].units[0].agent_id)
+        .unwrap()
+        .unwrap();
+    let qa_tpl = find_agent_template("tpl_qa_reviewer", PromptLocale::ZhCn).unwrap();
+    assert!(qa_agent.role_prompt.contains(&qa_tpl.prompt));
+
+    // Permanent global roster stays unpolluted; ephemeral query & dynamicSpawns metadata match
+    assert_eq!(svc.agent_repo.list().unwrap().len(), 2);
+    assert_eq!(
+        svc.agent_repo.list_ephemeral_by_order(&order.id).unwrap().len(),
+        2
+    );
+    let spawns_arr = mat
+        .order
+        .task_meta
+        .get("dynamicSpawns")
+        .and_then(|v| v.as_array())
+        .unwrap();
+    assert_eq!(spawns_arr.len(), 2);
+    assert_eq!(
+        spawns_arr[0].get("ephemeralAgentId").and_then(|v| v.as_str()),
+        Some(catalog_agent.id.as_str())
+    );
+    assert_eq!(
+        spawns_arr[0].get("templateId").and_then(|v| v.as_str()),
+        Some("tpl_backend_dev")
+    );
+
+    // 1-click promote turns ephemeral specialist into permanent member preserving ID & prompt
+    let promoted = svc
+        .agent_repo
+        .promote_ephemeral(&catalog_agent.id, Some("商品正式专家"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(promoted.id, catalog_agent.id);
+    assert_eq!(promoted.ephemeral_order_id, "");
+    assert_eq!(promoted.name, "商品正式专家");
+    assert_eq!(svc.agent_repo.list().unwrap().len(), 3);
+
+    // Predecessor dependency guard: order depending on unfinished predecessor stays PendingApproval
+    let dep_order = svc
+        .create_order(&CreateWorkOrderInput {
+            title: "依赖前序任务".to_string(),
+            brief: "等待前序交付后启动".to_string(),
+            root_workspace_id: ws.id.clone(),
+            depends_on_order_ids: vec![order.id.clone()],
+            execution_mode: "chief_auto".to_string(),
+            stages: vec![],
+            ..Default::default()
+        })
+        .unwrap();
+    let single_draft = WorkPlanDraft {
+        goal_summary: "后续处理".to_string(),
+        complexity: "single".to_string(),
+        units: vec![PlannedUnitSpec {
+            title: "后续收尾".to_string(),
+            brief: "收尾验证".to_string(),
+            target_subdir: String::new(),
+            role_key: "execution".to_string(),
+            match_reason: "IAM开发".to_string(),
+            assignee_id: dev_iam.id.clone(),
+            spawn_spec: None,
+            depends_on_indices: vec![],
+        }],
+    };
+    let dep_mat = materialize_plan_into_order(
+        &dep_order,
+        &single_draft,
+        &planner,
+        &svc.agent_repo,
+        &svc.work_repo,
+        &svc.ws_repo,
+        PromptLocale::ZhCn,
+    )
+    .unwrap();
+    assert!(!dep_mat.should_launch);
+    assert_eq!(dep_mat.order.status, WorkOrderStatus::PendingApproval);
+    assert_eq!(dep_mat.order.stages.len(), 1);
+}
+
+#[test]
+fn direct_unit_spawn_spec_instantiates_ephemeral_and_injects_subdir_prompt() {
+    use crate::application::work::prompt_builder::build_produce_prompt;
+    use crate::domain::agent::CreateAgentInput;
+    use crate::domain::orchestration::prompt_templates::PromptLocale;
+    use crate::domain::work::planner::DynamicSpawnSpec;
+    use crate::domain::work::{
+        ApprovalPolicy, CreateWorkOrderInput, CreateWorkStageInput, CreateWorkUnitInput,
+        WorkStageKind,
+    };
+
+    let (_dir, _db, svc) = make_test_work_service();
+    let strong_dev = svc
+        .agent_repo
+        .create(&CreateAgentInput {
+            name: "主开发".to_string(),
+            provider: "qodercli".to_string(),
+            title: "execution".to_string(),
+            personality: String::new(),
+            avatar_emoji: "🛠️".to_string(),
+            avatar_color: "#2563eb".to_string(),
+            model: "qoder-pro".to_string(),
+            reasoning_effort: String::new(),
+            role_prompt: "负责核心开发".to_string(),
+            default_cwd: String::new(),
+            sandbox_mode: "safe".to_string(),
+            enabled_skills: vec![],
+            node_id: String::new(),
+        })
+        .unwrap();
+
+    let order = svc
+        .create_order(&CreateWorkOrderInput {
+            title: "支付回调子分支".to_string(),
+            brief: "实现幂等支付回调与重试队列".to_string(),
+            approval_policy: ApprovalPolicy::Supervised,
+            execution_mode: "single_agent".to_string(),
+            stages: vec![CreateWorkStageInput {
+                title: "支付回调".to_string(),
+                role_key: "execution".to_string(),
+                stage_kind: WorkStageKind::Produce,
+                units: vec![CreateWorkUnitInput {
+                    title: "支付回调专员".to_string(),
+                    brief_override: "严格校验签名与幂等键".to_string(),
+                    driver_id: "knowledge_doc".to_string(),
+                    agent_id: String::new(),
+                    target_subdir: "/services/payment/".to_string(),
+                    spawn_spec: Some(DynamicSpawnSpec {
+                        name: "支付回调专员".to_string(),
+                        role_key: "execution".to_string(),
+                        specialty: "支付渠道异步回调与对账".to_string(),
+                        template_id: "tpl_backend_dev".to_string(),
+                        extra_prompt: String::new(),
+                        skills: vec![],
+                    }),
+                    ..Default::default()
+                }],
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+
+    let unit = &order.stages[0].units[0];
+    assert!(!unit.agent_id.is_empty());
+    assert_ne!(unit.agent_id, strong_dev.id);
+    assert_eq!(
+        unit.sandbox_meta
+            .get("suggested_target_subdir")
+            .and_then(|v| v.as_str()),
+        Some("services/payment")
+    );
+    let ephem = svc.agent_repo.get(&unit.agent_id).unwrap().unwrap();
+    assert_eq!(ephem.ephemeral_order_id, order.id);
+    assert_eq!(ephem.provider, "qodercli");
+    assert_eq!(svc.agent_repo.list().unwrap().len(), 1);
+    assert_eq!(
+        order
+            .task_meta
+            .get("dynamicSpawns")
+            .and_then(|v| v.as_array())
+            .map(|a| a.len()),
+        Some(1)
+    );
+
+    let prompt = build_produce_prompt(
+        &order,
+        &order.stages[0],
+        unit,
+        &ephem,
+        &[],
+        "",
+        None,
+        None,
+        PromptLocale::ZhCn,
+    );
+    assert!(prompt.contains("services/payment"));
+    assert!(prompt.contains("支付渠道异步回调与对账"));
+}
+
+#[test]
+fn chat_subtask_dispatch_uses_three_tier_deterministic_binding_instead_of_round_robin() {
+    use crate::domain::agent::Agent;
+    use crate::domain::orchestration::directives::extract_work_order;
+    use crate::domain::orchestration::prompt_templates::PromptLocale;
+    use crate::domain::room::{Room, RoomMember, RoomSession};
+    use crate::domain::work::launch_planner::build_scoped_stage_with_access_mode;
+
+    let mk_member = |id: &str, name: &str, role: &str| RoomMember {
+        agent: Agent {
+            id: id.to_string(),
+            name: name.to_string(),
+            title: role.to_string(),
+            personality: String::new(),
+            avatar_emoji: "🤖".to_string(),
+            avatar_color: "#2563eb".to_string(),
+            provider: "claude".to_string(),
+            model: String::new(),
+            reasoning_effort: String::new(),
+            role_prompt: String::new(),
+            default_cwd: String::new(),
+            sandbox_mode: "safe".to_string(),
+            enabled_skills: vec![],
+            node_id: String::new(),
+            ephemeral_order_id: String::new(),
+            created_at: 0.0,
+            updated_at: 0.0,
+        },
+        room_nickname: String::new(),
+        display_name: name.to_string(),
+        is_role_lead: false,
+        last_seen_msg_id: 0,
+        session: RoomSession::default(),
+    };
+
+    let room = Room {
+        id: "rm_erp".to_string(),
+        name: "ERP 研发群".to_string(),
+        kind: "group".to_string(),
+        chat_mode: "group".to_string(),
+        cwd: String::new(),
+        workspace_id: "ws_1".to_string(),
+        auto_relay: true,
+        max_hops: 4,
+        pinned: false,
+        blackboard: String::new(),
+        active_goal: String::new(),
+        active_goal_since_msg_id: 0,
+        user_nickname: String::new(),
+        avatar_emoji: String::new(),
+        avatar_color: String::new(),
+        avatar_url: String::new(),
+        admin_enabled: true,
+        admin_agent_id: "ag_admin".to_string(),
+        admin_provider: "builtin".to_string(),
+        admin_model: String::new(),
+        admin_effort: String::new(),
+        source_kind: String::new(),
+        source_session_id: String::new(),
+        last_read_msg_id: 0,
+        unread_count: 0,
+        dissolved_at: None,
+        parent_room_id: String::new(),
+        parent_msg_id: None,
+        huddle_role_key: String::new(),
+        huddle_lead_agent_id: String::new(),
+        huddle_status: String::new(),
+        huddle_context_scope: Default::default(),
+        paused: false,
+        message_count: 0,
+        created_at: 0.0,
+        updated_at: 0.0,
+        members: vec![
+            mk_member("ag_admin", "点名主管", "coordination"),
+            mk_member("ag_parent", "架构开发", "execution"),
+            mk_member("ag_iam", "IAM开发", "execution"),
+            mk_member("ag_order", "订单开发", "execution"),
+        ],
+        admin_agent: None,
+        last_message: None,
+    };
+
+    let directive_text = r#"
+按专长精准分配 4 路并行子任务：
+[WORK_ORDER: {
+  "title": "ERP 并行改造",
+  "role": "execution",
+  "access_mode": "read",
+  "brief": "分别负责订单、商品、通用与防误绑校验",
+  "subtasks": [
+    {"title": "订单校验", "brief": "改造订单结算", "assignee_id": "ag_order", "target_subdir": "services/order"},
+    {"title": "商品建表", "brief": "补建商品 SKU 模块", "target_subdir": "services/catalog", "spawn_spec": {"name": "商品专员", "specialty": "商品 SKU 建模", "template_id": "tpl_backend_dev"}},
+    {"title": "通用契约", "brief": "整理公共 DTO 协议"},
+    {"title": "拒绝绑主管", "brief": "尝试指定 admin ID", "assignee_id": "ag_admin"}
+  ]
+}]
+"#;
+    let parsed = extract_work_order(directive_text).expect("directive should parse");
+    assert_eq!(parsed.subtasks.len(), 4);
+
+    let stage = build_scoped_stage_with_access_mode(
+        &room,
+        "ag_parent",
+        &parsed.role,
+        &parsed.access_mode,
+        &parsed.subtasks,
+        "ws_1",
+        "ERP",
+        "",
+        PromptLocale::ZhCn,
+    )
+    .expect("stage should build");
+
+    assert_eq!(stage.units.len(), 4);
+    // Tier 1: exact explicit assignee_id
+    assert_eq!(stage.units[0].agent_id, "ag_order");
+    assert_eq!(stage.units[0].target_subdir, "services/order");
+    assert!(stage.units[0].spawn_spec.is_none());
+
+    // Tier 2: explicit dynamic spawn_spec
+    assert_eq!(stage.units[1].agent_id, "");
+    assert_eq!(stage.units[1].target_subdir, "services/catalog");
+    assert_eq!(
+        stage.units[1].spawn_spec.as_ref().unwrap().name,
+        "商品专员"
+    );
+
+    // Tier 3: omitted assignee binds deterministically to parent (NEVER blind idx % len to ag_iam!)
+    assert_eq!(stage.units[2].agent_id, "ag_parent");
+    assert!(stage.units[2].spawn_spec.is_none());
+
+    // Admin ID cannot be assigned as execution worker; falls back safely to parent
+    assert_eq!(stage.units[3].agent_id, "ag_parent");
+}

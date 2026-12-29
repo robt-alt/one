@@ -13,7 +13,7 @@ import type {
 import { WorkDeliveryDock } from "@/features/work/WorkDeliveryDock";
 import { ipc } from "@/shared/api/ipcClient";
 import { useDismissibleLayer } from "@/shared/hooks/useDismissibleLayer";
-import type { ProjectDoc } from "@/shared/types/domain";
+import type { Agent, ProjectDoc } from "@/shared/types/domain";
 import { AgentAvatar } from "@/shared/ui/Avatar";
 import { PlusIcon, RightPanelToggleIcon } from "@/shared/ui/Icons";
 import { formatTimestamp } from "@/shared/utils/formatters";
@@ -72,6 +72,8 @@ export const TaskDetailView: React.FC<TaskDetailViewProps> = ({
   const [promisedDraft, setPromisedDraft] = useState(meta?.promisedTimeLabel || "");
   const [busyAction, setBusyAction] = useState(false);
   const [promotingSpawnId, setPromotingSpawnId] = useState<string | null>(null);
+  const [retryingPlan, setRetryingPlan] = useState(false);
+  const [ephemeralAgents, setEphemeralAgents] = useState<Agent[]>([]);
 
   const splitContainerRef = useRef<HTMLDivElement>(null);
   const timePopRef = useRef<HTMLDivElement>(null);
@@ -222,6 +224,32 @@ export const TaskDetailView: React.FC<TaskDetailViewProps> = ({
     setSidebarOpen(true);
   };
 
+  useEffect(() => {
+    let cancelled = false;
+    void ipc
+      .listOrderEphemeralAgents(order.id)
+      .then((list) => {
+        if (!cancelled) setEphemeralAgents(list);
+      })
+      .catch(() => {
+        if (!cancelled) setEphemeralAgents([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [order.id, order.stages.length, meta?.dynamicSpawns?.length]);
+
+  const handleRetryPlan = async () => {
+    setRetryingPlan(true);
+    try {
+      await ipc.planWorkOrder(order.id);
+    } catch (e) {
+      toast((e as Error).message);
+    } finally {
+      setRetryingPlan(false);
+    }
+  };
+
   const handlePromoteDynamicSpawn = async (spec: TaskDynamicSpawnSpec) => {
     if (spec.promotedAgentId || !spec.ephemeralAgentId) return;
     setPromotingSpawnId(spec.id);
@@ -325,6 +353,7 @@ export const TaskDetailView: React.FC<TaskDetailViewProps> = ({
         }}
         onPromoteDynamicSpawn={handlePromoteDynamicSpawn}
         promotingSpawnId={promotingSpawnId}
+        ephemeralAgents={ephemeralAgents}
       />
     );
   }
@@ -624,6 +653,9 @@ export const TaskDetailView: React.FC<TaskDetailViewProps> = ({
                   }}
                   onPromoteDynamicSpawn={handlePromoteDynamicSpawn}
                   promotingSpawnId={promotingSpawnId}
+                  ephemeralAgents={ephemeralAgents}
+                  onRetryPlan={() => void handleRetryPlan()}
+                  retryingPlan={retryingPlan}
                 />
               </div>
             ) : activeTab === "subtasks" ? (

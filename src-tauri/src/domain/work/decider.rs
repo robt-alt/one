@@ -106,10 +106,15 @@ pub fn validate_create_input(input: &CreateWorkOrderInput) -> Result<(), (&'stat
             ));
         }
         for unit in &st.units {
-            if unit.agent_id.trim().is_empty() {
+            let has_spawn = unit
+                .spawn_spec
+                .as_ref()
+                .map(|sp| !sp.name.trim().is_empty())
+                .unwrap_or(false);
+            if unit.agent_id.trim().is_empty() && !has_spawn {
                 return Err((
                     "work.unit_agent_required",
-                    format!("Unit '{}' must specify an agent", unit.title),
+                    format!("Unit '{}' must specify an agent or dynamic spawn spec", unit.title),
                 ));
             }
         }

@@ -5,6 +5,7 @@ use crate::domain::message::Message;
 use crate::domain::orchestration::directives::WorkSubtaskSpec;
 use crate::domain::orchestration::prompt_templates::PromptLocale;
 use crate::domain::room::{Room, RoomMember};
+use crate::domain::work::planner::sanitize_relative_subdir;
 use crate::domain::work::{CreateWorkStageInput, CreateWorkUnitInput, EffectLevel, WorkStageKind};
 use crate::shared::text::{strip_code, take_chars};
 
@@ -73,10 +74,10 @@ pub fn room_has_chat_reviewer(room: &Room, parent_agent_id: &str) -> bool {
 
 /// Build a single-stage scoped WorkOrder directly from a strong-model Parent Agent's delegation:
 /// - Never pre-builds a full multi-role pipeline; executes strictly the current step (`role_key`);
-/// - When `subtasks` has <= 1 entry, runs a single unit owned by `parent_agent_id`;
-/// - When `subtasks` has >= 2 entries, fans out parallel sub-agent units across same-role room
-///   members (or parallel independent sessions backed by `parent_agent_id` when solo), all of
-///   which report strictly back to the parent for synthesis.
+/// - Each subtask uses 3-tier deterministic binding (never blind `idx % len` round-robin):
+///   1. Explicit valid non-admin `assignee_id` in `room.members`;
+///   2. Explicit on-demand `spawn_spec` (instantiated silently as a task-scoped ephemeral specialist);
+///   3. Caller's own `parent_agent_id` (isolated parallel sessions owned by the caller).
 #[allow(clippy::too_many_arguments)]
 pub fn build_scoped_stage_from_parent(
     room: &Room,
@@ -152,17 +153,69 @@ pub fn build_scoped_stage_with_access_mode(
     };
 
     let admin_id = room.admin_agent_id.trim();
-    let mut same_role_pool: Vec<&RoomMember> = room
-        .members
-        .iter()
-        .filter(|m| {
-            (admin_id.is_empty() || m.agent.id != admin_id)
-                && normalize_role_key(&m.agent.title) == effective_role
-        })
-        .collect();
-    if !same_role_pool.iter().any(|m| m.agent.id == parent_agent_id) {
-        same_role_pool.insert(0, parent_member);
-    }
+    let resolve_subtask_unit = |idx: usize, st: &WorkSubtaskSpec| -> CreateWorkUnitInput {
+        let title = if st.title.trim().is_empty() {
+            format!("{} #{}", role_label(effective_role, locale), idx + 1)
+        } else {
+            st.title.trim().to_string()
+        };
+        let clean_subdir = sanitize_relative_subdir(&st.target_subdir);
+        let raw_assignee = st.assignee_id.trim();
+
+        // Tier 1: Explicit valid non-admin room member ID (or exact unique name in room).
+        let explicit_member = if raw_assignee.is_empty() {
+            None
+        } else {
+            room.members.iter().find(|m| {
+                (admin_id.is_empty() || m.agent.id != admin_id)
+                    && (m.agent.id == raw_assignee || m.agent.name.trim() == raw_assignee)
+            })
+        };
+        if let Some(member) = explicit_member {
+            return CreateWorkUnitInput {
+                title,
+                brief_override: st.brief.trim().to_string(),
+                workspace_id: workspace_id.to_string(),
+                target_cwd: effective_cwd.to_string(),
+                driver_id: driver_id.clone(),
+                agent_id: member.agent.id.clone(),
+                target_subdir: clean_subdir,
+                spawn_spec: None,
+            };
+        }
+
+        // Tier 2: Explicit dynamic specialist spec (instantiated silently by WorkService).
+        if let Some(ref sp) = st.spawn_spec {
+            if !sp.name.trim().is_empty() {
+                let mut clean_sp = sp.clone();
+                if clean_sp.role_key.trim().is_empty() {
+                    clean_sp.role_key = effective_role.to_string();
+                }
+                return CreateWorkUnitInput {
+                    title,
+                    brief_override: st.brief.trim().to_string(),
+                    workspace_id: workspace_id.to_string(),
+                    target_cwd: effective_cwd.to_string(),
+                    driver_id: driver_id.clone(),
+                    agent_id: String::new(),
+                    target_subdir: clean_subdir,
+                    spawn_spec: Some(clean_sp),
+                };
+            }
+        }
+
+        // Tier 3: Deterministic fallback to caller's own parallel isolated session (zero blind round-robin).
+        CreateWorkUnitInput {
+            title,
+            brief_override: st.brief.trim().to_string(),
+            workspace_id: workspace_id.to_string(),
+            target_cwd: effective_cwd.to_string(),
+            driver_id: driver_id.clone(),
+            agent_id: parent_agent_id.to_string(),
+            target_subdir: clean_subdir,
+            spawn_spec: None,
+        }
+    };
 
     let units: Vec<CreateWorkUnitInput> = if subtasks.is_empty() {
         let m_name = parent_member.effective_name().trim();
@@ -180,36 +233,13 @@ pub fn build_scoped_stage_with_access_mode(
             target_cwd: effective_cwd.to_string(),
             driver_id,
             agent_id: parent_agent_id.to_string(),
-        }]
-    } else if subtasks.len() == 1 {
-        let st = &subtasks[0];
-        vec![CreateWorkUnitInput {
-            title: st.title.trim().to_string(),
-            brief_override: st.brief.trim().to_string(),
-            workspace_id: workspace_id.to_string(),
-            target_cwd: effective_cwd.to_string(),
-            driver_id,
-            agent_id: parent_agent_id.to_string(),
+            ..Default::default()
         }]
     } else {
         subtasks
             .iter()
             .enumerate()
-            .map(|(idx, st)| {
-                let assigned = same_role_pool[idx % same_role_pool.len()];
-                CreateWorkUnitInput {
-                    title: if st.title.trim().is_empty() {
-                        format!("{} #{}", role_label(effective_role, locale), idx + 1)
-                    } else {
-                        st.title.trim().to_string()
-                    },
-                    brief_override: st.brief.trim().to_string(),
-                    workspace_id: workspace_id.to_string(),
-                    target_cwd: effective_cwd.to_string(),
-                    driver_id: driver_id.clone(),
-                    agent_id: assigned.agent.id.clone(),
-                }
-            })
+            .map(|(idx, st)| resolve_subtask_unit(idx, st))
             .collect()
     };
 
@@ -363,6 +393,7 @@ fn build_stage_units(
                 target_cwd: effective_cwd.to_string(),
                 driver_id: driver_id.clone(),
                 agent_id: m.agent.id.clone(),
+                ..Default::default()
             }
         })
         .collect()

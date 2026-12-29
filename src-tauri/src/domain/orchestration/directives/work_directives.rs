@@ -2,6 +2,7 @@ use regex::Regex;
 use std::sync::LazyLock;
 
 use crate::domain::agent::parse_role_enum;
+use crate::domain::work::planner::{sanitize_relative_subdir, DynamicSpawnSpec};
 use crate::shared::text::{strip_code, take_chars};
 
 pub(super) static READY_WORK_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -26,10 +27,71 @@ pub struct ReadyWorkDirective {
     pub roles: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WorkSubtaskSpec {
     pub title: String,
     pub brief: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub assignee_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub target_subdir: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spawn_spec: Option<DynamicSpawnSpec>,
+}
+
+pub fn parse_subtask_spawn_spec(val: &serde_json::Value) -> Option<DynamicSpawnSpec> {
+    let obj = val.as_object()?;
+    let name = obj
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    if name.is_empty() {
+        return None;
+    }
+    let role_key = obj
+        .get("role_key")
+        .and_then(|v| v.as_str())
+        .map(parse_work_role_token)
+        .unwrap_or_default();
+    let specialty = obj
+        .get("specialty")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    let template_id = obj
+        .get("template_id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    let extra_prompt = obj
+        .get("extra_prompt")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    let skills = obj
+        .get("skills")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
+                .filter(|s| !s.is_empty())
+                .take(8)
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(DynamicSpawnSpec {
+        name,
+        role_key,
+        specialty,
+        template_id,
+        extra_prompt,
+        skills,
+    })
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -287,6 +349,20 @@ pub fn extract_work_order(text: &str) -> Option<WorkOrderDirective> {
                     .and_then(|v| v.as_str())
                     .map(|s| s.trim().to_string())
                     .unwrap_or_default();
+                let st_assignee = sub_obj
+                    .get("assignee_id")
+                    .or_else(|| sub_obj.get("agent_id"))
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_default();
+                let st_subdir = sub_obj
+                    .get("target_subdir")
+                    .and_then(|v| v.as_str())
+                    .map(sanitize_relative_subdir)
+                    .unwrap_or_default();
+                let st_spawn = sub_obj
+                    .get("spawn_spec")
+                    .and_then(parse_subtask_spawn_spec);
                 if !st_title.is_empty() || !st_brief.is_empty() {
                     subtasks.push(WorkSubtaskSpec {
                         title: if st_title.is_empty() {
@@ -295,6 +371,9 @@ pub fn extract_work_order(text: &str) -> Option<WorkOrderDirective> {
                             st_title
                         },
                         brief: st_brief,
+                        assignee_id: st_assignee,
+                        target_subdir: st_subdir,
+                        spawn_spec: st_spawn,
                     });
                 }
             } else if let Some(s) = item.as_str() {
@@ -303,6 +382,7 @@ pub fn extract_work_order(text: &str) -> Option<WorkOrderDirective> {
                     subtasks.push(WorkSubtaskSpec {
                         title: take_chars(t, 36),
                         brief: t.to_string(),
+                        ..Default::default()
                     });
                 }
             }

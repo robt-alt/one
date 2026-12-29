@@ -1,4 +1,5 @@
 pub mod handoff;
+pub mod plan_materializer;
 pub mod planner_service;
 pub mod prompt_builder;
 pub mod roster_builder;

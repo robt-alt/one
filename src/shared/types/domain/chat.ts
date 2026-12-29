@@ -30,6 +30,18 @@ export interface Agent {
   updated_at: number;
 }
 
+export interface AgentIdentityTemplate {
+  id: string;
+  category: "productContent" | "engineeringDesign" | string;
+  role_key: string;
+  avatar_emoji: string;
+  avatar_color: string;
+  name: string;
+  tag: string;
+  specialty: string;
+  prompt: string;
+}
+
 export interface SessionUsage {
   model?: string;
   turns: number;

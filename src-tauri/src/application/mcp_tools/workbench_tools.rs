@@ -2,7 +2,10 @@ use serde_json::{json, Map, Value};
 
 use crate::application::work::{AgentWorkRequestOutcome, WorkService};
 use crate::domain::agent::{normalize_role_key, parse_role_enum};
-use crate::domain::orchestration::directives::{WorkOrderDirective, WorkSubtaskSpec};
+use crate::domain::orchestration::directives::{
+    parse_subtask_spawn_spec, WorkOrderDirective, WorkSubtaskSpec,
+};
+use crate::domain::work::planner::sanitize_relative_subdir;
 use crate::domain::work::{EffectLevel, ReworkWorkOrderInput, WorkOrderStatus, WorkStageKind};
 use crate::infra::mcp::{
     McpReviewVerdict, McpToolAnnotations, McpToolSpec, McpTurnEffects, McpTurnScope,
@@ -95,6 +98,21 @@ impl WorkbenchToolGroup {
                         if st_title.is_empty() && st_brief.is_empty() {
                             return None;
                         }
+                        let st_assignee = m
+                            .get("assignee_id")
+                            .or_else(|| m.get("agent_id"))
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .unwrap_or("")
+                            .to_string();
+                        let st_subdir = m
+                            .get("target_subdir")
+                            .and_then(|v| v.as_str())
+                            .map(sanitize_relative_subdir)
+                            .unwrap_or_default();
+                        let st_spawn = m
+                            .get("spawn_spec")
+                            .and_then(parse_subtask_spawn_spec);
                         Some(WorkSubtaskSpec {
                             title: if st_title.is_empty() {
                                 st_brief.chars().take(28).collect()
@@ -106,6 +124,9 @@ impl WorkbenchToolGroup {
                             } else {
                                 st_brief.to_string()
                             },
+                            assignee_id: st_assignee,
+                            target_subdir: st_subdir,
+                            spawn_spec: st_spawn,
                         })
                     })
                     .take(8)
@@ -448,7 +469,28 @@ impl PlatformToolGroup for WorkbenchToolGroup {
                                 "type": "object",
                                 "properties": {
                                     "title": { "type": "string" },
-                                    "brief": { "type": "string" }
+                                    "brief": { "type": "string" },
+                                    "assignee_id": {
+                                        "type": "string",
+                                        "description": "Optional explicit room member agent ID (e.g. 'ag_2') to bind this subtask deterministically."
+                                    },
+                                    "target_subdir": {
+                                        "type": "string",
+                                        "description": "Optional relative subdirectory scope inside the workspace (e.g. 'services/order')."
+                                    },
+                                    "spawn_spec": {
+                                        "type": "object",
+                                        "description": "Optional on-demand ephemeral specialist spec when no existing member fits.",
+                                        "properties": {
+                                            "name": { "type": "string" },
+                                            "role_key": { "type": "string" },
+                                            "specialty": { "type": "string" },
+                                            "template_id": { "type": "string" },
+                                            "extra_prompt": { "type": "string" },
+                                            "skills": { "type": "array", "items": { "type": "string" } }
+                                        },
+                                        "required": ["name"]
+                                    }
                                 },
                                 "required": ["title", "brief"]
                             }

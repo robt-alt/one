@@ -3,6 +3,7 @@ use serde_json::{Map, Value};
 
 use crate::domain::activity::ExecutionStep;
 use crate::domain::orchestration::directives::WorkSubtaskSpec;
+use crate::domain::work::planner::DynamicSpawnSpec;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum EffectLevel {
@@ -501,7 +502,7 @@ pub struct DriverDetectionInfo {
     pub supported_delivery_modes: Vec<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct CreateWorkUnitInput {
     pub title: String,
     #[serde(default)]
@@ -512,7 +513,12 @@ pub struct CreateWorkUnitInput {
     pub target_cwd: String,
     #[serde(default)]
     pub driver_id: String,
+    #[serde(default)]
     pub agent_id: String,
+    #[serde(default)]
+    pub target_subdir: String,
+    #[serde(default)]
+    pub spawn_spec: Option<DynamicSpawnSpec>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

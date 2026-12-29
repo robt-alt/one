@@ -36,6 +36,9 @@ interface TaskCausalSwimlaneProps {
   onJumpToRoom: () => void;
   onPromoteDynamicSpawn: (spec: TaskDynamicSpawnSpec) => Promise<void>;
   promotingSpawnId: string | null;
+  ephemeralAgents?: Agent[];
+  onRetryPlan?: () => void;
+  retryingPlan?: boolean;
 }
 
 function getUnitShortLabel(title: string, agent: Agent | undefined): string {
@@ -69,6 +72,9 @@ export const TaskCausalSwimlane: React.FC<TaskCausalSwimlaneProps> = ({
   onJumpToRoom,
   onPromoteDynamicSpawn,
   promotingSpawnId,
+  ephemeralAgents = [],
+  onRetryPlan,
+  retryingPlan = false,
 }) => {
   const { t } = useTranslation(["work", "common"]);
   const agents = useAppStore((s) => s.agents);
@@ -76,7 +82,12 @@ export const TaskCausalSwimlane: React.FC<TaskCausalSwimlaneProps> = ({
   const userProfile = useAppStore((s) => s.userProfile);
 
   const { order, meta } = card;
-  const agentById = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
+  const agentById = useMemo(() => {
+    const map = new Map<string, Agent>();
+    for (const a of agents) map.set(a.id, a);
+    for (const ea of ephemeralAgents) map.set(ea.id, ea);
+    return map;
+  }, [agents, ephemeralAgents]);
 
   const allUnits = useMemo(
     () => order.stages.flatMap((st) => st.units.map((u) => ({ stage: st, unit: u }))),
@@ -121,13 +132,28 @@ export const TaskCausalSwimlane: React.FC<TaskCausalSwimlaneProps> = ({
   const firstPendingInteraction = pendingInteractions[0] || null;
   const openQuestionsCount = (meta?.questionCards || []).filter((q) => !q.decided).length;
   const isFinished = order.status === "delivered" || order.status === "cancelled";
+  const planDraft = meta?.planDraft;
+  const isChiefMode =
+    order.execution_mode === "chief_auto" || order.execution_mode === "squad";
+  const isPlanningActive =
+    !isFinished &&
+    card.totalUnits === 0 &&
+    !card.humanOwnerName &&
+    (planDraft?.status === "planning" || (!planDraft && isChiefMode));
+  const isPlanningFailed =
+    !isFinished &&
+    card.totalUnits === 0 &&
+    !card.humanOwnerName &&
+    planDraft?.status === "failed";
   const needsMyDecision =
     !isFinished &&
+    !isPlanningActive &&
+    !isPlanningFailed &&
     (Boolean(firstPendingInteraction) ||
       openQuestionsCount > 0 ||
       order.status === "awaiting_stage_gate" ||
       order.status === "ready_to_deliver" ||
-      order.status === "pending_approval");
+      (order.status === "pending_approval" && card.totalUnits > 0));
 
   const hasQuestionLane = Boolean(activeQuestion || firstPendingInteraction);
   const hasSubtaskLane = childCards.length > 0;
@@ -546,6 +572,74 @@ export const TaskCausalSwimlane: React.FC<TaskCausalSwimlaneProps> = ({
                     <div className="tr-node-foot">
                       <span className="tr-node-muted">{t("work:taskRoom.cardHumanOwnerFootHint")}</span>
                       <span className="tr-node-link">{t("work:taskRoom.cardHumanOwnerOpenNote")}</span>
+                    </div>
+                  </div>
+                </div>
+                <div className="tr-sl-cell" />
+              </>
+            ) : isPlanningActive || isPlanningFailed ? (
+              <>
+                <div className="tr-sl-rail">
+                  <span className={`tr-lane-avatar is-square ${isPlanningFailed ? "is-neutral" : "is-blue"}`}>
+                    {t("work:taskRoom.laneTeamAvatar")}
+                  </span>
+                  <div className="tr-lane-meta">
+                    <span className="tr-lane-name">{t("work:taskRoom.laneTeamName")}</span>
+                    <span className={`tr-lane-sub ${isPlanningFailed ? "is-amber" : "is-blue"}`}>
+                      {t("work:taskRoom.lanePlanningSub")}
+                    </span>
+                  </div>
+                </div>
+                <div className="tr-sl-cell" />
+                <div className="tr-sl-cell">
+                  <div className={`tr-node-card ${isPlanningFailed ? "" : "is-team"}`}>
+                    <div className="tr-node-head">
+                      <span
+                        className={`tr-node-dot ${isPlanningFailed ? "is-blocked" : "is-blue"}`}
+                        aria-hidden="true"
+                      />
+                      <span className="tr-node-title">
+                        {isPlanningFailed
+                          ? t("work:taskRoom.cardPlanFailedTitle")
+                          : t("work:taskRoom.cardPlanningTitle")}
+                      </span>
+                      <span className={`tr-mini-pill ${isPlanningFailed ? "is-amber" : ""}`}>
+                        {isPlanningFailed
+                          ? t("work:taskRoom.cardPlanFailedBadge")
+                          : t("work:taskRoom.cardPlanningBadge")}
+                      </span>
+                    </div>
+                    <div className="tr-node-desc">
+                      {isPlanningFailed
+                        ? planDraft?.error || t("work:taskRoom.cardPlanFailedFallback")
+                        : t("work:taskRoom.cardPlanningDesc", {
+                            count: planDraft?.rosterCount ?? agents.length,
+                          })}
+                    </div>
+                    {!isPlanningFailed && (
+                      <div className="tr-progress-track is-blue" aria-hidden="true">
+                        <div className="tr-progress-fill is-blue" style={{ width: "36%" }} />
+                      </div>
+                    )}
+                    <div className={`tr-node-divider ${isPlanningFailed ? "" : "is-blue"}`} />
+                    <div className="tr-node-foot">
+                      <span className="tr-node-muted">
+                        {isPlanningFailed
+                          ? planDraft?.plannerProvider || t("work:taskRoom.lanePlanningSub")
+                          : t("work:taskRoom.cardPlanningFootHint")}
+                      </span>
+                      {isPlanningFailed && onRetryPlan && (
+                        <button
+                          type="button"
+                          className="tr-node-link-btn"
+                          disabled={retryingPlan}
+                          onClick={onRetryPlan}
+                        >
+                          {retryingPlan
+                            ? t("work:taskRoom.retryingPlanBtn")
+                            : t("work:taskRoom.retryPlanBtn")}
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>

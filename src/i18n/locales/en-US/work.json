@@ -606,7 +606,18 @@
     "branchDependsLabel": "Predecessor (optional)",
     "branchNoDependsOption": "None (start immediately in parallel)",
     "splitSubmitBtn": "Create Branch",
-    "branchCreatedToast": "Created branch \"{{title}}\""
+    "branchCreatedToast": "Created branch \"{{title}}\"",
+    "branchNeedSpawnName": "Please enter a name for the temporary specialist agent",
+    "lanePlanningSub": "Planning",
+    "cardPlanningTitle": "Planning Assignments from Roster",
+    "cardPlanningBadge": "Planning",
+    "cardPlanningDesc": "Planner is matching {{count}} candidate agent profiles and directory history into dependency waves and on-demand specialists…",
+    "cardPlanningFootHint": "Launches automatically once ready",
+    "cardPlanFailedTitle": "Task Planning Failed",
+    "cardPlanFailedBadge": "Failed",
+    "cardPlanFailedFallback": "Unable to produce a valid execution plan. Check your strong-model agent configuration and retry.",
+    "retryPlanBtn": "Retry Planning ›",
+    "retryingPlanBtn": "Retrying…"
   },
   "obs": {
     "roundBadge": "Round {{round}}",

@@ -515,6 +515,14 @@ export function buildTaskProjection(params: {
       .map((dep) => dep.title);
 
     let column = classifyWorkOrderColumn(order, pendingCount, isSourceRoomDissolved);
+    const planStatus = meta?.planDraft?.status;
+    if (column !== "done" && order.stages.length === 0 && !meta?.humanOwnerMemberId) {
+      if (planStatus === "planning") {
+        column = "running";
+      } else if (planStatus === "failed") {
+        column = "blocked";
+      }
+    }
     if (
       column !== "done" &&
       unmetDependencyTitles.length > 0 &&
@@ -524,11 +532,13 @@ export function buildTaskProjection(params: {
     } else if (column === "running" && openQuestionCount > 0) {
       column = "needs_me";
     }
-    const { urgency, priorityScore } = classifyUrgency(
-      order,
-      column,
-      pendingCount + openQuestionCount
-    );
+    const baseUrgency = classifyUrgency(order, column, pendingCount + openQuestionCount);
+    const { urgency, priorityScore } =
+      column === "blocked" && planStatus === "failed"
+        ? { urgency: "blocked" as const, priorityScore: 100 }
+        : column === "running" && planStatus === "planning"
+          ? { urgency: "active" as const, priorityScore: 55 }
+          : baseUrgency;
 
     const rawWsId = sourceRoom?.workspace_id || order.root_workspace_id || "";
     const rootId = rawWsId ? resolveRootId(rawWsId) : "";

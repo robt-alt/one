@@ -326,6 +326,28 @@ pub async fn dispatch(
                 run_blocking(move || svc.promote_ephemeral(&agent_id, name.as_deref())).await?,
             )
         }
+        "cmd_list_agent_templates" => {
+            let locale = opt_str(&args, "locale", "locale");
+            let settings_svc = services.settings.clone();
+            to_val(
+                run_blocking(move || {
+                    let code = match locale.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        Some(c) => c.to_string(),
+                        None => settings_svc
+                            .get()
+                            .map(|s| s.locale)
+                            .unwrap_or_else(|_| "zh-CN".to_string()),
+                    };
+                    Ok(
+                        crate::domain::agent_templates::list_agent_templates(
+                            crate::domain::orchestration::prompt_templates::PromptLocale::from_code(&code),
+                        )
+                        .to_vec(),
+                    )
+                })
+                .await?,
+            )
+        }
 
         // Rooms
         "cmd_list_rooms" => {

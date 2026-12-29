@@ -134,7 +134,7 @@ pub fn build_produce_prompt(
         }
     };
 
-    let sandbox_line = if unit.sandbox_path.trim().is_empty() {
+    let mut sandbox_line = if unit.sandbox_path.trim().is_empty() {
         String::new()
     } else if is_readonly_knowledge {
         match locale {
@@ -147,6 +147,23 @@ pub fn build_produce_prompt(
             PromptLocale::EnUs => format!("\n- Working directory: `{}`", unit.sandbox_path.trim()),
         }
     };
+    if let Some(target_subdir) = unit
+        .sandbox_meta
+        .get("suggested_target_subdir")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let subdir_line = match locale {
+            PromptLocale::ZhCn => format!(
+                "\n- 负责模块子目录：`{target_subdir}`（请严格围绕该模块边界开展工作，避免越界改动其他并行成员负责的目录）"
+            ),
+            PromptLocale::EnUs => format!(
+                "\n- Target module subdirectory: `{target_subdir}` (focus changes inside this module boundary and avoid modifying sibling directories owned by parallel teammates)"
+            ),
+        };
+        sandbox_line.push_str(&subdir_line);
+    }
 
     let role_section = format_optional_section("角色规范", "Role Instructions", locale, &agent.role_prompt);
     let clean_brief = sanitize_work_brief(&order.brief);

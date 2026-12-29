@@ -45,6 +45,9 @@ fn prompt_embeds_full_roster_subdirs_and_tagged_assignment_contract() {
     );
     assert!(sys.contains("\"kind\":\"existing\""));
     assert!(sys.contains("\"kind\":\"spawn\""));
+    assert!(sys.contains("template_id"));
+    assert!(usr.contains("tpl_backend_dev"));
+    assert!(usr.contains("tpl_frontend_dev"));
     assert!(usr.contains("Specializes in IAM, RBAC, and authentication services"));
     assert!(usr.contains("services/iam"));
     assert!(usr.contains("services/order"));
@@ -89,7 +92,9 @@ fn validates_roster_bound_units_plus_dynamic_spawn_and_dependencies() {
             "kind": "spawn",
             "name": "Catalog Specialist",
             "role_key": "execution",
+            "template_id": "tpl_backend_dev",
             "specialty": "Owns product catalog and SKU inventory domain",
+            "extra_prompt": "Ensure strict idempotency on inventory writes",
             "skills": ["sql"]
           },
           "depends_on_indices": [0]
@@ -109,10 +114,41 @@ fn validates_roster_bound_units_plus_dynamic_spawn_and_dependencies() {
     assert_eq!(res.draft.units[1].target_subdir, "services/order");
     assert_eq!(res.draft.units[1].depends_on_indices, vec![0]);
     assert_eq!(res.draft.units[2].assignee_id, "");
-    assert_eq!(
-        res.draft.units[2].spawn_spec.as_ref().unwrap().name,
-        "Catalog Specialist"
-    );
+    let sp = res.draft.units[2].spawn_spec.as_ref().unwrap();
+    assert_eq!(sp.name, "Catalog Specialist");
+    assert_eq!(sp.template_id, "tpl_backend_dev");
+    assert_eq!(sp.extra_prompt, "Ensure strict idempotency on inventory writes");
+}
+
+#[test]
+fn clears_unknown_spawn_template_id_with_warning() {
+    let roster = sample_roster();
+    let payload = json!({
+        "goal_summary": "Build widget",
+        "complexity": "single",
+        "units": [{
+            "title": "Build widget",
+            "brief": "Build widget UI",
+            "target_subdir": "frontend",
+            "role_key": "execution",
+            "match_reason": "No frontend engineer on roster",
+            "assignment": {
+                "kind": "spawn",
+                "name": "Widget Dev",
+                "role_key": "execution",
+                "template_id": "tpl_does_not_exist",
+                "specialty": "React widget components",
+                "extra_prompt": "Keep state pure",
+                "skills": []
+            },
+            "depends_on_indices": []
+        }]
+    });
+    let res = validate_and_normalize_plan_value(&payload, &roster).unwrap();
+    let sp = res.draft.units[0].spawn_spec.as_ref().unwrap();
+    assert_eq!(sp.template_id, "");
+    assert_eq!(sp.extra_prompt, "Keep state pure");
+    assert!(res.warnings.iter().any(|w| w.contains("tpl_does_not_exist")));
 }
 
 #[test]

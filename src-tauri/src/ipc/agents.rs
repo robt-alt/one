@@ -2,6 +2,8 @@ use tauri::State;
 
 use crate::application::AppServices;
 use crate::domain::agent::{Agent, CreateAgentInput, UpdateAgentInput};
+use crate::domain::agent_templates::{list_agent_templates, AgentIdentityTemplate};
+use crate::domain::orchestration::prompt_templates::PromptLocale;
 use crate::domain::room::Room;
 use crate::ipc::run_blocking;
 use crate::shared::error::AppResult;
@@ -89,4 +91,23 @@ pub async fn cmd_promote_ephemeral_agent(
 ) -> AppResult<Agent> {
     let svc = services.agents.clone();
     run_blocking(move || svc.promote_ephemeral(&agent_id, name.as_deref())).await
+}
+
+#[tauri::command]
+pub async fn cmd_list_agent_templates(
+    services: State<'_, AppServices>,
+    locale: Option<String>,
+) -> AppResult<Vec<AgentIdentityTemplate>> {
+    let settings_svc = services.settings.clone();
+    run_blocking(move || {
+        let code = match locale.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(c) => c.to_string(),
+            None => settings_svc
+                .get()
+                .map(|s| s.locale)
+                .unwrap_or_else(|_| "zh-CN".to_string()),
+        };
+        Ok(list_agent_templates(PromptLocale::from_code(&code)).to_vec())
+    })
+    .await
 }

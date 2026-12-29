@@ -1,18 +1,15 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
-import {
-  AGENT_ROLE_TEMPLATES,
-  type AgentRoleTemplate,
-} from "@/features/contacts/agentTemplates";
 import {
   MultiSelectChipPicker,
   type MultiSelectChipItem,
 } from "@/features/contacts/MultiSelectChipPicker";
 import { ipc } from "@/shared/api/ipcClient";
 import { useDismissibleLayer, useEscapeKey } from "@/shared/hooks/useDismissibleLayer";
+import type { AgentIdentityTemplate } from "@/shared/types/domain";
 import { SearchIcon } from "@/shared/ui/Icons";
 import { Select } from "@/shared/ui/Select";
 import {
@@ -92,7 +89,7 @@ const MiniCheckMark: React.FC<{ checked: boolean }> = ({ checked }) => (
  * searchable Skill & Local Plugin/MCP chip pickers, and optional sharing policy.
  */
 export const AgentTemplateModal: React.FC<AgentTemplateModalProps> = ({ onClose }) => {
-  const { t } = useTranslation(["contacts", "common"]);
+  const { t, i18n } = useTranslation(["contacts", "common"]);
   const providers = useAppStore((s) => s.providers);
   const skills = useAppStore((s) => s.skills);
   const uploadsDir = useAppStore((s) => s.uploadsDir);
@@ -101,25 +98,52 @@ export const AgentTemplateModal: React.FC<AgentTemplateModalProps> = ({ onClose 
   const setAppsMode = useAppStore((s) => s.setAppsMode);
   const toast = useAppStore((s) => s.toast);
 
+  const [templates, setTemplates] = useState<AgentIdentityTemplate[]>([]);
   const [query, setQuery] = useState("");
-  const [selectedId, setSelectedId] = useState<string>(AGENT_ROLE_TEMPLATES[0].id);
+  const [selectedId, setSelectedId] = useState<string>("");
 
   const isCustomBlank = selectedId === CUSTOM_BLANK_ID;
-  const selectedTemplate: AgentRoleTemplate =
-    AGENT_ROLE_TEMPLATES.find((tpl) => tpl.id === selectedId) || AGENT_ROLE_TEMPLATES[0];
+  const selectedTemplate: AgentIdentityTemplate | null =
+    templates.find((tpl) => tpl.id === selectedId) || templates[0] || null;
 
   const defaultProviderId = useMemo(
-    () => providers.find((p) => p.available)?.id || providers[0]?.id || "claude",
+    () => providers.find((p) => p.available)?.id || providers[0]?.id || "",
     [providers]
   );
 
-  const [name, setName] = useState(() => String(t(selectedTemplate.nameKey as never)));
-  const [roleKey, setRoleKey] = useState<AgentRoleKey>(selectedTemplate.roleKey);
-  const [rolePrompt, setRolePrompt] = useState(() => String(t(selectedTemplate.promptKey as never)));
-  const [avatarEmoji, setAvatarEmoji] = useState<string>(selectedTemplate.avatarEmoji);
-  const [avatarColor, setAvatarColor] = useState<string>(selectedTemplate.avatarColor);
+  const [name, setName] = useState("");
+  const [roleKey, setRoleKey] = useState<AgentRoleKey>("planning");
+  const [rolePrompt, setRolePrompt] = useState("");
+  const [avatarEmoji, setAvatarEmoji] = useState<string>("");
+  const [avatarColor, setAvatarColor] = useState<string>("#3366cc");
   const [avatarCustomEmoji, setAvatarCustomEmoji] = useState(false);
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void ipc
+      .listAgentTemplates(i18n.language)
+      .then((list) => {
+        if (!active) return;
+        setTemplates(list);
+        if (list.length > 0 && !selectedId) {
+          const first = list[0];
+          setSelectedId(first.id);
+          setName(first.name);
+          setRoleKey(normalizeAgentRoleKey(first.role_key));
+          setRolePrompt(first.prompt);
+          setAvatarEmoji(first.avatar_emoji);
+          setAvatarColor(first.avatar_color);
+          setAvatarCustomEmoji(false);
+        }
+      })
+      .catch((err) => {
+        if (active) toast((err as Error).message);
+      });
+    return () => {
+      active = false;
+    };
+  }, [i18n.language]);
 
   const [openPopover, setOpenPopover] = useState<"avatar" | "skill" | "plugin" | null>(null);
   const [avatarPopoverPos, setAvatarPopoverPos] = useState<{ top: number; left: number } | null>(null);
@@ -128,6 +152,11 @@ export const AgentTemplateModal: React.FC<AgentTemplateModalProps> = ({ onClose 
   const avatarFileInputRef = useRef<HTMLInputElement>(null);
 
   const [providerId, setProviderId] = useState(defaultProviderId);
+  useEffect(() => {
+    if (!providerId && defaultProviderId) {
+      setProviderId(defaultProviderId);
+    }
+  }, [providerId, defaultProviderId]);
   const [selectedSkillIds, setSelectedSkillIds] = useState<string[]>([]);
   const [selectedPluginIds, setSelectedPluginIds] = useState<string[]>([
     "workspace_sandbox",
@@ -149,22 +178,24 @@ export const AgentTemplateModal: React.FC<AgentTemplateModalProps> = ({ onClose 
   );
 
   const templatePromptValues = useMemo(
-    () => new Set(AGENT_ROLE_TEMPLATES.map((tpl) => String(t(tpl.promptKey as never)).trim())),
-    [t]
+    () => new Set(templates.map((tpl) => tpl.prompt.trim())),
+    [templates]
   );
 
-  const recommendedPrompt = isCustomBlank
-    ? getAgentRoleDefaultPrompt(roleKey, t)
-    : roleKey === selectedTemplate.roleKey
-      ? String(t(selectedTemplate.promptKey as never)).trim()
-      : getAgentRoleDefaultPrompt(roleKey, t);
+  const recommendedPrompt =
+    isCustomBlank || !selectedTemplate
+      ? getAgentRoleDefaultPrompt(roleKey, t)
+      : roleKey === normalizeAgentRoleKey(selectedTemplate.role_key)
+        ? selectedTemplate.prompt.trim()
+        : getAgentRoleDefaultPrompt(roleKey, t);
 
   const isUsingRecommendedPrompt =
     Boolean(recommendedPrompt) && rolePrompt.trim() === recommendedPrompt;
 
-  const monogramChar = isCustomBlank
-    ? name.trim().slice(0, 1) || t("contacts:team.customBlankBadge")
-    : name.trim().slice(0, 1) || selectedTemplate.avatarEmoji;
+  const monogramChar =
+    isCustomBlank || !selectedTemplate
+      ? name.trim().slice(0, 1) || t("contacts:team.customBlankBadge")
+      : name.trim().slice(0, 1) || selectedTemplate.avatar_emoji;
 
   const displayedAvatar = avatarCustomEmoji ? avatarEmoji : monogramChar;
   const hasUploadedAvatar = avatarCustomEmoji && isAvatarImageUrl(avatarEmoji);
@@ -188,13 +219,13 @@ export const AgentTemplateModal: React.FC<AgentTemplateModalProps> = ({ onClose 
     }
   };
 
-  const handleSelectTemplate = (tpl: AgentRoleTemplate) => {
+  const handleSelectTemplate = (tpl: AgentIdentityTemplate) => {
     setSelectedId(tpl.id);
-    setName(String(t(tpl.nameKey as never)));
-    setRoleKey(tpl.roleKey);
-    setRolePrompt(String(t(tpl.promptKey as never)));
-    setAvatarEmoji(tpl.avatarEmoji);
-    setAvatarColor(tpl.avatarColor);
+    setName(tpl.name);
+    setRoleKey(normalizeAgentRoleKey(tpl.role_key));
+    setRolePrompt(tpl.prompt);
+    setAvatarEmoji(tpl.avatar_emoji);
+    setAvatarColor(tpl.avatar_color);
     setAvatarCustomEmoji(false);
   };
 
@@ -224,13 +255,13 @@ export const AgentTemplateModal: React.FC<AgentTemplateModalProps> = ({ onClose 
 
   const filteredTemplates = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return AGENT_ROLE_TEMPLATES;
-    return AGENT_ROLE_TEMPLATES.filter((tpl) => {
-      const n = String(t(tpl.nameKey as never)).toLowerCase();
-      const tag = String(t(tpl.tagKey as never)).toLowerCase();
+    if (!q) return templates;
+    return templates.filter((tpl) => {
+      const n = tpl.name.toLowerCase();
+      const tag = tpl.tag.toLowerCase();
       return n.includes(q) || tag.includes(q);
     });
-  }, [query, t]);
+  }, [query, templates]);
 
   const productTemplates = filteredTemplates.filter((x) => x.category === "productContent");
   const engTemplates = filteredTemplates.filter((x) => x.category === "engineeringDesign");
@@ -372,20 +403,20 @@ export const AgentTemplateModal: React.FC<AgentTemplateModalProps> = ({ onClose 
                   <button
                     key={tpl.id}
                     type="button"
-                    className={`tm-tpl-row ${!isCustomBlank && tpl.id === selectedTemplate.id ? "active" : ""}`}
+                    className={`tm-tpl-row ${!isCustomBlank && tpl.id === selectedTemplate?.id ? "active" : ""}`}
                     onClick={() => handleSelectTemplate(tpl)}
                   >
                     <span
                       className="tm-tpl-badge"
                       style={{
-                        color: tpl.avatarColor,
-                        backgroundColor: `${tpl.avatarColor}18`,
+                        color: tpl.avatar_color,
+                        backgroundColor: `${tpl.avatar_color}18`,
                       }}
                     >
-                      {tpl.avatarEmoji}
+                      {tpl.avatar_emoji}
                     </span>
-                    <span className="tm-tpl-name">{String(t(tpl.nameKey as never))}</span>
-                    <span className="tm-tpl-tag">{String(t(tpl.tagKey as never))}</span>
+                    <span className="tm-tpl-name">{tpl.name}</span>
+                    <span className="tm-tpl-tag">{tpl.tag}</span>
                   </button>
                 ))}
               </>
@@ -398,20 +429,20 @@ export const AgentTemplateModal: React.FC<AgentTemplateModalProps> = ({ onClose 
                   <button
                     key={tpl.id}
                     type="button"
-                    className={`tm-tpl-row ${!isCustomBlank && tpl.id === selectedTemplate.id ? "active" : ""}`}
+                    className={`tm-tpl-row ${!isCustomBlank && tpl.id === selectedTemplate?.id ? "active" : ""}`}
                     onClick={() => handleSelectTemplate(tpl)}
                   >
                     <span
                       className="tm-tpl-badge"
                       style={{
-                        color: tpl.avatarColor,
-                        backgroundColor: `${tpl.avatarColor}18`,
+                        color: tpl.avatar_color,
+                        backgroundColor: `${tpl.avatar_color}18`,
                       }}
                     >
-                      {tpl.avatarEmoji}
+                      {tpl.avatar_emoji}
                     </span>
-                    <span className="tm-tpl-name">{String(t(tpl.nameKey as never))}</span>
-                    <span className="tm-tpl-tag">{String(t(tpl.tagKey as never))}</span>
+                    <span className="tm-tpl-name">{tpl.name}</span>
+                    <span className="tm-tpl-tag">{tpl.tag}</span>
                   </button>
                 ))}
               </>

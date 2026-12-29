@@ -237,6 +237,7 @@ pub fn run() {
             ipc::agents::cmd_open_or_create_dm,
             ipc::agents::cmd_list_order_ephemeral_agents,
             ipc::agents::cmd_promote_ephemeral_agent,
+            ipc::agents::cmd_list_agent_templates,
             ipc::rooms::cmd_list_rooms,
             ipc::rooms::cmd_get_room,
             ipc::rooms::cmd_open_or_create_self_memo,

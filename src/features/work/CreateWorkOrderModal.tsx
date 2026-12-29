@@ -466,9 +466,14 @@ export const CreateWorkOrderModal: React.FC<CreateWorkOrderModalProps> = ({
       agents[0]?.id ||
       "";
 
+    const effectiveMode = isHumanDirect ? "human_member" : draft.executionMode || "chief_auto";
+    const isBackendChiefPlanned =
+      effectiveMode === "chief_auto" || effectiveMode === "squad";
+
     let serializedStages: ReturnType<typeof serializeDraftStages>;
-    if (isHumanDirect && activeHumanOwner) {
-      // Pure human handoff: backend natively accepts empty `stages` for `human_member` mode!
+    if (isHumanDirect || isBackendChiefPlanned) {
+      // Human handoff stays stage-less; `chief_auto` / `squad` delegate DAG planning & dynamic
+      // specialist instantiation to the backend strong-model Roster-Aware planner.
       serializedStages = [];
     } else {
       const validationError = validateDraftStages(draft.stages, t);
@@ -523,13 +528,14 @@ export const CreateWorkOrderModal: React.FC<CreateWorkOrderModalProps> = ({
         isolation_mode: isHumanDirect ? "in_place" : draft.isolation,
         approval_policy: isHumanDirect ? "supervised" : draft.policy,
         max_rework_rounds: 2,
-        execution_mode: isHumanDirect ? "human_member" : draft.executionMode || "chief_auto",
+        execution_mode: effectiveMode,
         raw_input: trimmedRaw || finalTitle,
         task_meta: initialTaskMeta,
         stages: serializedStages,
       });
-      // Pure human handoff stays queued without launching any local AI agent!
-      if (!isHumanDirect && created.status === "pending_approval") {
+      // Explicit single-agent / borrow launches approve immediately; pure human handoff stays
+      // queued, and `chief_auto` / `squad` auto-launch once backend planning materializes stages.
+      if (!isHumanDirect && !isBackendChiefPlanned && created.status === "pending_approval") {
         await ipc.approveWorkOrder(created.id).catch(() => {});
       }
       if (editingDraft) {

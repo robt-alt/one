@@ -180,7 +180,7 @@ fn build_plan_room(order: &WorkOrder, workspace_path: &str) -> Room {
     }
 }
 
-fn persist_plan_state(
+pub(crate) fn persist_plan_state(
     work_repo: &WorkRepo,
     order_id: &str,
     state: &WorkPlanState,

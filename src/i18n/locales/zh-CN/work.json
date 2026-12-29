@@ -606,7 +606,18 @@
     "branchDependsLabel": "前置依赖（选填）",
     "branchNoDependsOption": "无前置依赖（立即并行启动）",
     "splitSubmitBtn": "创建分支",
-    "branchCreatedToast": "已创建子分支「{{title}}」"
+    "branchCreatedToast": "已创建子分支「{{title}}」",
+    "branchNeedSpawnName": "请填写临时专职智能体名称",
+    "lanePlanningSub": "智能规划",
+    "cardPlanningTitle": "正在对照名册规划分工",
+    "cardPlanningBadge": "规划中",
+    "cardPlanningDesc": "方案专家正在检索 {{count}} 位候选成员的专长与历史目录，将按依赖波次绑定执行人并按需补位专职智能体…",
+    "cardPlanningFootHint": "规划就绪后自动启动执行",
+    "cardPlanFailedTitle": "任务规划未完成",
+    "cardPlanFailedBadge": "规划失败",
+    "cardPlanFailedFallback": "未能生成有效的分工方案，请检查已配置的强模型智能体后重试。",
+    "retryPlanBtn": "重新规划 ›",
+    "retryingPlanBtn": "重新规划中…"
   },
   "obs": {
     "roundBadge": "第 {{round}} 轮",

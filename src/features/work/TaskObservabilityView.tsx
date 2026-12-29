@@ -53,6 +53,7 @@ interface TaskObservabilityViewProps {
   onOpenL1Artifacts?: () => void;
   onPromoteDynamicSpawn: (spec: TaskDynamicSpawnSpec) => Promise<void>;
   promotingSpawnId: string | null;
+  ephemeralAgents?: Agent[];
 }
 
 type ObsCanvasMode = "graph" | "timeline";
@@ -130,6 +131,7 @@ export const TaskObservabilityView: React.FC<TaskObservabilityViewProps> = ({
   onOpenL1Artifacts,
   onPromoteDynamicSpawn,
   promotingSpawnId,
+  ephemeralAgents = [],
 }) => {
   const { t } = useTranslation(["work", "common"]);
   const agents = useAppStore((s) => s.agents);
@@ -142,7 +144,12 @@ export const TaskObservabilityView: React.FC<TaskObservabilityViewProps> = ({
   const { order, meta } = card;
   const isFinished = order.status === "delivered" || order.status === "cancelled";
 
-  const agentById = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
+  const agentById = useMemo(() => {
+    const map = new Map<string, Agent>();
+    for (const a of agents) map.set(a.id, a);
+    for (const ea of ephemeralAgents) map.set(ea.id, ea);
+    return map;
+  }, [agents, ephemeralAgents]);
   const leaseByAgentId = useMemo(
     () => new Map(borrowedLeases.map((l) => [l.agentId, l])),
     [borrowedLeases]

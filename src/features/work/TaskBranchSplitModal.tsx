@@ -2,10 +2,7 @@ import { useMemo, useState } from "react";
 import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
-import type {
-  ProjectedTaskCard,
-  TaskDynamicSpawnSpec,
-} from "@/features/work/taskProjection";
+import type { ProjectedTaskCard } from "@/features/work/taskProjection";
 import { ipc } from "@/shared/api/ipcClient";
 import { useEscapeKey } from "@/shared/hooks/useDismissibleLayer";
 import { AgentAvatar } from "@/shared/ui/Avatar";
@@ -84,52 +81,37 @@ export const TaskBranchSplitModal: React.FC<TaskBranchSplitModalProps> = ({
       return;
     }
 
-    const fallbackAgentId =
-      selectedAgentId || nonAdminAgents[0]?.id || agents[0]?.id || "";
-    if (assigneeKind !== "human" && !fallbackAgentId) {
-      toast(t("work:create.needAgent"));
+    const isHumanBranch = assigneeKind === "human" && Boolean(selectedHuman);
+    const isSpawnBranch = assigneeKind === "spawn";
+    const cleanSubdir = targetSubdir.trim();
+    const cleanSpawnName = spawnName.trim();
+    const cleanSpawnSpecialty = spawnSpecialty.trim();
+
+    if (isSpawnBranch && !cleanSpawnName) {
+      toast(t("work:taskRoom.branchNeedSpawnName"));
       return;
     }
 
-    const isHumanBranch = assigneeKind === "human" && Boolean(selectedHuman);
-    const extraParts: string[] = [];
-    if (brief.trim()) extraParts.push(brief.trim());
-    if (!isHumanBranch && targetSubdir.trim()) {
-      extraParts.push(`Target scope directory: ${targetSubdir.trim()}`);
+    const resolvedAgentId =
+      assigneeKind === "agent"
+        ? selectedAgentId || nonAdminAgents[0]?.id || agents[0]?.id || ""
+        : "";
+    if (assigneeKind === "agent" && !resolvedAgentId) {
+      toast(t("work:create.needAgent"));
+      return;
     }
-    if (assigneeKind === "spawn" && spawnName.trim()) {
-      extraParts.push(
-        `Specialist role: ${spawnName.trim()}${spawnSpecialty.trim() ? ` — ${spawnSpecialty.trim()}` : ""}`
-      );
-    }
-
-    const dynamicSpawns: TaskDynamicSpawnSpec[] =
-      assigneeKind === "spawn" && spawnName.trim()
-        ? [
-            {
-              id: `sp_branch_${Date.now()}`,
-              name: spawnName.trim(),
-              roleKey: "execution",
-              specialty: spawnSpecialty.trim(),
-              targetSubdir: targetSubdir.trim() || undefined,
-            },
-          ]
-        : [];
 
     const initialTaskMeta: Record<string, unknown> = {};
     if (isHumanBranch && selectedHuman) {
       initialTaskMeta.humanOwnerMemberId = selectedHuman.id;
       initialTaskMeta.humanOwnerName = selectedHuman.name;
     }
-    if (dynamicSpawns.length > 0) {
-      initialTaskMeta.dynamicSpawns = dynamicSpawns;
-    }
 
     setSubmitting(true);
     try {
       const created = await ipc.createWorkOrder({
         title: cleanTitle,
-        brief: extraParts.join("\n\n") || cleanTitle,
+        brief: brief.trim() || cleanTitle,
         root_workspace_id: parentCard.workspaceId || parentCard.order.root_workspace_id,
         source_room_id: parentCard.order.source_room_id,
         source_doc_ids: parentCard.order.source_doc_ids,
@@ -150,14 +132,20 @@ export const TaskBranchSplitModal: React.FC<TaskBranchSplitModalProps> = ({
                 stage_kind: "produce",
                 units: [
                   {
-                    title:
-                      assigneeKind === "spawn" && spawnName.trim()
-                        ? spawnName.trim()
-                        : cleanTitle,
-                    brief_override: extraParts.join("\n") || undefined,
+                    title: isSpawnBranch ? cleanSpawnName : cleanTitle,
+                    brief_override: brief.trim() || undefined,
                     workspace_id: parentCard.workspaceId || parentCard.order.root_workspace_id,
                     target_cwd: parentCwd,
-                    agent_id: fallbackAgentId,
+                    agent_id: resolvedAgentId,
+                    target_subdir: cleanSubdir || undefined,
+                    spawn_spec: isSpawnBranch
+                      ? {
+                          name: cleanSpawnName,
+                          role_key: "execution",
+                          specialty: cleanSpawnSpecialty || cleanSpawnName,
+                          skills: [],
+                        }
+                      : undefined,
                   },
                 ],
               },
