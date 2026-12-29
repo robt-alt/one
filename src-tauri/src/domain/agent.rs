@@ -122,6 +122,10 @@ pub struct Agent {
     /// Execution host node ID (`""` or `"local"` = local machine; otherwise a joined edge node ID).
     #[serde(default)]
     pub node_id: String,
+    /// Non-empty when this agent was dynamically spawned for a single WorkOrder (`ephemeral` scope);
+    /// hidden from the global permanent roster until explicitly promoted.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ephemeral_order_id: String,
     pub created_at: f64,
     pub updated_at: f64,
 }

@@ -67,6 +67,7 @@ impl Database {
                 sandbox_mode TEXT NOT NULL DEFAULT 'safe',
                 enabled_skills_json TEXT NOT NULL DEFAULT '[]',
                 node_id TEXT NOT NULL DEFAULT '',
+                ephemeral_order_id TEXT NOT NULL DEFAULT '',
                 created_at REAL NOT NULL,
                 updated_at REAL NOT NULL
             );
@@ -422,6 +423,11 @@ impl Database {
                 next_role TEXT NOT NULL DEFAULT '',
                 parent_summary TEXT NOT NULL DEFAULT '',
                 target_order_id TEXT NOT NULL DEFAULT '',
+                parent_order_id TEXT NOT NULL DEFAULT '',
+                depends_on_order_ids_json TEXT NOT NULL DEFAULT '[]',
+                execution_mode TEXT NOT NULL DEFAULT '',
+                raw_input TEXT NOT NULL DEFAULT '',
+                task_meta_json TEXT NOT NULL DEFAULT '{}',
                 created_at REAL NOT NULL,
                 updated_at REAL NOT NULL
             );
@@ -617,6 +623,16 @@ impl Database {
         if !agent_cols.contains("node_id") {
             conn.execute("ALTER TABLE agents ADD COLUMN node_id TEXT NOT NULL DEFAULT ''", [])?;
         }
+        if !agent_cols.contains("ephemeral_order_id") {
+            conn.execute(
+                "ALTER TABLE agents ADD COLUMN ephemeral_order_id TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
+        let _ = conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_agents_ephemeral ON agents(ephemeral_order_id)",
+            [],
+        );
 
         let room_cols = Self::table_columns(&conn, "rooms")?;
         for col in [
@@ -907,6 +923,40 @@ impl Database {
                 [],
             )?;
         }
+        if !wo_cols.contains("parent_order_id") {
+            conn.execute(
+                "ALTER TABLE work_orders ADD COLUMN parent_order_id TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
+        if !wo_cols.contains("depends_on_order_ids_json") {
+            conn.execute(
+                "ALTER TABLE work_orders ADD COLUMN depends_on_order_ids_json TEXT NOT NULL DEFAULT '[]'",
+                [],
+            )?;
+        }
+        if !wo_cols.contains("execution_mode") {
+            conn.execute(
+                "ALTER TABLE work_orders ADD COLUMN execution_mode TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
+        if !wo_cols.contains("raw_input") {
+            conn.execute(
+                "ALTER TABLE work_orders ADD COLUMN raw_input TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
+        if !wo_cols.contains("task_meta_json") {
+            conn.execute(
+                "ALTER TABLE work_orders ADD COLUMN task_meta_json TEXT NOT NULL DEFAULT '{}'",
+                [],
+            )?;
+        }
+        let _ = conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_work_orders_parent ON work_orders(parent_order_id)",
+            [],
+        );
 
         let wu_cols = Self::table_columns(&conn, "work_units")?;
         if !wu_cols.contains("activity_steps_json") {
@@ -1243,6 +1293,7 @@ impl Database {
             sandbox_mode: row.get("sandbox_mode")?,
             enabled_skills,
             node_id: row.get("node_id").unwrap_or_default(),
+            ephemeral_order_id: row.get("ephemeral_order_id").unwrap_or_default(),
             created_at: row.get("created_at")?,
             updated_at: row.get("updated_at")?,
         })

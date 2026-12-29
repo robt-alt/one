@@ -109,9 +109,10 @@ impl ApprovalPolicy {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkOrderStatus {
+    #[default]
     PendingApproval,
     Running,
     Paused,
@@ -370,7 +371,7 @@ pub struct WorkStage {
     pub reviews: Vec<WorkReview>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct WorkOrder {
     pub id: String,
     pub title: String,
@@ -398,6 +399,22 @@ pub struct WorkOrder {
     pub parent_summary: String,
     #[serde(default)]
     pub target_order_id: String,
+    /// Optional parent WorkOrder ID when spawned as a fractal subtask branch.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub parent_order_id: String,
+    /// Optional predecessor WorkOrder IDs that must finish before this order auto-wakes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub depends_on_order_ids: Vec<String>,
+    /// Execution routing mode (`chief_auto` | `squad` | `single_agent` | `borrow_offer` | `human_member` | `""`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub execution_mode: String,
+    /// Verbatim original user utterance captured at creation (used for provenance & Phase 2 quote anchors).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub raw_input: String,
+    /// Task-shell collaboration metadata (three-time schedule, human owner, collaborators, contract,
+    /// dynamic spawns, question cards) persisted cleanly in SQLite.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub task_meta: Map<String, Value>,
     pub created_at: f64,
     pub updated_at: f64,
     #[serde(default)]
@@ -536,7 +553,29 @@ pub struct CreateWorkOrderInput {
     pub next_role: String,
     #[serde(default)]
     pub target_order_id: String,
+    #[serde(default)]
+    pub parent_order_id: String,
+    #[serde(default)]
+    pub depends_on_order_ids: Vec<String>,
+    #[serde(default)]
+    pub execution_mode: String,
+    #[serde(default)]
+    pub raw_input: String,
+    #[serde(default)]
+    pub task_meta: Map<String, Value>,
+    #[serde(default)]
     pub stages: Vec<CreateWorkStageInput>,
+}
+
+/// Partial update payload for Task-Shell metadata persisted directly on `work_orders`.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct UpdateWorkOrderMetaInput {
+    pub parent_order_id: Option<String>,
+    pub depends_on_order_ids: Option<Vec<String>>,
+    pub execution_mode: Option<String>,
+    pub raw_input: Option<String>,
+    /// Keys in this map are shallow-merged into `work_orders.task_meta_json` (null removes a key).
+    pub task_meta_patch: Option<Map<String, Value>>,
 }
 
 /// Server-verified capability request issued by One's MCP / Work control plane when an agent

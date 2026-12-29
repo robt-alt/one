@@ -118,6 +118,7 @@ fn explicit_handoff_fast_path_blocks_shadowed_non_leads_in_main_group_only() {
                 sandbox_mode: "readonly".into(),
                 enabled_skills: vec![],
                 node_id: String::new(),
+                ephemeral_order_id: String::new(),
                 created_at: 0.0,
                 updated_at: 0.0,
             },

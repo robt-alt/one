@@ -27,7 +27,6 @@ export const WorkHubView: React.FC<WorkHubViewProps> = ({
   const { t } = useTranslation(["work", "common"]);
   const workOrders = useAppStore((s) => s.workOrders);
   const taskDrafts = useAppStore((s) => s.taskDrafts);
-  const taskOrderMetas = useAppStore((s) => s.taskOrderMetas);
   const rooms = useAppStore((s) => s.rooms);
   const workspaces = useAppStore((s) => s.workspaces);
   const agents = useAppStore((s) => s.agents);
@@ -52,7 +51,6 @@ export const WorkHubView: React.FC<WorkHubViewProps> = ({
     () =>
       buildTaskProjection({
         taskDrafts,
-        taskOrderMetas,
         humanMembers,
         workOrders,
         rooms,
@@ -63,7 +61,6 @@ export const WorkHubView: React.FC<WorkHubViewProps> = ({
       }),
     [
       taskDrafts,
-      taskOrderMetas,
       humanMembers,
       workOrders,
       rooms,

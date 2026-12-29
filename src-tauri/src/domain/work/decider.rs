@@ -79,7 +79,14 @@ pub fn validate_create_input(input: &CreateWorkOrderInput) -> Result<(), (&'stat
     if input.title.trim().is_empty() {
         return Err(("work.title_required", "WorkOrder title is required".to_string()));
     }
+    let allows_empty_stages = matches!(
+        input.execution_mode.trim().to_ascii_lowercase().as_str(),
+        "human_member" | "chief_auto"
+    );
     if input.stages.is_empty() {
+        if allows_empty_stages {
+            return Ok(());
+        }
         return Err(("work.stages_required", "At least one stage is required".to_string()));
     }
     let mut seen_produce = false;

@@ -55,6 +55,7 @@ export interface TaskDynamicSpawnSpec {
   specialty: string;
   targetSubdir?: string;
   provider?: string;
+  ephemeralAgentId?: string;
   promotedAgentId?: string;
 }
 
@@ -202,6 +203,38 @@ export interface TaskProjectionSummary {
   countsByWorkspace: Map<string, number>;
 }
 
+/**
+ * Read TaskOrderMeta strictly from SQLite-persisted `WorkOrder` fields (single source of truth).
+ */
+export function resolveOrderMeta(order: WorkOrder): TaskOrderMeta | undefined {
+  const dbMeta =
+    order.task_meta && typeof order.task_meta === "object"
+      ? (order.task_meta as Partial<TaskOrderMeta>)
+      : undefined;
+  const hasFirstClass =
+    Boolean(order.parent_order_id?.trim()) ||
+    Boolean(order.depends_on_order_ids?.length) ||
+    Boolean(order.raw_input?.trim());
+  const hasDbMeta = Boolean(dbMeta && Object.keys(dbMeta).length > 0);
+
+  if (!hasDbMeta && !hasFirstClass) return undefined;
+
+  const merged: TaskOrderMeta = {
+    ...(dbMeta || {}),
+    orderId: order.id,
+  };
+  if (order.parent_order_id?.trim()) {
+    merged.parentOrderId = order.parent_order_id.trim();
+  }
+  if (order.depends_on_order_ids && order.depends_on_order_ids.length > 0) {
+    merged.dependsOnOrderIds = order.depends_on_order_ids;
+  }
+  if (order.raw_input?.trim()) {
+    merged.rawInput = order.raw_input;
+  }
+  return merged;
+}
+
 export function deriveTaskTitleFromRawInput(raw: string, fallback: string): string {
   const firstLine = raw
     .split(/\r?\n/)
@@ -344,7 +377,6 @@ function classifyUrgency(
  */
 export function buildTaskProjection(params: {
   taskDrafts?: SavedTaskDraft[];
-  taskOrderMetas?: Record<string, TaskOrderMeta>;
   humanMembers?: HumanMember[];
   workOrders: WorkOrder[];
   rooms: Room[];
@@ -355,7 +387,6 @@ export function buildTaskProjection(params: {
 }): TaskProjectionSummary {
   const {
     taskDrafts = [],
-    taskOrderMetas = {},
     humanMembers = [],
     workOrders,
     rooms,
@@ -454,7 +485,7 @@ export function buildTaskProjection(params: {
   const orderById = new Map(workOrders.map((o) => [o.id, o]));
   const childIdsByParent = new Map<string, string[]>();
   for (const order of workOrders) {
-    const meta = taskOrderMetas[order.id];
+    const meta = resolveOrderMeta(order);
     const pid = meta?.parentOrderId?.trim() || "";
     if (pid && orderById.has(pid) && pid !== order.id) {
       const list = childIdsByParent.get(pid) || [];
@@ -466,7 +497,7 @@ export function buildTaskProjection(params: {
   const cards: ProjectedTaskCard[] = [];
 
   for (const order of workOrders) {
-    const meta = taskOrderMetas[order.id];
+    const meta = resolveOrderMeta(order);
     const sourceRoom = order.source_room_id ? roomById.get(order.source_room_id) || null : null;
     const isSourceRoomDissolved = Boolean(sourceRoom?.dissolved_at);
     const pendingCount = pendingByOrder.get(order.id) || 0;

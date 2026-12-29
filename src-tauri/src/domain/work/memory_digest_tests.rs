@@ -45,6 +45,11 @@ fn sample_order_with_unit(unit: WorkUnit) -> WorkOrder {
         next_role: String::new(),
         parent_summary: String::new(),
         target_order_id: String::new(),
+        parent_order_id: String::new(),
+        depends_on_order_ids: Vec::new(),
+        execution_mode: String::new(),
+        raw_input: String::new(),
+        task_meta: serde_json::Map::new(),
         created_at: 100.0,
         updated_at: 200.0,
         stages: vec![WorkStage {

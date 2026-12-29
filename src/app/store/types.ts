@@ -183,7 +183,6 @@ export interface UiSlice {
   tasksWorkspaceFilter: string | null;
   tasksSearchQuery: string;
   taskDrafts: SavedTaskDraft[];
-  taskOrderMetas: Record<string, TaskOrderMeta>;
   settingsDrawerOpen: boolean;
   memoryDrawerOpen: boolean;
   pulseDrawerOpen: boolean;
@@ -260,7 +259,6 @@ export interface UiSlice {
   saveTaskDraft: (draft: SavedTaskDraft) => void;
   deleteTaskDraft: (draftId: string) => void;
   saveTaskOrderMeta: (orderId: string, patch: Partial<TaskOrderMeta>) => void;
-  deleteTaskOrderMeta: (orderId: string) => void;
   openProviderSetup: (providerId: string) => void;
   closeProviderSetup: () => void;
   openModal: (modal: ActiveModal) => void;

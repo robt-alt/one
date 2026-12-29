@@ -26,7 +26,6 @@ export const TasksSideNav: React.FC<TasksSideNavProps> = ({ onItemActivated }) =
   const tab = useAppStore((s) => s.tab);
   const workOrders = useAppStore((s) => s.workOrders);
   const taskDrafts = useAppStore((s) => s.taskDrafts);
-  const taskOrderMetas = useAppStore((s) => s.taskOrderMetas);
   const rooms = useAppStore((s) => s.rooms);
   const workspaces = useAppStore((s) => s.workspaces);
   const agents = useAppStore((s) => s.agents);
@@ -46,7 +45,6 @@ export const TasksSideNav: React.FC<TasksSideNavProps> = ({ onItemActivated }) =
     () =>
       buildTaskProjection({
         taskDrafts,
-        taskOrderMetas,
         humanMembers,
         workOrders,
         rooms,
@@ -57,7 +55,6 @@ export const TasksSideNav: React.FC<TasksSideNavProps> = ({ onItemActivated }) =
       }),
     [
       taskDrafts,
-      taskOrderMetas,
       humanMembers,
       workOrders,
       rooms,

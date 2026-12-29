@@ -74,6 +74,7 @@ fn node_hub_registers_persists_routes_streams_and_handles_disconnect() {
             sandbox_mode: "safe".into(),
             enabled_skills: vec![],
             node_id: "node_gpu_b".into(),
+            ephemeral_order_id: String::new(),
             created_at: 0.0,
             updated_at: 0.0,
         };

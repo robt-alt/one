@@ -91,15 +91,39 @@ impl AgentRepo {
 
     pub fn count(&self) -> AppResult<i64> {
         let conn = self.db.lock();
-        let n: i64 = conn.query_row("SELECT COUNT(*) FROM agents", [], |r| r.get(0))?;
+        let n: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM agents WHERE ephemeral_order_id = ''",
+            [],
+            |r| r.get(0),
+        )?;
         Ok(n)
     }
 
+    /// List permanent agents only (strictly excluding task-scoped ephemeral agents so the global
+    /// roster is never polluted).
     pub fn list(&self) -> AppResult<Vec<Agent>> {
         let conn = self.db.lock();
-        let mut stmt = conn.prepare("SELECT * FROM agents ORDER BY created_at ASC")?;
+        let mut stmt = conn.prepare(
+            "SELECT * FROM agents WHERE ephemeral_order_id = '' ORDER BY created_at ASC",
+        )?;
         let rows = stmt
             .query_map([], Database::decode_agent)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// List all task-scoped ephemeral agents spawned for a specific WorkOrder.
+    pub fn list_ephemeral_by_order(&self, order_id: &str) -> AppResult<Vec<Agent>> {
+        let oid = order_id.trim();
+        if oid.is_empty() {
+            return Ok(Vec::new());
+        }
+        let conn = self.db.lock();
+        let mut stmt = conn.prepare(
+            "SELECT * FROM agents WHERE ephemeral_order_id = ?1 ORDER BY created_at ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![oid], Database::decode_agent)?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
     }
@@ -128,7 +152,48 @@ impl AgentRepo {
         Ok(row)
     }
 
+    fn resolve_unique_name(conn: &Connection, base_name: &str, exclude_id: Option<&str>) -> AppResult<String> {
+        let base = base_name.trim();
+        if base.is_empty() {
+            return Err(crate::shared::error::AppError::invalid("agent.name_required"));
+        }
+        let is_taken = |candidate: &str| -> AppResult<bool> {
+            let hit: Option<String> = conn
+                .query_row(
+                    "SELECT id FROM agents WHERE name = ?1",
+                    params![candidate],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            Ok(match (hit, exclude_id) {
+                (Some(id), Some(ex)) => id != ex,
+                (Some(_), None) => true,
+                (None, _) => false,
+            })
+        };
+        if !is_taken(base)? {
+            return Ok(base.to_string());
+        }
+        for n in 2..=999 {
+            let candidate = format!("{base} #{n}");
+            if !is_taken(&candidate)? {
+                return Ok(candidate);
+            }
+        }
+        Ok(format!("{base} #{}", now_epoch() as u64))
+    }
+
     pub fn create(&self, input: &CreateAgentInput) -> AppResult<Agent> {
+        self.create_with_scope(input, "")
+    }
+
+    /// Create a task-scoped ephemeral specialist agent bound to `order_id`. Automatically avoids
+    /// `agents.name UNIQUE` collisions while keeping the permanent global roster clean.
+    pub fn create_ephemeral(&self, order_id: &str, input: &CreateAgentInput) -> AppResult<Agent> {
+        self.create_with_scope(input, order_id.trim())
+    }
+
+    fn create_with_scope(&self, input: &CreateAgentInput, ephemeral_order_id: &str) -> AppResult<Agent> {
         let ts = now_epoch();
         let skills_json = serde_json::to_string(&input.enabled_skills)?;
         let emoji = if input.avatar_emoji.trim().is_empty() {
@@ -149,17 +214,22 @@ impl AgentRepo {
         let id = {
             let conn = self.db.lock();
             let id = allocate_next_agent_id(&conn)?;
+            let final_name = if ephemeral_order_id.is_empty() {
+                input.name.trim().to_string()
+            } else {
+                Self::resolve_unique_name(&conn, &input.name, None)?
+            };
             conn.execute(
                 r#"
                 INSERT INTO agents (
                     id, name, title, personality, avatar_emoji, avatar_color, provider,
                     model, reasoning_effort, role_prompt, default_cwd, sandbox_mode,
-                    enabled_skills_json, node_id, created_at, updated_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+                    enabled_skills_json, node_id, ephemeral_order_id, created_at, updated_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
                 "#,
                 params![
                     id,
-                    input.name.trim(),
+                    final_name,
                     input.title.trim(),
                     input.personality.trim(),
                     emoji,
@@ -172,6 +242,7 @@ impl AgentRepo {
                     sandbox,
                     skills_json,
                     input.node_id.trim(),
+                    ephemeral_order_id,
                     ts,
                     ts
                 ],
@@ -179,6 +250,32 @@ impl AgentRepo {
             id
         };
         Ok(self.get(&id)?.expect("agent just inserted"))
+    }
+
+    /// Promote a task-scoped ephemeral agent into a permanent member by clearing `ephemeral_order_id`,
+    /// preserving all historical task provenance, execution history, and distilled memories.
+    pub fn promote_ephemeral(
+        &self,
+        agent_id: &str,
+        preferred_name: Option<&str>,
+    ) -> AppResult<Option<Agent>> {
+        let Some(existing) = self.get(agent_id)? else {
+            return Ok(None);
+        };
+        let ts = now_epoch();
+        {
+            let conn = self.db.lock();
+            let desired = preferred_name
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&existing.name);
+            let final_name = Self::resolve_unique_name(&conn, desired, Some(agent_id))?;
+            conn.execute(
+                "UPDATE agents SET name = ?1, ephemeral_order_id = '', updated_at = ?2 WHERE id = ?3",
+                params![final_name, ts, agent_id],
+            )?;
+        }
+        self.get(agent_id)
     }
 
     pub fn update(&self, agent_id: &str, patch: &UpdateAgentInput) -> AppResult<Option<Agent>> {

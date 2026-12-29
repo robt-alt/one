@@ -112,6 +112,7 @@ fn huddle_prompts_use_agent_first_protocol_without_main_group_human_boilerplate(
         sandbox_mode: "readonly".into(),
         enabled_skills: vec![],
         node_id: String::new(),
+        ephemeral_order_id: String::new(),
         created_at: 0.0,
         updated_at: 0.0,
     };
@@ -305,6 +306,7 @@ fn main_group_roster_marks_shadowed_non_leads_as_huddle_only_bilingually() {
                 sandbox_mode: "readonly".into(),
                 enabled_skills: vec![],
                 node_id: String::new(),
+                ephemeral_order_id: String::new(),
                 created_at: 0.0,
                 updated_at: 0.0,
             },
@@ -473,6 +475,7 @@ fn pointer_only_handoff_and_incremental_room_doc_toc_render_read_badges_bilingua
         sandbox_mode: "readonly".into(),
         enabled_skills: vec![],
         node_id: String::new(),
+        ephemeral_order_id: String::new(),
         created_at: 0.0,
         updated_at: 0.0,
     };

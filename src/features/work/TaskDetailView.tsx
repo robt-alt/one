@@ -43,7 +43,6 @@ export const TaskDetailView: React.FC<TaskDetailViewProps> = ({
   const projectDocs = useAppStore((s) => s.projectDocs);
   const pendingInteractions = useAppStore((s) => s.pendingInteractions);
   const humanMembers = useAppStore((s) => s.humanMembers);
-  const providers = useAppStore((s) => s.providers);
   const userProfile = useAppStore((s) => s.userProfile);
   const detailLayer = useAppStore((s) => s.activeWorkOrderLayer);
   const setDetailLayer = useAppStore((s) => s.setActiveWorkOrderLayer);
@@ -224,28 +223,15 @@ export const TaskDetailView: React.FC<TaskDetailViewProps> = ({
   };
 
   const handlePromoteDynamicSpawn = async (spec: TaskDynamicSpawnSpec) => {
-    if (spec.promotedAgentId) return;
+    if (spec.promotedAgentId || !spec.ephemeralAgentId) return;
     setPromotingSpawnId(spec.id);
     try {
-      const readyProvider =
-        providers.find((p) => p.available && p.auth_status === "ready")?.id ||
-        providers.find((p) => p.available)?.id ||
-        "agy";
-      const createdAgent = await ipc.createAgent({
-        name: spec.name,
-        title: spec.roleKey || "execution",
-        role_prompt:
-          spec.specialty ||
-          t("work:taskRoom.promotedRolePromptFallback", { name: spec.name }),
-        provider: spec.provider || readyProvider,
-        avatar_emoji: "⚡",
-        avatar_color: "#6D28D9",
-      });
+      const promotedAgent = await ipc.promoteEphemeralAgent(spec.ephemeralAgentId, spec.name);
       const updated = (meta?.dynamicSpawns || []).map((item) =>
-        item.id === spec.id ? { ...item, promotedAgentId: createdAgent.id } : item
+        item.id === spec.id ? { ...item, promotedAgentId: promotedAgent.id } : item
       );
       saveTaskOrderMeta(order.id, { dynamicSpawns: updated });
-      toast(t("work:taskRoom.promoteSuccessToast", { name: createdAgent.name }));
+      toast(t("work:taskRoom.promoteSuccessToast", { name: promotedAgent.name }));
     } catch (e) {
       toast((e as Error).message);
     } finally {

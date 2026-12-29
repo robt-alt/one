@@ -180,7 +180,10 @@ impl WorkService {
 
         let order = self.get_order(order_id)?;
         self.ensure_order_room_active(&order)?;
-        if !can_deliver(&order.status) {
+        let is_human_only_delivery = order.execution_mode.eq_ignore_ascii_case("human_member")
+            && order.stages.is_empty()
+            && order.status == WorkOrderStatus::PendingApproval;
+        if !can_deliver(&order.status) && !is_human_only_delivery {
             return Err(AppError::with_detail(
                 "work.invalid_transition",
                 format!("Order status '{}' is not ready for delivery", order.status.as_str()),

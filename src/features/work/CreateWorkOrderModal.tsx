@@ -68,7 +68,6 @@ export const CreateWorkOrderModal: React.FC<CreateWorkOrderModalProps> = ({
   const selectWorkOrder = useAppStore((s) => s.selectWorkOrder);
   const saveTaskDraft = useAppStore((s) => s.saveTaskDraft);
   const deleteTaskDraft = useAppStore((s) => s.deleteTaskDraft);
-  const saveTaskOrderMeta = useAppStore((s) => s.saveTaskOrderMeta);
   const setTab = useAppStore((s) => s.setTab);
   const setTeamSubView = useAppStore((s) => s.setTeamSubView);
   const setActiveHumanTeamId = useAppStore((s) => s.setActiveHumanTeamId);
@@ -465,25 +464,12 @@ export const CreateWorkOrderModal: React.FC<CreateWorkOrderModalProps> = ({
     const fallbackAgentId =
       agents.find((a) => normalizeAgentRoleKey(a.title) !== "coordination")?.id ||
       agents[0]?.id ||
-      "human_handoff";
+      "";
 
-    let serializedStages;
+    let serializedStages: ReturnType<typeof serializeDraftStages>;
     if (isHumanDirect && activeHumanOwner) {
-      serializedStages = [
-        {
-          title: activeHumanOwner.name,
-          role_key: "execution",
-          stage_kind: "produce" as const,
-          units: [
-            {
-              title: activeHumanOwner.name,
-              workspace_id: draft.workspaceId,
-              target_cwd: currentCwd,
-              agent_id: fallbackAgentId,
-            },
-          ],
-        },
-      ];
+      // Pure human handoff: backend natively accepts empty `stages` for `human_member` mode!
+      serializedStages = [];
     } else {
       const validationError = validateDraftStages(draft.stages, t);
       if (validationError) {
@@ -503,6 +489,23 @@ export const CreateWorkOrderModal: React.FC<CreateWorkOrderModalProps> = ({
         ? `\n\n${t("work:createV2.duePrefix")}${t(`work:createV2.due.${draft.duePreset}`)}`
         : "";
     const composedBrief = (trimmedRaw || finalTitle) + dueSuffix;
+    const initialTaskMeta: Record<string, unknown> = {
+      duePreset: draft.duePreset,
+      urgencyLevel: draft.urgencyLevel || "normal",
+      designatedMemberIds: (draft.designatedMemberIds || []).filter(
+        (id) => id !== activeHumanOwner?.id
+      ),
+    };
+    if (draft.duePreset !== "none") {
+      initialTaskMeta.expectedTimeLabel = t(`work:createV2.due.${draft.duePreset}`);
+    }
+    if (activeHumanOwner) {
+      initialTaskMeta.humanOwnerMemberId = activeHumanOwner.id;
+      initialTaskMeta.humanOwnerName = activeHumanOwner.name;
+    }
+    if (!isHumanDirect && draft.squadId) {
+      initialTaskMeta.squadId = draft.squadId;
+    }
 
     setSubmitting(true);
     try {
@@ -516,20 +519,10 @@ export const CreateWorkOrderModal: React.FC<CreateWorkOrderModalProps> = ({
         isolation_mode: isHumanDirect ? "in_place" : draft.isolation,
         approval_policy: isHumanDirect ? "supervised" : draft.policy,
         max_rework_rounds: 2,
+        execution_mode: isHumanDirect ? "human_member" : draft.executionMode || "chief_auto",
+        raw_input: trimmedRaw || finalTitle,
+        task_meta: initialTaskMeta,
         stages: serializedStages,
-      });
-      saveTaskOrderMeta(created.id, {
-        rawInput: trimmedRaw || finalTitle,
-        duePreset: draft.duePreset,
-        expectedTimeLabel:
-          draft.duePreset !== "none" ? t(`work:createV2.due.${draft.duePreset}`) : undefined,
-        urgencyLevel: draft.urgencyLevel || "normal",
-        humanOwnerMemberId: activeHumanOwner?.id,
-        humanOwnerName: activeHumanOwner?.name,
-        designatedMemberIds: (draft.designatedMemberIds || []).filter(
-          (id) => id !== activeHumanOwner?.id
-        ),
-        squadId: isHumanDirect ? undefined : draft.squadId || undefined,
       });
       // Pure human handoff stays queued without launching any local AI agent!
       if (!isHumanDirect && created.status === "pending_approval") {

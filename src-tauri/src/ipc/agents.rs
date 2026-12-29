@@ -71,3 +71,22 @@ pub async fn cmd_open_or_create_dm(
     run_blocking(move || svc.open_or_create_dm(&agent_id, workspace_id.as_deref().unwrap_or("")))
         .await
 }
+
+#[tauri::command]
+pub async fn cmd_list_order_ephemeral_agents(
+    services: State<'_, AppServices>,
+    order_id: String,
+) -> AppResult<Vec<Agent>> {
+    let svc = services.agents.clone();
+    run_blocking(move || svc.list_ephemeral_by_order(&order_id)).await
+}
+
+#[tauri::command]
+pub async fn cmd_promote_ephemeral_agent(
+    services: State<'_, AppServices>,
+    agent_id: String,
+    name: Option<String>,
+) -> AppResult<Agent> {
+    let svc = services.agents.clone();
+    run_blocking(move || svc.promote_ephemeral(&agent_id, name.as_deref())).await
+}

@@ -21,8 +21,8 @@ use crate::domain::work::decider::{
 };
 use crate::domain::work::{
     CreateWorkOrderInput, DriverDetectionInfo, EffectLevel, IsolationMode, ReworkWorkOrderInput,
-    WorkOrder, WorkOrderStatus, WorkStageKind, WorkStageStatus, WorkUnitStatus,
-    WritePermissionRequest,
+    UpdateWorkOrderMetaInput, WorkOrder, WorkOrderStatus, WorkStageKind, WorkStageStatus,
+    WorkUnitStatus, WritePermissionRequest,
 };
 use crate::infra::work::drivers::direct_action::resolve_safe_additive_subdir;
 use crate::infra::local_runtime::sidecar::BuiltinSidecarManager;
@@ -426,11 +426,15 @@ impl WorkService {
             EffectLevel::ReadOnly
         };
 
-        let init_status = initial_order_status_for_effect(
-            &input.approval_policy,
-            &resolved_effect,
-            explicit_launch,
-        );
+        let init_status = if stages.is_empty() {
+            WorkOrderStatus::PendingApproval
+        } else {
+            initial_order_status_for_effect(
+                &input.approval_policy,
+                &resolved_effect,
+                explicit_launch,
+            )
+        };
 
         let rec = NewWorkOrderRecord {
             title: input.title.clone(),
@@ -447,6 +451,11 @@ impl WorkService {
             parent_agent_id: input.parent_agent_id.clone(),
             next_role: input.next_role.clone(),
             target_order_id: input.target_order_id.clone(),
+            parent_order_id: input.parent_order_id.clone(),
+            depends_on_order_ids: input.depends_on_order_ids.clone(),
+            execution_mode: input.execution_mode.clone(),
+            raw_input: input.raw_input.clone(),
+            task_meta: input.task_meta.clone(),
             stages,
         };
 
@@ -541,9 +550,30 @@ impl WorkService {
         Ok(order)
     }
 
+    pub fn update_order_meta(
+        &self,
+        order_id: &str,
+        patch: &UpdateWorkOrderMetaInput,
+    ) -> AppResult<WorkOrder> {
+        let updated = self
+            .work_repo
+            .update_order_meta(order_id, patch)?
+            .ok_or_else(|| {
+                AppError::not_found("work.not_found").with_param("order_id", order_id)
+            })?;
+        self.emit_order_update(&updated);
+        Ok(updated)
+    }
+
     pub fn approve_or_resume(&self, order_id: &str) -> AppResult<WorkOrder> {
         let order = self.get_order(order_id)?;
         self.ensure_order_room_active(&order)?;
+        if order.stages.is_empty() {
+            return Err(AppError::with_detail(
+                "work.stages_required",
+                "This task has no AI execution stages assigned yet",
+            ));
+        }
         if !can_approve_or_resume(&order.status) {
             return Err(AppError::with_detail(
                 "work.invalid_transition",

@@ -63,6 +63,7 @@ import type {
   SyncDefaultNicknameResult,
   TopicIndexItem,
   UpdateMilestoneInput,
+  UpdateWorkOrderMetaInput,
   WorkArtifact,
   WorkDeliveryResult,
   WorkOrder,
@@ -823,6 +824,10 @@ export const ipc = {
   deleteAgent: (agentId: string) => call<boolean>("cmd_delete_agent", { agentId }),
   openOrCreateDm: (agentId: string, workspaceId?: string) =>
     call<Room>("cmd_open_or_create_dm", { agentId, workspaceId: workspaceId || null }),
+  listOrderEphemeralAgents: (orderId: string) =>
+    call<Agent[]>("cmd_list_order_ephemeral_agents", { orderId }),
+  promoteEphemeralAgent: (agentId: string, name?: string) =>
+    call<Agent>("cmd_promote_ephemeral_agent", { agentId, name: name || null }),
 
   // Rooms
   listRooms: () => call<Room[]>("cmd_list_rooms"),
@@ -1024,6 +1029,8 @@ export const ipc = {
   getWorkOrder: (orderId: string) => call<WorkOrder>("cmd_get_work_order", { orderId }),
   createWorkOrder: (input: CreateWorkOrderInput) =>
     call<WorkOrder>("cmd_create_work_order", { input }),
+  updateWorkOrderMeta: (orderId: string, patch: UpdateWorkOrderMetaInput) =>
+    call<WorkOrder>("cmd_update_work_order_meta", { orderId, patch }),
   quickLaunchWorkOrder: (input: QuickLaunchWorkOrderInput) =>
     call<WorkOrder>("cmd_quick_launch_work_order", { input }),
   approveWorkOrder: (orderId: string) =>

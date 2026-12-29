@@ -161,6 +161,7 @@ impl WorkService {
                 next_role,
                 target_order_id: String::new(),
                 stages: vec![stage],
+                ..Default::default()
             };
             return self.create_order_with_subdir_hint(
                 &create_input,
@@ -202,6 +203,7 @@ impl WorkService {
             next_role: String::new(),
             target_order_id: String::new(),
             stages,
+            ..Default::default()
         };
         self.create_order_with_subdir_hint(&create_input, true, input.target_subdir.trim())
     }
@@ -658,6 +660,7 @@ impl WorkService {
             next_role,
             target_order_id: target_oid,
             stages: vec![stage],
+            ..Default::default()
         };
         self.create_order_with_subdir_hint(&create_input, explicit_launch, directive.target_subdir.trim())
     }

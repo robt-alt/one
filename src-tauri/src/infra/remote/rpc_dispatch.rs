@@ -21,6 +21,7 @@ use crate::domain::vault::{
 };
 use crate::domain::work::{
     CreateWorkOrderInput, DeliverWorkOrderInput, QuickLaunchWorkOrderInput, ReworkWorkOrderInput,
+    UpdateWorkOrderMetaInput,
 };
 use crate::domain::workspace::{CreateWorkspaceInput, UpdateWorkspaceInput};
 use crate::infra::desktop::opener;
@@ -310,6 +311,19 @@ pub async fn dispatch(
                     svc.open_or_create_dm(&agent_id, workspace_id.as_deref().unwrap_or(""))
                 })
                 .await?,
+            )
+        }
+        "cmd_list_order_ephemeral_agents" => {
+            let order_id = req_str(&args, "orderId", "order_id")?;
+            let svc = services.agents.clone();
+            to_val(run_blocking(move || svc.list_ephemeral_by_order(&order_id)).await?)
+        }
+        "cmd_promote_ephemeral_agent" => {
+            let agent_id = req_str(&args, "agentId", "agent_id")?;
+            let name = opt_str(&args, "name", "name");
+            let svc = services.agents.clone();
+            to_val(
+                run_blocking(move || svc.promote_ephemeral(&agent_id, name.as_deref())).await?,
             )
         }
 
@@ -849,6 +863,12 @@ pub async fn dispatch(
             let input: CreateWorkOrderInput = req_typed(&args, "input", "input")?;
             let svc = services.work.clone();
             to_val(run_blocking(move || svc.create_order(&input)).await?)
+        }
+        "cmd_update_work_order_meta" => {
+            let order_id = req_str(&args, "orderId", "order_id")?;
+            let patch: UpdateWorkOrderMetaInput = req_typed(&args, "patch", "patch")?;
+            let svc = services.work.clone();
+            to_val(run_blocking(move || svc.update_order_meta(&order_id, &patch)).await?)
         }
         "cmd_quick_launch_work_order" => {
             let input: QuickLaunchWorkOrderInput = req_typed(&args, "input", "input")?;

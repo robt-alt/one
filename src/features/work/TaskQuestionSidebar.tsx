@@ -393,6 +393,10 @@ export const TaskQuestionSidebar: React.FC<TaskQuestionSidebarProps> = ({
     setAttachedEvidence("");
   };
 
+  const isHumanOnlyOrder =
+    order.stages.length === 0 &&
+    (order.execution_mode === "human_member" || Boolean(card.humanOwnerName));
+
   const handleConfirmDecision = async () => {
     if (activeInteraction) {
       await handleResolveInteraction("allow_once");
@@ -411,7 +415,7 @@ export const TaskQuestionSidebar: React.FC<TaskQuestionSidebarProps> = ({
         })),
       });
     }
-    if (order.status === "ready_to_deliver") {
+    if (order.status === "ready_to_deliver" || (isHumanOnlyOrder && order.status === "pending_approval")) {
       await onDeliverOrder();
     } else if (
       order.status === "pending_approval" ||
@@ -427,7 +431,7 @@ export const TaskQuestionSidebar: React.FC<TaskQuestionSidebarProps> = ({
 
   const primaryCtaLabel = activeInteraction
     ? t("work:taskRoom.ctaAllowOnce")
-    : order.status === "ready_to_deliver"
+    : order.status === "ready_to_deliver" || (isHumanOnlyOrder && order.status === "pending_approval")
       ? t("work:card.deliverBtn")
       : order.status === "pending_approval" || order.status === "paused"
         ? t("work:card.approveBtn")

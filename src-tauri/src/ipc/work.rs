@@ -3,7 +3,8 @@ use tauri::State;
 use crate::application::AppServices;
 use crate::domain::work::{
     ArtifactPreview, CreateWorkOrderInput, DeliverWorkOrderInput, DriverDetectionInfo,
-    QuickLaunchWorkOrderInput, ReworkWorkOrderInput, WorkArtifact, WorkDeliveryResult, WorkOrder,
+    QuickLaunchWorkOrderInput, ReworkWorkOrderInput, UpdateWorkOrderMetaInput, WorkArtifact,
+    WorkDeliveryResult, WorkOrder,
 };
 use crate::ipc::run_blocking;
 use crate::shared::error::{AppError, AppResult};
@@ -41,6 +42,16 @@ pub async fn cmd_create_work_order(
 ) -> AppResult<WorkOrder> {
     let svc = services.work.clone();
     run_blocking(move || svc.create_order(&input)).await
+}
+
+#[tauri::command]
+pub async fn cmd_update_work_order_meta(
+    services: State<'_, AppServices>,
+    order_id: String,
+    patch: UpdateWorkOrderMetaInput,
+) -> AppResult<WorkOrder> {
+    let svc = services.work.clone();
+    run_blocking(move || svc.update_order_meta(&order_id, &patch)).await
 }
 
 #[tauri::command]

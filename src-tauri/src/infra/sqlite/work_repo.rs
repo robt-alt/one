@@ -4,9 +4,9 @@ use std::collections::HashSet;
 
 use crate::domain::activity::ExecutionStep;
 use crate::domain::work::{
-    ApprovalPolicy, EffectLevel, IsolationMode, WorkArtifact, WorkCheckpoint, WorkOrder,
-    WorkOrderStatus, WorkReview, WorkStage, WorkStageKind, WorkStageStatus, WorkUnit,
-    WorkUnitStatus, WorkVerification,
+    ApprovalPolicy, EffectLevel, IsolationMode, UpdateWorkOrderMetaInput, WorkArtifact,
+    WorkCheckpoint, WorkOrder, WorkOrderStatus, WorkReview, WorkStage, WorkStageKind,
+    WorkStageStatus, WorkUnit, WorkUnitStatus, WorkVerification,
 };
 use crate::infra::sqlite::db::Database;
 use crate::infra::work::driver::CapturedArtifact;
@@ -32,7 +32,7 @@ pub struct NewWorkStageRecord {
     pub units: Vec<NewWorkUnitRecord>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct NewWorkOrderRecord {
     pub title: String,
     pub brief: String,
@@ -48,6 +48,11 @@ pub struct NewWorkOrderRecord {
     pub parent_agent_id: String,
     pub next_role: String,
     pub target_order_id: String,
+    pub parent_order_id: String,
+    pub depends_on_order_ids: Vec<String>,
+    pub execution_mode: String,
+    pub raw_input: String,
+    pub task_meta: Map<String, Value>,
     pub stages: Vec<NewWorkStageRecord>,
 }
 
@@ -66,6 +71,8 @@ impl WorkRepo {
         let order_id = uid("wo");
         let ts = now_epoch();
         let doc_ids_json = serde_json::to_string(&rec.source_doc_ids)?;
+        let deps_json = serde_json::to_string(&rec.depends_on_order_ids)?;
+        let task_meta_json = serde_json::to_string(&rec.task_meta)?;
 
         {
             let conn = self.db.lock();
@@ -78,8 +85,12 @@ impl WorkRepo {
                         card_msg_id, source_doc_ids_json, isolation_mode, approval_policy,
                         effect_level, status, current_stage_index, max_rework_rounds, rework_count,
                         delivery_summary, parent_agent_id, next_role, parent_summary,
-                        target_order_id, created_at, updated_at
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?9, ?10, ?11, 0, ?12, 0, '', ?13, ?14, '', ?15, ?16, ?17)
+                        target_order_id, parent_order_id, depends_on_order_ids_json,
+                        execution_mode, raw_input, task_meta_json, created_at, updated_at
+                    ) VALUES (
+                        ?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?9, ?10, ?11, 0, ?12, 0, '',
+                        ?13, ?14, '', ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22
+                    )
                     "#,
                     params![
                         order_id,
@@ -97,6 +108,11 @@ impl WorkRepo {
                         rec.parent_agent_id.trim(),
                         rec.next_role.trim(),
                         rec.target_order_id.trim(),
+                        rec.parent_order_id.trim(),
+                        deps_json,
+                        rec.execution_mode.trim(),
+                        rec.raw_input.trim(),
+                        task_meta_json,
                         ts,
                         ts,
                     ],
@@ -270,6 +286,16 @@ impl WorkRepo {
                     let doc_ids_raw: String = row.get("source_doc_ids_json")?;
                     let source_doc_ids: Vec<i64> =
                         serde_json::from_str(&doc_ids_raw).unwrap_or_default();
+                    let deps_raw: String = row
+                        .get::<_, String>("depends_on_order_ids_json")
+                        .unwrap_or_else(|_| "[]".to_string());
+                    let depends_on_order_ids: Vec<String> =
+                        serde_json::from_str(&deps_raw).unwrap_or_default();
+                    let task_meta_raw: String = row
+                        .get::<_, String>("task_meta_json")
+                        .unwrap_or_else(|_| "{}".to_string());
+                    let task_meta: Map<String, Value> =
+                        serde_json::from_str(&task_meta_raw).unwrap_or_default();
                     let iso_raw: String = row.get("isolation_mode")?;
                     let pol_raw: String = row.get("approval_policy")?;
                     let eff_raw: String = row.get::<_, String>("effect_level").unwrap_or_default();
@@ -302,6 +328,15 @@ impl WorkRepo {
                             target_order_id: row
                                 .get::<_, String>("target_order_id")
                                 .unwrap_or_default(),
+                            parent_order_id: row
+                                .get::<_, String>("parent_order_id")
+                                .unwrap_or_default(),
+                            depends_on_order_ids,
+                            execution_mode: row
+                                .get::<_, String>("execution_mode")
+                                .unwrap_or_default(),
+                            raw_input: row.get::<_, String>("raw_input").unwrap_or_default(),
+                            task_meta,
                             created_at: row.get("created_at")?,
                             updated_at: row.get("updated_at")?,
                             stages: Vec::new(),
@@ -525,6 +560,98 @@ impl WorkRepo {
             params![isolation_mode.as_str(), now_epoch(), order_id],
         )?;
         Ok(())
+    }
+
+    /// Persist a partial Task-Shell metadata update on an existing WorkOrder, shallow-merging
+    /// `task_meta_patch` into `task_meta_json` (with `null` values deleting keys).
+    pub fn update_order_meta(
+        &self,
+        order_id: &str,
+        patch: &UpdateWorkOrderMetaInput,
+    ) -> AppResult<Option<WorkOrder>> {
+        let ts = now_epoch();
+        let found = {
+            let conn = self.db.lock();
+            let row_opt = conn
+                .query_row(
+                    "SELECT parent_order_id, depends_on_order_ids_json, execution_mode, raw_input, task_meta_json FROM work_orders WHERE id = ?1",
+                    params![order_id],
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0).unwrap_or_default(),
+                            r.get::<_, String>(1).unwrap_or_else(|_| "[]".to_string()),
+                            r.get::<_, String>(2).unwrap_or_default(),
+                            r.get::<_, String>(3).unwrap_or_default(),
+                            r.get::<_, String>(4).unwrap_or_else(|_| "{}".to_string()),
+                        ))
+                    },
+                )
+                .optional()?;
+
+            let Some((cur_parent, cur_deps_raw, cur_mode, cur_raw, cur_meta_raw)) = row_opt else {
+                return Ok(None);
+            };
+
+            let next_parent = patch
+                .parent_order_id
+                .as_deref()
+                .map(|s| s.trim().to_string())
+                .unwrap_or(cur_parent);
+            let next_deps_json = match &patch.depends_on_order_ids {
+                Some(list) => serde_json::to_string(list)?,
+                None => cur_deps_raw,
+            };
+            let next_mode = patch
+                .execution_mode
+                .as_deref()
+                .map(|s| s.trim().to_string())
+                .unwrap_or(cur_mode);
+            let next_raw_input = patch
+                .raw_input
+                .as_deref()
+                .map(|s| s.trim().to_string())
+                .unwrap_or(cur_raw);
+
+            let mut meta_map: Map<String, Value> =
+                serde_json::from_str(&cur_meta_raw).unwrap_or_default();
+            if let Some(ref patch_map) = patch.task_meta_patch {
+                for (k, v) in patch_map {
+                    if v.is_null() {
+                        meta_map.remove(k);
+                    } else {
+                        meta_map.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+            let next_meta_json = serde_json::to_string(&meta_map)?;
+
+            conn.execute(
+                r#"
+                UPDATE work_orders
+                SET parent_order_id = ?1,
+                    depends_on_order_ids_json = ?2,
+                    execution_mode = ?3,
+                    raw_input = ?4,
+                    task_meta_json = ?5,
+                    updated_at = ?6
+                WHERE id = ?7
+                "#,
+                params![
+                    next_parent,
+                    next_deps_json,
+                    next_mode,
+                    next_raw_input,
+                    next_meta_json,
+                    ts,
+                    order_id,
+                ],
+            )?;
+            true
+        };
+        if !found {
+            return Ok(None);
+        }
+        self.get_order(order_id)
     }
 
     pub fn update_order_state(

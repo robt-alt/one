@@ -46,6 +46,27 @@ impl AgentService {
         self.agent_repo.list()
     }
 
+    pub fn list_ephemeral_by_order(&self, order_id: &str) -> AppResult<Vec<Agent>> {
+        self.agent_repo.list_ephemeral_by_order(order_id)
+    }
+
+    /// Promote a task-scoped ephemeral agent into the permanent roster, preserving its ID,
+    /// historical task provenance, and distilled memories.
+    pub fn promote_ephemeral(
+        &self,
+        agent_id: &str,
+        preferred_name: Option<&str>,
+    ) -> AppResult<Agent> {
+        let promoted = self
+            .agent_repo
+            .promote_ephemeral(agent_id, preferred_name)?
+            .ok_or_else(|| AppError::not_found("agent.not_found"))?;
+        self.events.emit(DomainEvent::AgentsChanged {
+            agents: self.agent_repo.list()?,
+        });
+        Ok(promoted)
+    }
+
     pub fn create(&self, input: &CreateAgentInput) -> AppResult<Agent> {
         let name = input.name.trim();
         if name.is_empty() {

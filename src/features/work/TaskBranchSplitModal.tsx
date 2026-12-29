@@ -34,7 +34,6 @@ export const TaskBranchSplitModal: React.FC<TaskBranchSplitModalProps> = ({
   const humanMembers = useAppStore((s) => s.humanMembers);
   const workspaces = useAppStore((s) => s.workspaces);
   const defaultWorkspace = useAppStore((s) => s.settings.default_workspace || s.defaultWorkspace);
-  const saveTaskOrderMeta = useAppStore((s) => s.saveTaskOrderMeta);
   const toast = useAppStore((s) => s.toast);
 
   useEscapeKey(true, onClose);
@@ -86,8 +85,8 @@ export const TaskBranchSplitModal: React.FC<TaskBranchSplitModalProps> = ({
     }
 
     const fallbackAgentId =
-      selectedAgentId || nonAdminAgents[0]?.id || agents[0]?.id || "human_handoff";
-    if (assigneeKind !== "human" && !selectedAgentId && nonAdminAgents.length === 0 && agents.length === 0) {
+      selectedAgentId || nonAdminAgents[0]?.id || agents[0]?.id || "";
+    if (assigneeKind !== "human" && !fallbackAgentId) {
       toast(t("work:create.needAgent"));
       return;
     }
@@ -117,6 +116,15 @@ export const TaskBranchSplitModal: React.FC<TaskBranchSplitModalProps> = ({
           ]
         : [];
 
+    const initialTaskMeta: Record<string, unknown> = {};
+    if (isHumanBranch && selectedHuman) {
+      initialTaskMeta.humanOwnerMemberId = selectedHuman.id;
+      initialTaskMeta.humanOwnerName = selectedHuman.name;
+    }
+    if (dynamicSpawns.length > 0) {
+      initialTaskMeta.dynamicSpawns = dynamicSpawns;
+    }
+
     setSubmitting(true);
     try {
       const created = await ipc.createWorkOrder({
@@ -128,36 +136,32 @@ export const TaskBranchSplitModal: React.FC<TaskBranchSplitModalProps> = ({
         isolation_mode: isHumanBranch ? "in_place" : parentCard.order.isolation_mode,
         approval_policy: isHumanBranch ? "supervised" : parentCard.order.approval_policy,
         max_rework_rounds: 2,
-        stages: [
-          {
-            title: isHumanBranch && selectedHuman ? selectedHuman.name : cleanTitle,
-            role_key: "execution",
-            stage_kind: "produce",
-            units: [
+        parent_order_id: parentCard.order.id,
+        depends_on_order_ids: dependsOnId ? [dependsOnId] : [],
+        execution_mode: isHumanBranch ? "human_member" : "direct_agent",
+        raw_input: brief.trim() || cleanTitle,
+        task_meta: initialTaskMeta,
+        stages: isHumanBranch
+          ? []
+          : [
               {
-                title:
-                  isHumanBranch && selectedHuman
-                    ? selectedHuman.name
-                    : assigneeKind === "spawn" && spawnName.trim()
-                      ? spawnName.trim()
-                      : cleanTitle,
-                brief_override: extraParts.join("\n") || undefined,
-                workspace_id: parentCard.workspaceId || parentCard.order.root_workspace_id,
-                target_cwd: parentCwd,
-                agent_id: fallbackAgentId,
+                title: cleanTitle,
+                role_key: "execution",
+                stage_kind: "produce",
+                units: [
+                  {
+                    title:
+                      assigneeKind === "spawn" && spawnName.trim()
+                        ? spawnName.trim()
+                        : cleanTitle,
+                    brief_override: extraParts.join("\n") || undefined,
+                    workspace_id: parentCard.workspaceId || parentCard.order.root_workspace_id,
+                    target_cwd: parentCwd,
+                    agent_id: fallbackAgentId,
+                  },
+                ],
               },
             ],
-          },
-        ],
-      });
-
-      saveTaskOrderMeta(created.id, {
-        parentOrderId: parentCard.order.id,
-        dependsOnOrderIds: dependsOnId ? [dependsOnId] : [],
-        rawInput: brief.trim() || cleanTitle,
-        humanOwnerMemberId: isHumanBranch ? selectedHuman?.id : undefined,
-        humanOwnerName: isHumanBranch ? selectedHuman?.name : undefined,
-        dynamicSpawns,
       });
 
       // Only auto-start local AI when it's an AI branch with no unfinished predecessor dependency.

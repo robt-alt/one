@@ -1,4 +1,4 @@
-import type { SavedTaskDraft, TaskOrderMeta } from "@/features/work/taskProjection";
+import type { SavedTaskDraft } from "@/features/work/taskProjection";
 import type {
   AgentShareConfig,
   AgentSquad,
@@ -17,7 +17,6 @@ const DISMISSED_DOC_CITE_KEY = "agent_chat_dismissed_doc_cites";
 const LAST_ACTIVE_ROOM_KEY = "agent_chat_last_active_room";
 const PINNED_FLYOUT_TABS_KEY = "one_pinned_flyout_tabs_v2";
 const TASK_DRAFTS_KEY = "one_task_drafts_v1";
-const TASK_ORDER_METAS_KEY = "one_task_order_metas_v1";
 const TEAM_SQUADS_KEY = "one_team_squads_v1";
 const TEAM_SHARE_CONFIGS_KEY = "one_team_share_configs_v1";
 const TEAM_BORROW_LEASES_KEY = "one_team_borrow_leases_v1";
@@ -151,27 +150,6 @@ export function loadTaskDrafts(): SavedTaskDraft[] {
 export function saveTaskDrafts(drafts: SavedTaskDraft[]): void {
   try {
     localStorage.setItem(TASK_DRAFTS_KEY, JSON.stringify(drafts.slice(0, 100)));
-  } catch {
-    // ignore
-  }
-}
-
-export function loadTaskOrderMetas(): Record<string, TaskOrderMeta> {
-  try {
-    const raw = localStorage.getItem(TASK_ORDER_METAS_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-      ? (parsed as Record<string, TaskOrderMeta>)
-      : {};
-  } catch {
-    return {};
-  }
-}
-
-export function saveTaskOrderMetas(map: Record<string, TaskOrderMeta>): void {
-  try {
-    localStorage.setItem(TASK_ORDER_METAS_KEY, JSON.stringify(map));
   } catch {
     // ignore
   }

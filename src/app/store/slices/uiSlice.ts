@@ -9,7 +9,6 @@ import {
   loadHumanTeams,
   loadPinnedFlyoutTabs,
   loadTaskDrafts,
-  loadTaskOrderMetas,
   saveAgentShareConfigs,
   saveAgentSquads,
   saveBorrowedLeases,
@@ -19,7 +18,6 @@ import {
   saveHumanTeams,
   savePinnedFlyoutTabs,
   saveTaskDrafts,
-  saveTaskOrderMetas,
 } from "@/app/store/persistence";
 import type { AppSliceCreator, AppState, UiSlice } from "@/app/store/types";
 import { ipc } from "@/shared/api/ipcClient";
@@ -68,7 +66,6 @@ export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
   tasksWorkspaceFilter: null,
   tasksSearchQuery: "",
   taskDrafts: loadTaskDrafts(),
-  taskOrderMetas: loadTaskOrderMetas(),
   settingsDrawerOpen: false,
   memoryDrawerOpen: false,
   pulseDrawerOpen: false,
@@ -455,22 +452,52 @@ export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
     set({ taskDrafts: next });
   },
   saveTaskOrderMeta: (orderId, patch) => {
-    const cur = get().taskOrderMetas;
-    const prev = cur[orderId] || { orderId };
-    const next = {
-      ...cur,
-      [orderId]: { ...prev, ...patch, orderId },
-    };
-    saveTaskOrderMetas(next);
-    set({ taskOrderMetas: next });
-  },
-  deleteTaskOrderMeta: (orderId) => {
-    const cur = get().taskOrderMetas;
-    if (!cur[orderId]) return;
-    const next = { ...cur };
-    delete next[orderId];
-    saveTaskOrderMetas(next);
-    set({ taskOrderMetas: next });
+    const { parentOrderId, dependsOnOrderIds, rawInput, orderId: _omit, ...rest } = patch;
+    const taskMetaPatch: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(rest)) {
+      taskMetaPatch[k] = v === undefined ? null : v;
+    }
+    const rpcPatch: Record<string, unknown> = {};
+    if (parentOrderId !== undefined) rpcPatch.parent_order_id = parentOrderId || "";
+    if (dependsOnOrderIds !== undefined) rpcPatch.depends_on_order_ids = dependsOnOrderIds;
+    if (rawInput !== undefined) rpcPatch.raw_input = rawInput;
+    if (Object.keys(taskMetaPatch).length > 0) rpcPatch.task_meta_patch = taskMetaPatch;
+
+    if (Object.keys(rpcPatch).length === 0) return;
+
+    // Optimistic update directly on SQLite-backed `workOrders` state (single source of truth).
+    set((s) => ({
+      workOrders: s.workOrders.map((w) => {
+        if (w.id !== orderId) return w;
+        const nextMeta: Record<string, unknown> = { ...(w.task_meta || {}) };
+        for (const [k, v] of Object.entries(taskMetaPatch)) {
+          if (v === null) {
+            delete nextMeta[k];
+          } else {
+            nextMeta[k] = v;
+          }
+        }
+        return {
+          ...w,
+          parent_order_id:
+            parentOrderId !== undefined ? parentOrderId || "" : w.parent_order_id,
+          depends_on_order_ids:
+            dependsOnOrderIds !== undefined ? dependsOnOrderIds : w.depends_on_order_ids,
+          raw_input: rawInput !== undefined ? rawInput : w.raw_input,
+          task_meta: nextMeta,
+        };
+      }),
+    }));
+
+    void ipc
+      .updateWorkOrderMeta(orderId, rpcPatch)
+      .then((fresh) => {
+        if (!fresh) return;
+        set((s) => ({
+          workOrders: s.workOrders.map((w) => (w.id === fresh.id ? fresh : w)),
+        }));
+      })
+      .catch(() => {});
   },
   openProviderSetup: (providerId) =>
     set({

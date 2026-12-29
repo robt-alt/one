@@ -137,6 +137,11 @@ fn rework_distillation_triggers_only_when_changes_requested_reviews_exist() {
         next_role: String::new(),
         parent_summary: String::new(),
         target_order_id: String::new(),
+        parent_order_id: String::new(),
+        depends_on_order_ids: Vec::new(),
+        execution_mode: String::new(),
+        raw_input: String::new(),
+        task_meta: serde_json::Map::new(),
         stages: vec![WorkStage {
             id: "st_rev".to_string(),
             order_id: id.to_string(),

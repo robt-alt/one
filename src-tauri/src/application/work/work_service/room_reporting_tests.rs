@@ -84,6 +84,11 @@ fn long_work_conclusion_auto_archives_to_room_doc_and_keeps_chat_digest_concise(
             parent_agent_id: ag.id.clone(),
             next_role: String::new(),
             target_order_id: String::new(),
+            parent_order_id: String::new(),
+            depends_on_order_ids: Vec::new(),
+            execution_mode: String::new(),
+            raw_input: String::new(),
+            task_meta: serde_json::Map::new(),
             stages: vec![NewWorkStageRecord {
                 title: "审查与把关".to_string(),
                 role_key: "review".to_string(),

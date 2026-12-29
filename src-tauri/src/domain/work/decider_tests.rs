@@ -111,6 +111,11 @@ fn direct_action_orders_auto_deliver_and_handoff_without_sandbox_review_or_deliv
         next_role: "creative".into(),
         parent_summary: String::new(),
         target_order_id: String::new(),
+        parent_order_id: String::new(),
+        depends_on_order_ids: Vec::new(),
+        execution_mode: String::new(),
+        raw_input: String::new(),
+        task_meta: serde_json::Map::new(),
         created_at: 0.0,
         updated_at: 0.0,
         stages: vec![WorkStage {

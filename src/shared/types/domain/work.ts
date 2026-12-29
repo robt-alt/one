@@ -176,6 +176,11 @@ export interface WorkOrder {
   next_role?: string;
   parent_summary?: string;
   target_order_id?: string;
+  parent_order_id?: string;
+  depends_on_order_ids?: string[];
+  execution_mode?: string;
+  raw_input?: string;
+  task_meta?: Record<string, unknown>;
   created_at: number;
   updated_at: number;
   stages: WorkStage[];
@@ -227,7 +232,20 @@ export interface CreateWorkOrderInput {
   approval_policy?: ApprovalPolicy;
   effect_level?: EffectLevel;
   max_rework_rounds?: number;
+  parent_order_id?: string;
+  depends_on_order_ids?: string[];
+  execution_mode?: string;
+  raw_input?: string;
+  task_meta?: Record<string, unknown>;
   stages: CreateWorkStageInput[];
+}
+
+export interface UpdateWorkOrderMetaInput {
+  parent_order_id?: string;
+  depends_on_order_ids?: string[];
+  execution_mode?: string;
+  raw_input?: string;
+  task_meta_patch?: Record<string, unknown>;
 }
 
 export interface WorkSubtaskSpec {
