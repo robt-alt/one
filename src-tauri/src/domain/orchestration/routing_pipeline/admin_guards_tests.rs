@@ -485,3 +485,185 @@ fn shadowed_non_lead_is_temporarily_retained_for_direct_need_human_followup_and_
         "non-lead must exit candidate pool once another member spoke"
     );
 }
+
+#[test]
+fn chief_single_entry_guard_never_drops_hop1_and_collapses_unsolicited_broadcast() {
+    use crate::domain::orchestration::routing_pipeline::{
+        evaluate_ingress_routing, IngressAction, IngressContext,
+    };
+
+    let mut plan_lead = mk_member("ag_2", "方案专家", "planning");
+    plan_lead.is_role_lead = true;
+    let mut rev_lead = mk_member("ag_3", "审核专家", "review");
+    rev_lead.is_role_lead = true;
+    let mut dev_lead = mk_member("ag_4", "开发专家", "execution");
+    dev_lead.is_role_lead = true;
+    let mut design_lead = mk_member("ag_7", "设计小芳", "creative");
+    design_lead.is_role_lead = true;
+    let members = vec![plan_lead, rev_lead, dev_lead, design_lead];
+
+    let mut chief_room = mk_room(&members);
+    chief_room.chat_mode = "chief".to_string();
+    let empty_prior = Hop1PriorContext::default();
+
+    // 1. Fresh Chief chat short/ambiguous input ("怒") returning `no_reply` must rescue to planning lead
+    let dec_short = run_hop1(
+        &chief_room,
+        &members,
+        r#"{"intent":"no_reply","agents":[]}"#,
+        "怒",
+        &empty_prior,
+    );
+    assert_eq!(dec_short.next_ids, vec!["ag_2".to_string()]);
+    assert!(!dec_short.done);
+    assert_eq!(dec_short.matched_rule, "ChiefSingleEntryGuardRule");
+
+    // 2. Fresh Chief chat greeting ("你好") returning `broadcast` collapses 4-way fan-out to single lead
+    let dec_hello = run_hop1(
+        &chief_room,
+        &members,
+        r#"{"intent":"broadcast","agents":["ag_2","ag_3","ag_4","ag_7"]}"#,
+        "你好",
+        &empty_prior,
+    );
+    assert_eq!(dec_hello.next_ids, vec!["ag_2".to_string()]);
+    assert!(!dec_hello.done);
+    assert_eq!(dec_hello.matched_rule, "ChiefSingleEntryGuardRule");
+
+    // 3. Explicit specialist match in Chief mode stays untouched
+    let dec_bug = run_hop1(
+        &chief_room,
+        &members,
+        r#"{"intent":"execution","agents":["ag_4"]}"#,
+        "帮我修一下登录接口 500 报错",
+        &empty_prior,
+    );
+    assert_eq!(dec_bug.next_ids, vec!["ag_4".to_string()]);
+    assert_ne!(dec_bug.matched_rule, "ChiefSingleEntryGuardRule");
+
+    // 4. Ongoing Chief chat (`prior_speaker = ag_4`) returning `no_reply` keeps continuity with `ag_4`
+    let prior_dev = Hop1PriorContext {
+        prior_speaker_id: "ag_4".into(),
+        prior_speaker_name: "开发专家".into(),
+        prior_summary: "已修复登录接口空指针".into(),
+        ..Default::default()
+    };
+    let dec_thanks = run_hop1(
+        &chief_room,
+        &members,
+        r#"{"intent":"no_reply","agents":[]}"#,
+        "收到，谢谢",
+        &prior_dev,
+    );
+    assert_eq!(dec_thanks.next_ids, vec!["ag_4".to_string()]);
+    assert!(!dec_thanks.done);
+
+    // 5. Hop 2 `done: true` in Chief mode is NEVER overridden (must terminate relay cleanly)
+    let mut dec_hop2 = AdminDecision {
+        done: true,
+        ..Default::default()
+    };
+    let mut trace_hop2 = RoutingTrace::default();
+    run_admin_post_pipeline(
+        &AdminPostInput {
+            room: &chief_room,
+            round_root_text: "怒",
+            last_speakers: &["方案专家".to_string()],
+            prior_ctx: &empty_prior,
+            wave_hints: &[],
+            reroute_hints: &[],
+            required_ids: &[],
+            all_eligible: &members,
+            hop: 2,
+            last_handoff_status: "",
+            trace_nodes: &[],
+            locale: PromptLocale::ZhCn,
+        },
+        &mut dec_hop2,
+        &mut trace_hop2,
+    );
+    assert!(dec_hop2.next_ids.is_empty());
+    assert!(dec_hop2.done);
+
+    // 6. Real provider errors in Chief mode are NEVER masked by fallback
+    let mut dec_err = AdminDecision {
+        done: true,
+        raw_error: "sidecar unreachable".to_string(),
+        reason: "管理员调用失败".to_string(),
+        ..Default::default()
+    };
+    let mut trace_err = RoutingTrace::default();
+    run_admin_post_pipeline(
+        &AdminPostInput {
+            room: &chief_room,
+            round_root_text: "怒",
+            last_speakers: &[],
+            prior_ctx: &empty_prior,
+            wave_hints: &[],
+            reroute_hints: &[],
+            required_ids: &[],
+            all_eligible: &members,
+            hop: 1,
+            last_handoff_status: "",
+            trace_nodes: &[],
+            locale: PromptLocale::ZhCn,
+        },
+        &mut dec_err,
+        &mut trace_err,
+    );
+    assert!(dec_err.next_ids.is_empty());
+    assert_eq!(dec_err.raw_error, "sidecar unreachable");
+
+    // 7. Empty-roster Chief room produces visible intervention notice instead of silent done
+    let mut empty_chief = mk_room(&[]);
+    empty_chief.chat_mode = "chief".to_string();
+    let AdminPreOutcome::Handled(empty_dec) = run_admin_pre_pipeline(&AdminPreInput {
+        room: &empty_chief,
+        last_speakers: &[],
+        reroute_hints: &[],
+        excluded_ids: &HashSet::new(),
+        active_prior_speaker_id: None,
+        hop: 1,
+        session_id: "",
+    }) else {
+        panic!("expected Handled");
+    };
+    assert!(empty_dec.intervene);
+    assert_eq!(empty_dec.notice_code, "admin_no_candidate_chief");
+
+    // 8. Chief room with `admin_enabled = false` falls back directly to planning lead on ingress
+    let mut no_admin_chief = chief_room.clone();
+    no_admin_chief.admin_enabled = false;
+    let ingress = evaluate_ingress_routing(&IngressContext {
+        room: &no_admin_chief,
+        content: "怒",
+        explicit_mentions: &[],
+        trigger_all: false,
+    });
+    assert_eq!(
+        ingress.action,
+        IngressAction::Dispatch {
+            target_ids: vec!["ag_2".to_string()],
+            admin_managed: false,
+        }
+    );
+
+    // 9. Normal group chat (`chat_mode == "group"`) preserves existing `no_reply` & `broadcast`
+    let group_room = mk_room(&members);
+    let group_no_reply = run_hop1(
+        &group_room,
+        &members,
+        r#"{"intent":"no_reply","agents":[]}"#,
+        "先这样，不用回复",
+        &empty_prior,
+    );
+    assert!(group_no_reply.next_ids.is_empty() && group_no_reply.done);
+    let group_bcast = run_hop1(
+        &group_room,
+        &members,
+        r#"{"intent":"broadcast","agents":["ag_2","ag_3","ag_4","ag_7"]}"#,
+        "大家好",
+        &empty_prior,
+    );
+    assert_eq!(group_bcast.next_ids.len(), 4);
+}

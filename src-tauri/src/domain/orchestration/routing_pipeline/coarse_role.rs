@@ -217,8 +217,11 @@ pub fn apply_coarse_role_decision(
 
     if intent == "broadcast" {
         let refs: Vec<&RoomMember> = candidates.iter().collect();
+        let mut dec =
+            make_direct_pick_decision(&refs, "全员点名/全体成员回复".to_string(), session_id);
+        dec.declared_intent = intent;
         return CoarseRoleOutcome::Handled(
-            make_direct_pick_decision(&refs, "全员点名/全体成员回复".to_string(), session_id),
+            dec,
             format!("intent=broadcast ({})", candidates.len()),
         );
     }

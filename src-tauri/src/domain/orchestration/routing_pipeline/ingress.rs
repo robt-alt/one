@@ -1,5 +1,7 @@
+use crate::domain::orchestration::routing_rules::Hop1PriorContext;
 use crate::domain::room::Room;
 
+use super::admin_guards::pick_chief_fallback_responder;
 use super::RoutingTrace;
 
 // ============================================================================
@@ -202,6 +204,39 @@ impl IngressRule for ExplicitMentionFallbackRule {
     }
 }
 
+struct ChiefDirectFallbackRule;
+impl IngressRule for ChiefDirectFallbackRule {
+    fn name(&self) -> &'static str {
+        "ChiefDirectFallbackRule"
+    }
+    fn evaluate(&self, ctx: &IngressContext<'_>) -> Option<(IngressAction, String)> {
+        if !ctx.room.is_chief_mode() || ctx.room.is_huddle() {
+            return None;
+        }
+        let admin_id = ctx.room.admin_agent_id.trim();
+        let non_admin: Vec<_> = ctx
+            .room
+            .members
+            .iter()
+            .filter(|m| admin_id.is_empty() || m.agent.id != admin_id)
+            .cloned()
+            .collect();
+        let pool = if non_admin.is_empty() {
+            &ctx.room.members[..]
+        } else {
+            &non_admin[..]
+        };
+        let picked = pick_chief_fallback_responder(pool, &Hop1PriorContext::default())?;
+        Some((
+            IngressAction::Dispatch {
+                target_ids: vec![picked.agent.id.clone()],
+                admin_managed: false,
+            },
+            format!("chief_direct -> {}", picked.agent.id),
+        ))
+    }
+}
+
 const INGRESS_RULES: &[&dyn IngressRule] = &[
     &SelfMemoExplicitMentionRule,
     &DmDirectRule,
@@ -209,6 +244,7 @@ const INGRESS_RULES: &[&dyn IngressRule] = &[
     &AdminSemanticRoutingRule,
     &BroadcastAllRule,
     &ExplicitMentionFallbackRule,
+    &ChiefDirectFallbackRule,
 ];
 
 /// Evaluate the initial user-message routing Chain of Responsibility.

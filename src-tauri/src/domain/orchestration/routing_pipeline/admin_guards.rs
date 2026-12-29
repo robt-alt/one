@@ -134,6 +134,22 @@ impl AdminPreRule for NoCandidateGuardRule {
                 "all_rerouted".to_string(),
             );
         }
+        if input.room.is_chief_mode() {
+            return PreStep::Handled(
+                AdminDecision {
+                    done: true,
+                    intervene: true,
+                    notice: "当前暂无可用的执行智能体，请先在「团队」页配置至少一位智能体。"
+                        .to_string(),
+                    notice_code: "admin_no_candidate_chief".to_string(),
+                    notice_params: serde_json::json!({}),
+                    reason: "暂无可用执行智能体".to_string(),
+                    session_id: input.session_id.to_string(),
+                    ..Default::default()
+                },
+                "empty_candidates_chief".to_string(),
+            );
+        }
         PreStep::Handled(
             AdminDecision {
                 done: true,
@@ -951,11 +967,120 @@ impl AdminPostRule for RerouteFallbackGuardRule {
     }
 }
 
+/// Deterministic single-responder selector for 1-on-1 Chief (`chat_mode == "chief"`) chats
+/// when the semantic router returns silence (`no_reply` / empty `next_ids`) or an unsolicited
+/// group-style `broadcast` fan-out. Zero hardcoded agent IDs or names:
+/// 1. Active `prior_speaker` (or primary producer in `prior_turn_steps`) for 1-on-1 continuity;
+/// 2. `planning` lead -> `planning` (Chief Strategist / front-desk lead);
+/// 3. `general` lead -> `general`;
+/// 4. Any non-`companion` role lead -> any non-`companion` member -> first eligible member.
+pub(super) fn pick_chief_fallback_responder<'a>(
+    all_eligible: &'a [RoomMember],
+    prior_ctx: &Hop1PriorContext,
+) -> Option<&'a RoomMember> {
+    if prior_ctx.has_prior_speaker() {
+        if let Some(m) = all_eligible
+            .iter()
+            .find(|m| m.agent.id == prior_ctx.prior_speaker_id)
+        {
+            return Some(m);
+        }
+    }
+    if let Some(primary_id) = prior_ctx.primary_step_agent_id() {
+        if let Some(m) = all_eligible.iter().find(|m| m.agent.id == primary_id) {
+            return Some(m);
+        }
+    }
+    let find_role = |rk: &str| -> Option<&'a RoomMember> {
+        all_eligible
+            .iter()
+            .find(|m| normalize_role_key(&m.agent.title) == rk && m.is_role_lead)
+            .or_else(|| {
+                all_eligible
+                    .iter()
+                    .find(|m| normalize_role_key(&m.agent.title) == rk)
+            })
+    };
+    find_role("planning")
+        .or_else(|| find_role("general"))
+        .or_else(|| {
+            all_eligible
+                .iter()
+                .find(|m| m.is_role_lead && !is_companion_member(m))
+        })
+        .or_else(|| all_eligible.iter().find(|m| !is_companion_member(m)))
+        .or_else(|| all_eligible.first())
+}
+
+/// Deterministic Hop-1 single-entry guardrail for `chat_mode == "chief"` ("My Chief") rooms:
+/// - Never leave a direct user message to "My Chief" unanswered (`no_reply` / empty `next_ids`),
+///   preventing short/ambiguous/casual messages (e.g. typos, emotions, greetings) from silently
+///   collapsing into a hidden `"群管理员收尾"` trace with zero visible reply;
+/// - Collapse unsolicited `broadcast` fan-outs on greetings/ambiguous inputs into a single Chief
+///   responder instead of waking every specialist in parallel and hiding N-1 replies inside Details.
+/// Complete no-op for normal multi-agent group chats, Role Huddles, Hop 2+, errors, and interventions.
+struct ChiefSingleEntryGuardRule;
+impl AdminPostRule for ChiefSingleEntryGuardRule {
+    fn name(&self) -> &'static str {
+        "ChiefSingleEntryGuardRule"
+    }
+    fn apply(&self, input: &AdminPostInput<'_>, decision: &mut AdminDecision) -> Option<String> {
+        if !input.room.is_chief_mode()
+            || input.room.is_huddle()
+            || input.hop != 1
+            || decision.intervene
+            || !decision.raw_error.is_empty()
+            || input.all_eligible.is_empty()
+        {
+            return None;
+        }
+
+        if decision.next_ids.is_empty() {
+            let picked = pick_chief_fallback_responder(input.all_eligible, input.prior_ctx)?;
+            decision.next_ids = vec![picked.agent.id.clone()];
+            decision.next_names = vec![picked.effective_name().to_string()];
+            decision.done = false;
+            if decision.reason.is_empty() {
+                decision.reason = format!("主管单入口自动承接，由 {} 响应", picked.effective_name());
+            }
+            return Some(format!("chief_no_reply_fallback -> {}", picked.agent.id));
+        }
+
+        if decision.declared_intent.eq_ignore_ascii_case("broadcast") && decision.next_ids.len() > 1
+        {
+            let explicit_all = input.round_root_text.contains("@所有人")
+                || input.round_root_text.to_ascii_lowercase().contains("@all");
+            let literal_named_count = input
+                .all_eligible
+                .iter()
+                .filter(|m| {
+                    member_literally_named_in_text(m, input.all_eligible, input.round_root_text)
+                })
+                .count();
+            if !explicit_all && literal_named_count < 2 && input.required_ids.len() < 2 {
+                let picked = pick_chief_fallback_responder(input.all_eligible, input.prior_ctx)?;
+                let prev = decision.next_ids.join(",");
+                decision.next_ids = vec![picked.agent.id.clone()];
+                decision.next_names = vec![picked.effective_name().to_string()];
+                decision.done = false;
+                decision.reason = format!("主管单入口收敛响应，由 {} 承接", picked.effective_name());
+                return Some(format!(
+                    "chief_collapse_broadcast, [{prev}] -> [{}]",
+                    picked.agent.id
+                ));
+            }
+        }
+
+        None
+    }
+}
+
 const ADMIN_POST_RULES: &[&dyn AdminPostRule] = &[
     &ExplicitRelayGuardRule,
     &IntentResolutionGuardRule,
     &MandatoryMentionGuardRule,
     &RerouteFallbackGuardRule,
+    &ChiefSingleEntryGuardRule,
 ];
 
 /// Run all post-LLM guard & fallback rules, updating `decision` and attaching the full rule trace.
