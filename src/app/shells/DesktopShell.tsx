@@ -115,6 +115,9 @@ export const DesktopShell: React.FC = () => {
 
   // Suppress redundant hover flyout only when that exact tab's sidebar is currently docked on screen.
   const suppressedFlyoutTabs = useMemo<NavTab[]>(() => {
+    if (tab === "work" && metrics.pinnedFlyoutTabs.includes("work")) {
+      return ["work"];
+    }
     if (tab === "settings" && metrics.pinnedFlyoutTabs.includes("settings")) {
       return ["settings"];
     }
@@ -400,7 +403,6 @@ export const DesktopShell: React.FC = () => {
       <DesktopRailFlyout
         hoveredTab={flyout.hoveredTab}
         activeTab={tab}
-        activeWorkBadgeCount={activeWorkBadgeCount}
         pendingMemoriesCount={pendingMemoriesCount}
         onPointerEnter={flyout.keepOpen}
         onPointerLeave={flyout.scheduleClose}

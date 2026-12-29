@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAppStore } from "@/app/store";
-import type { AppsMode, SettingsNavId } from "@/app/store/types";
+import type { AppsMode, SettingsNavId, TasksViewMode } from "@/app/store/types";
 import { useGlobalShortcut } from "@/shared/hooks/useGlobalShortcut";
 import type { NavTab } from "@/shared/types/domain";
 
@@ -10,6 +10,7 @@ export interface NavLocation {
   activeAgentId: string | null;
   teamSubView: "agents" | "cli";
   activeWorkOrderId: string | null;
+  tasksViewMode: TasksViewMode;
   knowledgeSubView: "docs" | "experiences";
   knowledgeExpRootFilter: string | null;
   activeProjectSpaceRootId: string | null;
@@ -25,7 +26,7 @@ function locationKey(loc: NavLocation): string {
     case "messages":
       return `messages:${loc.activeRoomId ?? "home"}`;
     case "work":
-      return `work:${loc.activeWorkOrderId ?? "hub"}`;
+      return `work:${loc.activeWorkOrderId ?? loc.tasksViewMode}`;
     case "projectSpace":
       if (loc.knowledgeSubView === "experiences") {
         return `projectSpace:exp:${loc.knowledgeExpRootFilter ?? "all"}`;
@@ -59,6 +60,7 @@ export function useNavigationHistory() {
   const activeAgentId = useAppStore((s) => s.activeAgentId);
   const teamSubView = useAppStore((s) => s.teamSubView);
   const activeWorkOrderId = useAppStore((s) => s.activeWorkOrderId);
+  const tasksViewMode = useAppStore((s) => s.tasksViewMode);
   const knowledgeSubView = useAppStore((s) => s.knowledgeSubView);
   const knowledgeExpRootFilter = useAppStore((s) => s.knowledgeExpRootFilter);
   const activeProjectSpaceRootId = useAppStore((s) => s.activeProjectSpaceRootId);
@@ -73,6 +75,7 @@ export function useNavigationHistory() {
       activeAgentId,
       teamSubView,
       activeWorkOrderId,
+      tasksViewMode,
       knowledgeSubView,
       knowledgeExpRootFilter,
       activeProjectSpaceRootId,
@@ -86,6 +89,7 @@ export function useNavigationHistory() {
       activeAgentId,
       teamSubView,
       activeWorkOrderId,
+      tasksViewMode,
       knowledgeSubView,
       knowledgeExpRootFilter,
       activeProjectSpaceRootId,
@@ -155,6 +159,7 @@ export function useNavigationHistory() {
         pendingRestoreKeyRef.current = locationKey(resolved);
         state.setTab("work");
         state.selectWorkOrder(null);
+        state.setTasksViewMode(resolved.tasksViewMode);
       }
       return;
     }

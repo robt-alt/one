@@ -1,3 +1,4 @@
+import type { SavedTaskDraft } from "@/features/work/taskProjection";
 import type { ExecutionStep, Message, NavTab } from "@/shared/types/domain";
 import type { AppState } from "@/app/store/types";
 
@@ -5,6 +6,7 @@ const COLLAPSED_WS_KEY = "agent_chat_collapsed_ws";
 const DISMISSED_DOC_CITE_KEY = "agent_chat_dismissed_doc_cites";
 const LAST_ACTIVE_ROOM_KEY = "agent_chat_last_active_room";
 const PINNED_FLYOUT_TABS_KEY = "one_pinned_flyout_tabs_v2";
+const TASK_DRAFTS_KEY = "one_task_drafts_v1";
 const DEFAULT_PINNED_FLYOUT_TABS: NavTab[] = [];
 const VALID_FLYOUT_TABS = new Set<NavTab>([
   "work",
@@ -105,6 +107,33 @@ export function loadPinnedFlyoutTabs(): NavTab[] {
 export function savePinnedFlyoutTabs(tabs: NavTab[]): void {
   try {
     localStorage.setItem(PINNED_FLYOUT_TABS_KEY, JSON.stringify(tabs));
+  } catch {
+    // ignore
+  }
+}
+
+export function loadTaskDrafts(): SavedTaskDraft[] {
+  try {
+    const raw = localStorage.getItem(TASK_DRAFTS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is SavedTaskDraft =>
+        Boolean(item) &&
+        typeof item === "object" &&
+        typeof item.id === "string" &&
+        Boolean(item.draft) &&
+        Array.isArray(item.draft.stages)
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function saveTaskDrafts(drafts: SavedTaskDraft[]): void {
+  try {
+    localStorage.setItem(TASK_DRAFTS_KEY, JSON.stringify(drafts.slice(0, 100)));
   } catch {
     // ignore
   }

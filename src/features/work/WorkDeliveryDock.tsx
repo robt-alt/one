@@ -132,6 +132,10 @@ interface WorkDeliveryDockProps {
   onCollapse?: () => void;
   /** Show jump-to-source-chat button (used in standalone WorkHubView). */
   showJumpToChat?: boolean;
+  /** Hide the internal dock header when hosted inside full-page TaskDetailView. */
+  hideHeader?: boolean;
+  /** External L1/L2 layer preference ("artifacts" for L1, "activity" for L2). */
+  preferredBodyTab?: "auto" | "activity" | "artifacts";
 }
 
 /**
@@ -143,6 +147,8 @@ export const WorkDeliveryDock: React.FC<WorkDeliveryDockProps> = ({
   roomId,
   onCollapse,
   showJumpToChat = false,
+  hideHeader = false,
+  preferredBodyTab,
 }) => {
   const { t, i18n } = useTranslation(["work", "common", "errors"]);
   const workOrders = useAppStore((s) => s.workOrders);
@@ -203,7 +209,15 @@ export const WorkDeliveryDock: React.FC<WorkDeliveryDockProps> = ({
   const subdirTouchedRef = useRef(false);
   const [applyDeletes, setApplyDeletes] = useState(false);
   const [busyAction, setBusyAction] = useState(false);
-  const [userBodyTab, setUserBodyTab] = useState<"auto" | "activity" | "artifacts">("auto");
+  const [userBodyTab, setUserBodyTab] = useState<"auto" | "activity" | "artifacts">(
+    preferredBodyTab || "auto"
+  );
+
+  useEffect(() => {
+    if (preferredBodyTab) {
+      setUserBodyTab(preferredBodyTab);
+    }
+  }, [preferredBodyTab]);
 
   const activeStage = order?.stages[selectedStageIdx] || order?.stages[0] || null;
   const activeUnit = useMemo(() => {
@@ -665,6 +679,7 @@ export const WorkDeliveryDock: React.FC<WorkDeliveryDockProps> = ({
   return (
     <div className="wk-dock">
       {/* Header */}
+      {!hideHeader && (
       <div className="wk-dock-header">
         <div className="wk-dock-title-block">
           {scopedOrders.length > 1 && onCollapse ? (
@@ -713,6 +728,7 @@ export const WorkDeliveryDock: React.FC<WorkDeliveryDockProps> = ({
           )}
         </div>
       </div>
+      )}
 
       {/* Serial Stage Stepper */}
       {order.stages.length > 1 && (

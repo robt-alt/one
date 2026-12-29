@@ -164,7 +164,8 @@
 
 .side-panel,
 .set2-sidebar,
-.apps-mkt-sidebar {
+.apps-mkt-sidebar,
+.tk-sidebar {
   animation: oneDockSlideInLeft 200ms var(--ease-out-expo);
 }
 
@@ -223,7 +224,16 @@
 .chat-v2-icon-btn,
 .composer-send-arrow,
 .composer-pill-tool,
-.pulse-link-btn {
+.pulse-link-btn,
+.tk-back-btn,
+.tk-view-switch-btn,
+.tkc-cta-btn,
+.tkc-sec-btn,
+.tkc-meta-pill,
+.tkc-lead-pill,
+.tkc-stage-pill,
+.tkc-cite-btn,
+.tkc-tool-icon-btn {
   transition:
     background var(--dur-micro) var(--ease-standard),
     border-color var(--dur-micro) var(--ease-standard),
@@ -261,7 +271,10 @@
 .rail-flyout-nav-item,
 .apps-card,
 .apps-detected-card,
-.kb-exp-card {
+.kb-exp-card,
+.tk-card,
+.tk-list-row,
+.tk-sidenav-row {
   transition:
     background var(--dur-micro) var(--ease-standard),
     border-color var(--dur-micro) var(--ease-standard),
@@ -277,7 +290,8 @@
 
 .chief-briefing-row:active,
 .ws-room-v2:active,
-.rail-flyout-nav-item:active {
+.rail-flyout-nav-item:active,
+.tk-sidenav-row:active {
   transform: scale(0.992);
 }
 
@@ -296,6 +310,7 @@
   .side-panel,
   .set2-sidebar,
   .apps-mkt-sidebar,
+  .tk-sidebar,
   .rail-flyout,
   .modal-backdrop,
   .modal-card,

@@ -1,5 +1,6 @@
 import type { StateCreator } from "zustand";
 import type { DocCollaboratorPresence } from "@/features/projectSpace/docPresence";
+import type { SavedTaskDraft, TaskColumnKey } from "@/features/work/taskProjection";
 import type { UserProfile } from "@/shared/utils/userProfile";
 import type {
   Agent,
@@ -49,6 +50,7 @@ export interface ToastItem {
 }
 
 export interface CreateWorkOrderPrefill {
+  draftId?: string;
   title?: string;
   brief?: string;
   rootWorkspaceId?: string;
@@ -126,6 +128,8 @@ export type AppsMarketplaceScene =
   | "knowledge"
   | "data"
   | "marketing";
+export type TasksViewMode = "board" | "list";
+export type TasksColumnFilter = "all" | TaskColumnKey;
 
 export interface UiSlice {
   tab: NavTab;
@@ -151,6 +155,11 @@ export interface UiSlice {
   appsMarketplaceType: AppsMarketplaceType;
   appsMarketplaceScene: AppsMarketplaceScene;
   appsMarketplaceQuery: string;
+  tasksViewMode: TasksViewMode;
+  tasksColumnFilter: TasksColumnFilter;
+  tasksWorkspaceFilter: string | null;
+  tasksSearchQuery: string;
+  taskDrafts: SavedTaskDraft[];
   settingsDrawerOpen: boolean;
   memoryDrawerOpen: boolean;
   pulseDrawerOpen: boolean;
@@ -205,6 +214,12 @@ export interface UiSlice {
   setAppsMarketplaceType: (type: AppsMarketplaceType) => void;
   setAppsMarketplaceScene: (scene: AppsMarketplaceScene) => void;
   setAppsMarketplaceQuery: (query: string) => void;
+  setTasksViewMode: (mode: TasksViewMode) => void;
+  setTasksColumnFilter: (filter: TasksColumnFilter) => void;
+  setTasksWorkspaceFilter: (workspaceId: string | null) => void;
+  setTasksSearchQuery: (query: string) => void;
+  saveTaskDraft: (draft: SavedTaskDraft) => void;
+  deleteTaskDraft: (draftId: string) => void;
   openProviderSetup: (providerId: string) => void;
   closeProviderSetup: () => void;
   openModal: (modal: ActiveModal) => void;

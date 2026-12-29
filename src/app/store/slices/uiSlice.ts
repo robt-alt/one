@@ -2,8 +2,10 @@ import i18n from "@/i18n";
 import {
   loadCollapsedWorkspaces,
   loadPinnedFlyoutTabs,
+  loadTaskDrafts,
   saveCollapsedWorkspaces,
   savePinnedFlyoutTabs,
+  saveTaskDrafts,
 } from "@/app/store/persistence";
 import type { AppSliceCreator, AppState, UiSlice } from "@/app/store/types";
 import { ipc } from "@/shared/api/ipcClient";
@@ -39,6 +41,11 @@ export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
   appsMarketplaceType: "featured",
   appsMarketplaceScene: "all",
   appsMarketplaceQuery: "",
+  tasksViewMode: "board",
+  tasksColumnFilter: "all",
+  tasksWorkspaceFilter: null,
+  tasksSearchQuery: "",
+  taskDrafts: loadTaskDrafts(),
   settingsDrawerOpen: false,
   memoryDrawerOpen: false,
   pulseDrawerOpen: false,
@@ -287,6 +294,34 @@ export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
   setAppsMarketplaceScene: (appsMarketplaceScene) =>
     set({ tab: "apps", appsMode: "marketplace", appsMarketplaceScene }),
   setAppsMarketplaceQuery: (appsMarketplaceQuery) => set({ appsMarketplaceQuery }),
+  setTasksViewMode: (tasksViewMode) => set({ tasksViewMode, activeWorkOrderId: null }),
+  setTasksColumnFilter: (tasksColumnFilter) =>
+    set({
+      tab: "work",
+      activeWorkOrderId: null,
+      tasksColumnFilter,
+    }),
+  setTasksWorkspaceFilter: (tasksWorkspaceFilter) =>
+    set({
+      tab: "work",
+      activeWorkOrderId: null,
+      tasksWorkspaceFilter,
+    }),
+  setTasksSearchQuery: (tasksSearchQuery) => set({ tasksSearchQuery }),
+  saveTaskDraft: (draft) => {
+    const cur = get().taskDrafts;
+    const exists = cur.some((d) => d.id === draft.id);
+    const next = exists
+      ? cur.map((d) => (d.id === draft.id ? draft : d))
+      : [draft, ...cur];
+    saveTaskDrafts(next);
+    set({ taskDrafts: next });
+  },
+  deleteTaskDraft: (draftId) => {
+    const next = get().taskDrafts.filter((d) => d.id !== draftId);
+    saveTaskDrafts(next);
+    set({ taskDrafts: next });
+  },
   openProviderSetup: (providerId) =>
     set({
       tab: "contacts",

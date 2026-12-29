@@ -5,6 +5,7 @@ import { useAppStore } from "@/app/store";
 import { AppsSideNav } from "@/features/apps/AppsSideNav";
 import { ContactsSideList } from "@/features/contacts/ContactsSideList";
 import { SettingsSideNav } from "@/features/settings/SettingsSideNav";
+import { TasksSideNav } from "@/features/work/TasksSideNav";
 import { WorkspaceTree } from "@/features/workspaces/WorkspaceTree";
 import { FEATURE_FLAGS } from "@/shared/config/features";
 import type { NavTab } from "@/shared/types/domain";
@@ -13,7 +14,6 @@ import {
   FolderIcon,
   PlusIcon,
   SquarePenIcon,
-  TasksCircleRailIcon,
   VaultRailIcon,
 } from "@/shared/ui/Icons";
 import { RailHoverFlyout } from "@/shared/ui/RailHoverFlyout";
@@ -21,7 +21,6 @@ import { RailHoverFlyout } from "@/shared/ui/RailHoverFlyout";
 export interface DesktopRailFlyoutProps {
   hoveredTab: NavTab | null;
   activeTab: NavTab;
-  activeWorkBadgeCount: number;
   pendingMemoriesCount: number;
   onPointerEnter: () => void;
   onPointerLeave: () => void;
@@ -36,7 +35,6 @@ export interface DesktopRailFlyoutProps {
 export const DesktopRailFlyout: React.FC<DesktopRailFlyoutProps> = ({
   hoveredTab,
   activeTab,
-  activeWorkBadgeCount,
   pendingMemoriesCount,
   onPointerEnter,
   onPointerLeave,
@@ -45,7 +43,6 @@ export const DesktopRailFlyout: React.FC<DesktopRailFlyoutProps> = ({
   const { t } = useTranslation(["common", "chat", "settings", "apps"]);
   const appUpdateState = useAppStore((s) => s.appUpdateState);
   const workspaces = useAppStore((s) => s.workspaces);
-  const workOrders = useAppStore((s) => s.workOrders);
   const pinnedFlyoutTabs = useAppStore((s) => s.pinnedFlyoutTabs);
   const knowledgeSubView = useAppStore((s) => s.knowledgeSubView);
   const searchQuery = useAppStore((s) => s.searchQuery);
@@ -57,7 +54,6 @@ export const DesktopRailFlyout: React.FC<DesktopRailFlyoutProps> = ({
   const openProjectSpace = useAppStore((s) => s.openProjectSpace);
   const openProjectVault = useAppStore((s) => s.openProjectVault);
   const setKnowledgeSubView = useAppStore((s) => s.setKnowledgeSubView);
-  const openWorkOrderInHub = useAppStore((s) => s.openWorkOrderInHub);
   const startNewChiefChat = useAppStore((s) => s.startNewChiefChat);
 
   const rootWorkspaces = useMemo(
@@ -66,14 +62,6 @@ export const DesktopRailFlyout: React.FC<DesktopRailFlyoutProps> = ({
         .filter((w) => !w.parent_id)
         .sort((a, b) => a.sort_order - b.sort_order || a.created_at - b.created_at),
     [workspaces]
-  );
-
-  const recentWorkOrders = useMemo(
-    () =>
-      [...workOrders]
-        .sort((a, b) => (b.updated_at || b.created_at) - (a.updated_at || a.created_at))
-        .slice(0, 6),
-    [workOrders]
   );
 
   if (!hoveredTab || hoveredTab === "vault") {
@@ -94,6 +82,7 @@ export const DesktopRailFlyout: React.FC<DesktopRailFlyoutProps> = ({
   const handleTogglePin = () => {
     toggleFlyoutPinned(hoveredTab);
     if (
+      hoveredTab === "work" ||
       hoveredTab === "messages" ||
       hoveredTab === "contacts" ||
       hoveredTab === "settings" ||
@@ -191,46 +180,9 @@ export const DesktopRailFlyout: React.FC<DesktopRailFlyoutProps> = ({
   const renderBody = () => {
     if (hoveredTab === "work") {
       return (
-        <>
-          <button
-            type="button"
-            className={`rail-flyout-nav-item ${activeTab === "work" ? "active" : ""}`}
-            onClick={() => {
-              setTab("work");
-              onClose();
-            }}
-          >
-            <span className="rail-flyout-nav-left">
-              <TasksCircleRailIcon size={15} />
-              <span className="rail-flyout-nav-label">{t("common:shell.workAllTasks")}</span>
-            </span>
-            <span className="rail-flyout-nav-meta">{workOrders.length}</span>
-          </button>
-
-          <div className="rail-flyout-divider" />
-          <div className="rail-flyout-section-label">
-            {t("common:shell.workActiveCount", { count: activeWorkBadgeCount })}
-          </div>
-          {recentWorkOrders.length === 0 ? (
-            <div className="rail-flyout-empty">{t("common:shell.workEmpty")}</div>
-          ) : (
-            recentWorkOrders.map((order) => (
-              <button
-                key={order.id}
-                type="button"
-                className="rail-flyout-nav-item"
-                onClick={() => {
-                  openWorkOrderInHub(order.id);
-                  onClose();
-                }}
-              >
-                <span className="rail-flyout-nav-left">
-                  <span className="rail-flyout-nav-label">{order.title}</span>
-                </span>
-              </button>
-            ))
-          )}
-        </>
+        <div className="rail-flyout-rich-wrap">
+          <TasksSideNav onItemActivated={onClose} />
+        </div>
       );
     }
 
