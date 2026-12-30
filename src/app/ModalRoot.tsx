@@ -3,6 +3,7 @@ import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
 import { AddMembersModal } from "@/features/chat/AddMembersModal";
+import { KeyboardShortcutsModal } from "@/features/auth/KeyboardShortcutsModal";
 import { CreateGroupModal } from "@/features/chat/CreateGroupModal";
 import { MemberDetailModal } from "@/features/chat/MemberDetailModal";
 import { PromoteRoomDocModal } from "@/features/chat/PromoteRoomDocModal";
@@ -153,7 +154,15 @@ export const ModalRoot: React.FC = () => {
         />
       );
     case "userProfile":
-      return <UserProfileModal roomId={activeModal.roomId} onClose={closeModal} />;
+      return (
+        <UserProfileModal
+          roomId={activeModal.roomId}
+          openDevices={activeModal.openDevices}
+          onClose={closeModal}
+        />
+      );
+    case "shortcuts":
+      return <KeyboardShortcutsModal onClose={closeModal} />;
     case "importHarness":
       return <ImportHarnessModal onClose={closeModal} />;
     case "memory":

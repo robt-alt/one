@@ -1,4 +1,5 @@
 pub mod agent_service;
+pub mod cloud_auth_service;
 pub mod group_admin_service;
 pub mod importer_service;
 pub mod local_runtime_service;
@@ -22,6 +23,7 @@ use std::sync::Arc;
 
 use crate::application::{
     agent_service::AgentService,
+    cloud_auth_service::CloudAuthService,
     importer_service::ImporterService,
     local_runtime_service::LocalRuntimeService,
     maintenance_service::MaintenanceService,
@@ -67,6 +69,7 @@ pub struct AppServices {
     pub maintenance: MaintenanceService,
     pub updater: UpdaterService,
     pub work: WorkService,
+    pub cloud_auth: CloudAuthService,
     pub milestones: MilestoneService,
     pub journals: JournalService,
     pub journal_scheduler: JournalScheduler,
@@ -151,11 +154,13 @@ impl AppServices {
         work.set_handoff_sink(Arc::new(orchestrator.clone()));
         let project_docs = ProjectDocService::new(db.clone(), events.clone());
         let room_docs = RoomDocService::new(db.clone(), project_docs.clone(), events.clone());
+        let cloud_auth = CloudAuthService::new(paths.data_dir.clone(), events.clone());
         Self {
             local_runtime,
             provider_setup,
             maintenance,
             updater,
+            cloud_auth,
             milestones,
             journals,
             journal_scheduler,

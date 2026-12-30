@@ -64,8 +64,11 @@ export const TaskAssigneePickerModal: React.FC<TaskAssigneePickerModalProps> = (
   onClose,
 }) => {
   const { t } = useTranslation(["work", "chat", "common"]);
+  const cloudAuth = useAppStore((s) => s.cloudAuth);
+  const openCloudLogin = useAppStore((s) => s.openCloudLogin);
   const uploadsDir = useAppStore((s) => s.uploadsDir);
   const userProfile = useAppStore((s) => s.userProfile);
+  const isSignedIn = cloudAuth.mode === "signed_in";
 
   useEscapeKey(true, onClose);
 
@@ -280,10 +283,18 @@ export const TaskAssigneePickerModal: React.FC<TaskAssigneePickerModalProps> = (
                   className="tkc-picker-link-btn"
                   onClick={() => {
                     onClose();
-                    onOpenHumanTeamsSetup();
+                    if (!isSignedIn) {
+                      openCloudLogin({
+                        reason: t("common:cloudAuth.gateTeamsReason"),
+                      });
+                    } else {
+                      onOpenHumanTeamsSetup();
+                    }
                   }}
                 >
-                  {t("work:createV2.goAddHumanMemberOption")}
+                  {isSignedIn
+                    ? t("work:createV2.goAddHumanMemberOption")
+                    : t("common:cloudAuth.pickerSignInForTeammates")}
                 </button>
               </div>
 

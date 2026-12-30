@@ -2,6 +2,7 @@ import type { Agent, Message, Room } from "@/shared/types/domain/chat";
 import type {
   AppSettings,
   AppUpdateState,
+  CloudAuthState,
   DownloadTaskState,
   MaintenanceRunState,
   RemoteEdgeWorkerStatus,
@@ -93,4 +94,5 @@ export type DomainEventPayload =
   | { event: "runtime_interaction_resolved"; data: { request_id: string; decision: string } }
   | { event: "remote_tunnel_status"; data: { status: RemoteTunnelStatus } }
   | { event: "remote_nodes_changed"; data: { nodes: RemoteNodeInfo[] } }
-  | { event: "remote_edge_status"; data: { status: RemoteEdgeWorkerStatus } };
+  | { event: "remote_edge_status"; data: { status: RemoteEdgeWorkerStatus } }
+  | { event: "cloud_auth_changed"; data: { auth: CloudAuthState } };

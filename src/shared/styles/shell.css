@@ -399,18 +399,16 @@ html.platform-macos-overlay .topbar-nav-history {
   transform: scale(0.97);
 }
 
+.avatar.is-user {
+  border-radius: 999px;
+  font-weight: 600;
+}
+
 .rail-user-avatar-btn .avatar {
   width: 28px;
   height: 28px;
   border-radius: 999px;
   font-size: 12px;
-}
-
-/* Monochrome obsidian anchor matching the top O brand badge when no custom photo is set */
-.rail-user-avatar-btn .avatar:not(:has(img)) {
-  background-color: var(--btn-primary-bg) !important;
-  color: var(--btn-primary-text);
-  font-weight: 600;
 }
 
 .brand-badge {

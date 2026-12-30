@@ -4,6 +4,7 @@ use serde_json::{Map, Value};
 use crate::domain::{
     activity::ExecutionStep,
     agent::Agent,
+    cloud_auth::CloudAuthState,
     local_runtime::DownloadTaskState,
     maintenance::MaintenanceRunState,
     message::Message,
@@ -178,6 +179,9 @@ pub enum DomainEvent {
 
     #[serde(rename = "remote_edge_status")]
     RemoteEdgeStatusChanged { status: RemoteEdgeWorkerStatus },
+
+    #[serde(rename = "cloud_auth_changed")]
+    CloudAuthChanged { auth: CloudAuthState },
 }
 
 pub trait EventBus: Send + Sync {

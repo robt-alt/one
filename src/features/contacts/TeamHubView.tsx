@@ -21,6 +21,7 @@ import { ArrowLeftIcon, SidebarToggleIcon } from "@/shared/ui/Icons";
  */
 export const TeamHubView: React.FC = () => {
   const { t } = useTranslation(["contacts", "common"]);
+  const cloudAuth = useAppStore((s) => s.cloudAuth);
   const teamSubView = useAppStore((s) => s.teamSubView);
   const activeAgentId = useAppStore((s) => s.activeAgentId);
   const agents = useAppStore((s) => s.agents);
@@ -30,6 +31,7 @@ export const TeamHubView: React.FC = () => {
   const selectAgent = useAppStore((s) => s.selectAgent);
   const setActiveHumanTeamId = useAppStore((s) => s.setActiveHumanTeamId);
   const openModal = useAppStore((s) => s.openModal);
+  const openCloudLogin = useAppStore((s) => s.openCloudLogin);
 
   const [borrowModal, setBorrowModal] = useState<{
     memberId?: string;
@@ -91,7 +93,15 @@ export const TeamHubView: React.FC = () => {
         return (
           <TeamMyAgentsView
             onOpenCreateFromTemplate={() => openModal({ type: "agentTemplate" })}
-            onOpenBorrowModal={() => setBorrowModal({})}
+            onOpenBorrowModal={() => {
+              if (cloudAuth.mode !== "signed_in") {
+                openCloudLogin({
+                  reason: t("common:cloudAuth.gateMemberAgentsReason"),
+                });
+                return;
+              }
+              setBorrowModal({});
+            }}
           />
         );
       case "squads":
@@ -121,9 +131,15 @@ export const TeamHubView: React.FC = () => {
             </button>
           </div>
           <TeamSideNav
-            onOpenCreateTeam={() =>
-              openModal({ type: "humanTeam", existing: null, initialMode: "create" })
-            }
+            onOpenCreateTeam={() => {
+              if (cloudAuth.mode !== "signed_in") {
+                openCloudLogin({
+                  reason: t("common:cloudAuth.gateTeamsReason"),
+                });
+                return;
+              }
+              openModal({ type: "humanTeam", existing: null, initialMode: "create" });
+            }}
           />
         </aside>
       )}

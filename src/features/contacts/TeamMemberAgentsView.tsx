@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
+import { LocalModeTeamGate } from "@/features/auth/LocalModeTeamGate";
 import type { HumanMember, HumanSharedAgentOffer } from "@/shared/types/domain";
 import { SearchIcon } from "@/shared/ui/Icons";
 import { getAgentRoleLabel } from "@/shared/utils/agentRoles";
@@ -32,6 +33,7 @@ export const TeamMemberAgentsView: React.FC<TeamMemberAgentsViewProps> = ({
   onGoHumanTeams,
 }) => {
   const { t } = useTranslation(["contacts", "common"]);
+  const cloudAuth = useAppStore((s) => s.cloudAuth);
   const humanTeams = useAppStore((s) => s.humanTeams);
   const humanMembers = useAppStore((s) => s.humanMembers);
   const borrowedLeases = useAppStore((s) => s.borrowedLeases);
@@ -88,6 +90,23 @@ export const TeamMemberAgentsView: React.FC<TeamMemberAgentsViewProps> = ({
       );
     });
   }, [allOfferRows, filterTab, query, t]);
+
+  if (cloudAuth.mode !== "signed_in") {
+    return (
+      <div className="tm-stage one-view-enter">
+        <header className="tm-page-header" data-tauri-drag-region>
+          <div className="tm-page-header-left">
+            <h1>
+              {mode === "memberSquads"
+                ? t("contacts:team.navSquads")
+                : t("contacts:team.navMemberAgentsGroup")}
+            </h1>
+          </div>
+        </header>
+        <LocalModeTeamGate variant="memberAgents" />
+      </div>
+    );
+  }
 
   if (mode === "memberSquads") {
     return (

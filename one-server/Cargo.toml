@@ -1,0 +1,28 @@
+[package]
+name = "one-server"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Lightweight self-hostable and cloud-ready team collaboration control plane for One"
+
+[dependencies]
+one-team-protocol = { path = "../crates/one-team-protocol" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "time", "macros", "signal"] }
+bytes = "1"
+http = "1"
+httparse = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+sha2 = "0.11"
+hex = "0.4"
+base64 = "0.22"
+rand = "0.10"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+thiserror = "2"
+dirs = "6"
+
+[dev-dependencies]
+tempfile = "3"

@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
+import { LocalModeTeamGate } from "@/features/auth/LocalModeTeamGate";
 import { HumanMemberModal } from "@/features/contacts/HumanTeamMemberModal";
 import type { HumanMember, HumanTeam } from "@/shared/types/domain";
 import { SearchIcon } from "@/shared/ui/Icons";
@@ -21,6 +22,7 @@ export const TeamHumanTeamsView: React.FC<TeamHumanTeamsViewProps> = ({
   onOpenBorrowOffer,
 }) => {
   const { t } = useTranslation(["contacts", "common"]);
+  const cloudAuth = useAppStore((s) => s.cloudAuth);
   const humanTeams = useAppStore((s) => s.humanTeams);
   const humanMembers = useAppStore((s) => s.humanMembers);
   const activeHumanTeamId = useAppStore((s) => s.activeHumanTeamId);
@@ -166,6 +168,19 @@ export const TeamHumanTeamsView: React.FC<TeamHumanTeamsViewProps> = ({
       );
     });
   }, [humanTeams, humanMembers, activeHumanTeamId, query]);
+
+  if (cloudAuth.mode !== "signed_in") {
+    return (
+      <div className="tm-stage one-view-enter">
+        <header className="tm-page-header" data-tauri-drag-region>
+          <div className="tm-page-header-left">
+            <h1>{t("contacts:team.navHumanTeamsGroup")}</h1>
+          </div>
+        </header>
+        <LocalModeTeamGate variant="humanTeams" />
+      </div>
+    );
+  }
 
   return (
     <div className="tm-stage one-view-enter">

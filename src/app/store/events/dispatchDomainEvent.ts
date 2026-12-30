@@ -45,6 +45,7 @@ export async function dispatchDomainEvent(
     case "remote_tunnel_status":
     case "remote_nodes_changed":
     case "remote_edge_status":
+    case "cloud_auth_changed":
       await handlePlatformDomainEvent(payload, set, get);
       return;
   }

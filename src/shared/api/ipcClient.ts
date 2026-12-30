@@ -21,6 +21,9 @@ import type {
   AskWorkOrderAgentResult,
   Attachment,
   BootstrapPayload,
+  CloudAuthState,
+  CloudOtpRequestResponse,
+  CloudUserSessionInfo,
   CreateMilestoneInput,
   CreateWorkOrderInput,
   DeliverWorkOrderInput,
@@ -58,6 +61,7 @@ import type {
   RemotePairResponse,
   RemotePairingOffer,
   RemoteTunnelStatus,
+  RequestCloudOtpInput,
   SaveNamedTunnelConfigInput,
   ReworkWorkOrderInput,
   Room,
@@ -68,9 +72,12 @@ import type {
   Skill,
   StorageReport,
   SyncDefaultNicknameResult,
+  TeamServerHealth,
   TopicIndexItem,
+  UpdateCloudProfileInput,
   UpdateMilestoneInput,
   UpdateWorkOrderMetaInput,
+  VerifyCloudOtpInput,
   WorkArtifact,
   WorkDeliveryResult,
   WorkOrder,
@@ -1125,4 +1132,20 @@ export const ipc = {
     call<RuntimeInteractionRequest[]>("cmd_list_pending_interactions"),
   respondRuntimeInteraction: (requestId: string, response: RuntimeInteractionResponse) =>
     call<boolean>("cmd_respond_runtime_interaction", { requestId, response }),
+
+  // Cloud / Team Server Authentication (Local-Only vs Signed-In Team Interconnection)
+  getCloudAuthState: () => call<CloudAuthState>("cmd_get_cloud_auth_state"),
+  probeTeamServer: (serverUrl: string) =>
+    call<TeamServerHealth>("cmd_probe_team_server", { serverUrl }),
+  requestCloudOtp: (input: RequestCloudOtpInput) =>
+    call<CloudOtpRequestResponse>("cmd_request_cloud_otp", { input }),
+  verifyCloudOtp: (input: VerifyCloudOtpInput) =>
+    call<CloudAuthState>("cmd_verify_cloud_otp", { input }),
+  refreshCloudSession: () => call<CloudAuthState>("cmd_refresh_cloud_session"),
+  updateCloudProfile: (input: UpdateCloudProfileInput) =>
+    call<CloudAuthState>("cmd_update_cloud_profile", { input }),
+  listCloudSessions: () => call<CloudUserSessionInfo[]>("cmd_list_cloud_sessions"),
+  revokeCloudSession: (sessionId: string) =>
+    call<CloudAuthState>("cmd_revoke_cloud_session", { sessionId }),
+  cloudLogout: () => call<CloudAuthState>("cmd_cloud_logout"),
 };

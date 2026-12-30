@@ -23,6 +23,7 @@ path = "src/bin/one_daemon.rs"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+one-team-protocol = { path = "../crates/one-team-protocol" }
 tauri = { version = "2", features = ["protocol-asset"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-notification = "2"

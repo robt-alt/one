@@ -2,9 +2,11 @@ import { applyLocale } from "@/i18n";
 import {
   saveCollapsedWorkspaces,
   saveLastActiveRoomId,
+  saveLocalModeChosen,
   setCachedRoomMessages,
 } from "@/app/store/persistence";
 import {
+  INITIAL_CLOUD_AUTH,
   INITIAL_SETTINGS,
   type AppSliceCreator,
   type PlatformSlice,
@@ -38,6 +40,32 @@ export const createPlatformSlice: AppSliceCreator<PlatformSlice> = (set, get) =>
   maintenanceStartedAt: 0,
   appUpdateState: null,
   appUpdateStartedAt: 0,
+  cloudAuth: INITIAL_CLOUD_AUTH,
+
+  setCloudAuth: (auth) => {
+    set((s) => ({
+      cloudAuth: auth,
+      ...(auth.mode !== "signed_in"
+        ? {
+            humanTeams: [],
+            humanMembers: [],
+            borrowedLeases: [],
+            activeHumanTeamId: null,
+          }
+        : {}),
+      userProfile:
+        auth.mode === "signed_in" && auth.user && !s.userProfile.defaultNickname.trim()
+          ? { ...s.userProfile, defaultNickname: auth.user.display_name }
+          : s.userProfile,
+    }));
+  },
+
+  cloudLogout: async () => {
+    const nextAuth = await ipc.cloudLogout();
+    saveLocalModeChosen(true);
+    set({ localModeChosen: true });
+    get().setCloudAuth(nextAuth);
+  },
 
   bootstrap: async () => {
     if (bootstrapInFlight) {
@@ -121,6 +149,15 @@ export const createPlatformSlice: AppSliceCreator<PlatformSlice> = (set, get) =>
           skills: data.skills,
           workOrders: data.work_orders || [],
           pendingInteractions: data.pending_interactions || [],
+          cloudAuth: data.cloud_auth || INITIAL_CLOUD_AUTH,
+          ...(data.cloud_auth?.mode !== "signed_in"
+            ? {
+                humanTeams: [],
+                humanMembers: [],
+                borrowedLeases: [],
+                activeHumanTeamId: null,
+              }
+            : {}),
           collapsedWorkspaces: nextCollapsedWorkspaces,
           thinkingByRoom,
           activeRoomId: initialRoomId,

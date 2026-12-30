@@ -22,7 +22,8 @@ export type PlatformDomainEvent = Extract<
       | "app_update_progress"
       | "remote_tunnel_status"
       | "remote_nodes_changed"
-      | "remote_edge_status";
+      | "remote_edge_status"
+      | "cloud_auth_changed";
   }
 >;
 
@@ -189,6 +190,10 @@ export async function handlePlatformDomainEvent(
     }
     case "remote_edge_status": {
       set({ remoteEdgeStatus: payload.data.status });
+      break;
+    }
+    case "cloud_auth_changed": {
+      get().setCloudAuth(payload.data.auth);
       break;
     }
   }

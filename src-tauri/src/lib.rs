@@ -190,6 +190,13 @@ pub fn run() {
                 });
             }
 
+            if services.cloud_auth.is_signed_in() {
+                let svc_auth = services.cloud_auth.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = svc_auth.refresh_session().await;
+                });
+            }
+
             if let Ok(unread) = services.rooms.total_unread() {
                 sync_unread_badge(app.handle(), unread);
             }
@@ -348,6 +355,15 @@ pub fn run() {
             ipc::remote::cmd_get_edge_worker_status,
             ipc::remote::cmd_join_hub_cluster,
             ipc::remote::cmd_leave_hub_cluster,
+            ipc::cloud_auth::cmd_get_cloud_auth_state,
+            ipc::cloud_auth::cmd_probe_team_server,
+            ipc::cloud_auth::cmd_request_cloud_otp,
+            ipc::cloud_auth::cmd_verify_cloud_otp,
+            ipc::cloud_auth::cmd_refresh_cloud_session,
+            ipc::cloud_auth::cmd_update_cloud_profile,
+            ipc::cloud_auth::cmd_list_cloud_sessions,
+            ipc::cloud_auth::cmd_revoke_cloud_session,
+            ipc::cloud_auth::cmd_cloud_logout,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

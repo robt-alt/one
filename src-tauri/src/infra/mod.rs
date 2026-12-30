@@ -7,4 +7,5 @@ pub mod mcp;
 pub mod providers;
 pub mod remote;
 pub mod sqlite;
+pub mod team_client;
 pub mod work;

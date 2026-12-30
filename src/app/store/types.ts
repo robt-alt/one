@@ -13,6 +13,7 @@ import type {
   AppSettings,
   AppUpdateState,
   BorrowedAgentLease,
+  CloudAuthState,
   ConnectionStatus,
   DomainEventPayload,
   DownloadTaskState,
@@ -117,7 +118,8 @@ export type ActiveModal =
   | { type: "createGroup"; initialWorkspaceId?: string }
   | { type: "addMembers"; roomId: string }
   | { type: "memberDetail"; roomId: string; agentId: string }
-  | { type: "userProfile"; roomId?: string }
+  | { type: "userProfile"; roomId?: string; openDevices?: boolean }
+  | { type: "shortcuts" }
   | { type: "importHarness" }
   | {
       type: "memory";
@@ -171,6 +173,9 @@ export interface UiSlice {
   remoteServerUrl: string;
   remoteConnectionError: string;
   remoteSetupOpen: boolean;
+  cloudLoginOpen: boolean;
+  cloudLoginOptions: { initialServerUrl?: string; reason?: string } | null;
+  localModeChosen: boolean;
   remoteTunnelStatus: RemoteTunnelStatus | null;
   remoteNodes: RemoteNodeInfo[];
   remoteEdgeStatus: RemoteEdgeWorkerStatus | null;
@@ -229,6 +234,9 @@ export interface UiSlice {
   }) => void;
   openRemoteSetup: () => void;
   closeRemoteSetup: () => void;
+  openCloudLogin: (options?: { initialServerUrl?: string; reason?: string }) => void;
+  closeCloudLogin: () => void;
+  chooseLocalMode: () => void;
   setRemoteTunnelStatus: (status: RemoteTunnelStatus | null) => void;
   setRemoteNodes: (nodes: RemoteNodeInfo[]) => void;
   setRemoteEdgeStatus: (status: RemoteEdgeWorkerStatus | null) => void;
@@ -389,8 +397,11 @@ export interface PlatformSlice {
   maintenanceStartedAt: number;
   appUpdateState: AppUpdateState | null;
   appUpdateStartedAt: number;
+  cloudAuth: CloudAuthState;
 
   bootstrap: () => Promise<void>;
+  setCloudAuth: (auth: CloudAuthState) => void;
+  cloudLogout: () => Promise<void>;
   refreshLocalRuntime: (force?: boolean) => Promise<void>;
   refreshAppUpdateState: () => Promise<void>;
   clearDownloadState: () => void;
@@ -435,4 +446,13 @@ export const INITIAL_SETTINGS: AppSettings = {
   auto_distill_experience_mode: "off",
   acp_agents: [],
   provider_configs: {},
+};
+
+export const INITIAL_CLOUD_AUTH: CloudAuthState = {
+  mode: "local_only",
+  server_url: "",
+  user: null,
+  session_id: "",
+  access_expires_at: 0,
+  refresh_expires_at: 0,
 };

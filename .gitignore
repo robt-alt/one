@@ -1,6 +1,7 @@
 node_modules/
 dist/
 release-artifacts/
+target/
 src-tauri/target/
 src-tauri/src/tests/
 ARCHITECTURE.md

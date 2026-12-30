@@ -1,5 +1,6 @@
 pub mod agents;
 pub mod bootstrap;
+pub mod cloud_auth;
 pub mod files;
 pub mod importer;
 pub mod interactions;

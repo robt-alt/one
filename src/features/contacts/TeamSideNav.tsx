@@ -27,6 +27,7 @@ export const TeamSideNav: React.FC<TeamSideNavProps> = ({
 }) => {
   const { t } = useTranslation(["contacts", "common"]);
   const tab = useAppStore((s) => s.tab);
+  const cloudAuth = useAppStore((s) => s.cloudAuth);
   const agents = useAppStore((s) => s.agents);
   const providers = useAppStore((s) => s.providers);
   const agentSquads = useAppStore((s) => s.agentSquads);
@@ -65,6 +66,7 @@ export const TeamSideNav: React.FC<TeamSideNavProps> = ({
   );
 
   const isTeamTab = tab === "contacts";
+  const isSignedIn = cloudAuth.mode === "signed_in";
 
   const membersByTeam = useMemo(() => {
     const map = new Map<string, typeof humanMembers>();
@@ -165,7 +167,13 @@ export const TeamSideNav: React.FC<TeamSideNavProps> = ({
                 </span>
                 <span className="tm-sidenav-label">{t("contacts:team.navAllAgents")}</span>
               </span>
-              <span className="tm-sidenav-count">{memberSharedAgentCount}</span>
+              {isSignedIn ? (
+                <span className="tm-sidenav-count">{memberSharedAgentCount}</span>
+              ) : (
+                <span className="tm-sidenav-local-tag">
+                  {t("common:cloudAuth.localModeShort")}
+                </span>
+              )}
             </button>
 
             <button
@@ -182,7 +190,13 @@ export const TeamSideNav: React.FC<TeamSideNavProps> = ({
                 </span>
                 <span className="tm-sidenav-label">{t("contacts:team.navSquads")}</span>
               </span>
-              <span className="tm-sidenav-count">0</span>
+              {isSignedIn ? (
+                <span className="tm-sidenav-count">0</span>
+              ) : (
+                <span className="tm-sidenav-local-tag">
+                  {t("common:cloudAuth.localModeShort")}
+                </span>
+              )}
             </button>
           </>
         )}
@@ -202,22 +216,24 @@ export const TeamSideNav: React.FC<TeamSideNavProps> = ({
               className={`tm-fold-chev ${humansFolded ? "" : "is-open"}`}
             />
           </button>
-          <button
-            type="button"
-            className="tm-sidenav-mini-btn"
-            title={t("contacts:team.createOrJoinTeamBtn")}
-            aria-label={t("contacts:team.createOrJoinTeamBtn")}
-            onClick={() => {
-              onItemActivated?.();
-              if (onOpenCreateTeam) {
-                onOpenCreateTeam();
-              } else {
-                openModal({ type: "humanTeam", existing: null, initialMode: "create" });
-              }
-            }}
-          >
-            <PlusIcon size={12} />
-          </button>
+          {isSignedIn && (
+            <button
+              type="button"
+              className="tm-sidenav-mini-btn"
+              title={t("contacts:team.createOrJoinTeamBtn")}
+              aria-label={t("contacts:team.createOrJoinTeamBtn")}
+              onClick={() => {
+                onItemActivated?.();
+                if (onOpenCreateTeam) {
+                  onOpenCreateTeam();
+                } else {
+                  openModal({ type: "humanTeam", existing: null, initialMode: "create" });
+                }
+              }}
+            >
+              <PlusIcon size={12} />
+            </button>
+          )}
         </div>
 
         {!humansFolded && (
@@ -238,7 +254,13 @@ export const TeamSideNav: React.FC<TeamSideNavProps> = ({
                 </span>
                 <span className="tm-sidenav-label">{t("contacts:team.navAllMembers")}</span>
               </span>
-              <span className="tm-sidenav-count">{humanMembers.length + 1}</span>
+              {isSignedIn ? (
+                <span className="tm-sidenav-count">{humanMembers.length + 1}</span>
+              ) : (
+                <span className="tm-sidenav-local-tag">
+                  {t("common:cloudAuth.localModeShort")}
+                </span>
+              )}
             </button>
 
             {humanTeams.map((team) => {

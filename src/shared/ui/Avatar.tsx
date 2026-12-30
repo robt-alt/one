@@ -53,18 +53,19 @@ export const UserAvatar: React.FC<UserAvatarProps> = ({ size = "md", override })
   if (avatarUrl) {
     const src = resolveMediaSrc(avatarUrl, uploadsDir);
     return (
-      <div className={`avatar ${sizeCls}`} style={{ backgroundColor: "#ebedf0" }}>
+      <div className={`avatar is-user ${sizeCls}`} style={{ backgroundColor: "#ebedf0" }}>
         <img className="avatar-img" src={src} alt="" />
       </div>
     );
   }
 
   return (
-    <AgentAvatar
-      emoji={avatarEmoji || t("labels.meShort")}
-      color={avatarColor || "#1456f0"}
-      size={size}
-    />
+    <div
+      className={`avatar is-user ${sizeCls}`}
+      style={{ backgroundColor: avatarColor || "#111318" }}
+    >
+      {avatarEmoji || t("labels.meShort")}
+    </div>
   );
 };
 

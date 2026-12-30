@@ -303,6 +303,73 @@ export interface RemoteGatewayStatus {
   edge_worker?: RemoteEdgeWorkerStatus;
 }
 
+export type CloudAuthMode = "local_only" | "signed_in";
+
+export interface CloudUser {
+  id: string;
+  email: string;
+  display_name: string;
+  role_title: string;
+  avatar_url: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface CloudAuthState {
+  mode: CloudAuthMode;
+  server_url: string;
+  user: CloudUser | null;
+  session_id: string;
+  access_expires_at: number;
+  refresh_expires_at: number;
+}
+
+export interface TeamServerHealth {
+  ok: boolean;
+  service: string;
+  version: string;
+  instance_name: string;
+  allow_signup: boolean;
+  mail_delivery_mode: "console" | "resend" | "smtp" | string;
+  allowed_email_domains_restricted: boolean;
+}
+
+export interface CloudOtpRequestResponse {
+  email: string;
+  cooldown_secs: number;
+  expires_in_secs: number;
+  delivery_mode: "console" | "resend" | "smtp" | string;
+  dev_code?: string | null;
+}
+
+export interface RequestCloudOtpInput {
+  server_url: string;
+  email: string;
+}
+
+export interface VerifyCloudOtpInput {
+  server_url: string;
+  email: string;
+  code: string;
+  device_name?: string;
+}
+
+export interface UpdateCloudProfileInput {
+  display_name?: string;
+  role_title?: string;
+  avatar_url?: string;
+}
+
+export interface CloudUserSessionInfo {
+  id: string;
+  device_name: string;
+  device_os: string;
+  created_at: number;
+  last_seen_at: number;
+  expires_at: number;
+  is_current: boolean;
+}
+
 export interface BootstrapPayload {
   providers: ProviderInfo[];
   default_workspace: string;
@@ -317,4 +384,5 @@ export interface BootstrapPayload {
   skills: Skill[];
   work_orders: WorkOrder[];
   pending_interactions?: RuntimeInteractionRequest[];
+  cloud_auth?: CloudAuthState;
 }

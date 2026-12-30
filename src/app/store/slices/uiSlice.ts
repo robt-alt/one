@@ -2,20 +2,16 @@ import i18n from "@/i18n";
 import {
   loadAgentShareConfigs,
   loadAgentSquads,
-  loadBorrowedLeases,
   loadCollapsedWorkspaces,
   loadExternalNotifChannels,
-  loadHumanMembers,
-  loadHumanTeams,
+  loadLocalModeChosen,
   loadPinnedFlyoutTabs,
   loadTaskDrafts,
   saveAgentShareConfigs,
   saveAgentSquads,
-  saveBorrowedLeases,
   saveCollapsedWorkspaces,
   saveExternalNotifChannels,
-  saveHumanMembers,
-  saveHumanTeams,
+  saveLocalModeChosen,
   savePinnedFlyoutTabs,
   saveTaskDrafts,
 } from "@/app/store/persistence";
@@ -37,6 +33,9 @@ export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
   remoteServerUrl: initialConn.serverUrl,
   remoteConnectionError: initialConn.lastError,
   remoteSetupOpen: false,
+  cloudLoginOpen: false,
+  cloudLoginOptions: null,
+  localModeChosen: loadLocalModeChosen(),
   remoteTunnelStatus: null,
   remoteNodes: [],
   remoteEdgeStatus: null,
@@ -49,9 +48,9 @@ export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
   activeHumanTeamId: null,
   agentSquads: loadAgentSquads(),
   agentShareConfigs: loadAgentShareConfigs(),
-  borrowedLeases: loadBorrowedLeases(),
-  humanTeams: loadHumanTeams(),
-  humanMembers: loadHumanMembers(),
+  borrowedLeases: [],
+  humanTeams: [],
+  humanMembers: [],
   externalNotifChannels: loadExternalNotifChannels(),
   knowledgeSubView: "docs",
   knowledgeExpRootFilter: null,
@@ -179,6 +178,21 @@ export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
 
   openRemoteSetup: () => set({ remoteSetupOpen: true }),
   closeRemoteSetup: () => set({ remoteSetupOpen: false }),
+  openCloudLogin: (options) =>
+    set({
+      cloudLoginOpen: true,
+      cloudLoginOptions: options ?? null,
+      activeModal: null,
+    }),
+  closeCloudLogin: () => set({ cloudLoginOpen: false, cloudLoginOptions: null }),
+  chooseLocalMode: () => {
+    saveLocalModeChosen(true);
+    set({
+      localModeChosen: true,
+      cloudLoginOpen: false,
+      cloudLoginOptions: null,
+    });
+  },
   setRemoteTunnelStatus: (remoteTunnelStatus) => set({ remoteTunnelStatus }),
   setRemoteNodes: (remoteNodes) => set({ remoteNodes }),
   setRemoteEdgeStatus: (remoteEdgeStatus) => set({ remoteEdgeStatus }),
@@ -373,28 +387,24 @@ export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
     set({ agentShareConfigs: next });
   },
   addBorrowedLease: (lease) => {
+    if (get().cloudAuth.mode !== "signed_in") return;
     const cur = get().borrowedLeases.filter((l) => l.id !== lease.id);
-    const next = [lease, ...cur];
-    saveBorrowedLeases(next);
-    set({ borrowedLeases: next });
+    set({ borrowedLeases: [lease, ...cur] });
   },
   removeBorrowedLease: (leaseId) => {
     const next = get().borrowedLeases.filter((l) => l.id !== leaseId);
-    saveBorrowedLeases(next);
     set({ borrowedLeases: next });
   },
   saveHumanTeam: (team) => {
+    if (get().cloudAuth.mode !== "signed_in") return;
     const cur = get().humanTeams;
     const exists = cur.some((t) => t.id === team.id);
     const next = exists ? cur.map((t) => (t.id === team.id ? team : t)) : [...cur, team];
-    saveHumanTeams(next);
     set({ humanTeams: next });
   },
   deleteHumanTeam: (teamId) => {
     const nextTeams = get().humanTeams.filter((t) => t.id !== teamId);
     const nextMembers = get().humanMembers.filter((m) => m.teamId !== teamId);
-    saveHumanTeams(nextTeams);
-    saveHumanMembers(nextMembers);
     set((s) => ({
       humanTeams: nextTeams,
       humanMembers: nextMembers,
@@ -402,15 +412,14 @@ export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
     }));
   },
   saveHumanMember: (member) => {
+    if (get().cloudAuth.mode !== "signed_in") return;
     const cur = get().humanMembers;
     const exists = cur.some((m) => m.id === member.id);
     const next = exists ? cur.map((m) => (m.id === member.id ? member : m)) : [...cur, member];
-    saveHumanMembers(next);
     set({ humanMembers: next });
   },
   deleteHumanMember: (memberId) => {
     const next = get().humanMembers.filter((m) => m.id !== memberId);
-    saveHumanMembers(next);
     set({ humanMembers: next });
   },
   saveExternalNotifChannel: (channel) => {

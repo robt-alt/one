@@ -23,7 +23,7 @@ export const USER_AVATAR_EMOJIS = [
 
 export const DEFAULT_USER_PROFILE: UserProfile = {
   avatarEmoji: "",
-  avatarColor: "#1456f0",
+  avatarColor: "#111318",
   avatarUrl: "",
   defaultNickname: "",
   bio: "",

@@ -8,6 +8,7 @@ import { useRailHoverFlyout } from "@/app/shells/useRailHoverFlyout";
 import { useShellMetrics } from "@/app/shells/useShellMetrics";
 import { useAppStore } from "@/app/store";
 import { AppsHubView } from "@/features/apps/AppsHubView";
+import { AccountMenuPopover } from "@/features/auth/AccountMenuPopover";
 import { ChatView } from "@/features/chat/ChatView";
 import { RoomDocDock } from "@/features/chat/RoomDocDock";
 import { TeamHubView } from "@/features/contacts/TeamHubView";
@@ -49,6 +50,7 @@ import {
 export const DesktopShell: React.FC = () => {
   const { t } = useTranslation(["common", "projectSpace", "chat", "work"]);
   const appUpdateState = useAppStore((s) => s.appUpdateState);
+  const cloudAuth = useAppStore((s) => s.cloudAuth);
   const transportMode = useAppStore((s) => s.transportMode);
   const connectionStatus = useAppStore((s) => s.connectionStatus);
   const roomDocDockTarget = useAppStore((s) => s.roomDocDockTarget);
@@ -71,6 +73,8 @@ export const DesktopShell: React.FC = () => {
   const startNewChiefChat = useAppStore((s) => s.startNewChiefChat);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const avatarBtnRef = useRef<HTMLButtonElement>(null);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
 
   // Sync in-memory pinned flyout state across HMR upgrades so newly unpinned defaults apply immediately.
   useEffect(() => {
@@ -173,8 +177,8 @@ export const DesktopShell: React.FC = () => {
   useGlobalShortcut("k", handleGlobalSearchClick, {
     mod: true,
     shouldTrigger: () => {
-      const { activeModal, lightboxUrl } = useAppStore.getState();
-      return !activeModal && !lightboxUrl;
+      const { activeModal, lightboxUrl, cloudLoginOpen } = useAppStore.getState();
+      return !activeModal && !lightboxUrl && !cloudLoginOpen;
     },
   });
 
@@ -396,15 +400,31 @@ export const DesktopShell: React.FC = () => {
         <div className="rail-divider" aria-hidden="true" />
 
         <button
+          ref={avatarBtnRef}
           type="button"
-          className="rail-user-avatar-btn"
-          title={t("chat:userProfileModal.title")}
-          aria-label={t("chat:userProfileModal.title")}
-          onClick={() => openModal({ type: "userProfile" })}
+          className={`rail-user-avatar-btn ${accountMenuOpen ? "is-open" : ""}`}
+          title={
+            cloudAuth.mode === "signed_in" && cloudAuth.user
+              ? t("common:cloudAuth.railSignedInTip", { email: cloudAuth.user.email })
+              : t("common:cloudAuth.railLocalModeTip")
+          }
+          aria-label={t("common:accountMenu.ariaLabel")}
+          aria-haspopup="menu"
+          aria-expanded={accountMenuOpen}
+          onClick={() => setAccountMenuOpen((v) => !v)}
         >
           <UserAvatar size="sm" />
+          {cloudAuth.mode === "signed_in" && (
+            <span className="rail-cloud-online-dot" aria-hidden="true" />
+          )}
         </button>
       </aside>
+
+      <AccountMenuPopover
+        open={accountMenuOpen}
+        triggerRef={avatarBtnRef}
+        onClose={() => setAccountMenuOpen(false)}
+      />
 
       <DesktopRailFlyout
         hoveredTab={flyout.hoveredTab}

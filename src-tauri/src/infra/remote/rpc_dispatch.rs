@@ -7,6 +7,9 @@ use std::sync::Arc;
 use crate::application::memory::journal_service::StageGenerationOutcome;
 use crate::application::AppServices;
 use crate::domain::agent::{CreateAgentInput, UpdateAgentInput};
+use crate::domain::cloud_auth::{
+    RequestCloudOtpInput, UpdateProfileInput, VerifyCloudOtpInput,
+};
 use crate::domain::harness::HarnessImportInput;
 use crate::domain::message::Attachment;
 use crate::domain::milestone::{CreateMilestoneInput, UpdateMilestoneInput};
@@ -1071,6 +1074,31 @@ pub async fn dispatch(
             "error_detail": ""
         })),
 
+        "cmd_get_cloud_auth_state" => to_val(services.cloud_auth.get_state()),
+        "cmd_probe_team_server" => {
+            let server_url = req_str(&args, "serverUrl", "server_url")?;
+            to_val(services.cloud_auth.probe_server(&server_url).await?)
+        }
+        "cmd_request_cloud_otp" => {
+            let input: RequestCloudOtpInput = req_typed(&args, "input", "input")?;
+            to_val(services.cloud_auth.request_otp(&input).await?)
+        }
+        "cmd_verify_cloud_otp" => {
+            let input: VerifyCloudOtpInput = req_typed(&args, "input", "input")?;
+            to_val(services.cloud_auth.verify_otp(&input).await?)
+        }
+        "cmd_refresh_cloud_session" => to_val(services.cloud_auth.refresh_session().await?),
+        "cmd_update_cloud_profile" => {
+            let input: UpdateProfileInput = req_typed(&args, "input", "input")?;
+            to_val(services.cloud_auth.update_profile(&input).await?)
+        }
+        "cmd_list_cloud_sessions" => to_val(services.cloud_auth.list_sessions().await?),
+        "cmd_revoke_cloud_session" => {
+            let session_id = req_str(&args, "sessionId", "session_id")?;
+            to_val(services.cloud_auth.revoke_session(&session_id).await?)
+        }
+        "cmd_cloud_logout" => to_val(services.cloud_auth.logout().await?),
+
         other => Err(AppError::with_detail(
             "remote.unknown_command",
             format!("Unsupported RPC command: {other}"),
@@ -1127,6 +1155,8 @@ async fn run_bootstrap(services: &AppServices) -> AppResult<BootstrapPayload> {
         pending_interactions,
     ) = db_res.map_err(|e| AppError::internal(e.to_string()))??;
 
+    let cloud_auth = services.cloud_auth.get_state();
+
     Ok(BootstrapPayload {
         providers,
         default_workspace,
@@ -1141,6 +1171,7 @@ async fn run_bootstrap(services: &AppServices) -> AppResult<BootstrapPayload> {
         skills,
         work_orders,
         pending_interactions,
+        cloud_auth,
     })
 }
 

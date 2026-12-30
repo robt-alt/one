@@ -83,6 +83,7 @@ export const KnowledgeHubView: React.FC = () => {
   const openWorkOrderInHub = useAppStore((s) => s.openWorkOrderInHub);
   const startNewChiefChat = useAppStore((s) => s.startNewChiefChat);
   const openModal = useAppStore((s) => s.openModal);
+  const openCloudLogin = useAppStore((s) => s.openCloudLogin);
   const toast = useAppStore((s) => s.toast);
 
   const [query, setQuery] = useState("");
@@ -590,10 +591,16 @@ export const KnowledgeHubView: React.FC = () => {
     [activeDoc, effectiveRootId, openModal, t]
   );
 
-  // Selection Bar Action 3: 找人确认 (opens Create Task directly into human owner picker)
+  // Selection Bar Action 3: 找人确认 (requires signed-in team mode; opens Create Task into human owner picker)
   const handleAskConfirmSelection = useCallback(
     (selectedText: string) => {
       if (!activeDoc) return;
+      if (useAppStore.getState().cloudAuth.mode !== "signed_in") {
+        openCloudLogin({
+          reason: t("common:cloudAuth.gateAskConfirmReason"),
+        });
+        return;
+      }
       openModal({
         type: "createWorkOrder",
         prefill: {
@@ -615,7 +622,7 @@ export const KnowledgeHubView: React.FC = () => {
         },
       });
     },
-    [activeDoc, effectiveRootId, openModal, t]
+    [activeDoc, effectiveRootId, openCloudLogin, openModal, t]
   );
 
   const handleDiscussDocInChat = useCallback(() => {

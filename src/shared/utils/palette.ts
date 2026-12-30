@@ -2,6 +2,7 @@ export const AVATAR_EMOJIS = ["🧠", "🔍", "🛠️", "🎨", "📋", "🧪",
 export const GROUP_AVATAR_EMOJIS = ["🚀", "🧠", "⚡", "🎯", "🔥", "🧩", "🛠️", "🌈", "📌", "💬"] as const;
 
 export const AVATAR_COLORS = [
+  "#111318",
   "#1456f0",
   "#10a37f",
   "#7c5cff",

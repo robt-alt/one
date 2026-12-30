@@ -4,6 +4,7 @@ use tauri::State;
 use crate::application::AppServices;
 use crate::domain::{
     agent::Agent,
+    cloud_auth::CloudAuthState,
     project_doc::{ProjectDoc, ProjectDocProposal},
     provider::{ProviderCatalog, ProviderInfo},
     room::Room,
@@ -32,6 +33,7 @@ pub struct BootstrapPayload {
     pub skills: Vec<Skill>,
     pub work_orders: Vec<WorkOrder>,
     pub pending_interactions: Vec<RuntimeInteractionRequest>,
+    pub cloud_auth: CloudAuthState,
 }
 
 #[tauri::command]
@@ -86,6 +88,8 @@ pub async fn cmd_bootstrap(services: State<'_, AppServices>) -> AppResult<Bootst
         pending_interactions,
     ) = db_res.map_err(|e| AppError::internal(e.to_string()))??;
 
+    let cloud_auth = services.cloud_auth.get_state();
+
     Ok(BootstrapPayload {
         providers,
         default_workspace,
@@ -100,6 +104,7 @@ pub async fn cmd_bootstrap(services: State<'_, AppServices>) -> AppResult<Bootst
         skills,
         work_orders,
         pending_interactions,
+        cloud_auth,
     })
 }
 

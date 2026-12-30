@@ -2,11 +2,8 @@ import type { SavedTaskDraft } from "@/features/work/taskProjection";
 import type {
   AgentShareConfig,
   AgentSquad,
-  BorrowedAgentLease,
   ExecutionStep,
   ExternalNotifChannel,
-  HumanMember,
-  HumanTeam,
   Message,
   NavTab,
 } from "@/shared/types/domain";
@@ -19,10 +16,8 @@ const PINNED_FLYOUT_TABS_KEY = "one_pinned_flyout_tabs_v2";
 const TASK_DRAFTS_KEY = "one_task_drafts_v1";
 const TEAM_SQUADS_KEY = "one_team_squads_v1";
 const TEAM_SHARE_CONFIGS_KEY = "one_team_share_configs_v1";
-const TEAM_BORROW_LEASES_KEY = "one_team_borrow_leases_v1";
-const TEAM_HUMAN_TEAMS_KEY = "one_team_human_teams_v1";
-const TEAM_HUMAN_MEMBERS_KEY = "one_team_human_members_v1";
 const TEAM_NOTIF_CHANNELS_KEY = "one_team_notif_channels_v1";
+const LOCAL_MODE_CHOSEN_KEY = "one_local_mode_chosen_v1";
 const DEFAULT_PINNED_FLYOUT_TABS: NavTab[] = [];
 const VALID_FLYOUT_TABS = new Set<NavTab>([
   "work",
@@ -197,32 +192,31 @@ export function saveAgentShareConfigs(map: Record<string, AgentShareConfig>): vo
   saveJson(TEAM_SHARE_CONFIGS_KEY, map);
 }
 
-export function loadBorrowedLeases(): BorrowedAgentLease[] {
-  return loadJsonArray<BorrowedAgentLease>(TEAM_BORROW_LEASES_KEY);
-}
-export function saveBorrowedLeases(items: BorrowedAgentLease[]): void {
-  saveJson(TEAM_BORROW_LEASES_KEY, items);
-}
-
-export function loadHumanTeams(): HumanTeam[] {
-  return loadJsonArray<HumanTeam>(TEAM_HUMAN_TEAMS_KEY);
-}
-export function saveHumanTeams(items: HumanTeam[]): void {
-  saveJson(TEAM_HUMAN_TEAMS_KEY, items);
-}
-
-export function loadHumanMembers(): HumanMember[] {
-  return loadJsonArray<HumanMember>(TEAM_HUMAN_MEMBERS_KEY);
-}
-export function saveHumanMembers(items: HumanMember[]): void {
-  saveJson(TEAM_HUMAN_MEMBERS_KEY, items);
-}
-
 export function loadExternalNotifChannels(): ExternalNotifChannel[] {
   return loadJsonArray<ExternalNotifChannel>(TEAM_NOTIF_CHANNELS_KEY);
 }
 export function saveExternalNotifChannels(items: ExternalNotifChannel[]): void {
   saveJson(TEAM_NOTIF_CHANNELS_KEY, items);
+}
+
+export function loadLocalModeChosen(): boolean {
+  try {
+    return localStorage.getItem(LOCAL_MODE_CHOSEN_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function saveLocalModeChosen(chosen: boolean): void {
+  try {
+    if (chosen) {
+      localStorage.setItem(LOCAL_MODE_CHOSEN_KEY, "1");
+    } else {
+      localStorage.removeItem(LOCAL_MODE_CHOSEN_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
 }
 
 export function getCachedRoomMessages(roomId: string): Message[] | null {

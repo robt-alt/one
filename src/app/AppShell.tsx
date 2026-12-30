@@ -7,6 +7,7 @@ import { DesktopShell } from "@/app/shells/DesktopShell";
 import { MobileShell } from "@/app/shells/MobileShell";
 import { useAppStore } from "@/app/store";
 import { useAppBootstrap } from "@/app/useAppBootstrap";
+import { CloudLoginPage } from "@/features/auth/CloudLoginPage";
 import { SpotlightTour } from "@/features/onboarding/SpotlightTour";
 import { requiresRemotePairing } from "@/shared/api/runtimeEnv";
 import { useViewportMode } from "@/shared/hooks/useViewportMode";
@@ -33,12 +34,27 @@ export const AppShell: React.FC = () => {
   const remoteSetupOpen = useAppStore((s) => s.remoteSetupOpen);
   const openRemoteSetup = useAppStore((s) => s.openRemoteSetup);
   const closeRemoteSetup = useAppStore((s) => s.closeRemoteSetup);
+  const cloudAuth = useAppStore((s) => s.cloudAuth);
+  const cloudLoginOpen = useAppStore((s) => s.cloudLoginOpen);
+  const cloudLoginOptions = useAppStore((s) => s.cloudLoginOptions);
+  const localModeChosen = useAppStore((s) => s.localModeChosen);
+  const closeCloudLogin = useAppStore((s) => s.closeCloudLogin);
+  const chooseLocalMode = useAppStore((s) => s.chooseLocalMode);
 
   const needsRemoteGate =
     transportMode === "remote" &&
     (requiresRemotePairing() || (!ready && connectionStatus === "auth_required"));
 
   const showRemoteScreen = remoteSetupOpen || needsRemoteGate;
+
+  const showFirstLaunchLogin =
+    ready &&
+    transportMode !== "remote" &&
+    cloudAuth.mode !== "signed_in" &&
+    !localModeChosen;
+
+  const showCloudLoginPage = ready && (cloudLoginOpen || showFirstLaunchLogin);
+  const mountWorkspaceShell = ready && !showFirstLaunchLogin;
 
   return (
     <>
@@ -49,13 +65,22 @@ export const AppShell: React.FC = () => {
         />
       ) : (
         <>
-          {ready && (
+          {mountWorkspaceShell && (
             <>
               {isMobile ? <MobileShell /> : <DesktopShell />}
               {!isMobile && !settings.admin_onboarding_completed && <SpotlightTour />}
               <ModalRoot />
               <ImageLightbox />
             </>
+          )}
+          {showCloudLoginPage && (
+            <CloudLoginPage
+              allowEscapeClose={mountWorkspaceShell}
+              initialServerUrl={cloudLoginOptions?.initialServerUrl}
+              reason={cloudLoginOptions?.reason}
+              onUseLocalMode={chooseLocalMode}
+              onSignedIn={closeCloudLogin}
+            />
           )}
           <AppLaunchScreen
             ready={ready}

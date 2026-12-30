@@ -1,8 +1,9 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
 import { ipc } from "@/shared/api/ipcClient";
+import type { CloudUserSessionInfo } from "@/shared/types/domain";
 import { useImeInput } from "@/shared/hooks/useImeInput";
 import { UserAvatar } from "@/shared/ui/Avatar";
 import { Modal } from "@/shared/ui/Modal";
@@ -19,6 +20,7 @@ import { resolveRootWorkspace } from "@/shared/utils/workspaceTree";
 
 interface UserProfileModalProps {
   roomId?: string;
+  openDevices?: boolean;
   onClose: () => void;
 }
 
@@ -29,13 +31,22 @@ interface UserProfileModalProps {
  * - Room mode (`roomId` explicitly provided, opened from a chat message or room drawer):
  *   edits only this room's nickname override without mutating the global default.
  */
-export const UserProfileModal: React.FC<UserProfileModalProps> = ({ roomId, onClose }) => {
+export const UserProfileModal: React.FC<UserProfileModalProps> = ({
+  roomId,
+  openDevices = false,
+  onClose,
+}) => {
   const { t } = useTranslation(["chat", "common"]);
   const rooms = useAppStore((s) => s.rooms);
   const workspaces = useAppStore((s) => s.workspaces);
   const projectDocs = useAppStore((s) => s.projectDocs);
   const messages = useAppStore((s) => s.messages);
   const settings = useAppStore((s) => s.settings);
+  const cloudAuth = useAppStore((s) => s.cloudAuth);
+  const setCloudAuth = useAppStore((s) => s.setCloudAuth);
+  const cloudLogout = useAppStore((s) => s.cloudLogout);
+  const openModal = useAppStore((s) => s.openModal);
+  const openCloudLogin = useAppStore((s) => s.openCloudLogin);
   const userProfile = useAppStore((s) => s.userProfile);
   const updateUserProfile = useAppStore((s) => s.updateUserProfile);
   const openOrCreateSelfMemo = useAppStore((s) => s.openOrCreateSelfMemo);
@@ -60,6 +71,74 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({ roomId, onCl
     room ? getCustomRoomNickname(room.user_nickname, globalNickname) : globalNickname
   );
   const [savingNick, setSavingNick] = useState(false);
+  const [devicesOpen, setDevicesOpen] = useState(false);
+  const [devicesLoading, setDevicesLoading] = useState(false);
+  const [cloudSessions, setCloudSessions] = useState<CloudUserSessionInfo[]>([]);
+  const [revokingSid, setRevokingSid] = useState<string | null>(null);
+
+  const isCloudSignedIn = cloudAuth.mode === "signed_in" && Boolean(cloudAuth.user);
+
+  useEffect(() => {
+    if (!openDevices || !isCloudSignedIn) return;
+    setDevicesOpen(true);
+    setDevicesLoading(true);
+    void ipc
+      .listCloudSessions()
+      .then((list) => setCloudSessions(list))
+      .catch((e) => toast((e as Error).message))
+      .finally(() => setDevicesLoading(false));
+  }, [openDevices, isCloudSignedIn, toast]);
+
+  const handleToggleDevices = async () => {
+    if (devicesOpen) {
+      setDevicesOpen(false);
+      return;
+    }
+    setDevicesOpen(true);
+    setDevicesLoading(true);
+    try {
+      const list = await ipc.listCloudSessions();
+      setCloudSessions(list);
+    } catch (e) {
+      toast((e as Error).message);
+    } finally {
+      setDevicesLoading(false);
+    }
+  };
+
+  const handleRevokeSession = async (sid: string) => {
+    setRevokingSid(sid);
+    try {
+      const nextAuth = await ipc.revokeCloudSession(sid);
+      setCloudAuth(nextAuth);
+      if (nextAuth.mode !== "signed_in") {
+        setDevicesOpen(false);
+        setCloudSessions([]);
+        toast(t("common:cloudAuth.signedOutToast"));
+      } else {
+        setCloudSessions((cur) => cur.filter((s) => s.id !== sid));
+        toast(t("common:cloudAuth.deviceRevokedToast"));
+      }
+    } catch (e) {
+      toast((e as Error).message);
+    } finally {
+      setRevokingSid(null);
+    }
+  };
+
+  const handleRequestSignOut = () => {
+    openModal({
+      type: "confirm",
+      title: t("common:cloudAuth.signOutConfirmTitle"),
+      message: t("common:cloudAuth.signOutConfirmDesc"),
+      confirmLabel: t("common:cloudAuth.signOutBtn"),
+      danger: true,
+      onConfirm: async () => {
+        await cloudLogout();
+        toast(t("common:cloudAuth.signedOutToast"));
+      },
+    });
+  };
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -96,6 +175,12 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({ roomId, onCl
       const clean = nickname.trim();
       const res = await ipc.setDefaultUserNickname(clean);
       updateUserProfile({ defaultNickname: res.nickname });
+      if (isCloudSignedIn && clean) {
+        void ipc
+          .updateCloudProfile({ display_name: clean })
+          .then((nextAuth) => setCloudAuth(nextAuth))
+          .catch(() => {});
+      }
       if (res.nickname) {
         toast(
           res.synced_rooms > 0
@@ -220,6 +305,97 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({ roomId, onCl
           </div>
         </div>
       </div>
+
+      {!isRoomScoped && (
+        <div className="cauth-account-card">
+          <div className="cauth-account-head">
+            <span className="cauth-account-status">
+              <span
+                className={`cauth-dot ${isCloudSignedIn ? "is-ok" : "is-local"}`}
+                aria-hidden="true"
+              />
+              <span>
+                {isCloudSignedIn
+                  ? t("common:cloudAuth.signedInBadge")
+                  : t("common:cloudAuth.localModeBadge")}
+              </span>
+            </span>
+            {isCloudSignedIn ? (
+              <div className="cauth-account-actions">
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ height: 28, padding: "0 10px", fontSize: 12 }}
+                  onClick={() => void handleToggleDevices()}
+                >
+                  {t("common:cloudAuth.devicesBtn")}
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  style={{
+                    height: 28,
+                    padding: "0 10px",
+                    fontSize: 12,
+                    color: "var(--danger)",
+                  }}
+                  onClick={handleRequestSignOut}
+                >
+                  {t("common:cloudAuth.signOutBtn")}
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-primary"
+                style={{ height: 28, padding: "0 12px", fontSize: 12 }}
+                onClick={() => openCloudLogin()}
+              >
+                {t("common:cloudAuth.signInBtn")}
+              </button>
+            )}
+          </div>
+
+          {isCloudSignedIn && cloudAuth.user ? (
+            <div className="cauth-account-meta">
+              <strong>{cloudAuth.user.email}</strong>
+              <span>{cloudAuth.server_url}</span>
+            </div>
+          ) : (
+            <div className="cauth-account-meta">
+              <span>{t("common:cloudAuth.accountLocalDesc")}</span>
+            </div>
+          )}
+
+          {isCloudSignedIn && devicesOpen && (
+            <div className="cauth-session-list">
+              {devicesLoading ? (
+                <span className="cauth-privacy-note">
+                  {t("common:cloudAuth.devicesLoading")}
+                </span>
+              ) : (
+                cloudSessions.map((sess) => (
+                  <div key={sess.id} className="cauth-session-row">
+                    <span>
+                      <span className="cauth-session-name">{sess.device_name}</span>
+                      {sess.device_os ? ` · ${sess.device_os}` : ""}
+                      {sess.is_current ? ` (${t("common:cloudAuth.currentDeviceTag")})` : ""}
+                    </span>
+                    <button
+                      type="button"
+                      className="cauth-text-btn"
+                      disabled={revokingSid === sess.id}
+                      onClick={() => void handleRevokeSession(sess.id)}
+                    >
+                      {t("common:cloudAuth.revokeDeviceBtn")}
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {!editingProfile && (
         <div
