@@ -72,22 +72,6 @@ export const DesktopRailFlyout: React.FC<DesktopRailFlyoutProps> = ({
         </button>
       );
     }
-    if (hoveredTab === "projectSpace") {
-      return (
-        <button
-          type="button"
-          className="rail-flyout-icon-btn"
-          title={t("common:shell.knowledgeNewProject")}
-          aria-label={t("common:shell.knowledgeNewProject")}
-          onClick={() => {
-            onClose();
-            openModal({ type: "workspace", existing: null });
-          }}
-        >
-          <PlusIcon size={13} />
-        </button>
-      );
-    }
     if (hoveredTab === "messages") {
       return (
         <button

@@ -61,7 +61,7 @@ export function collectAllTasks(
   for (const t of tasks) {
     if (t.status === "running") runningCount += 1;
     else {
-      finishedCount += 1;
+      if (t.onDismiss) finishedCount += 1;
       if (t.status === "error") errorCount += 1;
     }
   }

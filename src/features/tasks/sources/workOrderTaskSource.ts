@@ -29,6 +29,14 @@ export const workOrderTaskSource: TaskSource = {
             ? "error"
             : "done";
 
+      const dismissStamp = Math.max(order.updated_at || 0, order.created_at || 0, 1);
+      if (status !== "running") {
+        const dismissedAt = snapshot.dismissedWorkOrders[order.id];
+        if (typeof dismissedAt === "number" && dismissedAt >= dismissStamp) {
+          continue;
+        }
+      }
+
       const prog = activeStageProgress(order);
       let subtitle = "";
       if (order.status === "running") {
@@ -73,6 +81,10 @@ export const workOrderTaskSource: TaskSource = {
         icon: "🛠️",
         onLocate: () => actions.openWorkOrder(order.id),
         locateLabel: i18n.t("common:tasks.openWork"),
+        onDismiss:
+          status !== "running"
+            ? () => actions.dismissWorkOrder(order.id, dismissStamp)
+            : undefined,
       });
     }
     return items;

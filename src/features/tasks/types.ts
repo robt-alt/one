@@ -53,6 +53,8 @@ export interface TaskCollectSnapshot {
   appUpdateStartedAt: number;
   workOrders: WorkOrder[];
   workOrderStartedAt: Record<string, number>;
+  /** Map of `orderId -> dismissedUpdatedAt` for finished/errored work orders dismissed from Task Center. */
+  dismissedWorkOrders: Record<string, number>;
 }
 
 export interface TaskCollectActions {
@@ -66,6 +68,7 @@ export interface TaskCollectActions {
   dismissMaintenance: () => void;
   dismissAppUpdate: () => void;
   openWorkOrder: (orderId: string) => void;
+  dismissWorkOrder: (orderId: string, stamp: number) => void;
 }
 
 export interface TaskSource {

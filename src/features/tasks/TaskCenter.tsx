@@ -12,6 +12,35 @@ import { computeElapsedSeconds } from "@/shared/utils/formatters";
 
 type TaskFilter = "all" | "running" | "chat" | "install";
 
+const DISMISSED_WORK_ORDERS_KEY = "one_dismissed_task_orders_v1";
+
+function loadDismissedWorkOrders(): Record<string, number> {
+  try {
+    const raw = localStorage.getItem(DISMISSED_WORK_ORDERS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const clean: Record<string, number> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === "number" && Number.isFinite(v)) clean[k] = v;
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+function saveDismissedWorkOrders(map: Record<string, number>): void {
+  try {
+    const entries = Object.entries(map)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 200);
+    localStorage.setItem(DISMISSED_WORK_ORDERS_KEY, JSON.stringify(Object.fromEntries(entries)));
+  } catch {
+    // ignore storage errors
+  }
+}
+
 /**
  * Global left-rail Task Center button + floating popover panel.
  * Aggregates every registered `TaskSource` cleanly without knowing about any specific domain.
@@ -48,6 +77,9 @@ export const TaskCenterButton: React.FC = () => {
   const [open, setOpen] = useState(false);
   const [filter, setFilter] = useState<TaskFilter>("all");
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [dismissedWorkOrders, setDismissedWorkOrders] = useState<Record<string, number>>(
+    loadDismissedWorkOrders
+  );
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
 
@@ -98,6 +130,13 @@ export const TaskCenterButton: React.FC = () => {
         setOpen(false);
         openWorkOrderInHub(orderId);
       },
+      dismissWorkOrder: (orderId, stamp) => {
+        setDismissedWorkOrders((prev) => {
+          const next = { ...prev, [orderId]: stamp };
+          saveDismissedWorkOrders(next);
+          return next;
+        });
+      },
     }),
     [
       setTab,
@@ -133,6 +172,7 @@ export const TaskCenterButton: React.FC = () => {
           appUpdateStartedAt,
           workOrders,
           workOrderStartedAt,
+          dismissedWorkOrders,
         },
         actions
       ),
@@ -153,6 +193,7 @@ export const TaskCenterButton: React.FC = () => {
       appUpdateStartedAt,
       workOrders,
       workOrderStartedAt,
+      dismissedWorkOrders,
       actions,
     ]
   );
