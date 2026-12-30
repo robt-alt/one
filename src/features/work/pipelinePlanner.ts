@@ -61,7 +61,7 @@ export interface DerivedPipelineResult {
 }
 
 /** Natural upstream-to-downstream ordering for multi-role work pipelines. */
-export const ROLE_STAGE_ORDER: readonly AgentRoleKey[] = [
+const ROLE_STAGE_ORDER: readonly AgentRoleKey[] = [
   "research",
   "planning",
   "creative",
@@ -78,7 +78,7 @@ function nextDraftKey(prefix: string): string {
   return `${prefix}_${Date.now()}_${draftKeySeq}`;
 }
 
-export function defaultStageKindForRole(roleKey: AgentRoleKey): WorkStageKind {
+function defaultStageKindForRole(roleKey: AgentRoleKey): WorkStageKind {
   return roleKey === "review" ? "review" : "produce";
 }
 
@@ -87,7 +87,7 @@ export function defaultStageKindForRole(roleKey: AgentRoleKey): WorkStageKind {
  * - `research` / `planning` default to zero-copy read-only analysis & reporting;
  * - other produce roles default to isolated directory editing (can be toggled freely per stage).
  */
-export function defaultExecutionModeForRole(roleKey: AgentRoleKey): StageExecutionMode {
+function defaultExecutionModeForRole(roleKey: AgentRoleKey): StageExecutionMode {
   return roleKey === "research" || roleKey === "planning" || roleKey === "review"
     ? "read_only"
     : "edit_files";
@@ -96,7 +96,7 @@ export function defaultExecutionModeForRole(roleKey: AgentRoleKey): StageExecuti
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyTFunction = TFunction<any, any>;
 
-export function defaultStageTitleForRole(
+function defaultStageTitleForRole(
   roleKey: AgentRoleKey,
   t: AnyTFunction
 ): string {
@@ -389,57 +389,6 @@ export function deriveStagesFromRoster(params: {
   }
 
   return { stages, skippedPlanningMembers, usedRoomRoster: true };
-}
-
-/** Suggest the most helpful next stage role when clicking "+ Add Stage". */
-export function suggestNextStageRole(
-  existingStages: DraftStage[],
-  preferredMembers: RosterAgentLike[]
-): AgentRoleKey {
-  const existingRoles = new Set(existingStages.map((s) => s.roleKey));
-  const hasProduce = existingStages.some((s) => s.stageKind === "produce");
-
-  // If there is already a Produce stage and no Review stage yet, suggest Review first.
-  if (hasProduce && !existingRoles.has("review")) {
-    return "review";
-  }
-  // Otherwise prefer an unused role actually present in this chat room.
-  for (const rk of ROLE_STAGE_ORDER) {
-    if (existingRoles.has(rk)) continue;
-    if (preferredMembers.some((m) => normalizeAgentRoleKey(m.title) === rk)) {
-      return rk;
-    }
-  }
-  return "execution";
-}
-
-/** Pick the best default agent ID for a newly added stage or parallel unit. */
-export function pickDefaultAgentForRole(
-  roleKey: AgentRoleKey,
-  roomMembers: RosterAgentLike[],
-  allAgents: Agent[],
-  excludeAgentIds: string[] = []
-): string {
-  const excluded = new Set(excludeAgentIds);
-  const findIn = (pool: RosterAgentLike[], exactRole: boolean, respectExclude: boolean) =>
-    pool.find((a) => {
-      if (respectExclude && excluded.has(a.id)) return false;
-      const rk = normalizeAgentRoleKey(a.title);
-      if (exactRole) return rk === roleKey;
-      return !NON_PIPELINE_ROLES.has(rk);
-    });
-
-  return (
-    findIn(roomMembers, true, true)?.id ||
-    findIn(roomMembers, true, false)?.id ||
-    findIn(allAgents, true, true)?.id ||
-    findIn(allAgents, true, false)?.id ||
-    findIn(roomMembers, false, true)?.id ||
-    findIn(roomMembers, false, false)?.id ||
-    findIn(allAgents, false, true)?.id ||
-    allAgents[0]?.id ||
-    ""
-  );
 }
 
 /** Validate draft stages against the same invariants enforced by backend `decider.rs`. */

@@ -2,11 +2,6 @@
  * Runtime Interactive Approval & UserInput Banner (Codex app-server / ACP)
  * ============================================================================ */
 
-.rail-unread-badge.is-attention {
-  background: #d97706;
-  animation: rtiBadgePulse 1.8s ease-in-out infinite;
-}
-
 @keyframes rtiBadgePulse {
   0%, 100% {
     box-shadow: 0 0 0 0 rgba(217, 119, 6, 0.45);
@@ -30,12 +25,6 @@
   color: var(--warning);
   border: 1px solid #f2cf8d;
   font-weight: 600;
-}
-
-.rti-room-pill {
-  font-size: 10px;
-  padding: 0 5px;
-  line-height: 16px;
 }
 
 .rti-stack {

@@ -13,7 +13,6 @@ import {
 import { useImeInput } from "@/shared/hooks/useImeInput";
 import type { RemoteGatewayStatus, RemotePairingOffer } from "@/shared/types/domain";
 import { JoinClusterModal } from "@/features/settings/JoinClusterModal";
-import { SettingsSubpageShell } from "@/features/settings/SettingsSubpageShell";
 import {
   ChevronRightIcon,
   CopyIcon,
@@ -26,8 +25,6 @@ import { formatTimestamp } from "@/shared/utils/formatters";
 
 interface RemoteConnectionCardProps {
   collapsed?: boolean;
-  onToggle?: () => void;
-  onBack?: () => void;
 }
 
 /**
@@ -39,7 +36,6 @@ interface RemoteConnectionCardProps {
  */
 export const RemoteConnectionCard: React.FC<RemoteConnectionCardProps> = ({
   collapsed = false,
-  onBack,
 }) => {
   const { t } = useTranslation(["settings", "common"]);
   const transportMode = useAppStore((s) => s.transportMode);
@@ -375,32 +371,6 @@ export const RemoteConnectionCard: React.FC<RemoteConnectionCardProps> = ({
   const isTunnelRunning = tState === "running";
   const isTunnelTransitioning = tState === "installing" || tState === "starting";
 
-  const statusBadgeClass = isRemote
-    ? connectionStatus === "connected"
-      ? "ok"
-      : connectionStatus === "auth_required" || connectionStatus === "offline"
-        ? "err"
-        : "warn"
-    : isTunnelRunning
-      ? "ok"
-      : isTunnelTransitioning
-        ? "warn"
-        : "";
-
-  const statusLabel = isRemote
-    ? t(`common:remote.status.${connectionStatus}` as never, {
-        defaultValue: connectionStatus,
-      })
-    : isTunnelRunning
-      ? t("settings:remote.tunnelStateRunning")
-      : isTunnelTransitioning
-        ? t(
-            tState === "installing"
-              ? "settings:remote.tunnelStateInstalling"
-              : "settings:remote.tunnelStateStarting"
-          )
-        : t("settings:remote.localModeBadge");
-
   const tunnelPillClass =
     tState === "running"
       ? "ok"
@@ -439,62 +409,6 @@ export const RemoteConnectionCard: React.FC<RemoteConnectionCardProps> = ({
       : isTunnelTransitioning
         ? "is-warn"
         : "is-ok";
-
-  const summaryNodes = (
-    <>
-      <span className={`badge ${statusBadgeClass}`}>{statusLabel}</span>
-      {clusterNodes.length > 0 && (
-        <span className={`badge ${onlineNodeCount > 0 ? "ok" : ""}`}>
-          {t("settings:remote.nodesTitle", { count: clusterNodes.length })}
-        </span>
-      )}
-    </>
-  );
-
-  const topHeaderActions = (
-    <div className="remote-topbar-right">
-      <div className="remote-topbar-status">
-        <span className={`remote-status-dot ${statusDotClass}`} aria-hidden="true" />
-        <span className="remote-topbar-mode">
-          {isRemote ? t("settings:remote.modeRemote") : t("settings:remote.localModeBadge")}
-        </span>
-        {!isRemote && gatewayStatus?.running && (
-          <code className="remote-status-mono">{gatewayStatus.local_url}</code>
-        )}
-        {isRemote && remoteServerUrl && (
-          <code className="remote-status-mono">{remoteServerUrl}</code>
-        )}
-      </div>
-      <div className="remote-topbar-btns">
-        <button type="button" className="btn btn-sm" onClick={openRemoteSetup}>
-          {isRemote
-            ? t("settings:remote.reconfigureBtn")
-            : t("settings:remote.connectRemoteBtn")}
-        </button>
-        {isRemote && remoteServerUrl && (
-          <button
-            type="button"
-            className="btn btn-sm"
-            disabled={testing}
-            onClick={() => void handleTest()}
-          >
-            {testing ? t("common:remote.testingBtn") : t("common:remote.testBtn")}
-          </button>
-        )}
-        {isRemote && (
-          <button
-            type="button"
-            className="btn btn-sm btn-danger-ghost"
-            onClick={() => void handleDisconnect()}
-          >
-            {isTauriRuntime()
-              ? t("common:remote.useLocalCoreBtn")
-              : t("settings:remote.disconnectBtn")}
-          </button>
-        )}
-      </div>
-    </div>
-  );
 
   const flatCardContent = (
     <div className="set2-card">
@@ -1105,20 +1019,6 @@ export const RemoteConnectionCard: React.FC<RemoteConnectionCardProps> = ({
       )}
     </div>
   );
-
-  if (onBack) {
-    return (
-      <SettingsSubpageShell
-        title={t("settings:remote.title")}
-        summary={summaryNodes}
-        actions={topHeaderActions}
-        bare
-        onBack={onBack}
-      >
-        {flatCardContent}
-      </SettingsSubpageShell>
-    );
-  }
 
   return flatCardContent;
 };

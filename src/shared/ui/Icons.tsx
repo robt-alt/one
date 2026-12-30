@@ -1,5 +1,4 @@
 import type React from "react";
-import oneLogo from "@/assets/one-logo.png";
 
 interface IconProps {
   size?: number;
@@ -85,12 +84,6 @@ export const SettingsRailIcon: React.FC<IconProps> = ({ size = 21 }) => (
   </svg>
 );
 
-export const TasksRailIcon: React.FC<IconProps> = ({ size = 20 }) => (
-  <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-    <path d="M22 12h-4l-3 7-6-14-3 7H2" />
-  </svg>
-);
-
 export const BellIcon: React.FC<IconProps> = ({ size = 19, className }) => (
   <svg viewBox="0 0 24 24" width={size} height={size} className={className} fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
@@ -153,15 +146,6 @@ export const CopyIcon: React.FC<IconProps> = ({ size = 12, className }) => (
 export const CheckIcon: React.FC<IconProps> = ({ size = 12, className }) => (
   <svg viewBox="0 0 24 24" width={size} height={size} className={className} fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <polyline points="20 6 9 17 4 12" />
-  </svg>
-);
-
-export const MemoryLayersIcon: React.FC<IconProps> = ({ size = 14, className }) => (
-  <svg viewBox="0 0 24 24" width={size} height={size} className={className} fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <rect x="8" y="2.5" width="8" height="3.5" rx="1" />
-    <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" />
-    <line x1="8.5" y1="11" x2="15.5" y2="11" />
-    <line x1="8.5" y1="15.5" x2="13.5" y2="15.5" />
   </svg>
 );
 
@@ -309,13 +293,6 @@ export const ArrowRightIcon: React.FC<IconProps> = ({ size = 15, className }) =>
   </svg>
 );
 
-export const InboxIcon: React.FC<IconProps> = ({ size = 15, className }) => (
-  <svg viewBox="0 0 24 24" width={size} height={size} className={className} fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <polyline points="22 12 16 12 14 15 10 15 8 12 2 12" />
-    <path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" />
-  </svg>
-);
-
 export const KanbanBoardIcon: React.FC<IconProps> = ({ size = 14, className }) => (
   <svg viewBox="0 0 24 24" width={size} height={size} className={className} fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <rect x="3" y="4" width="5" height="16" rx="1.4" />
@@ -380,15 +357,4 @@ export const BranchIcon: React.FC<IconProps> = ({ size = 14, className }) => (
     <circle cx="18" cy="12" r="2.5" />
     <path d="M6 8.5v7M6 12h9.5" />
   </svg>
-);
-
-export const BrandWatermarkIcon: React.FC = () => (
-  <img
-    src={oneLogo}
-    alt=""
-    width={80}
-    height={80}
-    draggable={false}
-    style={{ borderRadius: 18, filter: "saturate(0.35) opacity(0.62)", boxShadow: "0 4px 16px rgba(15, 23, 42, 0.06)" }}
-  />
 );

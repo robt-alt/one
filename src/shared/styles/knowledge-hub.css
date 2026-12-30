@@ -383,84 +383,6 @@
   padding: 6px 0 16px;
 }
 
-.kb-sb-groups {
-  display: flex;
-  flex-direction: column;
-}
-
-.kb-sb-group {
-  padding: 4px 0 8px;
-}
-
-.kb-sb-group.has-top-divider {
-  margin-top: 2px;
-  padding-top: 10px;
-  border-top: 1px solid #f0f2f5;
-  margin-left: 16px;
-  margin-right: 16px;
-}
-
-.kb-sb-group.has-top-divider .kb-sb-group-head {
-  padding-left: 0;
-  padding-right: 0;
-}
-
-.kb-sb-group.has-top-divider .kb-sb-group-docs {
-  margin-left: -16px;
-  margin-right: -16px;
-}
-
-.kb-sb-group-head {
-  height: 26px;
-  padding: 0 14px 0 16px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-}
-
-.kb-sb-group-toggle {
-  flex: 1;
-  min-width: 0;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  border: none;
-  background: transparent;
-  padding: 0;
-  color: #525866;
-  cursor: pointer;
-  text-align: left;
-}
-
-.kb-sb-group-caret {
-  color: #8f959e;
-  display: inline-flex;
-  align-items: center;
-  flex-shrink: 0;
-}
-
-.kb-sb-group-folder-ico {
-  color: #8f959e;
-  flex-shrink: 0;
-}
-
-.kb-sb-group-name {
-  font-size: 11.5px;
-  font-weight: 600;
-  color: #525866;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.kb-sb-group-ops {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  flex-shrink: 0;
-}
-
 .kb-sb-micro-btn {
   width: 20px;
   height: 20px;
@@ -479,74 +401,6 @@
 .kb-sb-micro-btn:hover {
   background: #eaecef;
   color: #17191c;
-}
-
-.kb-sb-group-docs {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  margin-top: 2px;
-}
-
-.kb-sb-group-empty-btn {
-  margin: 2px 16px;
-  height: 28px;
-  border: 1px dashed #e2e5ea;
-  border-radius: 6px;
-  background: transparent;
-  color: #8f959e;
-  font-size: 11px;
-  cursor: pointer;
-  text-align: left;
-  padding: 0 10px;
-  transition: background 120ms ease, color 120ms ease;
-}
-
-.kb-sb-group-empty-btn:hover {
-  background: #f0f2f5;
-  color: #17191c;
-}
-
-.kb-sb-doc-row {
-  width: calc(100% - 16px);
-  margin: 0 8px;
-  height: 34px;
-  padding-right: 10px;
-  border: none;
-  border-radius: 7px;
-  background: transparent;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  cursor: pointer;
-  text-align: left;
-  transition: background 100ms ease;
-}
-
-.kb-sb-doc-row:hover {
-  background: var(--bg-hover);
-}
-
-.kb-sb-doc-row.is-active {
-  background: var(--bg-row-selected);
-}
-
-.kb-sb-doc-left {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-  flex: 1;
-}
-
-.kb-sb-folder-caret {
-  width: 12px;
-  color: #8f959e;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
 }
 
 .kb-sb-dot {
@@ -571,41 +425,6 @@
 
 .kb-sb-dot.is-neutral {
   background: #8f959e;
-}
-
-.kb-sb-dot-spacer {
-  width: 5.5px;
-  flex-shrink: 0;
-}
-
-.kb-sb-doc-title {
-  font-size: 12px;
-  font-weight: 400;
-  color: #525866;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.kb-sb-doc-row.is-active .kb-sb-doc-title {
-  font-weight: 600;
-  color: #17191c;
-}
-
-.kb-sb-doc-right {
-  font-size: 10.5px;
-  color: #9ca3af;
-  flex-shrink: 0;
-  white-space: nowrap;
-}
-
-.kb-sb-doc-row.is-active .kb-sb-doc-right {
-  color: #525866;
-}
-
-.kb-sb-doc-right.is-amber {
-  color: #b45309 !important;
-  font-weight: 600;
 }
 
 .kb-sb-section-divider {
@@ -773,13 +592,6 @@
   gap: 6px;
   min-width: 0;
   overflow: hidden;
-}
-
-.kb-crumb-proj {
-  font-size: 12px;
-  color: #8f959e;
-  white-space: nowrap;
-  flex-shrink: 0;
 }
 
 .kb-crumb-seg {
@@ -2270,57 +2082,6 @@
 }
 
 /* ---------- Empty State ---------- */
-
-.kb-empty-stage {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-height: 0;
-}
-
-.kb-empty-center {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: 40px 24px;
-  text-align: center;
-  max-width: 440px;
-  margin: 0 auto;
-}
-
-.kb-empty-ico {
-  width: 48px;
-  height: 48px;
-  border-radius: 12px;
-  background: #f4f6fa;
-  color: #525866;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  margin-bottom: 14px;
-}
-
-.kb-empty-center h2 {
-  margin: 0 0 8px;
-  font-size: 16px;
-  font-weight: 600;
-  color: #17191c;
-}
-
-.kb-empty-center p {
-  margin: 0 0 18px;
-  font-size: 12.5px;
-  color: #8f959e;
-  line-height: 1.55;
-}
-
-.kb-empty-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-}
 
 /* ---------- 06-C Agent Experience Library (840px Editorial Stream) ---------- */
 

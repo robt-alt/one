@@ -416,87 +416,6 @@
 }
 
 /* --- 01-E Header Row 2: 3 Underline Tabs --- */
-.tr-header-tabs-row {
-  padding: 0 22px;
-  height: 38px;
-  border-bottom: 1px solid var(--border-hairline);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-shrink: 0;
-}
-
-.tr-tabs-left {
-  display: inline-flex;
-  align-items: center;
-  gap: 24px;
-  height: 100%;
-}
-
-.tr-tab-btn {
-  position: relative;
-  height: 100%;
-  border: none;
-  background: transparent;
-  padding: 0;
-  font-family: inherit;
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--text-sub);
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-}
-
-.tr-tab-btn:hover {
-  color: var(--text-main);
-}
-
-.tr-tab-btn.active {
-  color: var(--text-main);
-  font-weight: 600;
-}
-
-.tr-tab-btn.active::after {
-  content: "";
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: -1px;
-  height: 2px;
-  border-radius: 1px;
-  background: var(--text-main);
-}
-
-.tr-tabs-right {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.tr-tabs-summary {
-  font-size: 11.5px;
-  color: var(--text-muted);
-}
-
-.tr-reopen-sidebar-btn {
-  height: 25px;
-  padding: 0 9px;
-  border-radius: 6px;
-  border: 1px solid var(--border);
-  background: var(--bg-side);
-  color: var(--primary);
-  font-family: inherit;
-  font-size: 11.5px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.tr-reopen-sidebar-btn:hover {
-  background: var(--bg-primary-tint);
-  border-color: var(--border-primary-soft);
-}
 
 .tr-main-body {
   flex: 1;
@@ -772,11 +691,6 @@
   align-items: center;
   gap: 10px;
   padding: 2px 4px;
-}
-
-.tr-quick-extend-label {
-  font-size: 11.5px;
-  color: var(--text-faint);
 }
 
 .tr-quick-extend-btn {
@@ -1845,18 +1759,6 @@
   padding: 4px 0 2px;
 }
 
-.tr-reopen-sidebar-btn.is-urgent {
-  border-color: #f5d08a;
-  background: #fffbeb;
-  color: var(--warning);
-  font-weight: 600;
-}
-
-.tr-reopen-sidebar-btn.is-open {
-  background: var(--bg-subtle);
-  color: var(--text-main);
-}
-
 /* Alignment Items Section (01-G collapsed <-> 01-H expanded) */
 .tr-align-section {
   display: flex;
@@ -2244,38 +2146,6 @@
   min-width: 220px;
 }
 
-.tr-composer-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.tr-composer-mode-pill {
-  height: 24px;
-  padding: 0 8px;
-  border: none;
-  border-radius: 6px;
-  background: #f3f4f6;
-  color: #374151;
-  font-family: inherit;
-  font-size: 11.5px;
-  font-weight: 600;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  cursor: pointer;
-}
-
-.tr-composer-mode-pill:hover {
-  background: var(--bg-active);
-}
-
-.tr-composer-switch-hint {
-  font-size: 11px;
-  color: #9ca3af;
-}
-
 .tr-composer-input {
   width: 100%;
   border: none;
@@ -2509,141 +2379,6 @@
 /* ============================================================================
  * Branch Split Modal (`拆分分支`)
  * ========================================================================== */
-
-.tr-split-modal {
-  width: min(560px, calc(100vw - 40px));
-  max-height: calc(100vh - 64px);
-  padding: 0;
-  border-radius: 14px;
-  border: 1px solid #dce0e6;
-  background: var(--bg-canvas);
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-
-.tr-split-modal-head {
-  padding: 18px 20px 14px 24px;
-  border-bottom: 1px solid var(--border-row);
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.tr-split-modal-head h3 {
-  margin: 0;
-  font-size: 15.5px;
-  font-weight: 600;
-  color: var(--text-main);
-}
-
-.tr-split-modal-head p {
-  margin: 3px 0 0;
-  font-size: 12px;
-  color: var(--text-muted);
-}
-
-.tr-split-modal-body {
-  padding: 16px 24px;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 13px;
-}
-
-.tr-field {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--text-sub);
-}
-
-.tr-field-row-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.tr-inline-mode-tabs {
-  width: 196px;
-}
-
-.tr-split-agent-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 7px;
-  max-height: 160px;
-  overflow-y: auto;
-}
-
-.tr-split-agent-card {
-  padding: 7px 9px;
-  border-radius: 8px;
-  border: 1px solid var(--border);
-  background: var(--bg-canvas);
-  font-family: inherit;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  cursor: pointer;
-  text-align: left;
-}
-
-.tr-split-agent-card:hover {
-  background: var(--bg-side);
-}
-
-.tr-split-agent-card.active {
-  border-color: var(--primary);
-  background: var(--bg-primary-tint);
-}
-
-.tr-split-agent-text {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.tr-split-agent-name {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-main);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.tr-split-agent-sub {
-  font-size: 10.5px;
-  color: var(--text-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.tr-split-spawn-box {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-}
-
-.tr-split-two-col {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
-}
-
-.tr-split-modal-foot {
-  padding: 13px 24px;
-  border-top: 1px solid var(--border-row);
-  display: flex;
-  justify-content: flex-end;
-  gap: 9px;
-}
 
 /* ============================================================================
  * 01-D · Full-Page L2 Team Observability (Dot-Grid Canvas + 488px Inspector)
@@ -3110,15 +2845,13 @@
   flex-shrink: 0;
 }
 
-.obs-node-av .avatar,
-.obs-node-av .agent-avatar {
+.obs-node-av .avatar {
   width: 18px;
   height: 18px;
   font-size: 10px;
 }
 
-.obs-insp-av .avatar,
-.obs-insp-av .agent-avatar {
+.obs-insp-av .avatar {
   width: 22px;
   height: 22px;
   font-size: 12px;
@@ -3393,11 +3126,6 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
-}
-
-.obs-stack-ico {
-  font-size: 12px;
-  color: var(--primary);
 }
 
 .obs-subhuddle-name {
@@ -5159,22 +4887,6 @@
 .tr-node-card.is-human-owner {
   border-color: #d4dce7;
   background: #fafbfd;
-}
-
-.tr-split-human-box {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.tr-split-human-hint {
-  margin: 0;
-  font-size: 11.5px;
-  line-height: 1.5;
-  color: var(--text-sub);
-  padding: 7px 10px;
-  border-radius: 7px;
-  background: var(--bg-subtle);
 }
 
 @media (max-width: 1120px) {

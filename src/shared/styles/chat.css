@@ -527,14 +527,6 @@
   overflow-y: auto;
 }
 
-.stream-activity-tag {
-  font-size: 11.5px;
-  color: var(--text-sub);
-  background: var(--bg-side);
-  padding: 1px 8px;
-  border-radius: 999px;
-}
-
 @keyframes streamBlink {
   0%,
   100% {
@@ -2659,9 +2651,6 @@ div.trace-step-row {
   flex-shrink: 0;
 }
 
-
-
-
 /* ==================== Token / Cache / Session Usage Telemetry ==================== */
 
 .usage-meta-pill {
@@ -3052,7 +3041,6 @@ div.trace-step-row {
   font-weight: 600;
   color: var(--text-sub);
 }
-
 
 /* ============================================================================
  * Step 2 · 04 Chat De-Engineered Header, My Chief Mode & Activity Pulse Dock
@@ -3881,7 +3869,6 @@ div.trace-step-row {
     box-shadow: var(--shadow-lg);
   }
 }
-
 
 /* ============================================================================
  * 04-D Universal Workbench Home + 04-E Floating Card Composer + Minimal List

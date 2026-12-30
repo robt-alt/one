@@ -54,22 +54,6 @@
   background: var(--bg-active);
 }
 
-.role-lead-corner-badge {
-  position: absolute;
-  bottom: -4px;
-  left: 50%;
-  transform: translateX(-50%);
-  padding: 1px 5px;
-  border-radius: 999px;
-  font-size: 9.5px;
-  font-weight: 600;
-  line-height: 1.3;
-  color: #92400e;
-  background: #fef3c7;
-  border: 1px solid #fcd34d;
-  white-space: nowrap;
-}
-
 /* Sidebar nested Role Huddle rows (`└─` elbow under parent room) */
 .ws-room-cluster {
   position: relative;
@@ -647,44 +631,6 @@
   border: 1px solid rgba(79, 70, 229, 0.22);
   white-space: nowrap;
   cursor: help;
-}
-
-/* Main-group header Huddle History pill */
-.chat-huddle-history-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-
-.chat-huddle-history-btn.is-active {
-  background: var(--bg-active);
-  border-color: rgba(20, 86, 240, 0.32);
-  color: var(--primary);
-}
-
-.chat-huddle-history-btn.has-awaiting_human {
-  border-color: rgba(245, 158, 11, 0.45);
-  background: rgba(245, 158, 11, 0.07);
-  color: #b45309;
-}
-
-.chat-huddle-history-count {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 17px;
-  height: 17px;
-  padding: 0 5px;
-  border-radius: 999px;
-  background: var(--bg-subtle);
-  color: var(--text-sub);
-  font-size: 11px;
-  font-weight: 600;
-}
-
-.chat-huddle-history-btn.is-active .chat-huddle-history-count {
-  background: rgba(20, 86, 240, 0.12);
-  color: var(--primary);
 }
 
 /* Main-group Huddle History tab inside RoomMemoryDrawer */

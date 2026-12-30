@@ -412,55 +412,6 @@
   word-break: break-all;
 }
 
-/* Settings Remote Connection Page (Full-Width Stacked Cards — Zero Card-in-Card Nesting) */
-.settings-subpage-stack,
-.remote-sections-stack {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.remote-topbar-right {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.remote-topbar-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 4px 10px;
-  border-radius: 999px;
-  background: var(--bg-side);
-  border: 1px solid var(--border);
-  font-size: 12px;
-}
-
-.remote-topbar-mode {
-  color: var(--text-main);
-  font-weight: 500;
-  white-space: nowrap;
-}
-
-.remote-topbar-btns {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.remote-status-mono {
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  color: var(--text-sub);
-  max-width: 240px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .remote-status-dot {
   width: 7px;
   height: 7px;
@@ -482,125 +433,6 @@
 .remote-status-dot.is-err {
   background: var(--danger);
   box-shadow: 0 0 0 3px rgba(216, 57, 49, 0.14);
-}
-
-.remote-section-card {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.remote-section-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 14px;
-  flex-wrap: wrap;
-}
-
-.remote-hero-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 24px;
-}
-
-.remote-hero-main {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  flex: 1;
-  min-width: 0;
-}
-
-.remote-hero-side {
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-}
-
-.remote-hero-cta-group {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.remote-hero-primary-btn {
-  height: 38px;
-  padding: 0 18px;
-  border-radius: 9px;
-  font-size: 13.5px;
-  font-weight: 600;
-}
-
-.remote-panel-title-group {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-  min-width: 0;
-  flex: 1;
-}
-
-.remote-panel-icon {
-  width: 38px;
-  height: 38px;
-  border-radius: 10px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  margin-top: 1px;
-}
-
-.remote-panel-icon.is-blue {
-  background: #eef4ff;
-  color: var(--primary);
-}
-
-.remote-panel-icon.is-teal {
-  background: #edf9f2;
-  color: var(--success);
-}
-
-.remote-panel-icon.is-slate {
-  background: #f1f3f7;
-  color: #4b5563;
-}
-
-.remote-panel-title-text {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-  flex: 1;
-}
-
-.remote-panel-title-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.remote-panel-title-row.is-inline {
-  justify-content: flex-start;
-}
-
-.remote-section-title {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--text-main);
-  line-height: 1.35;
-}
-
-.remote-section-desc {
-  font-size: 12.5px;
-  line-height: 1.5;
-  color: var(--text-sub);
 }
 
 .remote-entry-actions {
@@ -690,50 +522,6 @@
   color: var(--text-sub);
 }
 
-.remote-nodes-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
-  gap: 10px;
-}
-
-.remote-devices-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
-  gap: 10px;
-}
-
-.remote-node-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 12px 14px;
-  border-radius: 10px;
-  background: var(--bg-side);
-  border: 1px solid #eceef2;
-  transition: border-color 0.14s ease, background 0.14s ease;
-}
-
-.remote-node-row:hover {
-  border-color: var(--border-strong);
-  background: #fff;
-}
-
-.remote-node-main {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 0;
-  flex: 1;
-}
-
-.remote-node-name-row {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  flex-wrap: wrap;
-}
-
 .remote-node-dot {
   width: 7px;
   height: 7px;
@@ -751,70 +539,10 @@
   background: var(--text-muted);
 }
 
-.remote-node-name {
-  font-size: 13.5px;
-  font-weight: 600;
-  color: var(--text-main);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.remote-node-chips {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.remote-node-arch-tag {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--text-muted);
-  padding: 1px 7px;
-  border-radius: 5px;
-  background: #fff;
-  border: 1px solid var(--border);
-}
-
-.remote-node-provider-chip {
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--text-sub);
-  padding: 1px 7px;
-  border-radius: 5px;
-  background: rgba(20, 86, 240, 0.06);
-}
-
-.remote-node-join-block {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  padding: 11px 13px;
-  border-radius: 10px;
-  background: #f5f9ff;
-  border: 1px solid #dbe8ff;
-}
-
-.remote-node-join-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
-}
-
 .remote-node-join-hint {
   font-size: 12px;
   line-height: 1.45;
   color: var(--text-sub);
-}
-
-.remote-cluster-head-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  flex-shrink: 0;
 }
 
 /* Beginner 2-Step Invite Card */
@@ -1009,84 +737,6 @@
   margin-bottom: 4px;
 }
 
-.remote-devices-empty {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-  font-size: 12.5px;
-  color: var(--text-muted);
-  padding: 14px 16px;
-  border-radius: 10px;
-  background: #fafbfc;
-  border: 1px dashed var(--border);
-}
-
-.remote-device-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 10px 12px;
-  border-radius: 10px;
-  background: var(--bg-side);
-  border: 1px solid #eceef2;
-  transition: border-color 0.14s ease, background 0.14s ease;
-}
-
-.remote-device-row:hover {
-  border-color: var(--border-strong);
-  background: #fff;
-}
-
-.remote-device-left {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-  flex: 1;
-}
-
-.remote-device-icon {
-  width: 30px;
-  height: 30px;
-  border-radius: 8px;
-  background: #fff;
-  border: 1px solid var(--border);
-  color: var(--text-sub);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-
-.remote-device-info {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.remote-device-name {
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--text-main);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.remote-device-time {
-  font-size: 11.5px;
-  color: var(--text-muted);
-}
-
-.remote-tunnel-hero-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
 .remote-tunnel-status-box {
   display: flex;
   align-items: center;
@@ -1152,43 +802,6 @@
   color: var(--text-sub);
 }
 
-/* Collapsible Fixed Domain Drawer (Full-Width, 2-Col Form on Desktop) */
-.remote-advanced-box {
-  border: 1px solid #eef1f5;
-  border-radius: 10px;
-  background: #fafbfc;
-  overflow: hidden;
-}
-
-.remote-advanced-toggle {
-  width: 100%;
-  border: none;
-  background: transparent;
-  padding: 10px 13px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-family: inherit;
-  font-size: 12.5px;
-  font-weight: 500;
-  color: var(--text-sub);
-  cursor: pointer;
-  transition: background 0.12s ease, color 0.12s ease;
-}
-
-.remote-advanced-toggle:hover {
-  background: rgba(15, 23, 42, 0.03);
-  color: var(--text-main);
-}
-
-.remote-advanced-toggle-left {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
 .remote-advanced-chevron {
   color: var(--text-muted);
   flex-shrink: 0;
@@ -1198,15 +811,6 @@
 .remote-advanced-chevron.is-open {
   transform: rotate(90deg);
   color: var(--primary);
-}
-
-.remote-advanced-form {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 13px 14px 14px;
-  border-top: 1px solid #eef1f5;
-  background: #fff;
 }
 
 .remote-advanced-grid {
@@ -1825,33 +1429,12 @@ html[data-kb-open="true"] .mobile-space-fab {
   }
 
   .mobile-shell .card-grid,
-  .mobile-shell .remote-nodes-grid,
-  .mobile-shell .remote-devices-grid,
   .mobile-shell .remote-advanced-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .mobile-shell .remote-hero-row {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 14px;
-  }
-
-  .mobile-shell .remote-hero-side {
-    justify-content: flex-start;
-  }
-
   .mobile-shell .remote-qr-pedestal {
     width: 100%;
-  }
-
-  .mobile-shell .remote-topbar-right {
-    width: 100%;
-    justify-content: space-between;
-  }
-
-  .mobile-shell .remote-topbar-status {
-    max-width: 100%;
   }
 
   .field-row {
@@ -1898,7 +1481,6 @@ html[data-kb-open="true"] .mobile-space-fab {
     overflow: hidden;
   }
 
-  .mobile-shell .wk-hub-list-col,
   .mobile-shell .wk-hub-detail-col {
     width: 100%;
     max-width: none;
@@ -1921,15 +1503,6 @@ html[data-kb-open="true"] .mobile-space-fab {
     padding: 8px 11px 9px;
     border-radius: 12px;
     gap: 6px;
-  }
-
-  .mobile-shell .wk-float-steps {
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-
-  .mobile-shell .wk-float-steps::-webkit-scrollbar {
-    display: none;
   }
 
   /* Task center button & popover inside mobile header */

@@ -322,92 +322,12 @@
   margin: 8px 6px;
 }
 
-.tm-sidenav-team-block {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.tm-sidenav-fold-btn {
-  width: 20px;
-  height: 24px;
-  border: none;
-  background: transparent;
-  color: var(--text-muted);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  flex-shrink: 0;
-}
-
 .tm-fold-chev {
   transition: transform 150ms var(--ease-out-expo);
 }
 
 .tm-fold-chev.is-open {
   transform: rotate(90deg);
-}
-
-.tm-sidenav-team-trigger {
-  flex: 1;
-  min-width: 0;
-  height: 100%;
-  border: none;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  padding: 0 3px 0 0;
-  cursor: pointer;
-  text-align: left;
-}
-
-.tm-sidenav-member-list {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding-left: 16px;
-}
-
-.tm-sidenav-member-row {
-  width: 100%;
-  height: 28px;
-  padding: 0 8px;
-  border: none;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text-sub);
-  font-family: inherit;
-  font-size: 12px;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  cursor: pointer;
-  text-align: left;
-}
-
-.tm-sidenav-member-row:hover {
-  background: var(--bg-hover);
-  color: var(--text-main);
-}
-
-.tm-mini-human-avatar {
-  position: relative;
-  width: 19px;
-  height: 19px;
-  border-radius: 999px;
-  background: #eaecef;
-  color: #374151;
-  font-size: 10px;
-  font-weight: 600;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
 }
 
 .tm-avatar-online-dot {
@@ -429,13 +349,6 @@
   width: 7px;
   height: 7px;
   box-shadow: 0 0 0 2px var(--bg-canvas);
-}
-
-.tm-sidenav-member-role {
-  font-size: 11px;
-  color: var(--text-muted);
-  white-space: nowrap;
-  flex-shrink: 0;
 }
 
 /* ============================================================================
@@ -576,20 +489,6 @@
   border-color: var(--btn-primary-hover);
 }
 
-.tm-btn-outline-dark {
-  height: 34px !important;
-  padding: 0 14px !important;
-  border-radius: 7px !important;
-  border: 1.15px solid var(--text-main) !important;
-  color: var(--text-main) !important;
-  font-size: 12.5px !important;
-  font-weight: 600 !important;
-}
-
-.tm-btn-outline-dark:hover {
-  background: var(--bg-hover) !important;
-}
-
 .tm-topbar-left {
   display: flex;
   align-items: center;
@@ -612,17 +511,6 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.tm-topbar-right {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-}
-
-.tm-topbar-right .btn-sm {
-  height: 30px;
 }
 
 .tm-filter-tabs {
@@ -982,20 +870,6 @@
   flex: 1;
 }
 
-.tm-chief-avatar-lg {
-  width: 44px;
-  height: 44px;
-  border-radius: 10px;
-  background: var(--btn-primary-bg);
-  color: var(--btn-primary-text);
-  font-size: 16px;
-  font-weight: 700;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-
 .tm-chief-copy {
   min-width: 0;
   display: flex;
@@ -1300,21 +1174,6 @@
   color: var(--text-faint);
 }
 
-.tm-squad-running-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--primary);
-  white-space: nowrap;
-}
-
-.tm-squad-idle-tag {
-  font-size: 12px;
-  color: var(--text-faint);
-}
-
 .tm-squad-desc {
   margin: 0;
   font-size: 12px;
@@ -1350,11 +1209,6 @@
 .tm-member-pill.is-clickable:hover {
   border-color: var(--border-strong);
   background: var(--bg-hover);
-}
-
-.tm-member-pill-ico {
-  font-size: 11px;
-  font-weight: 600;
 }
 
 .tm-borrow-mini {
@@ -1846,12 +1700,6 @@
   line-height: 1.55;
 }
 
-.tm-empty-actions {
-  margin-top: 6px;
-  display: inline-flex;
-  gap: 8px;
-}
-
 /* ============================================================================
  * 03-C · Human Teams Cards & Bottom Bridge Banner
  * ========================================================================== */
@@ -1890,37 +1738,6 @@
 .tm-human-shared-label {
   font-size: 11px;
   color: var(--text-faint);
-}
-
-.tm-bridge-banner {
-  min-height: 52px;
-  padding: 10px 18px;
-  border-radius: 10px;
-  border: 1px solid #e6e9ef;
-  background: #f8f9fb;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
-.tm-bridge-left {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  font-size: 12px;
-  color: var(--text-sub);
-}
-
-.tm-bridge-left strong {
-  color: var(--text-main);
-}
-
-.tm-bridge-warn {
-  color: var(--warning);
-  font-weight: 600;
 }
 
 /* ============================================================================
@@ -2432,12 +2249,6 @@
   line-height: 1.5;
 }
 
-.tm-input-stack {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
 .tm-split-right-body .field input.tm-input-primary {
   height: 34px;
   padding: 0 12px;
@@ -2935,42 +2746,6 @@
   font-size: 11px;
   font-weight: 400;
   color: var(--text-faint);
-}
-
-.tm-plugin-pills {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.tm-plugin-pill {
-  position: relative;
-  height: 30px;
-  padding: 0 11px 0 10px;
-  border-radius: 7px;
-  border: 1px solid var(--border-hairline);
-  background: var(--bg-canvas);
-  color: var(--text-muted);
-  font-size: 11.5px;
-  font-weight: 400;
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  cursor: pointer;
-  user-select: none;
-  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
-}
-
-.tm-plugin-pill:hover {
-  border-color: var(--border-strong);
-}
-
-.tm-plugin-pill.is-on {
-  background: #f8fafc;
-  border-color: var(--border-strong);
-  color: var(--text-main);
-  font-weight: 600;
 }
 
 /* 03-G Section 4: frameless share policy section (zero nested grey box!) */
@@ -4112,31 +3887,4 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-}
-
-.tm-offer-row {
-  padding: 10px;
-  border-radius: 9px;
-  border: 1px solid var(--border);
-  background: var(--bg-side);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.tm-offer-row-top {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.tm-offer-row-top input {
-  flex: 1;
-  min-width: 0;
-}
-
-.tm-offer-row-checks {
-  display: flex;
-  align-items: center;
-  gap: 16px;
 }

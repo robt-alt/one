@@ -4,13 +4,10 @@ import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
 import { ipc } from "@/shared/api/ipcClient";
 import type { StorageReport } from "@/shared/types/domain";
-import { SettingsSubpageShell } from "@/features/settings/SettingsSubpageShell";
 import { formatFileSize, formatFullDateTime } from "@/shared/utils/formatters";
 
 interface StorageMaintenanceCardProps {
   collapsed?: boolean;
-  onToggle?: () => void;
-  onBack?: () => void;
 }
 
 const CATEGORY_COLORS: Record<string, string> = {
@@ -27,10 +24,6 @@ let cachedStorageReport: StorageReport | null = null;
 let cachedStorageReportAt = 0;
 let storageReportInFlight: Promise<StorageReport> | null = null;
 
-export function getCachedStorageReport(): StorageReport | null {
-  return cachedStorageReport;
-}
-
 function displayBytes(bytes?: number): string {
   return formatFileSize(bytes) || "0 B";
 }
@@ -42,7 +35,6 @@ function displayBytes(bytes?: number): string {
  */
 export const StorageMaintenanceCard: React.FC<StorageMaintenanceCardProps> = ({
   collapsed = false,
-  onBack,
 }) => {
   const { t } = useTranslation(["settings", "common"]);
   const settings = useAppStore((s) => s.settings);
@@ -153,21 +145,6 @@ export const StorageMaintenanceCard: React.FC<StorageMaintenanceCardProps> = ({
         } as never)
       )
     : "";
-
-  const headerSummary = isRunning ? (
-    <span className="badge primary">
-      {t("settings:storage.cleaningBtn")} {progressPct}%
-    </span>
-  ) : report ? (
-    <>
-      <span className="badge">{displayBytes(totalBytes)}</span>
-      <span className={`badge ${reclaimableBytes > 0 ? "warn" : "ok"}`}>
-        {reclaimableBytes > 0
-          ? t("settings:storage.summaryReclaimable", { size: displayBytes(reclaimableBytes) })
-          : t("settings:storage.nothingToClean")}
-      </span>
-    </>
-  ) : null;
 
   const headerActions = (
     <>
@@ -362,20 +339,6 @@ export const StorageMaintenanceCard: React.FC<StorageMaintenanceCardProps> = ({
       </div>
     </>
   );
-
-  if (onBack) {
-    return (
-      <SettingsSubpageShell
-        title={t("settings:storage.title")}
-        subtitle={t("settings:storage.subtitle")}
-        summary={headerSummary}
-        actions={headerActions}
-        onBack={onBack}
-      >
-        {bodyContent}
-      </SettingsSubpageShell>
-    );
-  }
 
   return (
     <div className="set2-card">

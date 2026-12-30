@@ -135,7 +135,7 @@
 }
 
 /* 1. Shell-Level Automatic View Transitions (applies to ALL current & future pages) */
-.main-stage > :not(.side-reopen-btn),
+.main-stage > *,
 .chief-home-stage,
 .messages-inner,
 .one-view-enter {
@@ -201,8 +201,7 @@
   animation: onePopoverUp var(--dur-fast) var(--ease-out-expo);
 }
 
-.chief-details-panel,
-.one-accordion-down {
+.chief-details-panel {
   animation: oneAccordionDown 180ms var(--ease-out-expo);
 }
 
@@ -219,7 +218,6 @@
 .rail-btn,
 .topbar-nav-btn,
 .topbar-search-btn,
-.side-reopen-btn,
 .side-header-pin-btn,
 .chat-v2-pill-btn,
 .chat-v2-icon-btn,
@@ -231,8 +229,6 @@
 .tkc-cta-btn,
 .tkc-sec-btn,
 .tkc-meta-pill,
-.tkc-lead-pill,
-.tkc-stage-pill,
 .tkc-cite-btn,
 .tkc-tool-icon-btn,
 .tm-hdr-btn {
@@ -250,7 +246,6 @@
 .icon-only-btn:active:not(:disabled),
 .rail-btn:active:not(:disabled),
 .topbar-nav-btn:active:not(:disabled),
-.side-reopen-btn:active:not(:disabled),
 .side-header-pin-btn:active:not(:disabled),
 .chat-v2-pill-btn:active:not(:disabled),
 .chat-v2-icon-btn:active:not(:disabled),
@@ -270,10 +265,8 @@
 .chief-briefing-row,
 .msg-room-doc-card,
 .ws-room-v2,
-.rail-flyout-nav-item,
 .apps-card,
 .apps-detected-card,
-.kb-exp-card,
 .tk-card,
 .tk-list-row,
 .tk-sidenav-row,
@@ -282,8 +275,7 @@
 .tm-dashed-card,
 .tm-sidenav-row,
 .tm-cli-pill,
-.tm-discover-card,
-.tm-channel-row {
+.tm-discover-card {
   transition:
     background var(--dur-micro) var(--ease-standard),
     border-color var(--dur-micro) var(--ease-standard),
@@ -299,14 +291,13 @@
 
 .chief-briefing-row:active,
 .ws-room-v2:active,
-.rail-flyout-nav-item:active,
 .tk-sidenav-row:active {
   transform: scale(0.992);
 }
 
 /* 5. Respect System Reduced-Motion Accessibility Preference */
 @media (prefers-reduced-motion: reduce) {
-  .main-stage > :not(.side-reopen-btn),
+  .main-stage > *,
   .chief-home-stage,
   .messages-inner,
   .one-view-enter,
@@ -329,7 +320,6 @@
   .chief-doc-popover,
   .one-popover-up,
   .chief-details-panel,
-  .one-accordion-down,
   .toast {
     animation: none !important;
   }
