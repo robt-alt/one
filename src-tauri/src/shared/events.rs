@@ -15,6 +15,7 @@ use crate::domain::{
     room_doc::RoomDoc,
     runtime_interaction::RuntimeInteractionRequest,
     settings::AppSettings,
+    space::{Space, SpaceSummary},
     updater::AppUpdateState,
     work::WorkOrder,
     workspace::Workspace,
@@ -113,6 +114,12 @@ pub enum DomainEvent {
 
     #[serde(rename = "settings_changed")]
     SettingsChanged { settings: AppSettings },
+
+    #[serde(rename = "spaces_changed")]
+    SpacesChanged {
+        spaces: Vec<Space>,
+        space_summaries: Vec<SpaceSummary>,
+    },
 
     #[serde(rename = "workspaces_changed")]
     WorkspacesChanged { workspaces: Vec<Workspace> },

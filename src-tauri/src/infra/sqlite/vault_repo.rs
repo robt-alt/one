@@ -50,6 +50,78 @@ impl VaultRepo {
 
     // ---- Memories ----
 
+    fn resolve_space_for_root_ws(&self, root_workspace_id: &str) -> String {
+        let root_ws = root_workspace_id.trim();
+        if !root_ws.is_empty() {
+            let conn = self.db.lock();
+            if let Ok(Some(sid)) = conn
+                .query_row(
+                    "SELECT space_id FROM workspaces WHERE id = ?1",
+                    params![root_ws],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()
+            {
+                let clean = sid.trim();
+                if !clean.is_empty() {
+                    return clean.to_string();
+                }
+            }
+        }
+        self.db.active_space_id()
+    }
+
+    pub fn list_memories_in_space(
+        &self,
+        space_id: &str,
+        scope: Option<&str>,
+        agent_id: Option<&str>,
+        only_enabled: bool,
+    ) -> AppResult<Vec<Memory>> {
+        let sid = space_id.trim();
+        let mut clauses: Vec<String> = vec![
+            "status != 'dismissed'".to_string(),
+            "(scope = 'agent' OR space_id = ? OR root_workspace_id IN (SELECT id FROM workspaces WHERE space_id = ?))".to_string(),
+        ];
+        let mut values: Vec<rusqlite::types::Value> = vec![
+            sid.to_string().into(),
+            sid.to_string().into(),
+        ];
+
+        if only_enabled {
+            clauses.push("enabled = 1".to_string());
+            clauses.push("status = 'approved'".to_string());
+        }
+        if let Some(s) = scope {
+            clauses.push("scope = ?".to_string());
+            values.push(s.to_string().into());
+        }
+        if let Some(aid) = agent_id {
+            clauses.push("agent_id = ?".to_string());
+            values.push(aid.to_string().into());
+        }
+        let where_sql = format!("WHERE {}", clauses.join(" AND "));
+        let sql = format!(
+            "SELECT * FROM memories {where_sql} ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END, updated_at DESC"
+        );
+        let conn = self.db.lock();
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt
+            .query_map(rusqlite::params_from_iter(values), Database::decode_memory)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn list_memories_active_space(
+        &self,
+        scope: Option<&str>,
+        agent_id: Option<&str>,
+        only_enabled: bool,
+    ) -> AppResult<Vec<Memory>> {
+        let active_space = self.db.active_space_id();
+        self.list_memories_in_space(&active_space, scope, agent_id, only_enabled)
+    }
+
     /// List non-dismissed memories by default (or filter explicitly by scope / agent).
     pub fn list_memories(
         &self,
@@ -85,14 +157,16 @@ impl VaultRepo {
     }
 
     /// Strict runtime injection query: ONLY returns `status = 'approved' AND enabled = 1`
-    /// memories matching Global + Current Root Project (`root_workspace_id`) + Current Agent.
-    /// Pending and dismissed candidates NEVER leak into agent prompts.
+    /// memories matching Space-Wide Global (`space_id = space_of(root_workspace_id)`) +
+    /// Current Root Project (`root_workspace_id`) + Current Shared Agent (`scope = 'agent'`).
+    /// Pending, dismissed, and other-space memories NEVER leak into agent prompts.
     pub fn list_applicable_memories(
         &self,
         agent_id: &str,
         root_workspace_id: &str,
     ) -> AppResult<Vec<Memory>> {
         let root_ws = root_workspace_id.trim();
+        let space_id = self.resolve_space_for_root_ws(root_ws);
         let conn = self.db.lock();
         let mut stmt = conn.prepare(
             r#"
@@ -100,7 +174,7 @@ impl VaultRepo {
             WHERE enabled = 1
               AND status = 'approved'
               AND (
-                scope = 'global'
+                (scope = 'global' AND space_id = ?3)
                 OR (scope = 'project' AND ?2 != '' AND root_workspace_id = ?2)
                 OR (scope = 'agent' AND agent_id = ?1)
               )
@@ -112,13 +186,13 @@ impl VaultRepo {
             "#,
         )?;
         let rows = stmt
-            .query_map(params![agent_id, root_ws], Database::decode_memory)?
+            .query_map(params![agent_id, root_ws, space_id], Database::decode_memory)?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
     }
 
     /// Load the full dedup & blacklist comparison pool (`approved` + `pending` + `dismissed`)
-    /// across Global, the given `root_workspace_id`, and (optionally) a target agent's personal rules.
+    /// across this Space's Global rules, the given `root_workspace_id`, and a target agent's personal rules.
     pub fn list_dedup_pool(&self, root_workspace_id: &str) -> AppResult<Vec<Memory>> {
         self.list_dedup_pool_with_agent(root_workspace_id, None)
     }
@@ -130,38 +204,40 @@ impl VaultRepo {
     ) -> AppResult<Vec<Memory>> {
         let root_ws = root_workspace_id.trim();
         let target_aid = target_agent_id.map(str::trim).unwrap_or("");
+        let space_id = self.resolve_space_for_root_ws(root_ws);
         let conn = self.db.lock();
         let mut stmt = conn.prepare(
             r#"
             SELECT * FROM memories
-            WHERE scope = 'global'
+            WHERE (scope = 'global' AND space_id = ?3)
                OR (scope = 'project' AND ?1 != '' AND root_workspace_id = ?1)
-               OR (scope = 'project' AND ?1 = '' AND root_workspace_id = '')
+               OR (scope = 'project' AND ?1 = '' AND root_workspace_id = '' AND space_id = ?3)
                OR (scope = 'agent' AND ?2 != '' AND agent_id = ?2)
             ORDER BY updated_at DESC
             LIMIT 200
             "#,
         )?;
         let rows = stmt
-            .query_map(params![root_ws, target_aid], Database::decode_memory)?
+            .query_map(params![root_ws, target_aid, space_id], Database::decode_memory)?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
     }
 
-    /// Fetch up to `limit` titles of existing active (`approved` + `pending`) memories in Global
-    /// and the current root project to guide Layer-1 Prompt deduplication.
+    /// Fetch up to `limit` titles of existing active (`approved` + `pending`) memories in this
+    /// Space's Global pool and the current root project to guide Layer-1 Prompt deduplication.
     pub fn list_top_existing_titles(
         &self,
         root_workspace_id: &str,
         limit: usize,
     ) -> AppResult<Vec<String>> {
         let root_ws = root_workspace_id.trim();
+        let space_id = self.resolve_space_for_root_ws(root_ws);
         let conn = self.db.lock();
         let mut stmt = conn.prepare(
             r#"
             SELECT title FROM memories
             WHERE status IN ('approved', 'pending')
-              AND (scope = 'global' OR (?1 != '' AND root_workspace_id = ?1))
+              AND ((scope = 'global' AND space_id = ?3) OR (?1 != '' AND root_workspace_id = ?1))
             ORDER BY CASE WHEN root_workspace_id = ?1 THEN 0 ELSE 1 END,
                      evidence_count DESC,
                      updated_at DESC
@@ -169,7 +245,7 @@ impl VaultRepo {
             "#,
         )?;
         let rows = stmt
-            .query_map(params![root_ws, limit.clamp(1, 50) as i64], |r| r.get(0))?
+            .query_map(params![root_ws, limit.clamp(1, 50) as i64, space_id], |r| r.get(0))?
             .collect::<Result<Vec<String>, _>>()?;
         Ok(rows)
     }
@@ -215,6 +291,11 @@ impl VaultRepo {
             None
         };
         let root_ws = input.root_workspace_id.trim().to_string();
+        let space_id = if scope == "agent" {
+            String::new()
+        } else {
+            self.resolve_space_for_root_ws(&root_ws)
+        };
         let status = normalize_status(input.status.as_deref().unwrap_or("approved"));
         let source_kind = normalize_source_kind(input.source_kind.as_deref().unwrap_or("manual"));
         let tags_json = serde_json::to_string(&input.tags)?;
@@ -223,16 +304,17 @@ impl VaultRepo {
             conn.execute(
                 r#"
                 INSERT INTO memories (
-                    id, scope, agent_id, root_workspace_id, status, source_kind,
+                    id, scope, agent_id, space_id, root_workspace_id, status, source_kind,
                     evidence_count, evidence_refs_json,
                     title, content, source_room_id, source_msg_id,
                     tags_json, enabled, created_at, updated_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, '[]', ?7, ?8, ?9, ?10, ?11, 1, ?12, ?13)
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, '[]', ?8, ?9, ?10, ?11, ?12, 1, ?13, ?14)
                 "#,
                 params![
                     id,
                     scope,
                     agent_id,
+                    space_id,
                     root_ws,
                     status,
                     source_kind,
@@ -323,6 +405,11 @@ impl VaultRepo {
         } else {
             "project"
         };
+        let space_id = if scope == "agent" {
+            String::new()
+        } else {
+            self.resolve_space_for_root_ws(root_ws)
+        };
         let clean_source = normalize_source_kind(source_kind);
         let clean_status = normalize_status(initial_status);
         let tags_json = serde_json::to_string(tags)?;
@@ -337,16 +424,17 @@ impl VaultRepo {
             conn.execute(
                 r#"
                 INSERT INTO memories (
-                    id, scope, agent_id, root_workspace_id, status, source_kind,
+                    id, scope, agent_id, space_id, root_workspace_id, status, source_kind,
                     evidence_count, evidence_refs_json,
                     title, content, source_room_id, source_msg_id,
                     tags_json, enabled, created_at, updated_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8, ?9, ?10, ?11, ?12, 1, ?13, ?13)
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8, ?9, ?10, ?11, ?12, ?13, 1, ?14, ?14)
                 "#,
                 params![
                     id,
                     scope,
                     clean_agent_id,
+                    space_id,
                     root_ws,
                     clean_status,
                     clean_source,
@@ -463,6 +551,15 @@ impl VaultRepo {
             ),
             _ => return Ok(Some(existing)),
         };
+        let next_space_id = if next_scope == "agent" {
+            String::new()
+        } else if !next_root.trim().is_empty() {
+            self.resolve_space_for_root_ws(&next_root)
+        } else if !existing.space_id.trim().is_empty() {
+            existing.space_id.clone()
+        } else {
+            self.db.active_space_id()
+        };
         {
             let conn = self.db.lock();
             conn.execute(
@@ -470,15 +567,17 @@ impl VaultRepo {
                 UPDATE memories
                 SET status = ?1,
                     scope = ?2,
-                    root_workspace_id = ?3,
-                    agent_id = ?4,
-                    enabled = ?5,
-                    updated_at = ?6
-                WHERE id = ?7
+                    space_id = ?3,
+                    root_workspace_id = ?4,
+                    agent_id = ?5,
+                    enabled = ?6,
+                    updated_at = ?7
+                WHERE id = ?8
                 "#,
                 params![
                     next_status,
                     next_scope,
+                    next_space_id,
                     next_root,
                     next_agent,
                     next_enabled,
@@ -524,6 +623,16 @@ impl VaultRepo {
         let enabled = patch.enabled.unwrap_or(existing.enabled);
         let ts = now_epoch();
 
+        let next_space_id = if scope == "agent" {
+            String::new()
+        } else if !root_ws.is_empty() {
+            self.resolve_space_for_root_ws(&root_ws)
+        } else if !existing.space_id.trim().is_empty() {
+            existing.space_id.clone()
+        } else {
+            self.db.active_space_id()
+        };
+
         {
             let conn = self.db.lock();
             conn.execute(
@@ -533,18 +642,20 @@ impl VaultRepo {
                     content = ?2,
                     scope = ?3,
                     agent_id = ?4,
-                    root_workspace_id = ?5,
-                    status = ?6,
-                    tags_json = ?7,
-                    enabled = ?8,
-                    updated_at = ?9
-                WHERE id = ?10
+                    space_id = ?5,
+                    root_workspace_id = ?6,
+                    status = ?7,
+                    tags_json = ?8,
+                    enabled = ?9,
+                    updated_at = ?10
+                WHERE id = ?11
                 "#,
                 params![
                     title,
                     content,
                     scope,
                     agent_id,
+                    next_space_id,
                     root_ws,
                     status,
                     tags_json,

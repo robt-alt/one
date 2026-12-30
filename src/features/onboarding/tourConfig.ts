@@ -1,6 +1,6 @@
 import type { NavTab } from "@/shared/types/domain";
 
-export type TourStepId = "cli" | "admin" | "friends" | "firstMessage";
+export type TourStepId = "cli" | "admin" | "friends" | "space" | "firstMessage";
 
 export type ModalSubTourId = "agentTemplate";
 
@@ -68,6 +68,14 @@ export const OUTER_TOUR_STEPS: readonly TourStepConfig[] = [
     padding: 6,
     radius: "10px",
     preferSide: "smart",
+  },
+  {
+    id: "space",
+    tab: "work",
+    target: "space-switcher-btn",
+    padding: 6,
+    radius: "11px",
+    preferSide: "right",
   },
   {
     id: "firstMessage",

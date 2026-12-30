@@ -47,7 +47,9 @@ impl SettingsService {
         if let Some(ref raw_cwd) = patch.default_workspace {
             let trimmed = raw_cwd.trim();
             if !trimmed.is_empty() {
-                let default_ws = self.ws_repo.ensure_default(trimmed)?;
+                let default_ws = self
+                    .ws_repo
+                    .ensure_default_in_space(crate::domain::space::DEFAULT_SPACE_ID, trimmed)?;
                 self.ws_repo.update(
                     &default_ws.id,
                     &UpdateWorkspaceInput {
@@ -56,10 +58,10 @@ impl SettingsService {
                     },
                 )?;
                 self.events.emit(DomainEvent::WorkspacesChanged {
-                    workspaces: self.ws_repo.list()?,
+                    workspaces: self.ws_repo.list_active_space()?,
                 });
                 self.events.emit(DomainEvent::RoomsChanged {
-                    rooms: self.room_repo.list()?,
+                    rooms: self.room_repo.list_active_space()?,
                 });
             }
         }
@@ -78,7 +80,7 @@ impl SettingsService {
             &settings.default_admin_effort,
         )?;
         self.events.emit(DomainEvent::RoomsChanged {
-            rooms: self.room_repo.list()?,
+            rooms: self.room_repo.list_active_space()?,
         });
         Ok(updated)
     }

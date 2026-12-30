@@ -26,7 +26,7 @@ export function useShellMetrics() {
   const settingsDrawerOpen = useAppStore((s) => s.settingsDrawerOpen);
   const memoryDrawerOpen = useAppStore((s) => s.memoryDrawerOpen);
   const pulseDrawerOpen = useAppStore((s) => s.pulseDrawerOpen);
-  const pinnedFlyoutTabs = useAppStore((s) => s.pinnedFlyoutTabs);
+  const sidebarPinned = useAppStore((s) => s.sidebarPinned);
   const leftSidebarOverrideOpen = useAppStore((s) => s.leftSidebarOverrideOpen);
 
   const totalUnread = useMemo(
@@ -104,14 +104,13 @@ export function useShellMetrics() {
     tab === "messages" && (settingsDrawerOpen || memoryDrawerOpen || pulseDrawerOpen);
   const tabSupportsSidePanel = tab === "messages" || tab === "vault";
   const isSidePanelPinned =
-    tab === "vault" || (tabSupportsSidePanel && pinnedFlyoutTabs.includes(tab));
+    tab === "vault" || (tabSupportsSidePanel && sidebarPinned);
   const shouldAutoCollapseSidePanel =
     !showLeftDock && hasRightDrawerOpen && !leftSidebarOverrideOpen;
   const showDesktopSidePanel =
-    showLeftDock || (isSidePanelPinned && !shouldAutoCollapseSidePanel) || (tabSupportsSidePanel && leftSidebarOverrideOpen);
-  // Only show the inline reopen button when a pinned sidebar was temporarily auto-collapsed by a right drawer.
-  const showReopenSideBtn =
-    !showDesktopSidePanel && isSidePanelPinned && shouldAutoCollapseSidePanel && tab === "messages";
+    showLeftDock ||
+    (isSidePanelPinned && !shouldAutoCollapseSidePanel) ||
+    (tabSupportsSidePanel && leftSidebarOverrideOpen);
 
   const activeRoomRootWs = useMemo(
     () => (activeRoom ? resolveRootWorkspace(workspaces, activeRoom.workspace_id) : null),
@@ -154,8 +153,7 @@ export function useShellMetrics() {
     isSidePanelPinned,
     shouldAutoCollapseSidePanel,
     showDesktopSidePanel,
-    showReopenSideBtn,
-    pinnedFlyoutTabs,
+    sidebarPinned,
     activeRoomRootWs,
     rememberedDoc,
     selectedSpaceRootId,

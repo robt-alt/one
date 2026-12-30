@@ -1,5 +1,5 @@
 import { upsertExecutionStep } from "@/app/store/persistence";
-import type { StoreSet } from "@/app/store/types";
+import type { StoreGet, StoreSet } from "@/app/store/types";
 import type {
   DomainEventPayload,
   LiveWorkActivityEntry,
@@ -18,10 +18,15 @@ export type WorkDomainEvent = Extract<
   }
 >;
 
-export function handleWorkDomainEvent(payload: WorkDomainEvent, set: StoreSet): void {
+export function handleWorkDomainEvent(
+  payload: WorkDomainEvent,
+  set: StoreSet,
+  get: StoreGet
+): void {
   switch (payload.event) {
     case "work_orders_changed": {
       const orders = payload.data.orders;
+      void get().refreshSpaceSummaries();
       set((s) => {
         const alive = new Set(orders.map((w) => w.id));
         const allUnitIds = new Set<string>();
@@ -69,6 +74,12 @@ export function handleWorkDomainEvent(payload: WorkDomainEvent, set: StoreSet): 
     }
     case "work_order_updated": {
       const ord = payload.data.order;
+      const activeSpaceId = get().activeSpaceId;
+      if (ord.space_id && activeSpaceId && ord.space_id !== activeSpaceId) {
+        void get().refreshSpaceSummaries();
+        break;
+      }
+      void get().refreshSpaceSummaries();
       set((s) => {
         const exists = s.workOrders.some((w) => w.id === ord.id);
         const nextOrders = exists
@@ -154,6 +165,9 @@ export function handleWorkDomainEvent(payload: WorkDomainEvent, set: StoreSet): 
     }
     case "work_unit_progress": {
       const p = payload.data;
+      if (!get().workOrders.some((w) => w.id === p.order_id)) {
+        break;
+      }
       set((s) => {
         const now = Date.now();
         const next = { ...s.liveWorkProgress };
@@ -214,6 +228,17 @@ export function handleWorkDomainEvent(payload: WorkDomainEvent, set: StoreSet): 
     case "runtime_interaction_opened": {
       const item = payload.data.interaction;
       if (!item?.request_id) break;
+      const st = get();
+      const hasOrder = Boolean(item.order_id?.trim());
+      const hasRoom = Boolean(item.room_id?.trim());
+      const inActiveSpace =
+        (hasOrder && st.workOrders.some((w) => w.id === item.order_id)) ||
+        (hasRoom && st.rooms.some((r) => r.id === item.room_id)) ||
+        (!hasOrder && !hasRoom);
+      if (!inActiveSpace) {
+        void st.refreshSpaceSummaries();
+        break;
+      }
       set((s) => {
         const exists = s.pendingInteractions.some((x) => x.request_id === item.request_id);
         const next = exists

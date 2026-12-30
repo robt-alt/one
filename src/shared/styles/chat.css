@@ -4228,19 +4228,8 @@ div.trace-step-row {
 }
 
 .chief-briefing-body {
-  min-height: 176px;
   display: flex;
   flex-direction: column;
-}
-
-.chief-briefing-empty {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px 4px;
-  font-size: 12.5px;
-  color: var(--text-muted);
 }
 
 .chief-briefing-rows {

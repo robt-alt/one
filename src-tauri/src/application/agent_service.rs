@@ -138,7 +138,7 @@ impl AgentService {
             agents: self.agent_repo.list()?,
         });
         self.events.emit(DomainEvent::RoomsChanged {
-            rooms: self.room_repo.list()?,
+            rooms: self.room_repo.list_active_space()?,
         });
         Ok(updated)
     }
@@ -166,7 +166,7 @@ impl AgentService {
             agents: self.agent_repo.list()?,
         });
         self.events.emit(DomainEvent::RoomsChanged {
-            rooms: self.room_repo.list()?,
+            rooms: self.room_repo.list_active_space()?,
         });
         Ok(())
     }
@@ -240,7 +240,7 @@ impl AgentService {
             ..Default::default()
         })?;
         self.events.emit(DomainEvent::RoomsChanged {
-            rooms: self.room_repo.list()?,
+            rooms: self.room_repo.list_active_space()?,
         });
         Ok(room)
     }

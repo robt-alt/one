@@ -25,6 +25,7 @@ import {
   FileTextIcon,
   LinkIcon,
   MoreHorizontalIcon,
+  OutlineIcon,
   SidebarToggleIcon,
 } from "@/shared/ui/Icons";
 import { MarkdownView } from "@/shared/ui/MarkdownView";
@@ -241,7 +242,7 @@ export const KnowledgeDocStage: React.FC<KnowledgeDocStageProps> = ({
               aria-label={t("projectSpace:outline.title")}
               onClick={onToggleDirectory}
             >
-              <SidebarToggleIcon size={14} />
+              <OutlineIcon size={14} />
             </button>
           ) : null}
 

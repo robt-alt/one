@@ -771,7 +771,7 @@ impl OrchestratorService {
         self.state
             .events
             .emit(DomainEvent::MessageCreated { message: open_msg.clone() });
-        if let Ok(all_rooms) = room_repo.list() {
+        if let Ok(all_rooms) = room_repo.list_active_space() {
             self.state
                 .events
                 .emit(DomainEvent::RoomsChanged { rooms: all_rooms });

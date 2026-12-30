@@ -2,12 +2,12 @@ import { useMemo } from "react";
 import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
+import { DEFAULT_SPACE_ID } from "@/shared/types/domain";
 import { TaskDetailView } from "@/features/work/TaskDetailView";
 import { TaskKanbanBoard } from "@/features/work/TaskKanbanBoard";
 import { TasksSideNav } from "@/features/work/TasksSideNav";
 import { buildTaskProjection } from "@/features/work/taskProjection";
 import { WorkDeliveryDock } from "@/features/work/WorkDeliveryDock";
-import { SidebarToggleIcon } from "@/shared/ui/Icons";
 
 interface WorkHubViewProps {
   /** Optional mobile single-pane selector ("list" | "detail"). Desktop omits this for full-stage board/detail flow. */
@@ -26,7 +26,12 @@ export const WorkHubView: React.FC<WorkHubViewProps> = ({
 }) => {
   const { t } = useTranslation(["work", "common"]);
   const workOrders = useAppStore((s) => s.workOrders);
-  const taskDrafts = useAppStore((s) => s.taskDrafts);
+  const activeSpaceId = useAppStore((s) => s.activeSpaceId);
+  const rawTaskDrafts = useAppStore((s) => s.taskDrafts);
+  const taskDrafts = useMemo(
+    () => rawTaskDrafts.filter((d) => (d.spaceId || DEFAULT_SPACE_ID) === activeSpaceId),
+    [rawTaskDrafts, activeSpaceId]
+  );
   const rooms = useAppStore((s) => s.rooms);
   const workspaces = useAppStore((s) => s.workspaces);
   const agents = useAppStore((s) => s.agents);
@@ -38,14 +43,13 @@ export const WorkHubView: React.FC<WorkHubViewProps> = ({
   const tasksColumnFocusSeq = useAppStore((s) => s.tasksColumnFocusSeq);
   const tasksWorkspaceFilter = useAppStore((s) => s.tasksWorkspaceFilter);
   const tasksSearchQuery = useAppStore((s) => s.tasksSearchQuery);
-  const pinnedFlyoutTabs = useAppStore((s) => s.pinnedFlyoutTabs);
+  const sidebarPinned = useAppStore((s) => s.sidebarPinned);
 
   const selectWorkOrder = useAppStore((s) => s.selectWorkOrder);
   const setTasksViewMode = useAppStore((s) => s.setTasksViewMode);
   const setTasksColumnFilter = useAppStore((s) => s.setTasksColumnFilter);
   const setTasksWorkspaceFilter = useAppStore((s) => s.setTasksWorkspaceFilter);
   const setTasksSearchQuery = useAppStore((s) => s.setTasksSearchQuery);
-  const toggleFlyoutPinned = useAppStore((s) => s.toggleFlyoutPinned);
 
   const projection = useMemo(
     () =>
@@ -102,7 +106,7 @@ export const WorkHubView: React.FC<WorkHubViewProps> = ({
     );
   }
 
-  const isSidebarPinned = !mobilePane && pinnedFlyoutTabs.includes("work");
+  const isSidebarPinned = !mobilePane && sidebarPinned;
 
   return (
     <div className="tk-shell">
@@ -110,15 +114,6 @@ export const WorkHubView: React.FC<WorkHubViewProps> = ({
         <aside className="tk-sidebar">
           <div className="tk-sidebar-head" data-tauri-drag-region>
             <h2>{t("work:board.title")}</h2>
-            <button
-              type="button"
-              className="side-header-pin-btn"
-              title={t("common:shell.collapseSidebar")}
-              aria-label={t("common:shell.collapseSidebar")}
-              onClick={() => toggleFlyoutPinned("work")}
-            >
-              <SidebarToggleIcon size={14} />
-            </button>
           </div>
           <TasksSideNav />
         </aside>

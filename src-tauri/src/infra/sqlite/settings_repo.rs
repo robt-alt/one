@@ -156,6 +156,13 @@ impl SettingsRepo {
                             normalize_auto_distill_experience_mode(s).to_string();
                     }
                 }
+                "active_space_id" => {
+                    if let Some(s) = val.as_str() {
+                        if !s.trim().is_empty() {
+                            settings.active_space_id = s.trim().to_string();
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -258,6 +265,12 @@ impl SettingsRepo {
             if let Some(ref mode) = patch.auto_distill_experience_mode {
                 let normalized = normalize_auto_distill_experience_mode(mode).to_string();
                 upsert("auto_distill_experience_mode", Value::String(normalized))?;
+            }
+            if let Some(ref sid) = patch.active_space_id {
+                let cleaned = sid.trim();
+                if !cleaned.is_empty() {
+                    upsert("active_space_id", Value::String(cleaned.to_string()))?;
+                }
             }
         }
         self.get(default_workspace)

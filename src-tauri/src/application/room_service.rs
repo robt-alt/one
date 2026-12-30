@@ -57,7 +57,7 @@ impl RoomService {
     }
 
     pub fn list(&self) -> AppResult<Vec<Room>> {
-        self.room_repo.list()
+        self.room_repo.list_active_space()
     }
 
     pub fn get(&self, room_id: &str) -> AppResult<Room> {
@@ -129,7 +129,7 @@ impl RoomService {
             room = fresh;
         }
         self.events.emit(DomainEvent::RoomsChanged {
-            rooms: self.room_repo.list()?,
+            rooms: self.room_repo.list_active_space()?,
         });
         Ok(room)
     }
@@ -311,7 +311,7 @@ impl RoomService {
         }
 
         self.events.emit(DomainEvent::RoomsChanged {
-            rooms: self.room_repo.list()?,
+            rooms: self.room_repo.list_active_space()?,
         });
         Ok(room)
     }
@@ -378,7 +378,7 @@ impl RoomService {
             return Err(AppError::not_found("room.not_found"));
         }
         self.events.emit(DomainEvent::RoomsChanged {
-            rooms: self.room_repo.list()?,
+            rooms: self.room_repo.list_active_space()?,
         });
         Ok(())
     }
@@ -586,7 +586,7 @@ impl RoomService {
         self.events
             .emit(DomainEvent::RoomUpdated { room: fresh.clone() });
         self.events.emit(DomainEvent::RoomsChanged {
-            rooms: self.room_repo.list()?,
+            rooms: self.room_repo.list_active_space()?,
         });
         Ok(DissolveRoomResult {
             room: fresh,

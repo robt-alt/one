@@ -51,6 +51,11 @@ export function handleChatDomainEvent(
     }
     case "room_updated": {
       const updated = payload.data.room;
+      const activeSpaceId = get().activeSpaceId;
+      if (updated.space_id && activeSpaceId && updated.space_id !== activeSpaceId) {
+        void get().refreshSpaceSummaries();
+        break;
+      }
       set((s) => {
         const exists = s.rooms.some((r) => r.id === updated.id);
         const nextRooms = exists
@@ -129,6 +134,13 @@ export function handleChatDomainEvent(
     }
     case "message_created": {
       const msg = payload.data.message;
+      const belongsToActiveSpace = get().rooms.some((r) => r.id === msg.room_id);
+      if (!belongsToActiveSpace) {
+        if (msg.sender_type === "agent") {
+          void get().refreshSpaceSummaries();
+        }
+        break;
+      }
       appendCachedRoomMessage(msg.room_id, msg);
       const isFirstDelivery = markMessageEventSeen(msg.id);
       const isInternalRouting =
@@ -189,6 +201,9 @@ export function handleChatDomainEvent(
     }
     case "agent_status": {
       const d = payload.data;
+      if (!get().rooms.some((r) => r.id === d.room_id)) {
+        break;
+      }
       set((s) => {
         const curBusy = s.thinkingByRoom[d.room_id] || [];
         const nextBusy =
@@ -312,6 +327,9 @@ export function handleChatDomainEvent(
     }
     case "admin_status": {
       const d = payload.data;
+      if (!get().rooms.some((r) => r.id === d.room_id)) {
+        break;
+      }
       set((s) => {
         const next = { ...s.adminRoutingByTrace };
         if (d.status === "routing") {

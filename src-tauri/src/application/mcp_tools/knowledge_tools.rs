@@ -280,7 +280,7 @@ impl KnowledgeToolGroup {
             .map_err(|e| format!("Failed to save revision proposal: {}", e.detail))?;
 
         if let Some(ref bus) = self.events {
-            if let Ok(proposals) = repo.list_proposals(None, Some("pending"), 200) {
+            if let Ok(proposals) = repo.list_proposals_active_space(None, Some("pending"), 200) {
                 bus.emit(DomainEvent::ProjectDocProposalsChanged { proposals });
             }
         }

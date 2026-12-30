@@ -70,6 +70,7 @@ fn long_work_conclusion_auto_archives_to_room_doc_and_keeps_chat_digest_concise(
     let order = svc
         .work_repo
         .create_order(&NewWorkOrderRecord {
+            space_id: String::new(),
             title: "基于最新代码盘点降延时机制".to_string(),
             brief: "盘点降延时机制".to_string(),
             root_workspace_id: String::new(),

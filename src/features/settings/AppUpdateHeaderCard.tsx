@@ -152,74 +152,63 @@ export const AppUpdateHeaderCard: React.FC<AppUpdateHeaderCardProps> = ({
     .join(" · ");
 
   return (
-    <div className="detail-card">
-      <div className="au-head-row">
-        <div className="au-head-main">
-          <div className="au-head-title-line">
-            <h2 className="au-head-title">{title}</h2>
-            <span className="badge au-ver-badge" title={versionTooltip}>
+    <div className="set2-card">
+      <div className="set2-row">
+        <div className="set2-row-copy">
+          <div className="set2-title-inline">
+            <strong>{title}</strong>
+            <span className="set2-state-pill" title={versionTooltip}>
               {versionDisplay}
             </span>
-
-            {hasAvailableUpdate && !isDownloading && !isInstalling && (
-              <>
-                <button
-                  type="button"
-                  className="au-update-pill-btn"
-                  disabled={isBusy}
-                  onClick={handleInstallClick}
-                >
-                  <span className="au-update-pill-dot" aria-hidden="true" />
-                  <span>
-                    {status === "error"
-                      ? t("settings:updates.retryInstallBtn")
-                      : t("settings:updates.updateToBtn", { version: `v${latestVersion}` })}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  className="au-link-btn"
-                  onClick={() => setNotesOpen(true)}
-                >
-                  {t("settings:updates.viewNotesBtn")}
-                </button>
-              </>
+            {status === "up_to_date" && !hasAvailableUpdate && !isDownloading && !isInstalling && (
+              <span className="set2-state-pill ok">{t("settings:updates.badgeUpToDate")}</span>
             )}
-
             {isDownloading && (
-              <span className="badge primary">
+              <span className="set2-state-pill primary">
                 {t("settings:updates.badgeDownloading", { percent: Math.round(percent) })}
               </span>
             )}
-
             {isInstalling && (
-              <span className="badge primary">{t("settings:updates.badgeInstalling")}</span>
-            )}
-
-            {!hasAvailableUpdate && !isDownloading && !isInstalling && (
-              <>
-                {status === "up_to_date" && (
-                  <span className="badge ok">{t("settings:updates.badgeUpToDate")}</span>
-                )}
-                <button
-                  type="button"
-                  className="au-check-pill-btn"
-                  disabled={isBusy}
-                  title={t("settings:updates.cadenceHint")}
-                  onClick={() => void handleCheck()}
-                >
-                  {isChecking
-                    ? t("settings:updates.checkingBtn")
-                    : t("settings:updates.checkNowBtn")}
-                </button>
-              </>
+              <span className="set2-state-pill primary">{t("settings:updates.badgeInstalling")}</span>
             )}
           </div>
-
-          <div className="au-head-subtitle">{subtitle}</div>
+          <span>{subtitle}</span>
         </div>
 
-        <div className="au-head-actions">{actions}</div>
+        <div className="set2-inline-actions">
+          {hasAvailableUpdate && !isDownloading && !isInstalling ? (
+            <>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setNotesOpen(true)}
+              >
+                {t("settings:updates.viewNotesBtn")}
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                disabled={isBusy}
+                onClick={handleInstallClick}
+              >
+                {status === "error"
+                  ? t("settings:updates.retryInstallBtn")
+                  : t("settings:updates.updateToBtn", { version: `v${latestVersion}` })}
+              </button>
+            </>
+          ) : !isDownloading && !isInstalling ? (
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={isBusy}
+              title={t("settings:updates.cadenceHint")}
+              onClick={() => void handleCheck()}
+            >
+              {isChecking ? t("settings:updates.checkingBtn") : t("settings:updates.checkNowBtn")}
+            </button>
+          ) : null}
+          {actions}
+        </div>
       </div>
 
       {notesOpen && hasAvailableUpdate && (
@@ -263,33 +252,37 @@ export const AppUpdateHeaderCard: React.FC<AppUpdateHeaderCardProps> = ({
       )}
 
       {(isDownloading || isInstalling) && (
-        <div className="sm-progress-banner au-progress-banner">
-          <div className="sm-progress-top">
-            <span className="sm-progress-label">
-              {isInstalling
-                ? t("settings:updates.installingLabel", { version: `v${latestVersion}` })
-                : totalBytes > 0
-                  ? t("settings:updates.downloadingBytes", {
-                      version: `v${latestVersion}`,
-                      done: formatFileSize(downloadedBytes) || "0 B",
-                      total: formatFileSize(totalBytes) || "0 B",
-                    })
-                  : t("settings:updates.downloadingLabel", { version: `v${latestVersion}` })}
-            </span>
-            <span className="sm-progress-pct">{Math.round(percent)}%</span>
-          </div>
-          <div className="ps-progress-track is-thin">
-            <div
-              className="ps-progress-fill"
-              style={{ width: `${Math.max(isInstalling ? 100 : 6, Math.min(100, percent))}%` }}
-            />
+        <div className="set2-update-extra">
+          <div className="sm-progress-banner au-progress-banner">
+            <div className="sm-progress-top">
+              <span className="sm-progress-label">
+                {isInstalling
+                  ? t("settings:updates.installingLabel", { version: `v${latestVersion}` })
+                  : totalBytes > 0
+                    ? t("settings:updates.downloadingBytes", {
+                        version: `v${latestVersion}`,
+                        done: formatFileSize(downloadedBytes) || "0 B",
+                        total: formatFileSize(totalBytes) || "0 B",
+                      })
+                    : t("settings:updates.downloadingLabel", { version: `v${latestVersion}` })}
+              </span>
+              <span className="sm-progress-pct">{Math.round(percent)}%</span>
+            </div>
+            <div className="ps-progress-track is-thin">
+              <div
+                className="ps-progress-fill"
+                style={{ width: `${Math.max(isInstalling ? 100 : 6, Math.min(100, percent))}%` }}
+              />
+            </div>
           </div>
         </div>
       )}
 
       {status === "error" && errorText && (
-        <div className="au-error-box">
-          <div className="au-error-text">{errorText}</div>
+        <div className="set2-update-extra">
+          <div className="au-error-box">
+            <div className="au-error-text">{errorText}</div>
+          </div>
         </div>
       )}
     </div>

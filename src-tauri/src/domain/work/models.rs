@@ -375,6 +375,8 @@ pub struct WorkStage {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct WorkOrder {
     pub id: String,
+    #[serde(default)]
+    pub space_id: String,
     pub title: String,
     pub brief: String,
     pub root_workspace_id: String,

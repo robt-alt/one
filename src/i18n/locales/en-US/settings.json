@@ -43,7 +43,7 @@
     "notifSilentTitle": "Keep routine agent handoffs silent",
     "notifSilentDesc": "Autonomous research, huddles, and rework run quietly without banner popups",
     "notifFootnote": "Notification preferences are saved immediately on this device.",
-    "securitySubtitle": "Manage remote device pairing, credential boundaries, storage cleanup, and updates",
+    "securitySubtitle": "Manage remote device pairing, storage cleanup, and updates",
     "privacySection": "Privacy & Security Guardrails",
     "guardCredTitle": "Credentials & private files never leave this device",
     "guardCredDesc": "Local CLI tokens, plugin credentials, and unauthorized directories stay strictly on-device",

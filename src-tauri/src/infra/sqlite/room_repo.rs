@@ -6,6 +6,7 @@ use crate::domain::orchestration::context_delta::ContextFingerprints;
 use crate::domain::room::{
     normalize_chat_mode, HuddleContextScope, Room, RoomMember, RoomSession, UpdateRoomInput,
 };
+use crate::domain::space::DEFAULT_SPACE_ID;
 use crate::domain::usage::SessionUsage;
 use crate::infra::sqlite::db::Database;
 use crate::shared::error::AppResult;
@@ -24,6 +25,7 @@ pub struct NewRoomRecord {
     pub kind: String,
     pub chat_mode: String,
     pub cwd: String,
+    pub space_id: String,
     pub workspace_id: String,
     pub member_ids: Vec<String>,
     pub auto_relay: bool,
@@ -211,6 +213,9 @@ impl RoomRepo {
             admin_effort: row.get("admin_effort").unwrap_or_default(),
             source_kind: row.get("source_kind").unwrap_or_default(),
             source_session_id: row.get("source_session_id").unwrap_or_default(),
+            space_id: row
+                .get("space_id")
+                .unwrap_or_else(|_| DEFAULT_SPACE_ID.to_string()),
             workspace_id: row.get("workspace_id").unwrap_or_default(),
             pinned: pinned_i != 0,
             paused: paused_i != 0,
@@ -244,6 +249,27 @@ impl RoomRepo {
         Ok(rooms)
     }
 
+    pub fn list_in_space(&self, space_id: &str) -> AppResult<Vec<Room>> {
+        let sid = if space_id.trim().is_empty() {
+            DEFAULT_SPACE_ID
+        } else {
+            space_id.trim()
+        };
+        let conn = self.db.lock();
+        let mut stmt = conn.prepare(
+            "SELECT * FROM rooms WHERE space_id = ?1 ORDER BY pinned DESC, updated_at DESC",
+        )?;
+        let rooms = stmt
+            .query_map(params![sid], |row| Self::enrich_room(&conn, row))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rooms)
+    }
+
+    pub fn list_active_space(&self) -> AppResult<Vec<Room>> {
+        let active_space = self.db.active_space_id();
+        self.list_in_space(&active_space)
+    }
+
     pub fn get(&self, room_id: &str) -> AppResult<Option<Room>> {
         let conn = self.db.lock();
         let room = conn
@@ -257,11 +283,21 @@ impl RoomRepo {
     }
 
     pub fn find_self_memo(&self) -> AppResult<Option<Room>> {
+        let active_space = self.db.active_space_id();
+        self.find_self_memo_in_space(&active_space)
+    }
+
+    pub fn find_self_memo_in_space(&self, space_id: &str) -> AppResult<Option<Room>> {
+        let sid = if space_id.trim().is_empty() {
+            DEFAULT_SPACE_ID
+        } else {
+            space_id.trim()
+        };
         let conn = self.db.lock();
         let room = conn
             .query_row(
-                "SELECT * FROM rooms WHERE kind = 'self' ORDER BY created_at ASC LIMIT 1",
-                [],
+                "SELECT * FROM rooms WHERE kind = 'self' AND space_id = ?1 ORDER BY created_at ASC LIMIT 1",
+                params![sid],
                 |row| Self::enrich_room(&conn, row),
             )
             .optional()?;
@@ -283,9 +319,55 @@ impl RoomRepo {
         Ok(total)
     }
 
+    pub fn total_unread_in_space(&self, space_id: &str) -> AppResult<i64> {
+        let sid = if space_id.trim().is_empty() {
+            DEFAULT_SPACE_ID
+        } else {
+            space_id.trim()
+        };
+        let conn = self.db.lock();
+        let total: i64 = conn.query_row(
+            r#"
+            SELECT COUNT(*)
+            FROM messages m
+            JOIN rooms r ON r.id = m.room_id
+            WHERE r.space_id = ?1 AND r.dissolved_at IS NULL AND m.sender_type = 'agent' AND m.id > r.last_read_msg_id
+            "#,
+            params![sid],
+            |r| r.get(0),
+        )?;
+        Ok(total)
+    }
+
+    fn resolve_room_space_id(&self, explicit_space_id: &str, workspace_id: &str) -> String {
+        let wid = workspace_id.trim();
+        if !wid.is_empty() {
+            let conn = self.db.lock();
+            if let Ok(Some(ws_space)) = conn
+                .query_row(
+                    "SELECT space_id FROM workspaces WHERE id = ?1",
+                    params![wid],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()
+            {
+                let clean = ws_space.trim();
+                if !clean.is_empty() {
+                    return clean.to_string();
+                }
+            }
+        }
+        let explicit = explicit_space_id.trim();
+        if !explicit.is_empty() {
+            return explicit.to_string();
+        }
+        self.db.active_space_id()
+    }
+
     pub fn create(&self, input: &NewRoomRecord) -> AppResult<Room> {
         let ts = now_epoch();
         let room_id = uid("rm");
+        let resolved_space_id = self.resolve_room_space_id(&input.space_id, &input.workspace_id);
         {
             let conn = self.db.lock();
             let scope_json = serde_json::to_string(&input.huddle_context_scope)
@@ -296,7 +378,7 @@ impl RoomRepo {
                     id, name, kind, chat_mode, cwd, auto_relay, max_hops, blackboard, user_nickname,
                     avatar_emoji, avatar_color, avatar_url,
                     admin_enabled, admin_agent_id, admin_provider, admin_model, admin_effort,
-                    source_kind, source_session_id, workspace_id,
+                    source_kind, source_session_id, space_id, workspace_id,
                     parent_room_id, parent_msg_id, huddle_role_key, huddle_lead_agent_id, huddle_status,
                     huddle_context_scope_json,
                     pinned, paused, last_read_msg_id, created_at, updated_at
@@ -304,10 +386,10 @@ impl RoomRepo {
                     ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9,
                     ?10, ?11, ?12,
                     ?13, ?14, ?15, ?16, ?17,
-                    ?18, ?19, ?20,
-                    ?21, ?22, ?23, ?24, ?25,
-                    ?26,
-                    ?27, 0, 0, ?28, ?29
+                    ?18, ?19, ?20, ?21,
+                    ?22, ?23, ?24, ?25, ?26,
+                    ?27,
+                    ?28, 0, 0, ?29, ?30
                 )
                 "#,
                 params![
@@ -334,6 +416,7 @@ impl RoomRepo {
                     input.admin_effort.trim(),
                     input.source_kind.trim(),
                     input.source_session_id.trim(),
+                    resolved_space_id,
                     input.workspace_id.trim(),
                     input.parent_room_id.trim(),
                     input.parent_msg_id,
@@ -754,22 +837,24 @@ impl RoomRepo {
             .unwrap_or_else(|| normalize_chat_mode(&existing.chat_mode));
         let ts = now_epoch();
 
+        let resolved_space_id = self.resolve_room_space_id(&existing.space_id, workspace_id);
         {
             let conn = self.db.lock();
             conn.execute(
                 r#"
                 UPDATE rooms SET
-                    name = ?1, cwd = ?2, workspace_id = ?3, auto_relay = ?4, max_hops = ?5,
-                    blackboard = ?6, active_goal = ?7, active_goal_since_msg_id = ?8,
-                    user_nickname = ?9, avatar_emoji = ?10, avatar_color = ?11,
-                    avatar_url = ?12, admin_enabled = ?13, admin_agent_id = ?14,
-                    admin_provider = ?15, admin_model = ?16, admin_effort = ?17,
-                    pinned = ?18, paused = ?19, chat_mode = ?20, updated_at = ?21
-                WHERE id = ?22
+                    name = ?1, cwd = ?2, space_id = ?3, workspace_id = ?4, auto_relay = ?5, max_hops = ?6,
+                    blackboard = ?7, active_goal = ?8, active_goal_since_msg_id = ?9,
+                    user_nickname = ?10, avatar_emoji = ?11, avatar_color = ?12,
+                    avatar_url = ?13, admin_enabled = ?14, admin_agent_id = ?15,
+                    admin_provider = ?16, admin_model = ?17, admin_effort = ?18,
+                    pinned = ?19, paused = ?20, chat_mode = ?21, updated_at = ?22
+                WHERE id = ?23
                 "#,
                 params![
                     name,
                     cwd,
+                    resolved_space_id,
                     workspace_id,
                     if auto_relay { 1 } else { 0 },
                     max_hops,
@@ -1363,6 +1448,21 @@ impl RoomRepo {
     }
 
     pub fn find_dm_room(&self, agent_id: &str, workspace_id: &str) -> AppResult<Option<Room>> {
+        let active_space = self.db.active_space_id();
+        self.find_dm_room_in_space(agent_id, workspace_id, &active_space)
+    }
+
+    pub fn find_dm_room_in_space(
+        &self,
+        agent_id: &str,
+        workspace_id: &str,
+        space_id: &str,
+    ) -> AppResult<Option<Room>> {
+        let sid = if space_id.trim().is_empty() {
+            DEFAULT_SPACE_ID
+        } else {
+            space_id.trim()
+        };
         let conn = self.db.lock();
         let room = if !workspace_id.is_empty() {
             conn.query_row(
@@ -1386,11 +1486,16 @@ impl RoomRepo {
                 r#"
                 SELECT r.* FROM rooms r
                 JOIN room_members rm ON rm.room_id = r.id
-                WHERE r.kind = 'dm' AND r.dissolved_at IS NULL AND COALESCE(r.source_kind, '') = '' AND rm.agent_id = ?1
-                ORDER BY CASE WHEN r.workspace_id = 'ws_default' THEN 0 ELSE 1 END, r.updated_at DESC
+                LEFT JOIN workspaces w ON w.id = r.workspace_id
+                WHERE r.kind = 'dm'
+                  AND r.space_id = ?2
+                  AND r.dissolved_at IS NULL
+                  AND COALESCE(r.source_kind, '') = ''
+                  AND rm.agent_id = ?1
+                ORDER BY CASE WHEN COALESCE(w.is_default, 0) = 1 THEN 0 ELSE 1 END, r.updated_at DESC
                 LIMIT 1
                 "#,
-                params![agent_id],
+                params![agent_id, sid],
                 |row| Self::enrich_room(&conn, row),
             )
             .optional()?

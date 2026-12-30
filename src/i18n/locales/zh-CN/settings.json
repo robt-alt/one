@@ -43,7 +43,7 @@
     "notifSilentTitle": "常规阶段交接静默推进",
     "notifSilentDesc": "成员自主调研、小群讨论与测试返工静默记录，不弹窗打断专注",
     "notifFootnote": "通知偏好实时保存在当前设备，可随时按工作节奏调整。",
-    "securitySubtitle": "管理多端连接、凭据隐私红线、本地存储清理与版本更新",
+    "securitySubtitle": "管理多端连接、本地存储清理与版本更新",
     "privacySection": "隐私与安全边界",
     "guardCredTitle": "凭据与私有素材永不出设备",
     "guardCredDesc": "本机 CLI 凭证、插件账号与未授权本地工作目录严格隔离在当前设备",

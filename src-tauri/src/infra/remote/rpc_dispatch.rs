@@ -20,6 +20,7 @@ use crate::domain::room::{CreateRoomInput, UpdateRoomInput};
 use crate::domain::room_doc::{CreateRoomDocInput, PromoteRoomDocInput, UpdateRoomDocInput};
 use crate::domain::runtime_interaction::RuntimeInteractionResponse;
 use crate::domain::settings::{ProviderUserConfig, UpdateSettingsInput};
+use crate::domain::space::{CreateSpaceInput, UpdateSpaceInput};
 use crate::domain::vault::{
     AdoptMemoryToSkillInput, CreateMemoryInput, CreateSkillInput, UpdateMemoryInput,
     UpdateSkillInput,
@@ -104,6 +105,37 @@ pub async fn dispatch(
         "cmd_test_provider" => {
             let provider_id = req_str(&args, "providerId", "provider_id")?;
             to_val(services.provider_setup.test_provider(&provider_id).await?)
+        }
+
+        // Spaces
+        "cmd_list_spaces" => {
+            let svc = services.spaces.clone();
+            to_val(run_blocking(move || svc.list()).await?)
+        }
+        "cmd_list_space_summaries" => {
+            let svc = services.spaces.clone();
+            to_val(run_blocking(move || svc.list_summaries()).await?)
+        }
+        "cmd_create_space" => {
+            let input: CreateSpaceInput = req_typed(&args, "input", "input")?;
+            let svc = services.spaces.clone();
+            to_val(run_blocking(move || svc.create(&input)).await?)
+        }
+        "cmd_update_space" => {
+            let space_id = req_str(&args, "spaceId", "space_id")?;
+            let patch: UpdateSpaceInput = req_typed(&args, "patch", "patch")?;
+            let svc = services.spaces.clone();
+            to_val(run_blocking(move || svc.update(&space_id, &patch)).await?)
+        }
+        "cmd_switch_space" => {
+            let space_id = req_str(&args, "spaceId", "space_id")?;
+            let svc = services.spaces.clone();
+            to_val(run_blocking(move || svc.switch(&space_id)).await?)
+        }
+        "cmd_delete_space" => {
+            let space_id = req_str(&args, "spaceId", "space_id")?;
+            let svc = services.spaces.clone();
+            to_val(run_blocking(move || svc.delete(&space_id)).await?)
         }
 
         // Workspaces
@@ -1184,32 +1216,16 @@ async fn run_bootstrap(services: &AppServices) -> AppResult<BootstrapPayload> {
         )
     });
     let db_fut = tokio::task::spawn_blocking(move || -> AppResult<_> {
-        Ok((
-            svc_db.workspaces.list()?,
-            svc_db.project_docs.list_all()?,
-            svc_db.project_docs.list_proposals(None, Some("pending"))?,
-            svc_db.agents.list()?,
-            svc_db.rooms.list()?,
-            svc_db.vault.list_memories(None, None)?,
-            svc_db.vault.list_skills()?,
-            svc_db.work.list_orders()?,
-            svc_db.interactions.list_pending(),
-        ))
+        let active_space_id = svc_db.spaces.active_space_id();
+        let snapshot = svc_db.spaces.snapshot_for_space(&active_space_id)?;
+        let agents = svc_db.agents.list()?;
+        let skills = svc_db.vault.list_skills()?;
+        Ok((snapshot, agents, skills))
     });
 
     let (providers_res, db_res) = tokio::join!(providers_fut, db_fut);
     let providers = providers_res.map_err(|e| AppError::internal(e.to_string()))?;
-    let (
-        workspaces,
-        project_docs,
-        project_doc_proposals,
-        agents,
-        rooms,
-        memories,
-        skills,
-        work_orders,
-        pending_interactions,
-    ) = db_res.map_err(|e| AppError::internal(e.to_string()))??;
+    let (snapshot, agents, skills) = db_res.map_err(|e| AppError::internal(e.to_string()))??;
 
     let cloud_auth = services.cloud_auth.get_state();
 
@@ -1218,15 +1234,18 @@ async fn run_bootstrap(services: &AppServices) -> AppResult<BootstrapPayload> {
         default_workspace,
         uploads_dir,
         settings,
-        workspaces,
-        project_docs,
-        project_doc_proposals,
+        active_space_id: snapshot.active_space_id,
+        spaces: snapshot.spaces,
+        space_summaries: snapshot.space_summaries,
+        workspaces: snapshot.workspaces,
+        project_docs: snapshot.project_docs,
+        project_doc_proposals: snapshot.project_doc_proposals,
         agents,
-        rooms,
-        memories,
+        rooms: snapshot.rooms,
+        memories: snapshot.memories,
         skills,
-        work_orders,
-        pending_interactions,
+        work_orders: snapshot.work_orders,
+        pending_interactions: snapshot.pending_interactions,
         cloud_auth,
     })
 }

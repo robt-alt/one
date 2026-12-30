@@ -14,6 +14,7 @@ pub mod remote;
 pub mod room_docs;
 pub mod rooms;
 pub mod settings;
+pub mod spaces;
 pub mod updater;
 pub mod vault;
 pub mod work;

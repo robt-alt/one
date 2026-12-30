@@ -27,7 +27,7 @@ impl VaultService {
     }
 
     pub fn list_memories(&self, scope: Option<&str>, agent_id: Option<&str>) -> AppResult<Vec<Memory>> {
-        self.repo.list_memories(scope, agent_id, false)
+        self.repo.list_memories_active_space(scope, agent_id, false)
     }
 
     pub fn create_memory(&self, input: &CreateMemoryInput) -> AppResult<Memory> {

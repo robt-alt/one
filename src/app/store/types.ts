@@ -15,6 +15,7 @@ import type {
   BorrowedAgentLease,
   CloudAuthState,
   ConnectionStatus,
+  CreateSpaceInput,
   DomainEventPayload,
   DownloadTaskState,
   ExternalNotifChannel,
@@ -49,9 +50,13 @@ import type {
   RuntimeInteractionRequest,
   RuntimeInteractionResponse,
   Skill,
+  Space,
+  SpaceSnapshot,
+  SpaceSummary,
   TeamSubView,
   TeamWorkspaceSnapshot,
   TransportMode,
+  UpdateSpaceInput,
   VaultSelection,
   VaultSubTab,
   WorkOrder,
@@ -94,6 +99,7 @@ export interface ChiefChatPrefill {
 
 export type ActiveModal =
   | null
+  | { type: "space"; existing: Space | null }
   | { type: "workspace"; existing: Workspace | null; initialParentId?: string }
   | {
       type: "projectDoc";
@@ -215,7 +221,8 @@ export interface UiSlice {
   newChatPrefill: ChiefChatPrefill | null;
   memoryDrawerTab: RoomMemoryTab;
   milestonePrefill: MilestonePrefill | null;
-  pinnedFlyoutTabs: NavTab[];
+  /** Global unified sidebar pinned state shared across all desktop modules. */
+  sidebarPinned: boolean;
   leftSidebarOverrideOpen: boolean;
   collapsedWorkspaces: string[];
   activeModal: ActiveModal;
@@ -259,7 +266,8 @@ export interface UiSlice {
   openMemoryDrawer: (tab?: RoomMemoryTab, prefill?: MilestonePrefill | null) => void;
   closeMemoryDrawer: () => void;
   clearMilestonePrefill: () => void;
-  toggleFlyoutPinned: (tab: NavTab) => void;
+  toggleSidebarPinned: () => void;
+  setSidebarPinned: (pinned: boolean) => void;
   setLeftSidebarOverrideOpen: (open: boolean) => void;
   toggleWorkspaceCollapsed: (wsId: string) => void;
   expandWorkspaces: (wsIds: string[]) => void;
@@ -386,6 +394,10 @@ export interface PlatformSlice {
   defaultWorkspace: string;
   uploadsDir: string;
   settings: AppSettings;
+  activeSpaceId: string;
+  spaces: Space[];
+  spaceSummaries: SpaceSummary[];
+  switchingSpace: boolean;
   agents: Agent[];
   memories: Memory[];
   skills: Skill[];
@@ -403,6 +415,12 @@ export interface PlatformSlice {
   cloudTeamsError: string | null;
 
   bootstrap: () => Promise<void>;
+  applySpaceSnapshot: (snapshot: SpaceSnapshot) => void;
+  switchSpace: (spaceId: string) => Promise<void>;
+  createSpace: (input: CreateSpaceInput, switchAfter?: boolean) => Promise<Space>;
+  updateSpace: (spaceId: string, patch: UpdateSpaceInput) => Promise<Space>;
+  deleteSpace: (spaceId: string) => Promise<void>;
+  refreshSpaceSummaries: () => Promise<void>;
   setCloudAuth: (auth: CloudAuthState) => void;
   refreshCloudTeams: () => Promise<TeamWorkspaceSnapshot | null>;
   cloudLogout: () => Promise<void>;

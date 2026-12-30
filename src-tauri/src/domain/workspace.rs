@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Workspace {
     pub id: String,
+    #[serde(default)]
+    pub space_id: String,
     pub name: String,
     pub cwd: String,
     pub description: String,

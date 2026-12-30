@@ -10,6 +10,7 @@ use crate::domain::{
     room::Room,
     runtime_interaction::RuntimeInteractionRequest,
     settings::AppSettings,
+    space::{Space, SpaceSummary},
     vault::{Memory, Skill},
     work::WorkOrder,
     workspace::Workspace,
@@ -24,6 +25,9 @@ pub struct BootstrapPayload {
     pub default_workspace: String,
     pub uploads_dir: String,
     pub settings: AppSettings,
+    pub active_space_id: String,
+    pub spaces: Vec<Space>,
+    pub space_summaries: Vec<SpaceSummary>,
     pub workspaces: Vec<Workspace>,
     pub project_docs: Vec<ProjectDoc>,
     pub project_doc_proposals: Vec<ProjectDocProposal>,
@@ -61,32 +65,16 @@ pub async fn cmd_bootstrap(services: State<'_, AppServices>) -> AppResult<Bootst
         )
     });
     let db_fut = tokio::task::spawn_blocking(move || -> AppResult<_> {
-        Ok((
-            svc_db.workspaces.list()?,
-            svc_db.project_docs.list_all()?,
-            svc_db.project_docs.list_proposals(None, Some("pending"))?,
-            svc_db.agents.list()?,
-            svc_db.rooms.list()?,
-            svc_db.vault.list_memories(None, None)?,
-            svc_db.vault.list_skills()?,
-            svc_db.work.list_orders()?,
-            svc_db.interactions.list_pending(),
-        ))
+        let active_space_id = svc_db.spaces.active_space_id();
+        let snapshot = svc_db.spaces.snapshot_for_space(&active_space_id)?;
+        let agents = svc_db.agents.list()?;
+        let skills = svc_db.vault.list_skills()?;
+        Ok((snapshot, agents, skills))
     });
 
     let (providers_res, db_res) = tokio::join!(providers_fut, db_fut);
     let providers = providers_res.map_err(|e| AppError::internal(e.to_string()))?;
-    let (
-        workspaces,
-        project_docs,
-        project_doc_proposals,
-        agents,
-        rooms,
-        memories,
-        skills,
-        work_orders,
-        pending_interactions,
-    ) = db_res.map_err(|e| AppError::internal(e.to_string()))??;
+    let (snapshot, agents, skills) = db_res.map_err(|e| AppError::internal(e.to_string()))??;
 
     let cloud_auth = services.cloud_auth.get_state();
 
@@ -95,15 +83,18 @@ pub async fn cmd_bootstrap(services: State<'_, AppServices>) -> AppResult<Bootst
         default_workspace,
         uploads_dir,
         settings,
-        workspaces,
-        project_docs,
-        project_doc_proposals,
+        active_space_id: snapshot.active_space_id,
+        spaces: snapshot.spaces,
+        space_summaries: snapshot.space_summaries,
+        workspaces: snapshot.workspaces,
+        project_docs: snapshot.project_docs,
+        project_doc_proposals: snapshot.project_doc_proposals,
         agents,
-        rooms,
-        memories,
+        rooms: snapshot.rooms,
+        memories: snapshot.memories,
         skills,
-        work_orders,
-        pending_interactions,
+        work_orders: snapshot.work_orders,
+        pending_interactions: snapshot.pending_interactions,
         cloud_auth,
     })
 }

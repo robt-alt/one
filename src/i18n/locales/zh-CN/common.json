@@ -480,5 +480,33 @@
       "submitForm": "快捷发送 / 提交任务",
       "dismiss": "关闭弹窗、浮层或抽屉"
     }
+  },
+  "spaces": {
+    "defaultName": "默认工作空间",
+    "switcherTitle": "工作空间",
+    "switcherAriaLabel": "切换或管理工作空间",
+    "switcherSubtitle": "项目、会话、任务与知识库按空间独立隔离",
+    "railTriggerTip": "当前工作空间：{{name}}（点击切换或新建）",
+    "metaSummary": "{{projects}} 个项目 · {{tasks}} 条任务",
+    "bgActivityTip": "后台动态：{{unread}} 条未读消息 · {{tasks}} 条进行中任务",
+    "editBtnTip": "编辑工作空间",
+    "createAction": "新建工作空间",
+    "createModalTitle": "新建工作空间",
+    "editModalTitle": "编辑工作空间",
+    "namePlaceholder": "输入工作空间名称",
+    "nameRequiredToast": "请填写工作空间名称",
+    "isolationBoundaryNote": "项目、会话、任务与知识库独立隔离；智能体与 CLI 全局共享。",
+    "createSubmitBtn": "创建并进入",
+    "savingBtn": "保存中…",
+    "deleteBtn": "删除空间",
+    "deleteConfirmTitle": "永久删除「{{name}}」？",
+    "deleteConfirmDesc": "将永久清理此工作空间下的 {{projects}} 个项目、{{rooms}} 个会话、{{tasks}} 条任务和 {{docs}} 篇文档，且无法恢复。已配置的共享智能体、小队与 CLI 引擎不受影响。",
+    "deleteConfirmBtn": "确认删除",
+    "switchedToast": "已切换到工作空间「{{name}}」",
+    "createdToast": "已创建工作空间「{{name}}」",
+    "updatedToast": "已更新工作空间「{{name}}」",
+    "deletedToast": "已删除工作空间「{{name}}」",
+    "switchToSpaceHint": "切换到该独立工作空间",
+    "switchShortMeta": "切换空间"
   }
 }

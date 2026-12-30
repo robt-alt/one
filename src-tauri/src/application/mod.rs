@@ -15,6 +15,7 @@ pub mod room_doc_service;
 pub mod room_service;
 pub mod runtime_interaction_hub;
 pub mod settings_service;
+pub mod space_service;
 pub mod updater_service;
 pub mod vault_service;
 pub mod work;
@@ -40,6 +41,7 @@ use crate::application::{
     room_service::RoomService,
     runtime_interaction_hub::RuntimeInteractionHub,
     settings_service::SettingsService,
+    space_service::SpaceService,
     updater_service::UpdaterService,
     vault_service::VaultService,
     work::WorkService,
@@ -58,6 +60,7 @@ use crate::shared::paths::AppPaths;
 pub struct AppServices {
     pub paths: AppPaths,
     pub db: Database,
+    pub spaces: SpaceService,
     pub workspaces: WorkspaceService,
     pub project_docs: ProjectDocService,
     pub room_docs: RoomDocService,
@@ -159,6 +162,13 @@ impl AppServices {
         let room_docs = RoomDocService::new(db.clone(), project_docs.clone(), events.clone());
         let cloud_auth = CloudAuthService::new(paths.data_dir.clone(), events.clone());
         let cloud_teams = CloudTeamService::new(cloud_auth.clone());
+        let spaces = SpaceService::new(
+            db.clone(),
+            work.clone(),
+            interactions.clone(),
+            runtime_pool.clone(),
+            events.clone(),
+        );
         Self {
             local_runtime,
             provider_setup,
@@ -177,6 +187,7 @@ impl AppServices {
             interactions,
             work,
             paths,
+            spaces,
             workspaces: WorkspaceService::new(db.clone(), events.clone()),
             project_docs,
             room_docs,

@@ -16,7 +16,7 @@
 .tk-sidebar {
   width: var(--flyout-width);
   flex-shrink: 0;
-  background: var(--bg-side);
+  background: var(--bg-canvas);
   border-right: 1px solid var(--border-row);
   display: flex;
   flex-direction: column;
@@ -24,8 +24,8 @@
 }
 
 .tk-sidebar-head {
-  height: var(--stage-header-height);
-  min-height: var(--stage-header-height);
+  height: 54px;
+  min-height: 54px;
   padding: 0 12px 0 16px;
   display: flex;
   align-items: center;
@@ -239,10 +239,10 @@
 }
 
 .tk-topbar {
-  height: 64px;
-  min-height: 64px;
+  height: 54px;
+  min-height: 54px;
   padding: 0 28px;
-  border-bottom: 1px solid var(--border-hairline);
+  border-bottom: 1px solid var(--border-row);
   display: flex;
   align-items: center;
   justify-content: space-between;

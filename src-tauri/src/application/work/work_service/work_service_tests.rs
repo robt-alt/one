@@ -21,6 +21,7 @@ fn stop_order_preserves_completed_units_and_early_session_id() {
     let order = svc
         .work_repo
         .create_order(&NewWorkOrderRecord {
+            space_id: String::new(),
             title: "Parallel audit".to_string(),
             brief: "Inspect latency".to_string(),
             root_workspace_id: String::new(),
@@ -153,6 +154,7 @@ fn blocked_upstream_pause_rewinds_to_produce_without_burning_rework_budget() {
     let order = svc
         .work_repo
         .create_order(&NewWorkOrderRecord {
+            space_id: String::new(),
             title: "Prototype drawing".to_string(),
             brief: "Render UI via local service".to_string(),
             root_workspace_id: String::new(),
@@ -315,6 +317,7 @@ fn detach_reapable_order_sessions_clears_unit_sids_and_protects_room_and_sibling
     let order_a = svc
         .work_repo
         .create_order(&NewWorkOrderRecord {
+            space_id: String::new(),
             title: "Order A".to_string(),
             brief: "Draw boards".to_string(),
             root_workspace_id: String::new(),
@@ -372,6 +375,7 @@ fn detach_reapable_order_sessions_clears_unit_sids_and_protects_room_and_sibling
     let order_b = svc
         .work_repo
         .create_order(&NewWorkOrderRecord {
+            space_id: String::new(),
             title: "Order B".to_string(),
             brief: "Active sibling".to_string(),
             root_workspace_id: String::new(),
@@ -1738,6 +1742,7 @@ fn chat_subtask_dispatch_uses_three_tier_deterministic_binding_instead_of_round_
         kind: "group".to_string(),
         chat_mode: "group".to_string(),
         cwd: String::new(),
+        space_id: String::new(),
         workspace_id: "ws_1".to_string(),
         auto_relay: true,
         max_hops: 4,

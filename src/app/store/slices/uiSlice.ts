@@ -5,14 +5,14 @@ import {
   loadCollapsedWorkspaces,
   loadExternalNotifChannels,
   loadLocalModeChosen,
-  loadPinnedFlyoutTabs,
+  loadSidebarPinned,
   loadTaskDrafts,
   saveAgentShareConfigs,
   saveAgentSquads,
   saveCollapsedWorkspaces,
   saveExternalNotifChannels,
   saveLocalModeChosen,
-  savePinnedFlyoutTabs,
+  saveSidebarPinned,
   saveTaskDrafts,
 } from "@/app/store/persistence";
 import type { AppSliceCreator, AppState, UiSlice } from "@/app/store/types";
@@ -74,7 +74,7 @@ export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
   newChatPrefill: null,
   memoryDrawerTab: "milestones",
   milestonePrefill: null,
-  pinnedFlyoutTabs: loadPinnedFlyoutTabs(),
+  sidebarPinned: loadSidebarPinned(),
   leftSidebarOverrideOpen: false,
   collapsedWorkspaces: loadCollapsedWorkspaces(),
   activeModal: null,
@@ -313,12 +313,15 @@ export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
     set({ memoryDrawerOpen: false, milestonePrefill: null, leftSidebarOverrideOpen: false }),
   clearMilestonePrefill: () => set({ milestonePrefill: null }),
 
-  toggleFlyoutPinned: (targetTab) => {
-    const cur = get().pinnedFlyoutTabs;
-    const exists = cur.includes(targetTab);
-    const next = exists ? cur.filter((t) => t !== targetTab) : [...cur, targetTab];
-    savePinnedFlyoutTabs(next);
-    set({ pinnedFlyoutTabs: next, leftSidebarOverrideOpen: false });
+  toggleSidebarPinned: () => {
+    const next = !get().sidebarPinned;
+    saveSidebarPinned(next);
+    set({ sidebarPinned: next, leftSidebarOverrideOpen: false });
+  },
+
+  setSidebarPinned: (pinned) => {
+    saveSidebarPinned(pinned);
+    set({ sidebarPinned: pinned, leftSidebarOverrideOpen: false });
   },
 
   setLeftSidebarOverrideOpen: (leftSidebarOverrideOpen) => set({ leftSidebarOverrideOpen }),
@@ -440,11 +443,15 @@ export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
     }),
   setTasksSearchQuery: (tasksSearchQuery) => set({ tasksSearchQuery }),
   saveTaskDraft: (draft) => {
+    const stamped = {
+      ...draft,
+      spaceId: draft.spaceId || get().activeSpaceId,
+    };
     const cur = get().taskDrafts;
-    const exists = cur.some((d) => d.id === draft.id);
+    const exists = cur.some((d) => d.id === stamped.id);
     const next = exists
-      ? cur.map((d) => (d.id === draft.id ? draft : d))
-      : [draft, ...cur];
+      ? cur.map((d) => (d.id === stamped.id ? stamped : d))
+      : [stamped, ...cur];
     saveTaskDrafts(next);
     set({ taskDrafts: next });
   },

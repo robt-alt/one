@@ -1,7 +1,14 @@
+import { useMemo, useRef, useState } from "react";
 import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useShellMetrics } from "@/app/shells/useShellMetrics";
 import { useAppStore } from "@/app/store";
+import { SpaceSwitcherPopover } from "@/features/spaces/SpaceSwitcherPopover";
+import {
+  getSpaceBadgeColor,
+  getSpaceDisplayName,
+  getSpaceMonogram,
+} from "@/features/spaces/spaceUtils";
 import { AppsHubView } from "@/features/apps/AppsHubView";
 import { ChatView } from "@/features/chat/ChatView";
 import { RoomDocDock } from "@/features/chat/RoomDocDock";
@@ -51,8 +58,20 @@ export const MobileShell: React.FC = () => {
   const localFileDockTarget = useAppStore((s) => s.localFileDockTarget);
   const localFileDockHistory = useAppStore((s) => s.localFileDockHistory);
   const activeWorkOrderId = useAppStore((s) => s.activeWorkOrderId);
+  const activeSpaceId = useAppStore((s) => s.activeSpaceId);
+  const spaces = useAppStore((s) => s.spaces);
   const teamSubView = useAppStore((s) => s.teamSubView);
   const knowledgeSubView = useAppStore((s) => s.knowledgeSubView);
+  const spaceBtnRef = useRef<HTMLButtonElement>(null);
+  const [spaceMenuOpen, setSpaceMenuOpen] = useState(false);
+
+  const activeSpace = useMemo(
+    () => spaces.find((sp) => sp.id === activeSpaceId) || spaces[0] || null,
+    [spaces, activeSpaceId]
+  );
+  const activeSpaceName = getSpaceDisplayName(activeSpace, t("common:spaces.defaultName"));
+  const activeSpaceMonogram = getSpaceMonogram(activeSpace);
+  const activeSpaceColor = getSpaceBadgeColor(activeSpace);
 
   const setTab = useAppStore((s) => s.setTab);
   const setMobileView = useAppStore((s) => s.setMobileView);
@@ -189,6 +208,25 @@ export const MobileShell: React.FC = () => {
             )}
 
             <h1 className="mobile-top-title">{rootTitle}</h1>
+
+            {!isInSubView && spaces.length > 0 && (
+              <button
+                ref={spaceBtnRef}
+                type="button"
+                className="mobile-space-pill-btn"
+                aria-label={t("common:spaces.switcherAriaLabel")}
+                onClick={() => setSpaceMenuOpen((v) => !v)}
+              >
+                <span
+                  className="mobile-space-pill-dot"
+                  style={{ backgroundColor: activeSpaceColor }}
+                  aria-hidden="true"
+                >
+                  {activeSpaceMonogram}
+                </span>
+                <span className="mobile-space-pill-name">{activeSpaceName}</span>
+              </button>
+            )}
 
             {!isInSubView && transportMode === "remote" && connectionStatus === "connected" && (
               <button
@@ -470,6 +508,12 @@ export const MobileShell: React.FC = () => {
           </button>
         </nav>
       )}
+      <SpaceSwitcherPopover
+        open={spaceMenuOpen}
+        triggerRef={spaceBtnRef}
+        onClose={() => setSpaceMenuOpen(false)}
+        variant="mobile"
+      />
     </div>
   );
 };

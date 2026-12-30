@@ -5,7 +5,6 @@ import { useAppStore } from "@/app/store";
 import { ipc } from "@/shared/api/ipcClient";
 import type { StorageReport } from "@/shared/types/domain";
 import { SettingsSubpageShell } from "@/features/settings/SettingsSubpageShell";
-import { CollapsibleCard } from "@/shared/ui/CollapsibleCard";
 import { formatFileSize, formatFullDateTime } from "@/shared/utils/formatters";
 
 interface StorageMaintenanceCardProps {
@@ -43,7 +42,6 @@ function displayBytes(bytes?: number): string {
  */
 export const StorageMaintenanceCard: React.FC<StorageMaintenanceCardProps> = ({
   collapsed = false,
-  onToggle,
   onBack,
 }) => {
   const { t } = useTranslation(["settings", "common"]);
@@ -380,15 +378,36 @@ export const StorageMaintenanceCard: React.FC<StorageMaintenanceCardProps> = ({
   }
 
   return (
-    <CollapsibleCard
-      title={t("settings:storage.title")}
-      subtitle={t("settings:storage.subtitle")}
-      collapsed={collapsed}
-      onToggle={() => onToggle?.()}
-      summary={headerSummary}
-      actions={headerActions}
-    >
-      {bodyContent}
-    </CollapsibleCard>
+    <div className="set2-card">
+      <div className="set2-row">
+        <div className="set2-row-copy">
+          <div className="set2-title-inline">
+            <strong>{t("settings:storage.title")}</strong>
+            {isRunning ? (
+              <span className="set2-state-pill primary">
+                {t("settings:storage.cleaningBtn")} {progressPct}%
+              </span>
+            ) : report ? (
+              <>
+                <span className="set2-state-pill">{displayBytes(totalBytes)}</span>
+                <span className={`set2-state-pill ${reclaimableBytes > 0 ? "warn" : "ok"}`}>
+                  {reclaimableBytes > 0
+                    ? t("settings:storage.summaryReclaimable", {
+                        size: displayBytes(reclaimableBytes),
+                      })
+                    : t("settings:storage.nothingToClean")}
+                </span>
+              </>
+            ) : null}
+          </div>
+          <span>{t("settings:storage.subtitle")}</span>
+        </div>
+        <div className="set2-inline-actions">{headerActions}</div>
+      </div>
+
+      <div className="set2-divider" />
+
+      <div className="set2-storage-body">{bodyContent}</div>
+    </div>
   );
 };

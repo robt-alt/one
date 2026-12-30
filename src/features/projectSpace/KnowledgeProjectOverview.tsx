@@ -8,6 +8,7 @@ import {
   FileTextIcon,
   FolderIcon,
   FolderPlusIcon,
+  OutlineIcon,
   PlusIcon,
   SidebarToggleIcon,
 } from "@/shared/ui/Icons";
@@ -144,7 +145,7 @@ export const KnowledgeProjectOverview: React.FC<KnowledgeProjectOverviewProps> =
               aria-label={t("projectSpace:outline.title")}
               onClick={onToggleDirectory}
             >
-              <SidebarToggleIcon size={14} />
+              <OutlineIcon size={14} />
             </button>
           ) : null}
 
@@ -203,41 +204,23 @@ export const KnowledgeProjectOverview: React.FC<KnowledgeProjectOverviewProps> =
               </div>
             </div>
 
-            <div className="kb-paper-divider" />
+            {topLevelNodes.length > 0 && (
+              <>
+                <div className="kb-paper-divider" />
 
-            {topLevelNodes.length === 0 ? (
-              <div className="kb-yuque-empty">
-                <p>{t("projectSpace:emptyHint")}</p>
-                <div className="kb-empty-actions">
-                  <button
-                    type="button"
-                    className="kb-rev-btn-secondary"
-                    onClick={() => onCreateNode(null, "folder")}
-                  >
-                    {t("projectSpace:newFolder")}
-                  </button>
-                  <button
-                    type="button"
-                    className="kb-rev-btn-primary"
-                    onClick={() => onCreateNode(null, "doc")}
-                  >
-                    {t("projectSpace:newDoc")}
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <section className="kb-yuque-catalog">
-                <div className="kb-yuque-catalog-head">
-                  <h2>{t("projectSpace:hub.projectCatalogTitle")}</h2>
-                  <span className="kb-yuque-catalog-count">
-                    {t("projectSpace:hub.topLevelCount", { count: topLevelNodes.length })}
-                  </span>
-                </div>
+                <section className="kb-yuque-catalog">
+                  <div className="kb-yuque-catalog-head">
+                    <h2>{t("projectSpace:hub.projectCatalogTitle")}</h2>
+                    <span className="kb-yuque-catalog-count">
+                      {t("projectSpace:hub.topLevelCount", { count: topLevelNodes.length })}
+                    </span>
+                  </div>
 
-                <div className="kb-yuque-list">
-                  {topLevelNodes.map((node) => renderTocItem(node, 0))}
-                </div>
-              </section>
+                  <div className="kb-yuque-list">
+                    {topLevelNodes.map((node) => renderTocItem(node, 0))}
+                  </div>
+                </section>
+              </>
             )}
           </div>
         </div>

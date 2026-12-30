@@ -3,6 +3,7 @@ use serde_json::{Map, Value};
 use std::collections::HashSet;
 
 use crate::domain::activity::ExecutionStep;
+use crate::domain::space::DEFAULT_SPACE_ID;
 use crate::domain::work::{
     ApprovalPolicy, EffectLevel, IsolationMode, UpdateWorkOrderMetaInput, WorkArtifact,
     WorkCheckpoint, WorkOrder, WorkOrderStatus, WorkReview, WorkStage, WorkStageKind,
@@ -34,6 +35,7 @@ pub struct NewWorkStageRecord {
 
 #[derive(Debug, Clone, Default)]
 pub struct NewWorkOrderRecord {
+    pub space_id: String,
     pub title: String,
     pub brief: String,
     pub root_workspace_id: String,
@@ -66,10 +68,53 @@ impl WorkRepo {
         Self { db }
     }
 
+    fn resolve_order_space_id(&self, rec: &NewWorkOrderRecord) -> String {
+        let conn = self.db.lock();
+        let root_ws = rec.root_workspace_id.trim();
+        if !root_ws.is_empty() {
+            if let Ok(Some(sid)) = conn
+                .query_row(
+                    "SELECT space_id FROM workspaces WHERE id = ?1",
+                    params![root_ws],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()
+            {
+                let clean = sid.trim();
+                if !clean.is_empty() {
+                    return clean.to_string();
+                }
+            }
+        }
+        let room_id = rec.source_room_id.trim();
+        if !room_id.is_empty() {
+            if let Ok(Some(sid)) = conn
+                .query_row(
+                    "SELECT space_id FROM rooms WHERE id = ?1",
+                    params![room_id],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()
+            {
+                let clean = sid.trim();
+                if !clean.is_empty() {
+                    return clean.to_string();
+                }
+            }
+        }
+        drop(conn);
+        let explicit = rec.space_id.trim();
+        if !explicit.is_empty() {
+            return explicit.to_string();
+        }
+        self.db.active_space_id()
+    }
+
     /// Atomically persist a WorkOrder with all of its serial Stages and parallel Units.
     pub fn create_order(&self, rec: &NewWorkOrderRecord) -> AppResult<WorkOrder> {
         let order_id = uid("wo");
         let ts = now_epoch();
+        let resolved_space_id = self.resolve_order_space_id(rec);
         let doc_ids_json = serde_json::to_string(&rec.source_doc_ids)?;
         let deps_json = serde_json::to_string(&rec.depends_on_order_ids)?;
         let task_meta_json = serde_json::to_string(&rec.task_meta)?;
@@ -81,19 +126,20 @@ impl WorkRepo {
                 conn.execute(
                     r#"
                     INSERT INTO work_orders (
-                        id, title, brief, root_workspace_id, source_room_id, source_msg_id,
+                        id, space_id, title, brief, root_workspace_id, source_room_id, source_msg_id,
                         card_msg_id, source_doc_ids_json, isolation_mode, approval_policy,
                         effect_level, status, current_stage_index, max_rework_rounds, rework_count,
                         delivery_summary, parent_agent_id, next_role, parent_summary,
                         target_order_id, parent_order_id, depends_on_order_ids_json,
                         execution_mode, raw_input, task_meta_json, created_at, updated_at
                     ) VALUES (
-                        ?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?9, ?10, ?11, 0, ?12, 0, '',
-                        ?13, ?14, '', ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22
+                        ?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, ?8, ?9, ?10, ?11, ?12, 0, ?13, 0, '',
+                        ?14, ?15, '', ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23
                     )
                     "#,
                     params![
                         order_id,
+                        resolved_space_id,
                         rec.title.trim(),
                         rec.brief.trim(),
                         rec.root_workspace_id.trim(),
@@ -276,6 +322,36 @@ impl WorkRepo {
         Ok(orders)
     }
 
+    pub fn list_orders_in_space(&self, space_id: &str) -> AppResult<Vec<WorkOrder>> {
+        let sid = if space_id.trim().is_empty() {
+            DEFAULT_SPACE_ID
+        } else {
+            space_id.trim()
+        };
+        let ids: Vec<String> = {
+            let conn = self.db.lock();
+            let mut stmt = conn.prepare(
+                "SELECT id FROM work_orders WHERE space_id = ?1 ORDER BY updated_at DESC, created_at DESC",
+            )?;
+            let rows = stmt
+                .query_map(params![sid], |r| r.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            rows
+        };
+        let mut orders = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(o) = self.get_order(&id)? {
+                orders.push(o);
+            }
+        }
+        Ok(orders)
+    }
+
+    pub fn list_orders_active_space(&self) -> AppResult<Vec<WorkOrder>> {
+        let active_space = self.db.active_space_id();
+        self.list_orders_in_space(&active_space)
+    }
+
     pub fn get_order(&self, order_id: &str) -> AppResult<Option<WorkOrder>> {
         let conn = self.db.lock();
         let (mut order, raw_effect_level) = match conn
@@ -303,6 +379,9 @@ impl WorkRepo {
                     Ok((
                         WorkOrder {
                             id: row.get("id")?,
+                            space_id: row
+                                .get::<_, String>("space_id")
+                                .unwrap_or_else(|_| DEFAULT_SPACE_ID.to_string()),
                             title: row.get("title")?,
                             brief: row.get("brief")?,
                             root_workspace_id: row.get("root_workspace_id")?,

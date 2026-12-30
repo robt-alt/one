@@ -230,14 +230,6 @@ export const ChiefHomeView: React.FC = () => {
   }, [rooms, workOrders, pendingInteractions, memories, t]);
 
   const activeBriefingRows = briefing.byTab[briefingTab];
-  const briefingEmptyText =
-    briefingTab === "approvals"
-      ? t("chat:pulse.emptyApprovals")
-      : briefingTab === "tasks"
-        ? t("chat:pulse.emptyTasks")
-        : briefingTab === "lessons"
-          ? t("chat:pulse.emptyLessons")
-          : t("chat:chiefHome.briefingEmpty");
 
   const uploadFiles = async (files: FileList | File[]) => {
     const list = Array.from(files);
@@ -584,10 +576,8 @@ export const ChiefHomeView: React.FC = () => {
               </button>
             </div>
 
-            <div key={briefingTab} className="chief-briefing-body one-tab-pane">
-              {activeBriefingRows.length === 0 ? (
-                <div className="chief-briefing-empty">{briefingEmptyText}</div>
-              ) : (
+            {activeBriefingRows.length > 0 && (
+              <div key={briefingTab} className="chief-briefing-body one-tab-pane">
                 <div className="chief-briefing-rows">
                   {activeBriefingRows.map((row) => (
                     <button
@@ -610,8 +600,8 @@ export const ChiefHomeView: React.FC = () => {
                     </button>
                   ))}
                 </div>
-              )}
-            </div>
+              </div>
+            )}
 
             <p className="chief-briefing-foot">{t("chat:chiefHome.briefingFooter")}</p>
           </section>

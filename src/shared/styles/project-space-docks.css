@@ -664,7 +664,7 @@ body.is-ptree-dragging * {
 }
 
 .list-item.is-self-memo.active {
-  background: var(--bg-active);
+  background: var(--bg-row-selected);
   border-color: rgba(20, 86, 240, 0.32);
 }
 

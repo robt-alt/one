@@ -13,7 +13,7 @@ import {
 import { ipc } from "@/shared/api/ipcClient";
 import type { Skill } from "@/shared/types/domain";
 import { AppBrandIcon } from "@/shared/ui/AppBrandIcon";
-import { SearchIcon, ShieldCheckIcon, SidebarToggleIcon } from "@/shared/ui/Icons";
+import { SearchIcon, ShieldCheckIcon } from "@/shared/ui/Icons";
 
 type InstalledFilterTab = "all" | "plugins" | "skills";
 
@@ -29,15 +29,14 @@ export const AppsHubView: React.FC = () => {
   const agents = useAppStore((s) => s.agents);
   const mode = useAppStore((s) => s.appsMode);
   const setMode = useAppStore((s) => s.setAppsMode);
-  const pinnedFlyoutTabs = useAppStore((s) => s.pinnedFlyoutTabs);
-  const toggleFlyoutPinned = useAppStore((s) => s.toggleFlyoutPinned);
+  const sidebarPinned = useAppStore((s) => s.sidebarPinned);
   const openModal = useAppStore((s) => s.openModal);
   const toast = useAppStore((s) => s.toast);
 
   const [activeTab, setActiveTab] = useState<InstalledFilterTab>("all");
   const [query, setQuery] = useState("");
   const [busySkillId, setBusySkillId] = useState<string | null>(null);
-  const isSidebarPinned = pinnedFlyoutTabs.includes("apps");
+  const isSidebarPinned = sidebarPinned;
 
   const totalInstalled = BUILTIN_INSTALLED_PLUGINS.length + skills.length;
 
@@ -122,15 +121,6 @@ export const AppsHubView: React.FC = () => {
         <aside className="apps-mkt-sidebar">
           <div className="apps-mkt-sidebar-head" data-tauri-drag-region>
             <h2>{t("apps:title")}</h2>
-            <button
-              type="button"
-              className="side-header-pin-btn"
-              title={t("common:shell.collapseSidebar")}
-              aria-label={t("common:shell.collapseSidebar")}
-              onClick={() => toggleFlyoutPinned("apps")}
-            >
-              <SidebarToggleIcon size={14} />
-            </button>
           </div>
           <AppsSideNav />
           <footer className="apps-mkt-sidebar-foot">{t("apps:marketplace.footerHint")}</footer>

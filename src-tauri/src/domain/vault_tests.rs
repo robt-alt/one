@@ -5,6 +5,7 @@ fn mk_mem(id: &str, status: &str, title: &str, content: &str) -> Memory {
         id: id.to_string(),
         scope: "project".to_string(),
         agent_id: None,
+        space_id: "space_default".to_string(),
         root_workspace_id: "ws_1".to_string(),
         status: status.to_string(),
         source_kind: "critique".to_string(),

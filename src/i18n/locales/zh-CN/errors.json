@@ -160,5 +160,8 @@
   "team.invite_not_found": "未找到该邀请码，请核对后重试",
   "team.invite_revoked": "该邀请码已被作废",
   "team.invite_expired": "该邀请码已过期",
-  "team.invite_exhausted": "该邀请码已达到使用次数上限"
+  "team.invite_exhausted": "该邀请码已达到使用次数上限",
+  "space.name_required": "请填写工作空间名称",
+  "space.not_found": "未找到对应的工作空间",
+  "space.default_protected": "默认工作空间不可删除"
 }

@@ -89,6 +89,19 @@ html.platform-macos-overlay .topbar-nav-history {
   cursor: default;
 }
 
+.topbar-nav-btn.topbar-sidebar-btn.is-active {
+  background: rgba(23, 25, 28, 0.08);
+  color: var(--text-main);
+}
+
+.topbar-nav-sep {
+  width: 1px;
+  height: 14px;
+  margin: 0 4px;
+  background: #dfe3ea;
+  flex-shrink: 0;
+}
+
 .topbar-search-btn {
   width: clamp(340px, 42vw, 520px);
   height: 30px;
@@ -725,7 +738,7 @@ html.platform-macos-overlay .topbar-nav-history {
 .side-panel {
   width: var(--flyout-width);
   flex-shrink: 0;
-  background: var(--bg-side);
+  background: var(--bg-canvas);
   border-right: 1px solid var(--border-row);
   display: flex;
   flex-direction: column;
@@ -1504,7 +1517,7 @@ body.is-resizing-y * {
 }
 
 .list-item.active {
-  background: var(--bg-active);
+  background: var(--bg-row-selected);
 }
 
 .list-avatar-wrap {
@@ -1538,7 +1551,7 @@ body.is-resizing-y * {
 }
 
 .list-item.active .unread-badge {
-  border-color: var(--bg-active);
+  border-color: var(--bg-row-selected);
 }
 
 .list-item-body {

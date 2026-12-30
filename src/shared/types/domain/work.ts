@@ -157,6 +157,7 @@ export interface WorkStage {
 
 export interface WorkOrder {
   id: string;
+  space_id?: string;
   title: string;
   brief: string;
   root_workspace_id: string;

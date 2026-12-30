@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
+import { DEFAULT_SPACE_ID } from "@/shared/types/domain";
 import type { TasksColumnFilter } from "@/app/store/types";
 import { buildTaskProjection } from "@/features/work/taskProjection";
 import {
@@ -25,7 +26,12 @@ export const TasksSideNav: React.FC<TasksSideNavProps> = ({ onItemActivated }) =
   const { t } = useTranslation(["work", "common"]);
   const tab = useAppStore((s) => s.tab);
   const workOrders = useAppStore((s) => s.workOrders);
-  const taskDrafts = useAppStore((s) => s.taskDrafts);
+  const activeSpaceId = useAppStore((s) => s.activeSpaceId);
+  const rawTaskDrafts = useAppStore((s) => s.taskDrafts);
+  const taskDrafts = useMemo(
+    () => rawTaskDrafts.filter((d) => (d.spaceId || DEFAULT_SPACE_ID) === activeSpaceId),
+    [rawTaskDrafts, activeSpaceId]
+  );
   const rooms = useAppStore((s) => s.rooms);
   const workspaces = useAppStore((s) => s.workspaces);
   const agents = useAppStore((s) => s.agents);

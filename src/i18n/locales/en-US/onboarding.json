@@ -63,7 +63,7 @@
   "tour": {
     "welcome": {
       "title": "Welcome to One",
-      "subtitle": "Choose your language, then finish engine and agent setup in 4 quick steps.",
+      "subtitle": "Choose your language, then finish engine, agent, and workspace setup in 5 quick steps.",
       "startBtn": "Start Guide"
     },
     "stepCounter": "{{current}} / {{total}}",
@@ -98,14 +98,14 @@
       },
       "tpl_submit": {
         "title": "Click Create Agent",
-        "desc": "Everything looks ready—click Create Agent to add them, then head over to send your first brief to My Chief!"
+        "desc": "Everything looks ready—click Create Agent to add them, then configure your workspace and start collaborating!"
       }
     },
     "steps": {
       "cli": {
         "title": "Connect a Local AI Engine",
         "desc": "One reuses coding CLIs already on your Mac. Click Configure on any row to adjust auth or models, or Connect CLI to add more—continue once 1 shows Connected.",
-        "modalHint": "1/4 · Finish installing or signing in, then close this dialog",
+        "modalHint": "1/5 · Finish installing or signing in, then close this dialog",
         "modalGuideTitle": "Setup Tips",
         "modalGuideItems": [
           "Auto-Detected CLIs|Codex, Claude Code, Gemini, and other installed CLIs appear automatically.",
@@ -118,7 +118,7 @@
       "admin": {
         "title": "Configure Local Small Model (Recommended)",
         "desc": "Powers instant offline turn-routing and stop controls with zero cloud quota. Click Manage Models to download the built-in small model or connect Ollama—or skip straight to Next.",
-        "modalHint": "2/4 · Download or enable a local small model in this dialog",
+        "modalHint": "2/5 · Download or enable a local small model in this dialog",
         "modalGuideTitle": "Which Option to Pick?",
         "modalGuideItems": [
           "Built-in Small Model|One-click download runs in the background and activates automatically when ready.",
@@ -132,7 +132,7 @@
       "friends": {
         "title": "Create Your First Agent",
         "desc": "Click Create from Template in the top right to spin up an Architect, Engineer, or Designer from built-in templates—or customize one from scratch.",
-        "modalHint": "3/4 · Pick a template or customize and create to continue",
+        "modalHint": "3/5 · Pick a template or customize and create to continue",
         "modalGuideTitle": "Agent Tips",
         "modalGuideItems": [
           "Ready-Made Templates|Built-in engineering, product, and design templates work out of the box once paired with an engine.",
@@ -142,10 +142,23 @@
         "readyStatus": "{{count}} agent(s) created — add more or click Next",
         "pendingStatus": "Click Create from Template in the top right to create your first teammate"
       },
+      "space": {
+        "title": "Create or Switch Workspaces",
+        "desc": "Click the top-left workspace button to create isolated spaces for different businesses or side projects—projects, chats, tasks, and docs stay completely separate while agents and CLIs stay shared. Create one now or continue with the default workspace.",
+        "modalHint": "4/5 · Enter a workspace name to create & switch",
+        "modalGuideTitle": "Workspace Tips",
+        "modalGuideItems": [
+          "Strict Data Isolation|Projects, chats, tasks, docs, and lessons never leak across workspaces.",
+          "Shared AI Team|Your agents, squads, CLI engines, and skills automatically carry over across all workspaces.",
+          "Instant Switching|Switch anytime from the top-left button or via Cmd+K."
+        ],
+        "defaultStatus": "Using \"{{name}}\" — click Next or create a new workspace top-left",
+        "multiStatus": "{{count}} workspaces ready (active: {{name}})"
+      },
       "firstMessage": {
         "title": "Send Your First Brief to My Chief",
         "desc": "Describe your goal directly—My Chief plans and dispatches agents automatically, while Tasks tracks deliverables. Send a prompt or click Finish Guide to begin!",
-        "modalHint": "4/4 · Send your first prompt or click Finish Guide",
+        "modalHint": "5/5 · Send your first prompt or click Finish Guide",
         "quickPromptsLabel": "Or click a sample prompt to fill the input:",
         "quickPrompts": [
           "Introduce yourself and what my available agents can help me with.",

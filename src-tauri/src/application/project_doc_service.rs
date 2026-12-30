@@ -34,7 +34,7 @@ impl ProjectDocService {
     }
 
     pub fn list_all(&self) -> AppResult<Vec<ProjectDoc>> {
-        self.doc_repo.list_all()
+        self.doc_repo.list_all_active_space()
     }
 
     pub fn list_by_workspace(&self, workspace_id: &str) -> AppResult<Vec<ProjectDoc>> {
@@ -43,7 +43,7 @@ impl ProjectDocService {
             None => workspace_id.trim().to_string(),
         };
         if root_id.is_empty() {
-            return self.doc_repo.list_all();
+            return self.doc_repo.list_all_active_space();
         }
         self.doc_repo.list_by_root(&root_id, 200)
     }
@@ -87,7 +87,7 @@ impl ProjectDocService {
             status,
         )?;
         self.events.emit(DomainEvent::ProjectDocsChanged {
-            docs: self.doc_repo.list_all()?,
+            docs: self.doc_repo.list_all_active_space()?,
         });
         Ok(created)
     }
@@ -105,7 +105,7 @@ impl ProjectDocService {
             return Err(AppError::not_found("project_doc.not_found"));
         };
         self.events.emit(DomainEvent::ProjectDocsChanged {
-            docs: self.doc_repo.list_all()?,
+            docs: self.doc_repo.list_all_active_space()?,
         });
         Ok(updated)
     }
@@ -115,7 +115,7 @@ impl ProjectDocService {
             return Err(AppError::not_found("project_doc.not_found"));
         };
         self.events.emit(DomainEvent::ProjectDocsChanged {
-            docs: self.doc_repo.list_all()?,
+            docs: self.doc_repo.list_all_active_space()?,
         });
         Ok(updated)
     }
@@ -125,7 +125,7 @@ impl ProjectDocService {
             return Err(AppError::not_found("project_doc.not_found"));
         };
         self.events.emit(DomainEvent::ProjectDocsChanged {
-            docs: self.doc_repo.list_all()?,
+            docs: self.doc_repo.list_all_active_space()?,
         });
         Ok(published)
     }
@@ -136,7 +136,7 @@ impl ProjectDocService {
         };
         let result = self.doc_repo.discard_draft(doc_id)?;
         self.events.emit(DomainEvent::ProjectDocsChanged {
-            docs: self.doc_repo.list_all()?,
+            docs: self.doc_repo.list_all_active_space()?,
         });
         Ok(result)
     }
@@ -151,9 +151,9 @@ impl ProjectDocService {
             .clear_promoted_project_doc(doc_id)
             .unwrap_or_default();
         self.events.emit(DomainEvent::ProjectDocsChanged {
-            docs: self.doc_repo.list_all()?,
+            docs: self.doc_repo.list_all_active_space()?,
         });
-        if let Ok(proposals) = self.doc_repo.list_proposals(None, Some("pending"), 200) {
+        if let Ok(proposals) = self.doc_repo.list_proposals_active_space(None, Some("pending"), 200) {
             self.events
                 .emit(DomainEvent::ProjectDocProposalsChanged { proposals });
         }
@@ -205,7 +205,7 @@ impl ProjectDocService {
         doc_id: Option<i64>,
         status: Option<&str>,
     ) -> AppResult<Vec<ProjectDocProposal>> {
-        self.doc_repo.list_proposals(doc_id, status, 200)
+        self.doc_repo.list_proposals_active_space(doc_id, status, 200)
     }
 
     pub fn diff_proposal(&self, proposal_id: i64) -> AppResult<DocStructuredDiff> {
@@ -244,10 +244,10 @@ impl ProjectDocService {
     pub fn accept_proposal(&self, proposal_id: i64) -> AppResult<AcceptProjectDocProposalResult> {
         let res = self.doc_repo.accept_proposal(proposal_id)?;
         self.events.emit(DomainEvent::ProjectDocsChanged {
-            docs: self.doc_repo.list_all()?,
+            docs: self.doc_repo.list_all_active_space()?,
         });
         self.events.emit(DomainEvent::ProjectDocProposalsChanged {
-            proposals: self.doc_repo.list_proposals(None, Some("pending"), 200)?,
+            proposals: self.doc_repo.list_proposals_active_space(None, Some("pending"), 200)?,
         });
         Ok(res)
     }
@@ -255,7 +255,7 @@ impl ProjectDocService {
     pub fn reject_proposal(&self, proposal_id: i64) -> AppResult<ProjectDocProposal> {
         let rejected = self.doc_repo.reject_proposal(proposal_id)?;
         self.events.emit(DomainEvent::ProjectDocProposalsChanged {
-            proposals: self.doc_repo.list_proposals(None, Some("pending"), 200)?,
+            proposals: self.doc_repo.list_proposals_active_space(None, Some("pending"), 200)?,
         });
         Ok(rejected)
     }

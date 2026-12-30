@@ -41,6 +41,9 @@ pub struct Memory {
     /// `"global"` | `"project"` | `"agent"`
     pub scope: String,
     pub agent_id: Option<String>,
+    /// Owning Space ID for `"global"` (space-wide) and `"project"` memories; `""` for `"agent"` memories.
+    #[serde(default)]
+    pub space_id: String,
     /// Root workspace ID for project-scoped memories (or origin project for pending candidates).
     #[serde(default)]
     pub root_workspace_id: String,

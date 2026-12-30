@@ -92,6 +92,7 @@ fn effect_level_initial_status_and_sandbox_modes_follow_r0_w1_w2_w3_contract() {
 fn direct_action_orders_auto_deliver_and_handoff_without_sandbox_review_or_delivery_gate() {
     let direct_order = WorkOrder {
         id: "wo_direct".into(),
+        space_id: String::new(),
         title: "Start local service".into(),
         brief: "Boot service runtime".into(),
         root_workspace_id: "ws_1".into(),

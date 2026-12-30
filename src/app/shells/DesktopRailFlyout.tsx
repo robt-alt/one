@@ -17,7 +17,6 @@ import { RailHoverFlyout } from "@/shared/ui/RailHoverFlyout";
 
 export interface DesktopRailFlyoutProps {
   hoveredTab: NavTab | null;
-  activeTab: NavTab;
   pendingMemoriesCount: number;
   onPointerEnter: () => void;
   onPointerLeave: () => void;
@@ -31,27 +30,21 @@ export interface DesktopRailFlyoutProps {
  */
 export const DesktopRailFlyout: React.FC<DesktopRailFlyoutProps> = ({
   hoveredTab,
-  activeTab,
   onPointerEnter,
   onPointerLeave,
   onClose,
 }) => {
   const { t } = useTranslation(["common", "chat", "settings", "apps", "projectSpace"]);
   const appUpdateState = useAppStore((s) => s.appUpdateState);
-  const pinnedFlyoutTabs = useAppStore((s) => s.pinnedFlyoutTabs);
   const searchQuery = useAppStore((s) => s.searchQuery);
 
-  const setTab = useAppStore((s) => s.setTab);
   const setSearchQuery = useAppStore((s) => s.setSearchQuery);
-  const toggleFlyoutPinned = useAppStore((s) => s.toggleFlyoutPinned);
   const openModal = useAppStore((s) => s.openModal);
   const startNewChiefChat = useAppStore((s) => s.startNewChiefChat);
 
   if (!hoveredTab || hoveredTab === "vault") {
     return null;
   }
-
-  const isPinned = pinnedFlyoutTabs.includes(hoveredTab);
 
   const titleByTab: Record<Exclude<NavTab, "vault">, string> = {
     work: t("common:nav.work"),
@@ -60,22 +53,6 @@ export const DesktopRailFlyout: React.FC<DesktopRailFlyoutProps> = ({
     messages: t("common:nav.messages"),
     apps: t("common:nav.apps"),
     settings: t("common:nav.settings"),
-  };
-
-  const handleTogglePin = () => {
-    toggleFlyoutPinned(hoveredTab);
-    if (
-      hoveredTab !== activeTab &&
-      (hoveredTab === "work" ||
-        hoveredTab === "projectSpace" ||
-        hoveredTab === "messages" ||
-        hoveredTab === "contacts" ||
-        hoveredTab === "settings" ||
-        hoveredTab === "apps")
-    ) {
-      setTab(hoveredTab);
-    }
-    onClose();
   };
 
   const renderHeaderAction = () => {
@@ -209,10 +186,6 @@ export const DesktopRailFlyout: React.FC<DesktopRailFlyoutProps> = ({
     <RailHoverFlyout
       open
       title={titleByTab[hoveredTab]}
-      pinned={isPinned}
-      pinLabel={t("common:shell.pinFlyout")}
-      unpinLabel={t("common:shell.unpinFlyout")}
-      onTogglePin={handleTogglePin}
       onClose={onClose}
       onPointerEnter={onPointerEnter}
       onPointerLeave={onPointerLeave}

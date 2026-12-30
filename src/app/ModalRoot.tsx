@@ -18,6 +18,7 @@ import { ProjectDocModal } from "@/features/projectSpace/ProjectDocModal";
 import { MemoryModal, SkillModal } from "@/features/vault/VaultModals";
 import { CreateWorkOrderModal } from "@/features/work/CreateWorkOrderModal";
 import { WorkspaceModal } from "@/features/workspaces/WorkspaceModal";
+import { SpaceModal } from "@/features/spaces/SpaceModal";
 import { Modal } from "@/shared/ui/Modal";
 
 interface ConfirmModalProps {
@@ -97,6 +98,8 @@ export const ModalRoot: React.FC = () => {
   if (!activeModal) return null;
 
   switch (activeModal.type) {
+    case "space":
+      return <SpaceModal existing={activeModal.existing} onClose={closeModal} />;
     case "workspace":
       return (
         <WorkspaceModal

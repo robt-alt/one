@@ -118,6 +118,8 @@ pub struct Room {
     pub admin_effort: String,
     pub source_kind: String,
     pub source_session_id: String,
+    #[serde(default)]
+    pub space_id: String,
     pub workspace_id: String,
     pub pinned: bool,
     pub paused: bool,
@@ -293,7 +295,7 @@ impl Room {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct CreateRoomInput {
     pub name: String,
     #[serde(default = "default_group_kind")]

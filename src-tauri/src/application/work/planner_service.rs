@@ -143,6 +143,7 @@ fn build_plan_room(order: &WorkOrder, workspace_path: &str) -> Room {
         kind: "group".to_string(),
         chat_mode: "group".to_string(),
         cwd: workspace_path.to_string(),
+        space_id: order.space_id.clone(),
         workspace_id: order.root_workspace_id.clone(),
         auto_relay: false,
         max_hops: 1,

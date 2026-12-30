@@ -26,6 +26,7 @@ fn sample_step(id: &str, kind: StepKind, title: &str, file_path: &str) -> Execut
 fn sample_order_with_unit(unit: WorkUnit) -> WorkOrder {
     WorkOrder {
         id: "wo_1".to_string(),
+        space_id: String::new(),
         title: "Draw One v3 Prototype".to_string(),
         brief: "Draw boards in Penpot".to_string(),
         root_workspace_id: String::new(),

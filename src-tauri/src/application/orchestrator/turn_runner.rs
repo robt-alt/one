@@ -2266,7 +2266,7 @@ impl OrchestratorService {
                     .events
                     .emit(DomainEvent::AgentsChanged { agents });
             }
-            if let Ok(rooms) = room_repo.list() {
+            if let Ok(rooms) = room_repo.list_active_space() {
                 self.state
                     .events
                     .emit(DomainEvent::RoomsChanged { rooms });

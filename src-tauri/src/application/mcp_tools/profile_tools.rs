@@ -107,7 +107,7 @@ impl ProfileToolGroup {
         if let Ok(agents) = agent_repo.list() {
             self.events.emit(DomainEvent::AgentsChanged { agents });
         }
-        if let Ok(rooms) = room_repo.list() {
+        if let Ok(rooms) = room_repo.list_active_space() {
             self.events.emit(DomainEvent::RoomsChanged { rooms });
         }
 

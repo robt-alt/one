@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::domain::agent::{normalize_role_key, Agent};
 use crate::domain::message::{Attachment, Message};
+use crate::domain::space::{Space, DEFAULT_SPACE_COLOR, DEFAULT_SPACE_ID, DEFAULT_SPACE_NAME};
 use crate::domain::vault::{Memory, Skill};
 use crate::domain::workspace::Workspace;
 use crate::infra::sqlite::agent_repo::{allocate_next_agent_id, parse_short_agent_seq};
@@ -36,6 +37,38 @@ impl Database {
 
     pub fn lock(&self) -> MutexGuard<'_, Connection> {
         self.conn.lock().expect("sqlite mutex poisoned")
+    }
+
+    /// Resolve the persisted active Space ID from `settings`, always verifying it exists in
+    /// `spaces` and safely falling back to `space_default`.
+    pub fn active_space_id(&self) -> String {
+        let conn = self.lock();
+        let candidate = conn
+            .query_row(
+                "SELECT value_json FROM settings WHERE key = 'active_space_id'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .and_then(|val| val.as_str().map(|s| s.trim().to_string()))
+            .filter(|s| !s.is_empty());
+
+        if let Some(sid) = candidate {
+            let exists: i64 = conn
+                .query_row(
+                    "SELECT COUNT(1) FROM spaces WHERE id = ?1",
+                    params![&sid],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            if exists > 0 {
+                return sid;
+            }
+        }
+        DEFAULT_SPACE_ID.to_string()
     }
 
     fn table_columns(conn: &Connection, table: &str) -> AppResult<HashSet<String>> {
@@ -94,6 +127,7 @@ impl Database {
                 admin_effort TEXT NOT NULL DEFAULT '',
                 source_kind TEXT NOT NULL DEFAULT '',
                 source_session_id TEXT NOT NULL DEFAULT '',
+                space_id TEXT NOT NULL DEFAULT 'space_default',
                 workspace_id TEXT NOT NULL DEFAULT '',
                 pinned INTEGER NOT NULL DEFAULT 0,
                 paused INTEGER NOT NULL DEFAULT 0,
@@ -244,6 +278,7 @@ impl Database {
                 id TEXT PRIMARY KEY,
                 scope TEXT NOT NULL DEFAULT 'global',
                 agent_id TEXT,
+                space_id TEXT NOT NULL DEFAULT '',
                 root_workspace_id TEXT NOT NULL DEFAULT '',
                 status TEXT NOT NULL DEFAULT 'approved',
                 source_kind TEXT NOT NULL DEFAULT 'manual',
@@ -297,8 +332,21 @@ impl Database {
                 updated_at REAL NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS spaces (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                icon TEXT NOT NULL DEFAULT '',
+                color TEXT NOT NULL DEFAULT '#111318',
+                description TEXT NOT NULL DEFAULT '',
+                is_default INTEGER NOT NULL DEFAULT 0,
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS workspaces (
                 id TEXT PRIMARY KEY,
+                space_id TEXT NOT NULL DEFAULT 'space_default',
                 name TEXT NOT NULL,
                 cwd TEXT NOT NULL DEFAULT '',
                 description TEXT NOT NULL DEFAULT '',
@@ -430,6 +478,7 @@ impl Database {
 
             CREATE TABLE IF NOT EXISTS work_orders (
                 id TEXT PRIMARY KEY,
+                space_id TEXT NOT NULL DEFAULT 'space_default',
                 title TEXT NOT NULL,
                 brief TEXT NOT NULL DEFAULT '',
                 root_workspace_id TEXT NOT NULL DEFAULT '',
@@ -723,6 +772,16 @@ impl Database {
                 [],
             )?;
         }
+        if !room_cols.contains("space_id") {
+            conn.execute(
+                "ALTER TABLE rooms ADD COLUMN space_id TEXT NOT NULL DEFAULT 'space_default'",
+                [],
+            )?;
+        }
+        let _ = conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_rooms_space ON rooms(space_id, updated_at DESC)",
+            [],
+        );
 
         let sess_cols = Self::table_columns(&conn, "room_sessions")?;
         if !sess_cols.contains("fork_from_session_id") {
@@ -786,6 +845,12 @@ impl Database {
         }
 
         let ws_cols = Self::table_columns(&conn, "workspaces")?;
+        if !ws_cols.contains("space_id") {
+            conn.execute(
+                "ALTER TABLE workspaces ADD COLUMN space_id TEXT NOT NULL DEFAULT 'space_default'",
+                [],
+            )?;
+        }
         if !ws_cols.contains("parent_id") {
             conn.execute("ALTER TABLE workspaces ADD COLUMN parent_id TEXT NOT NULL DEFAULT ''", [])?;
         }
@@ -795,8 +860,18 @@ impl Database {
         if !ws_cols.contains("verify_cmd") {
             conn.execute("ALTER TABLE workspaces ADD COLUMN verify_cmd TEXT NOT NULL DEFAULT ''", [])?;
         }
+        let _ = conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_workspaces_space ON workspaces(space_id, is_default DESC, sort_order ASC)",
+            [],
+        );
 
         let mem_cols = Self::table_columns(&conn, "memories")?;
+        if !mem_cols.contains("space_id") {
+            conn.execute(
+                "ALTER TABLE memories ADD COLUMN space_id TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
         if !mem_cols.contains("root_workspace_id") {
             conn.execute(
                 "ALTER TABLE memories ADD COLUMN root_workspace_id TEXT NOT NULL DEFAULT ''",
@@ -997,10 +1072,80 @@ impl Database {
                 [],
             )?;
         }
+        if !wo_cols.contains("space_id") {
+            conn.execute(
+                "ALTER TABLE work_orders ADD COLUMN space_id TEXT NOT NULL DEFAULT 'space_default'",
+                [],
+            )?;
+        }
         let _ = conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_work_orders_parent ON work_orders(parent_order_id)",
             [],
         );
+        let _ = conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_work_orders_space ON work_orders(space_id, updated_at DESC)",
+            [],
+        );
+
+        // Idempotently seed the default top-level Space and backfill `space_id` across
+        // existing projects, rooms, work orders, and space/project memories.
+        {
+            let ts = now_epoch();
+            conn.execute(
+                r#"
+                INSERT OR IGNORE INTO spaces (
+                    id, name, icon, color, description, is_default, sort_order, created_at, updated_at
+                ) VALUES (?1, ?2, '', ?3, '', 1, 0, ?4, ?4)
+                "#,
+                params![DEFAULT_SPACE_ID, DEFAULT_SPACE_NAME, DEFAULT_SPACE_COLOR, ts],
+            )?;
+            conn.execute(
+                "UPDATE workspaces SET space_id = ?1 WHERE COALESCE(space_id, '') = ''",
+                params![DEFAULT_SPACE_ID],
+            )?;
+            conn.execute(
+                r#"
+                UPDATE rooms
+                SET space_id = COALESCE(
+                    (SELECT w.space_id FROM workspaces w WHERE w.id = rooms.workspace_id),
+                    ?1
+                )
+                WHERE COALESCE(space_id, '') = ''
+                   OR (
+                       COALESCE(workspace_id, '') != ''
+                       AND EXISTS (SELECT 1 FROM workspaces w WHERE w.id = rooms.workspace_id AND w.space_id != rooms.space_id)
+                   )
+                "#,
+                params![DEFAULT_SPACE_ID],
+            )?;
+            conn.execute(
+                r#"
+                UPDATE work_orders
+                SET space_id = COALESCE(
+                    (SELECT w.space_id FROM workspaces w WHERE w.id = work_orders.root_workspace_id),
+                    (SELECT r.space_id FROM rooms r WHERE r.id = work_orders.source_room_id),
+                    ?1
+                )
+                WHERE COALESCE(space_id, '') = ''
+                   OR (
+                       COALESCE(root_workspace_id, '') != ''
+                       AND EXISTS (SELECT 1 FROM workspaces w WHERE w.id = work_orders.root_workspace_id AND w.space_id != work_orders.space_id)
+                   )
+                "#,
+                params![DEFAULT_SPACE_ID],
+            )?;
+            conn.execute(
+                r#"
+                UPDATE memories
+                SET space_id = COALESCE(
+                    (SELECT w.space_id FROM workspaces w WHERE w.id = memories.root_workspace_id),
+                    ?1
+                )
+                WHERE scope != 'agent' AND COALESCE(space_id, '') = ''
+                "#,
+                params![DEFAULT_SPACE_ID],
+            )?;
+        }
 
         let wu_cols = Self::table_columns(&conn, "work_units")?;
         if !wu_cols.contains("activity_steps_json") {
@@ -1374,6 +1519,7 @@ impl Database {
             id: row.get("id")?,
             scope: row.get("scope")?,
             agent_id: row.get("agent_id")?,
+            space_id: row.get("space_id").unwrap_or_default(),
             root_workspace_id: row.get("root_workspace_id").unwrap_or_default(),
             status: row.get("status").unwrap_or_else(|_| "approved".to_string()),
             source_kind: row
@@ -1407,10 +1553,30 @@ impl Database {
         })
     }
 
+    pub(crate) fn decode_space(row: &Row<'_>) -> rusqlite::Result<Space> {
+        let is_default_i: i64 = row.get("is_default")?;
+        Ok(Space {
+            id: row.get("id")?,
+            name: row.get("name")?,
+            icon: row.get("icon").unwrap_or_default(),
+            color: row
+                .get("color")
+                .unwrap_or_else(|_| DEFAULT_SPACE_COLOR.to_string()),
+            description: row.get("description").unwrap_or_default(),
+            is_default: is_default_i != 0,
+            sort_order: row.get("sort_order")?,
+            created_at: row.get("created_at")?,
+            updated_at: row.get("updated_at")?,
+        })
+    }
+
     pub(crate) fn decode_workspace(row: &Row<'_>) -> rusqlite::Result<Workspace> {
         let is_default_i: i64 = row.get("is_default")?;
         Ok(Workspace {
             id: row.get("id")?,
+            space_id: row
+                .get("space_id")
+                .unwrap_or_else(|_| DEFAULT_SPACE_ID.to_string()),
             name: row.get("name")?,
             cwd: row.get("cwd")?,
             description: row.get("description")?,

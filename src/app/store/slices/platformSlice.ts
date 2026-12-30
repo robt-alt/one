@@ -1,5 +1,6 @@
 import { applyLocale } from "@/i18n";
 import {
+  pruneRoomMessagesCache,
   saveCollapsedWorkspaces,
   saveLastActiveRoomId,
   saveLocalModeChosen,
@@ -15,11 +16,16 @@ import { ipc, remoteApi } from "@/shared/api/ipcClient";
 import type {
   CloudTeam,
   CloudTeamMember,
+  CreateSpaceInput,
   HumanMember,
   HumanTeam,
   Message,
+  Space,
+  SpaceSnapshot,
   TeamWorkspaceSnapshot,
+  UpdateSpaceInput,
 } from "@/shared/types/domain";
+import { DEFAULT_SPACE_ID } from "@/shared/types/domain";
 import { getAncestorWorkspaceIds } from "@/shared/utils/workspaceTree";
 
 function mapCloudTeamToHumanTeam(ct: CloudTeam): HumanTeam {
@@ -71,6 +77,7 @@ function mapCloudMemberToHumanMember(cm: CloudTeamMember): HumanMember {
 let bootstrapInFlight: Promise<void> | null = null;
 let localRuntimeInFlight: Promise<void> | null = null;
 let localRuntimeLastFetchedAt = 0;
+let spaceSummariesTimer: number | null = null;
 const LOCAL_RUNTIME_CACHE_TTL_MS = 30_000;
 
 export const createPlatformSlice: AppSliceCreator<PlatformSlice> = (set, get) => ({
@@ -82,6 +89,10 @@ export const createPlatformSlice: AppSliceCreator<PlatformSlice> = (set, get) =>
   defaultWorkspace: "",
   uploadsDir: "",
   settings: INITIAL_SETTINGS,
+  activeSpaceId: DEFAULT_SPACE_ID,
+  spaces: [],
+  spaceSummaries: [],
+  switchingSpace: false,
   agents: [],
   memories: [],
   skills: [],
@@ -97,6 +108,118 @@ export const createPlatformSlice: AppSliceCreator<PlatformSlice> = (set, get) =>
   cloudTeamsLoading: false,
   cloudTeamsSynced: false,
   cloudTeamsError: null,
+
+  applySpaceSnapshot: (snapshot: SpaceSnapshot) => {
+    const thinkingByRoom: Record<string, string[]> = {};
+    for (const r of snapshot.rooms) {
+      const busy = r.members
+        .filter((m) => m.session?.status === "thinking")
+        .map((m) => m.id);
+      if (busy.length) thinkingByRoom[r.id] = busy;
+    }
+    pruneRoomMessagesCache(new Set(snapshot.rooms.map((r) => r.id)));
+    saveLastActiveRoomId(null);
+
+    set((s) => ({
+      activeSpaceId: snapshot.active_space_id || DEFAULT_SPACE_ID,
+      spaces: snapshot.spaces || [],
+      spaceSummaries: snapshot.space_summaries || [],
+      switchingSpace: false,
+      settings: {
+        ...s.settings,
+        active_space_id: snapshot.active_space_id || DEFAULT_SPACE_ID,
+      },
+      workspaces: snapshot.workspaces || [],
+      rooms: snapshot.rooms || [],
+      projectDocs: snapshot.project_docs || [],
+      projectDocProposals: snapshot.project_doc_proposals || [],
+      memories: snapshot.memories || [],
+      workOrders: snapshot.work_orders || [],
+      pendingInteractions: snapshot.pending_interactions || [],
+      // Reset all space-bound transient selection & drawers so zero stale state crosses spaces.
+      activeRoomId: null,
+      messages: [],
+      jumpTarget: null,
+      composerDraft: "",
+      composerRefsByRoom: {},
+      thinkingByRoom,
+      roomBusyStartedAt: {},
+      liveTraces: {},
+      adminRoutingByTrace: {},
+      roomMemoryRevisionByRoom: {},
+      roomDocsByRoom: {},
+      roomDocDockTarget: null,
+      activeProjectSpaceRootId: null,
+      projectSpaceDrawerOpen: false,
+      projectSpaceSelectedDocId: null,
+      localFileDockTarget: null,
+      localFileDockHistory: [],
+      workDeliveryDrawerOpen: false,
+      activeWorkOrderId: null,
+      liveWorkProgress: {},
+      workUnitLogs: {},
+      workOrderStartedAt: {},
+      tasksWorkspaceFilter: null,
+      knowledgeExpRootFilter: null,
+      newChatWorkspaceId: null,
+      newChatPrefill: null,
+      settingsDrawerOpen: false,
+      memoryDrawerOpen: false,
+      pulseDrawerOpen: false,
+    }));
+    get().syncDocumentTitle();
+  },
+
+  switchSpace: async (spaceId: string) => {
+    const clean = spaceId.trim();
+    if (!clean || clean === get().activeSpaceId || get().switchingSpace) return;
+    set({ switchingSpace: true });
+    try {
+      const snap = await ipc.switchSpace(clean);
+      get().applySpaceSnapshot(snap);
+    } catch (e) {
+      set({ switchingSpace: false });
+      throw e;
+    }
+  },
+
+  createSpace: async (input: CreateSpaceInput, switchAfter = true): Promise<Space> => {
+    const created = await ipc.createSpace(input);
+    if (switchAfter) {
+      const snap = await ipc.switchSpace(created.id);
+      get().applySpaceSnapshot(snap);
+    } else {
+      await get().refreshSpaceSummaries();
+    }
+    return created;
+  },
+
+  updateSpace: async (spaceId: string, patch: UpdateSpaceInput): Promise<Space> => {
+    const updated = await ipc.updateSpace(spaceId, patch);
+    set((s) => ({
+      spaces: s.spaces.map((sp) => (sp.id === updated.id ? updated : sp)),
+    }));
+    return updated;
+  },
+
+  deleteSpace: async (spaceId: string): Promise<void> => {
+    const snap = await ipc.deleteSpace(spaceId);
+    get().applySpaceSnapshot(snap);
+  },
+
+  refreshSpaceSummaries: async (): Promise<void> => {
+    if (spaceSummariesTimer !== null) {
+      window.clearTimeout(spaceSummariesTimer);
+      spaceSummariesTimer = null;
+    }
+    spaceSummariesTimer = window.setTimeout(() => {
+      spaceSummariesTimer = null;
+      void ipc
+        .listSpaceSummaries()
+        .then((spaceSummaries) => set({ spaceSummaries }))
+        .catch(() => {});
+    }, 180);
+  },
 
   setCloudAuth: (auth) => {
     set((s) => ({
@@ -242,6 +365,10 @@ export const createPlatformSlice: AppSliceCreator<PlatformSlice> = (set, get) =>
           defaultWorkspace: data.default_workspace,
           uploadsDir: data.uploads_dir,
           settings: effectiveSettings,
+          activeSpaceId:
+            data.active_space_id || effectiveSettings.active_space_id || DEFAULT_SPACE_ID,
+          spaces: data.spaces || [],
+          spaceSummaries: data.space_summaries || [],
           workspaces: data.workspaces,
           projectDocs: data.project_docs || [],
           projectDocProposals: data.project_doc_proposals || [],

@@ -58,6 +58,7 @@ interface HistoryState {
  */
 export function useNavigationHistory() {
   const ready = useAppStore((s) => s.ready);
+  const activeSpaceId = useAppStore((s) => s.activeSpaceId);
   const tab = useAppStore((s) => s.tab);
   const activeRoomId = useAppStore((s) => s.activeRoomId);
   const activeAgentId = useAppStore((s) => s.activeAgentId);
@@ -109,6 +110,15 @@ export function useNavigationHistory() {
 
   const [history, setHistory] = useState<HistoryState>({ entries: [], index: -1 });
   const pendingRestoreKeyRef = useRef<string | null>(null);
+  const lastSpaceIdRef = useRef<string>(activeSpaceId);
+
+  useEffect(() => {
+    if (lastSpaceIdRef.current !== activeSpaceId) {
+      lastSpaceIdRef.current = activeSpaceId;
+      pendingRestoreKeyRef.current = null;
+      setHistory({ entries: [currentLoc], index: 0 });
+    }
+  }, [activeSpaceId, currentLoc]);
 
   useEffect(() => {
     if (!ready) return;

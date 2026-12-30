@@ -112,6 +112,27 @@ impl ProjectDocRepo {
         Ok(rows)
     }
 
+    pub fn list_all_in_space(&self, space_id: &str) -> AppResult<Vec<ProjectDoc>> {
+        let conn = self.db.lock();
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT d.* FROM project_docs d
+            JOIN workspaces w ON w.id = d.root_workspace_id
+            WHERE w.space_id = ?1
+            ORDER BY d.sort_order ASC, d.created_at ASC, d.id ASC
+            "#,
+        )?;
+        let rows = stmt
+            .query_map(params![space_id.trim()], decode_project_doc)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn list_all_active_space(&self) -> AppResult<Vec<ProjectDoc>> {
+        let active_space = self.db.active_space_id();
+        self.list_all_in_space(&active_space)
+    }
+
     pub fn list_by_root(&self, root_workspace_id: &str, limit: usize) -> AppResult<Vec<ProjectDoc>> {
         let conn = self.db.lock();
         let mut stmt = conn.prepare(
@@ -1100,6 +1121,91 @@ impl ProjectDocRepo {
             )
             .optional()?;
         Ok(row)
+    }
+
+    pub fn list_proposals_in_space(
+        &self,
+        space_id: &str,
+        doc_id: Option<i64>,
+        status: Option<&str>,
+        limit: usize,
+    ) -> AppResult<Vec<ProjectDocProposal>> {
+        let conn = self.db.lock();
+        let lim = limit.clamp(1, 500) as i64;
+        let sid = space_id.trim();
+        let normalized_status = status
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(normalize_proposal_status);
+        let rows = match (doc_id.filter(|&id| id > 0), normalized_status) {
+            (Some(did), Some(st)) => {
+                let mut stmt = conn.prepare(
+                    r#"
+                    SELECT p.* FROM project_doc_proposals p
+                    JOIN workspaces w ON w.id = p.root_workspace_id
+                    WHERE w.space_id = ?1 AND p.doc_id = ?2 AND p.status = ?3
+                    ORDER BY p.created_at DESC, p.id DESC LIMIT ?4
+                    "#,
+                )?;
+                let collected = stmt
+                    .query_map(params![sid, did, st, lim], decode_project_doc_proposal)?
+                    .collect::<Result<Vec<_>, _>>()?;
+                collected
+            }
+            (Some(did), None) => {
+                let mut stmt = conn.prepare(
+                    r#"
+                    SELECT p.* FROM project_doc_proposals p
+                    JOIN workspaces w ON w.id = p.root_workspace_id
+                    WHERE w.space_id = ?1 AND p.doc_id = ?2
+                    ORDER BY p.created_at DESC, p.id DESC LIMIT ?3
+                    "#,
+                )?;
+                let collected = stmt
+                    .query_map(params![sid, did, lim], decode_project_doc_proposal)?
+                    .collect::<Result<Vec<_>, _>>()?;
+                collected
+            }
+            (None, Some(st)) => {
+                let mut stmt = conn.prepare(
+                    r#"
+                    SELECT p.* FROM project_doc_proposals p
+                    JOIN workspaces w ON w.id = p.root_workspace_id
+                    WHERE w.space_id = ?1 AND p.status = ?2
+                    ORDER BY p.created_at DESC, p.id DESC LIMIT ?3
+                    "#,
+                )?;
+                let collected = stmt
+                    .query_map(params![sid, st, lim], decode_project_doc_proposal)?
+                    .collect::<Result<Vec<_>, _>>()?;
+                collected
+            }
+            (None, None) => {
+                let mut stmt = conn.prepare(
+                    r#"
+                    SELECT p.* FROM project_doc_proposals p
+                    JOIN workspaces w ON w.id = p.root_workspace_id
+                    WHERE w.space_id = ?1
+                    ORDER BY p.created_at DESC, p.id DESC LIMIT ?2
+                    "#,
+                )?;
+                let collected = stmt
+                    .query_map(params![sid, lim], decode_project_doc_proposal)?
+                    .collect::<Result<Vec<_>, _>>()?;
+                collected
+            }
+        };
+        Ok(rows)
+    }
+
+    pub fn list_proposals_active_space(
+        &self,
+        doc_id: Option<i64>,
+        status: Option<&str>,
+        limit: usize,
+    ) -> AppResult<Vec<ProjectDocProposal>> {
+        let active_space = self.db.active_space_id();
+        self.list_proposals_in_space(&active_space, doc_id, status, limit)
     }
 
     pub fn list_proposals(

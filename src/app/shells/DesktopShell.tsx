@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import type React from "react";
 import { useTranslation } from "react-i18next";
 import { DesktopRailFlyout } from "@/app/shells/DesktopRailFlyout";
@@ -9,6 +9,12 @@ import { useShellMetrics } from "@/app/shells/useShellMetrics";
 import { useAppStore } from "@/app/store";
 import { AppsHubView } from "@/features/apps/AppsHubView";
 import { AccountMenuPopover } from "@/features/auth/AccountMenuPopover";
+import { SpaceSwitcherPopover } from "@/features/spaces/SpaceSwitcherPopover";
+import {
+  getSpaceBadgeColor,
+  getSpaceDisplayName,
+  getSpaceMonogram,
+} from "@/features/spaces/spaceUtils";
 import { ChatView } from "@/features/chat/ChatView";
 import { RoomDocDock } from "@/features/chat/RoomDocDock";
 import { TeamHubView } from "@/features/contacts/TeamHubView";
@@ -51,6 +57,9 @@ export const DesktopShell: React.FC = () => {
   const { t } = useTranslation(["common", "projectSpace", "chat", "work"]);
   const appUpdateState = useAppStore((s) => s.appUpdateState);
   const cloudAuth = useAppStore((s) => s.cloudAuth);
+  const activeSpaceId = useAppStore((s) => s.activeSpaceId);
+  const spaces = useAppStore((s) => s.spaces);
+  const spaceSummaries = useAppStore((s) => s.spaceSummaries);
   const transportMode = useAppStore((s) => s.transportMode);
   const connectionStatus = useAppStore((s) => s.connectionStatus);
   const roomDocDockTarget = useAppStore((s) => s.roomDocDockTarget);
@@ -68,27 +77,30 @@ export const DesktopShell: React.FC = () => {
   const goBackLocalFileDock = useAppStore((s) => s.goBackLocalFileDock);
   const closeLocalFileDock = useAppStore((s) => s.closeLocalFileDock);
   const closeWorkDeliveryDock = useAppStore((s) => s.closeWorkDeliveryDock);
-  const toggleFlyoutPinned = useAppStore((s) => s.toggleFlyoutPinned);
+  const toggleSidebarPinned = useAppStore((s) => s.toggleSidebarPinned);
   const setLeftSidebarOverrideOpen = useAppStore((s) => s.setLeftSidebarOverrideOpen);
   const startNewChiefChat = useAppStore((s) => s.startNewChiefChat);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const avatarBtnRef = useRef<HTMLButtonElement>(null);
+  const spaceBtnRef = useRef<HTMLButtonElement>(null);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [spaceMenuOpen, setSpaceMenuOpen] = useState(false);
 
-  // Sync in-memory pinned flyout state across HMR upgrades so newly unpinned defaults apply immediately.
-  useEffect(() => {
-    try {
-      if (!localStorage.getItem("one_pinned_flyout_tabs_v2")) {
-        const cur = useAppStore.getState().pinnedFlyoutTabs;
-        if (cur.length > 0) {
-          useAppStore.setState({ pinnedFlyoutTabs: [], leftSidebarOverrideOpen: false });
-        }
-      }
-    } catch {
-      // ignore storage errors
-    }
-  }, []);
+  const activeSpace = useMemo(
+    () => spaces.find((sp) => sp.id === activeSpaceId) || spaces[0] || null,
+    [spaces, activeSpaceId]
+  );
+  const activeSpaceName = getSpaceDisplayName(activeSpace, t("common:spaces.defaultName"));
+  const activeSpaceMonogram = getSpaceMonogram(activeSpace);
+  const activeSpaceColor = getSpaceBadgeColor(activeSpace);
+  const otherSpacesHaveActivity = useMemo(
+    () =>
+      spaceSummaries.some(
+        (s) => s.space_id !== activeSpaceId && (s.unread_count > 0 || s.active_work_count > 0)
+      ),
+    [spaceSummaries, activeSpaceId]
+  );
 
   const metrics = useShellMetrics();
   const {
@@ -108,32 +120,14 @@ export const DesktopShell: React.FC = () => {
     showWorkDetailModal,
     shouldAutoCollapseSidePanel,
     showDesktopSidePanel,
-    showReopenSideBtn,
+    sidebarPinned,
   } = metrics;
 
-  // Suppress redundant hover flyout only when that exact tab's sidebar is currently docked on screen.
-  const suppressedFlyoutTabs = useMemo<NavTab[]>(() => {
-    if (tab === "projectSpace" && metrics.pinnedFlyoutTabs.includes("projectSpace")) {
-      return ["projectSpace"];
-    }
-    if (tab === "work" && metrics.pinnedFlyoutTabs.includes("work")) {
-      return ["work"];
-    }
-    if (tab === "settings" && metrics.pinnedFlyoutTabs.includes("settings")) {
-      return ["settings"];
-    }
-    if (tab === "apps" && metrics.pinnedFlyoutTabs.includes("apps")) {
-      return ["apps"];
-    }
-    if (tab === "contacts" && metrics.pinnedFlyoutTabs.includes("contacts")) {
-      return ["contacts"];
-    }
-    if (!showDesktopSidePanel || showLeftDock) return [];
-    if (tab === "messages") return [tab];
-    return [];
-  }, [showDesktopSidePanel, showLeftDock, tab, metrics.pinnedFlyoutTabs]);
+  const isGlobalSidebarVisible =
+    tab === "messages" ? showDesktopSidePanel && !showLeftDock : sidebarPinned;
 
-  const flyout = useRailHoverFlyout(suppressedFlyoutTabs);
+  // Disable rail hover flyouts completely whenever the left sidebar is already expanded.
+  const flyout = useRailHoverFlyout(isGlobalSidebarVisible);
   const navHistory = useNavigationHistory();
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
 
@@ -183,26 +177,47 @@ export const DesktopShell: React.FC = () => {
     },
   });
 
-  const handleReopenSidePanel = () => {
-    if (shouldAutoCollapseSidePanel) {
+  const handleGlobalSidebarToggle = useCallback(() => {
+    closeNow();
+    if (tab === "messages" && sidebarPinned && shouldAutoCollapseSidePanel) {
       setLeftSidebarOverrideOpen(true);
-    } else if (tab === "messages" || tab === "contacts") {
-      toggleFlyoutPinned(tab);
+      return;
     }
-  };
+    toggleSidebarPinned();
+  }, [closeNow, tab, sidebarPinned, shouldAutoCollapseSidePanel, setLeftSidebarOverrideOpen, toggleSidebarPinned]);
 
-  const handleCollapseSidePanel = () => {
-    if (shouldAutoCollapseSidePanel) {
-      setLeftSidebarOverrideOpen(false);
-    } else if (tab === "messages" || tab === "contacts") {
-      toggleFlyoutPinned(tab);
-    }
-  };
+  useGlobalShortcut("\\", handleGlobalSidebarToggle, {
+    mod: true,
+    shouldTrigger: () => {
+      const { activeModal, lightboxUrl, cloudLoginOpen, teamOnboardingOpen } =
+        useAppStore.getState();
+      return !activeModal && !lightboxUrl && !cloudLoginOpen && !teamOnboardingOpen;
+    },
+  });
 
   return (
     <div className="app-shell">
       <header className="app-topbar" data-tauri-drag-region>
         <div className="topbar-nav-history" role="group" aria-label={t("common:nav.mobileMainNav")}>
+          <button
+            type="button"
+            className={`topbar-nav-btn topbar-sidebar-btn ${isGlobalSidebarVisible ? "is-active" : ""}`}
+            title={`${
+              isGlobalSidebarVisible
+                ? t("common:shell.collapseSidebar")
+                : t("common:shell.expandSidebar")
+            } (⌘\\)`}
+            aria-label={
+              isGlobalSidebarVisible
+                ? t("common:shell.collapseSidebar")
+                : t("common:shell.expandSidebar")
+            }
+            aria-pressed={isGlobalSidebarVisible}
+            onClick={handleGlobalSidebarToggle}
+          >
+            <SidebarToggleIcon size={15} />
+          </button>
+          <span className="topbar-nav-sep" aria-hidden="true" />
           <button
             type="button"
             className="topbar-nav-btn"
@@ -246,13 +261,24 @@ export const DesktopShell: React.FC = () => {
       <div className="app-shell-body">
         <aside className="nav-rail" aria-label={t("common:nav.mobileMainNav")}>
           <button
+            ref={spaceBtnRef}
             type="button"
-            className="rail-brand-mark"
-            title={t("common:appName")}
-            aria-label={t("common:appName")}
-            onClick={() => handleRailClick("work")}
+            data-tour="space-switcher-btn"
+            className={`rail-brand-mark is-space-trigger ${spaceMenuOpen ? "is-open" : ""}`}
+            style={{ backgroundColor: activeSpaceColor }}
+            title={t("common:spaces.railTriggerTip", { name: activeSpaceName })}
+            aria-label={t("common:spaces.switcherAriaLabel")}
+            aria-haspopup="menu"
+            aria-expanded={spaceMenuOpen}
+            onClick={() => {
+              flyout.closeNow();
+              setSpaceMenuOpen((v) => !v);
+            }}
           >
-            O
+            {activeSpaceMonogram}
+            {otherSpacesHaveActivity && (
+              <span className="rail-space-alert-dot" aria-hidden="true" />
+            )}
           </button>
 
         {/* 1. Tasks (work) */}
@@ -421,6 +447,12 @@ export const DesktopShell: React.FC = () => {
         </button>
       </aside>
 
+      <SpaceSwitcherPopover
+        open={spaceMenuOpen}
+        triggerRef={spaceBtnRef}
+        onClose={() => setSpaceMenuOpen(false)}
+      />
+
       <AccountMenuPopover
         open={accountMenuOpen}
         triggerRef={avatarBtnRef}
@@ -429,7 +461,6 @@ export const DesktopShell: React.FC = () => {
 
       <DesktopRailFlyout
         hoveredTab={flyout.hoveredTab}
-        activeTab={tab}
         pendingMemoriesCount={pendingMemoriesCount}
         onPointerEnter={flyout.keepOpen}
         onPointerLeave={flyout.scheduleClose}
@@ -485,17 +516,6 @@ export const DesktopShell: React.FC = () => {
                   <SquarePenIcon size={14.5} />
                 </button>
               )}
-              {tab === "messages" && (
-                <button
-                  type="button"
-                  className="side-header-pin-btn"
-                  title={t("common:shell.collapseSidebar")}
-                  aria-label={t("common:shell.collapseSidebar")}
-                  onClick={handleCollapseSidePanel}
-                >
-                  <SidebarToggleIcon size={14.5} />
-                </button>
-              )}
             </div>
           </div>
 
@@ -540,22 +560,7 @@ export const DesktopShell: React.FC = () => {
         />
       </aside>
 
-      <main className={`main-stage ${showReopenSideBtn ? "has-reopen-btn" : ""}`}>
-        {showReopenSideBtn && (
-          <button
-            type="button"
-            className="side-reopen-btn"
-            title={
-              shouldAutoCollapseSidePanel
-                ? t("common:shell.autoCollapsedHint")
-                : t("common:shell.expandSidebar")
-            }
-            aria-label={t("common:shell.expandSidebar")}
-            onClick={handleReopenSidePanel}
-          >
-            <SidebarToggleIcon size={14} />
-          </button>
-        )}
+      <main className="main-stage">
 
         <div
           style={{

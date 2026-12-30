@@ -28,6 +28,7 @@ import {
   BookOpenIcon,
   FileTextIcon,
   FolderPlusIcon,
+  OutlineIcon,
   SearchIcon,
   SidebarToggleIcon,
   SquarePenIcon,
@@ -71,11 +72,10 @@ export const KnowledgeHubView: React.FC = () => {
   const knowledgeSubView = useAppStore((s) => s.knowledgeSubView);
   const activeProjectSpaceRootId = useAppStore((s) => s.activeProjectSpaceRootId);
   const selectedDocId = useAppStore((s) => s.projectSpaceSelectedDocId);
-  const pinnedFlyoutTabs = useAppStore((s) => s.pinnedFlyoutTabs);
+  const sidebarPinned = useAppStore((s) => s.sidebarPinned);
 
   const openProjectSpace = useAppStore((s) => s.openProjectSpace);
   const selectProjectSpaceDoc = useAppStore((s) => s.selectProjectSpaceDoc);
-  const toggleFlyoutPinned = useAppStore((s) => s.toggleFlyoutPinned);
   const upsertProjectDoc = useAppStore((s) => s.upsertProjectDoc);
   const setProjectDocProposals = useAppStore((s) => s.setProjectDocProposals);
   const dismissDocCitation = useAppStore((s) => s.dismissDocCitation);
@@ -117,7 +117,7 @@ export const KnowledgeHubView: React.FC = () => {
     getMaxSize: () => Math.min(360, window.innerWidth - getDesktopRailWidth() - 520),
   });
 
-  const isFlyoutPinned = pinnedFlyoutTabs.includes("projectSpace");
+  const isFlyoutPinned = sidebarPinned;
   // Global Max-2-Column Law: when right 480px drawer is open, temporarily hide any pinned left sidebar.
   const showPinnedSidebar = isFlyoutPinned && drawerTab === null;
   const showRestorePinnedBtn = isFlyoutPinned && drawerTab !== null;
@@ -675,7 +675,7 @@ export const KnowledgeHubView: React.FC = () => {
             aria-label={t("projectSpace:outline.title")}
             onClick={handleToggleDirectory}
           >
-            <SidebarToggleIcon size={13.5} />
+            <OutlineIcon size={13.5} />
           </button>
         ) : null}
         <button
@@ -846,15 +846,6 @@ export const KnowledgeHubView: React.FC = () => {
                 onClick={() => effectiveRootId && void handleCreateDocImmediate(effectiveRootId, null)}
               >
                 <SquarePenIcon size={13.5} />
-              </button>
-              <button
-                type="button"
-                className="kb-sb-icon-btn"
-                title={t("common:shell.collapseSidebar")}
-                aria-label={t("common:shell.collapseSidebar")}
-                onClick={() => toggleFlyoutPinned("projectSpace")}
-              >
-                <SidebarToggleIcon size={13.5} />
               </button>
             </div>
           </div>

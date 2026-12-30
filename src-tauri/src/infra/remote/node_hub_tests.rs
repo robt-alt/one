@@ -84,6 +84,7 @@ fn node_hub_registers_persists_routes_streams_and_handles_disconnect() {
             kind: "group".into(),
             chat_mode: "group".to_string(),
             cwd: "/work/hub".into(),
+            space_id: String::new(),
             auto_relay: false,
             max_hops: 2,
             blackboard: String::new(),

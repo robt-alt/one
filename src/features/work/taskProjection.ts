@@ -159,6 +159,7 @@ export interface TaskDraft {
 
 export interface SavedTaskDraft {
   id: string;
+  spaceId?: string;
   draft: TaskDraft;
   sourceRoomId?: string;
   sourceMsgId?: number | null;

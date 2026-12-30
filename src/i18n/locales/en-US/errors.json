@@ -160,5 +160,8 @@
   "team.invite_not_found": "Invite code not found — please check and try again",
   "team.invite_revoked": "This invite code has been revoked",
   "team.invite_expired": "This invite code has expired",
-  "team.invite_exhausted": "This invite code has reached its maximum uses"
+  "team.invite_exhausted": "This invite code has reached its maximum uses",
+  "space.name_required": "Workspace name is required",
+  "space.not_found": "Workspace not found",
+  "space.default_protected": "The default workspace cannot be deleted"
 }

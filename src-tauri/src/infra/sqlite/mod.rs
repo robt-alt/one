@@ -10,6 +10,7 @@ pub mod room_doc_repo;
 pub mod room_repo;
 pub mod seed;
 pub mod settings_repo;
+pub mod space_repo;
 pub mod topic_repo;
 pub mod vault_repo;
 pub mod work_repo;

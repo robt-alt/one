@@ -27,10 +27,11 @@ export async function dispatchDomainEvent(
     case "work_unit_progress":
     case "runtime_interaction_opened":
     case "runtime_interaction_resolved":
-      handleWorkDomainEvent(payload, set);
+      handleWorkDomainEvent(payload, set, get);
       return;
 
     case "agents_changed":
+    case "spaces_changed":
     case "workspaces_changed":
     case "project_docs_changed":
     case "project_doc_proposals_changed":

@@ -162,6 +162,7 @@ export interface Room {
   admin_effort: string;
   source_kind: string;
   source_session_id: string;
+  space_id?: string;
   workspace_id: string;
   pinned: boolean;
   paused: boolean;
@@ -311,6 +312,7 @@ export interface Memory {
   id: string;
   scope: MemoryScope;
   agent_id: string | null;
+  space_id?: string;
   root_workspace_id: string;
   status: MemoryStatus;
   source_kind: "manual" | "critique" | "agent_proposal" | string;

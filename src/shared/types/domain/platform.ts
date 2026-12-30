@@ -9,6 +9,7 @@ import type {
   RuntimeInteractionRequest,
   WorkOrder,
 } from "@/shared/types/domain/work";
+import type { Space, SpaceSummary } from "@/shared/types/domain/space";
 import type { ProjectDoc, ProjectDocProposal, Workspace } from "@/shared/types/domain/workspace";
 
 export type AutoDistillExperienceMode = "off" | "review" | "auto_save";
@@ -34,6 +35,7 @@ export interface AppSettings {
   default_user_nickname: string;
   work_autonomy_policy: ApprovalPolicy;
   auto_distill_experience_mode?: AutoDistillExperienceMode | string;
+  active_space_id?: string;
   acp_agents: AcpAgentConfig[];
   provider_configs: Record<string, ProviderUserConfig>;
 }
@@ -455,6 +457,9 @@ export interface BootstrapPayload {
   default_workspace: string;
   uploads_dir: string;
   settings: AppSettings;
+  active_space_id?: string;
+  spaces?: Space[];
+  space_summaries?: SpaceSummary[];
   workspaces: Workspace[];
   project_docs: ProjectDoc[];
   project_doc_proposals?: ProjectDocProposal[];

@@ -206,7 +206,7 @@ impl WorkService {
     }
 
     pub fn list_orders(&self) -> AppResult<Vec<WorkOrder>> {
-        self.work_repo.list_orders()
+        self.work_repo.list_orders_active_space()
     }
 
     pub fn get_order(&self, order_id: &str) -> AppResult<WorkOrder> {
@@ -294,7 +294,7 @@ impl WorkService {
     }
 
     fn emit_orders_list(&self) {
-        if let Ok(orders) = self.work_repo.list_orders() {
+        if let Ok(orders) = self.work_repo.list_orders_active_space() {
             self.events.emit(DomainEvent::WorkOrdersChanged { orders });
         }
     }
@@ -499,10 +499,25 @@ impl WorkService {
             )
         };
 
+        let resolved_root_ws_id = if input.root_workspace_id.trim().is_empty() {
+            if !input.source_room_id.trim().is_empty() {
+                self.room_repo
+                    .get(input.source_room_id.trim())?
+                    .map(|r| r.workspace_id)
+                    .filter(|id| !id.trim().is_empty())
+                    .unwrap_or_default()
+            } else {
+                self.ws_repo.ensure_default("").map(|w| w.id).unwrap_or_default()
+            }
+        } else {
+            input.root_workspace_id.clone()
+        };
+
         let rec = NewWorkOrderRecord {
+            space_id: String::new(),
             title: input.title.clone(),
             brief: input.brief.clone(),
-            root_workspace_id: input.root_workspace_id.clone(),
+            root_workspace_id: resolved_root_ws_id,
             source_room_id: input.source_room_id.clone(),
             source_msg_id: input.source_msg_id,
             source_doc_ids: input.source_doc_ids.clone(),

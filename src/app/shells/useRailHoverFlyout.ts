@@ -16,12 +16,12 @@ export interface RailHoverFlyoutState {
  * Isolated hover timing state machine for the 52px rail -> 248px flyout interaction.
  * Prevents flicker when scrubbing across icons and grants a brief diagonal-pointer grace period.
  */
-export function useRailHoverFlyout(suppressedTabs: readonly NavTab[]): RailHoverFlyoutState {
+export function useRailHoverFlyout(disabled: boolean): RailHoverFlyoutState {
   const [hoveredTab, setHoveredTab] = useState<NavTab | null>(null);
   const openTimerRef = useRef<number | null>(null);
   const closeTimerRef = useRef<number | null>(null);
-  const suppressedRef = useRef<readonly NavTab[]>(suppressedTabs);
-  suppressedRef.current = suppressedTabs;
+  const disabledRef = useRef<boolean>(disabled);
+  disabledRef.current = disabled;
 
   const clearTimers = useCallback(() => {
     if (openTimerRef.current !== null) {
@@ -49,7 +49,7 @@ export function useRailHoverFlyout(suppressedTabs: readonly NavTab[]): RailHover
   const openForTab = useCallback(
     (tab: NavTab) => {
       clearTimers();
-      if (suppressedRef.current.includes(tab)) {
+      if (disabledRef.current) {
         setHoveredTab(null);
         return;
       }
@@ -59,7 +59,7 @@ export function useRailHoverFlyout(suppressedTabs: readonly NavTab[]): RailHover
       }
       openTimerRef.current = window.setTimeout(() => {
         openTimerRef.current = null;
-        if (!suppressedRef.current.includes(tab)) {
+        if (!disabledRef.current) {
           setHoveredTab(tab);
         }
       }, OPEN_DELAY_MS);
@@ -82,10 +82,10 @@ export function useRailHoverFlyout(suppressedTabs: readonly NavTab[]): RailHover
   }, []);
 
   useEffect(() => {
-    if (hoveredTab && suppressedTabs.includes(hoveredTab)) {
+    if (disabled && hoveredTab !== null) {
       closeNow();
     }
-  }, [hoveredTab, suppressedTabs, closeNow]);
+  }, [disabled, hoveredTab, closeNow]);
 
   useEffect(() => () => clearTimers(), [clearTimers]);
 

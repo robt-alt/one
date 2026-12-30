@@ -322,7 +322,7 @@ impl LocalRuntimeService {
             agents: agent_repo.list()?,
         });
         self.inner.events.emit(DomainEvent::RoomsChanged {
-            rooms: room_repo.list()?,
+            rooms: room_repo.list_active_space()?,
         });
         self.inner.events.emit(DomainEvent::SettingsChanged {
             settings: updated.clone(),

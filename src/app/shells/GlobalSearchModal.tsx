@@ -2,6 +2,11 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
+import {
+  getSpaceBadgeColor,
+  getSpaceDisplayName,
+  getSpaceMonogram,
+} from "@/features/spaces/spaceUtils";
 import { useEscapeKey } from "@/shared/hooks/useDismissibleLayer";
 import { useImeInput } from "@/shared/hooks/useImeInput";
 import {
@@ -21,7 +26,7 @@ interface GlobalSearchModalProps {
   onClose: () => void;
 }
 
-type SearchResultKind = "action" | "room" | "work" | "doc" | "agent" | "lesson" | "skill";
+type SearchResultKind = "action" | "space" | "room" | "work" | "doc" | "agent" | "lesson" | "skill";
 
 interface SearchResultItem {
   id: string;
@@ -52,6 +57,10 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({ onClose })
   const agents = useAppStore((s) => s.agents);
   const memories = useAppStore((s) => s.memories);
   const skills = useAppStore((s) => s.skills);
+  const spaces = useAppStore((s) => s.spaces);
+  const activeSpaceId = useAppStore((s) => s.activeSpaceId);
+  const switchSpace = useAppStore((s) => s.switchSpace);
+  const toast = useAppStore((s) => s.toast);
 
   const selectRoom = useAppStore((s) => s.selectRoom);
   const startNewChiefChat = useAppStore((s) => s.startNewChiefChat);
@@ -76,6 +85,13 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({ onClose })
   }, []);
 
   const wsPathById = useMemo(() => buildWorkspacePathMap(workspaces), [workspaces]);
+  const activeSpace = useMemo(
+    () => spaces.find((sp) => sp.id === activeSpaceId) || spaces[0] || null,
+    [spaces, activeSpaceId]
+  );
+  const activeSpaceName = getSpaceDisplayName(activeSpace, t("common:spaces.defaultName"));
+  const activeSpaceMonogram = getSpaceMonogram(activeSpace);
+  const activeSpaceColor = getSpaceBadgeColor(activeSpace);
 
   const groups = useMemo<SearchResultGroup[]>(() => {
     const q = query.trim().toLowerCase();
@@ -314,6 +330,39 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({ onClose })
       });
     }
 
+    const spaceMatches = spaces
+      .filter((sp) => {
+        if (sp.id === activeSpaceId) return false;
+        const displayName = getSpaceDisplayName(sp, t("common:spaces.defaultName"));
+        return (
+          displayName.toLowerCase().includes(q) ||
+          (sp.description || "").toLowerCase().includes(q)
+        );
+      })
+      .slice(0, 4);
+    if (spaceMatches.length > 0) {
+      out.push({
+        key: "spaces",
+        label: t("common:spaces.switcherTitle"),
+        items: spaceMatches.map((sp) => {
+          const displayName = getSpaceDisplayName(sp, t("common:spaces.defaultName"));
+          return {
+            id: `space:${sp.id}`,
+            kind: "space" as const,
+            title: displayName,
+            subtitle: sp.description || t("common:spaces.switchToSpaceHint"),
+            meta: t("common:spaces.switchShortMeta"),
+            onSelect: () => {
+              onClose();
+              void switchSpace(sp.id)
+                .then(() => toast(t("common:spaces.switchedToast", { name: displayName })))
+                .catch((e) => toast((e as Error).message));
+            },
+          };
+        }),
+      });
+    }
+
     return out;
   }, [
     query,
@@ -323,6 +372,8 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({ onClose })
     agents,
     memories,
     skills,
+    spaces,
+    activeSpaceId,
     wsPathById,
     t,
     onClose,
@@ -335,6 +386,8 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({ onClose })
     setTeamSubView,
     setTab,
     openModal,
+    switchSpace,
+    toast,
   ]);
 
   const flatItems = useMemo(() => groups.flatMap((g) => g.items), [groups]);
@@ -367,6 +420,8 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({ onClose })
     switch (kind) {
       case "action":
         return <SquarePenIcon size={14} />;
+      case "space":
+        return <AppsRailIcon size={14} />;
       case "room":
         return <ChatRailIcon size={14} />;
       case "work":
@@ -420,6 +475,18 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({ onClose })
             >
               ×
             </button>
+          )}
+          {spaces.length > 1 && (
+            <span className="gsearch-space-pill" title={activeSpaceName}>
+              <span
+                className="gsearch-space-dot"
+                style={{ backgroundColor: activeSpaceColor }}
+                aria-hidden="true"
+              >
+                {activeSpaceMonogram}
+              </span>
+              <span className="gsearch-space-label">{activeSpaceName}</span>
+            </span>
           )}
           <span className="gsearch-esc-hint">ESC</span>
         </div>

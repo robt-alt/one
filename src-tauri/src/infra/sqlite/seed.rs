@@ -4,6 +4,7 @@ use crate::domain::settings::UpdateSettingsInput;
 use crate::infra::sqlite::agent_repo::AgentRepo;
 use crate::infra::sqlite::db::Database;
 use crate::infra::sqlite::settings_repo::SettingsRepo;
+use crate::infra::sqlite::space_repo::SpaceRepo;
 use crate::infra::sqlite::workspace_repo::WorkspaceRepo;
 use crate::shared::error::AppResult;
 
@@ -67,8 +68,9 @@ pub fn ensure_default_admin_agent(db: &Database, default_workspace: &str) -> App
 /// Seed minimal baseline state on an empty DB: default workspace + default Group Admin agent.
 /// Fresh installations never pre-create persona agents, preset skills, or starter group chats.
 pub fn seed_defaults_if_empty(db: &Database, default_cwd: &str) -> AppResult<()> {
+    SpaceRepo::new(db.clone()).ensure_default()?;
     let ws_repo = WorkspaceRepo::new(db.clone());
-    ws_repo.ensure_default(default_cwd)?;
+    ws_repo.ensure_default_in_space(crate::domain::space::DEFAULT_SPACE_ID, default_cwd)?;
     ensure_default_admin_agent(db, default_cwd)?;
     Ok(())
 }

@@ -31,7 +31,7 @@ impl WorkspaceService {
     }
 
     pub fn list(&self) -> AppResult<Vec<Workspace>> {
-        self.ws_repo.list()
+        self.ws_repo.list_active_space()
     }
 
     pub fn ensure_default(&self) -> AppResult<Workspace> {
@@ -58,7 +58,7 @@ impl WorkspaceService {
         };
         let ws = self.ws_repo.create(input, &base_cwd)?;
         self.events.emit(DomainEvent::WorkspacesChanged {
-            workspaces: self.ws_repo.list()?,
+            workspaces: self.ws_repo.list_active_space()?,
         });
         Ok(ws)
     }
@@ -67,7 +67,10 @@ impl WorkspaceService {
         let Some(updated) = self.ws_repo.update(workspace_id, patch)? else {
             return Err(AppError::not_found("workspace.not_found"));
         };
-        if updated.is_default && patch.cwd.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false) {
+        if updated.is_default
+            && updated.space_id == crate::domain::space::DEFAULT_SPACE_ID
+            && patch.cwd.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false)
+        {
             let fallback = default_workspace_dir();
             let settings = self.settings_repo.update(
                 &UpdateSettingsInput {
@@ -79,10 +82,10 @@ impl WorkspaceService {
             self.events.emit(DomainEvent::SettingsChanged { settings });
         }
         self.events.emit(DomainEvent::WorkspacesChanged {
-            workspaces: self.ws_repo.list()?,
+            workspaces: self.ws_repo.list_active_space()?,
         });
         self.events.emit(DomainEvent::RoomsChanged {
-            rooms: self.room_repo.list()?,
+            rooms: self.room_repo.list_active_space()?,
         });
         Ok(updated)
     }
@@ -94,16 +97,16 @@ impl WorkspaceService {
         if existing.is_default {
             return Err(AppError::forbidden("workspace.default_protected"));
         }
-        let def = self.ensure_default()?;
+        let def = self.ws_repo.ensure_default_in_space(&existing.space_id, "")?;
         self.ws_repo.delete(workspace_id, &def.id)?;
         self.events.emit(DomainEvent::WorkspacesChanged {
-            workspaces: self.ws_repo.list()?,
+            workspaces: self.ws_repo.list_active_space()?,
         });
         self.events.emit(DomainEvent::RoomsChanged {
-            rooms: self.room_repo.list()?,
+            rooms: self.room_repo.list_active_space()?,
         });
         self.events.emit(DomainEvent::ProjectDocsChanged {
-            docs: self.doc_repo.list_all()?,
+            docs: self.doc_repo.list_all_active_space()?,
         });
         self.events.emit(DomainEvent::MemoriesChanged {});
         Ok(())

@@ -466,6 +466,7 @@ pub fn materialize_plan_into_order(
             };
 
             let child_rec = NewWorkOrderRecord {
+                space_id: order.space_id.clone(),
                 title: spec.title.trim().to_string(),
                 brief: spec.brief.trim().to_string(),
                 root_workspace_id: order.root_workspace_id.clone(),

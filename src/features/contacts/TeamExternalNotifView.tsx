@@ -13,27 +13,89 @@ import { Modal } from "@/shared/ui/Modal";
 import { Select } from "@/shared/ui/Select";
 import { formatTimestamp } from "@/shared/utils/formatters";
 
-const CHANNEL_CATALOG: Array<{
+interface ChannelCatalogMeta {
   kind: ExternalChannelKind;
   badge: string;
   color: string;
+  bg: string;
   labelKey: string;
-}> = [
-  { kind: "feishu", badge: "飞", color: "#2563eb", labelKey: "contacts:team.notifKinds.feishu" },
-  { kind: "dingtalk", badge: "钉", color: "#0284c7", labelKey: "contacts:team.notifKinds.dingtalk" },
-  { kind: "wecom", badge: "企", color: "#15803d", labelKey: "contacts:team.notifKinds.wecom" },
-  { kind: "slack", badge: "S", color: "#7c3aed", labelKey: "contacts:team.notifKinds.slack" },
-  { kind: "imap", badge: "邮", color: "#475569", labelKey: "contacts:team.notifKinds.imap" },
-  { kind: "teams", badge: "T", color: "#4f46e5", labelKey: "contacts:team.notifKinds.teams" },
-  { kind: "webhook", badge: "W", color: "#0f766e", labelKey: "contacts:team.notifKinds.webhook" },
+  descKey: string;
+  tagKey: string;
+}
+
+const CHANNEL_CATALOG: ChannelCatalogMeta[] = [
+  {
+    kind: "feishu",
+    badge: "飞",
+    color: "#2563eb",
+    bg: "#eff6ff",
+    labelKey: "contacts:team.notifKinds.feishu",
+    descKey: "contacts:team.notifKindDescs.feishu",
+    tagKey: "contacts:team.notifCardTagWhitelist",
+  },
+  {
+    kind: "dingtalk",
+    badge: "钉",
+    color: "#0284c7",
+    bg: "#f0f9ff",
+    labelKey: "contacts:team.notifKinds.dingtalk",
+    descKey: "contacts:team.notifKindDescs.dingtalk",
+    tagKey: "contacts:team.notifCardTagWhitelist",
+  },
+  {
+    kind: "wecom",
+    badge: "企",
+    color: "#15803d",
+    bg: "#f0fdf4",
+    labelKey: "contacts:team.notifKinds.wecom",
+    descKey: "contacts:team.notifKindDescs.wecom",
+    tagKey: "contacts:team.notifCardTagWhitelist",
+  },
+  {
+    kind: "slack",
+    badge: "S",
+    color: "#7c3aed",
+    bg: "#f5f3ff",
+    labelKey: "contacts:team.notifKinds.slack",
+    descKey: "contacts:team.notifKindDescs.slack",
+    tagKey: "contacts:team.notifCardTagWhitelist",
+  },
+  {
+    kind: "imap",
+    badge: "邮",
+    color: "#475569",
+    bg: "#f1f5f9",
+    labelKey: "contacts:team.notifKinds.imap",
+    descKey: "contacts:team.notifKindDescs.imap",
+    tagKey: "contacts:team.notifCardTagReadOnly",
+  },
+  {
+    kind: "teams",
+    badge: "T",
+    color: "#4f46e5",
+    bg: "#eef2ff",
+    labelKey: "contacts:team.notifKinds.teams",
+    descKey: "contacts:team.notifKindDescs.teams",
+    tagKey: "contacts:team.notifCardTagWhitelist",
+  },
+  {
+    kind: "webhook",
+    badge: "W",
+    color: "#0f766e",
+    bg: "#f0fdfa",
+    labelKey: "contacts:team.notifKinds.webhook",
+    descKey: "contacts:team.notifKindDescs.webhook",
+    tagKey: "contacts:team.notifCardTagWebhook",
+  },
 ];
 
 type GroupFilterTab = "enabled" | "all" | "muted";
 
 /**
  * 03-I · External Notifications (`外部通知`).
- * Manages real user-configured external IM / email / webhook channels and their
- * read-only whitelisted workgroups with default project binding and locked safety guardrails.
+ * Unified Team Hub full-width stage matching `TeamCliAccessView` & `TeamMyAgentsView`:
+ * showcases connected channels + whitelisted workgroup management above and a clean
+ * 3-column catalog grid of connectable collaboration platforms below.
  */
 export const TeamExternalNotifView: React.FC = () => {
   const { t } = useTranslation(["contacts", "common"]);
@@ -46,12 +108,12 @@ export const TeamExternalNotifView: React.FC = () => {
   const [selectedChannelId, setSelectedChannelId] = useState<string | null>(
     () => channels[0]?.id || null
   );
-  const [channelQuery, setChannelQuery] = useState("");
   const [groupQuery, setGroupQuery] = useState("");
   const [groupTab, setGroupTab] = useState<GroupFilterTab>("all");
   const [wsFilter, setWsFilter] = useState<string>("__all__");
 
-  const [addChannelKind, setAddChannelKind] = useState<ExternalChannelKind | null>(null);
+  const [addChannelOpen, setAddChannelOpen] = useState(false);
+  const [addChannelKind, setAddChannelKind] = useState<ExternalChannelKind>("feishu");
   const [newChannelName, setNewChannelName] = useState("");
   const [newChannelAccount, setNewChannelAccount] = useState("");
 
@@ -66,6 +128,15 @@ export const TeamExternalNotifView: React.FC = () => {
         .filter((w) => !w.parent_id)
         .sort((a, b) => a.sort_order - b.sort_order || a.created_at - b.created_at),
     [workspaces]
+  );
+
+  const channelKindOptions = useMemo(
+    () =>
+      CHANNEL_CATALOG.map((item) => ({
+        value: item.kind,
+        label: String(t(item.labelKey as never)),
+      })),
+    [t]
   );
 
   const wsFilterOptions = useMemo(
@@ -94,14 +165,21 @@ export const TeamExternalNotifView: React.FC = () => {
     [t]
   );
 
+  const channelCountByKind = useMemo(() => {
+    const map = new Map<ExternalChannelKind, number>();
+    for (const ch of channels) {
+      map.set(ch.kind, (map.get(ch.kind) || 0) + 1);
+    }
+    return map;
+  }, [channels]);
+
+  const totalActiveGroups = useMemo(
+    () => channels.reduce((sum, ch) => sum + ch.groups.filter((g) => g.enabled).length, 0),
+    [channels]
+  );
+
   const activeChannel: ExternalNotifChannel | null =
     channels.find((c) => c.id === selectedChannelId) || channels[0] || null;
-
-  const filteredChannels = useMemo(() => {
-    const q = channelQuery.trim().toLowerCase();
-    if (!q) return channels;
-    return channels.filter((c) => c.name.toLowerCase().includes(q));
-  }, [channels, channelQuery]);
 
   const visibleGroups = useMemo(() => {
     if (!activeChannel) return [];
@@ -115,15 +193,27 @@ export const TeamExternalNotifView: React.FC = () => {
     });
   }, [activeChannel, groupTab, wsFilter, groupQuery]);
 
+  const channelMeta = (kind: ExternalChannelKind) =>
+    CHANNEL_CATALOG.find((c) => c.kind === kind) || CHANNEL_CATALOG[0];
+
   const openAddChannelModal = (kind: ExternalChannelKind) => {
-    const meta = CHANNEL_CATALOG.find((c) => c.kind === kind);
+    const meta = channelMeta(kind);
     setAddChannelKind(kind);
-    setNewChannelName(meta ? String(t(meta.labelKey as never)) : kind);
+    setNewChannelName(String(t(meta.labelKey as never)));
     setNewChannelAccount("");
+    setAddChannelOpen(true);
+  };
+
+  const handleChangeModalKind = (nextKind: string) => {
+    const kind = nextKind as ExternalChannelKind;
+    const prevDefault = String(t(channelMeta(addChannelKind).labelKey as never));
+    setAddChannelKind(kind);
+    if (!newChannelName.trim() || newChannelName.trim() === prevDefault) {
+      setNewChannelName(String(t(channelMeta(kind).labelKey as never)));
+    }
   };
 
   const handleCreateChannel = () => {
-    if (!addChannelKind) return;
     const cleanName = newChannelName.trim();
     if (!cleanName) return;
     const created: ExternalNotifChannel = {
@@ -137,7 +227,7 @@ export const TeamExternalNotifView: React.FC = () => {
     };
     saveExternalNotifChannel(created);
     setSelectedChannelId(created.id);
-    setAddChannelKind(null);
+    setAddChannelOpen(false);
     toast(t("contacts:team.notifChannelAddedToast", { name: cleanName }));
   };
 
@@ -173,9 +263,6 @@ export const TeamExternalNotifView: React.FC = () => {
     });
   };
 
-  const channelMeta = (kind: ExternalChannelKind) =>
-    CHANNEL_CATALOG.find((c) => c.kind === kind) || CHANNEL_CATALOG[0];
-
   const enabledGroupCount = activeChannel
     ? activeChannel.groups.filter((g) => g.enabled).length
     : 0;
@@ -184,216 +271,222 @@ export const TeamExternalNotifView: React.FC = () => {
     : 0;
 
   return (
-    <div className="tm-notif-shell one-view-enter">
-      {/* Left Channel Rail */}
-      <aside className="tm-notif-side">
-        <div className="tm-notif-side-head" data-tauri-drag-region>
-          <h2>{t("contacts:team.navNotifications")}</h2>
+    <div className="tm-stage one-view-enter">
+      {/* Unified Team Hub Page Header */}
+      <header className="tm-page-header" data-tauri-drag-region>
+        <div className="tm-page-header-left">
+          <h1>{t("contacts:team.navNotifications")}</h1>
+          <span className="tm-topbar-sub">
+            {channels.length > 0
+              ? t("contacts:team.notifHeaderSummary", {
+                  channels: channels.length,
+                  groups: totalActiveGroups,
+                })
+              : t("contacts:team.notifHeaderEmptySub")}
+          </span>
+        </div>
+
+        <div className="tm-page-header-right">
+          {activeChannel && (
+            <button
+              type="button"
+              className="tm-hdr-btn"
+              onClick={() => {
+                setNewGroupWsId(rootWorkspaces[0]?.id || "");
+                setAddGroupOpen(true);
+              }}
+            >
+              {t("contacts:team.notifAddGroupBtn")}
+            </button>
+          )}
           <button
             type="button"
-            className="tm-sidenav-mini-btn"
-            title={t("contacts:team.notifAddChannelBtn")}
+            className="tm-hdr-btn is-primary"
             onClick={() => openAddChannelModal("feishu")}
           >
-            <PlusIcon size={13} />
+            <PlusIcon size={13.5} />
+            <span>{t("contacts:team.notifAddChannelBtn")}</span>
           </button>
         </div>
+      </header>
 
-        <div className="tm-notif-side-search">
-          <div className="tm-search-box is-full">
-            <SearchIcon size={13} className="tm-search-ico" />
-            <input
-              type="text"
-              value={channelQuery}
-              onChange={(e) => setChannelQuery(e.target.value)}
-              placeholder={t("contacts:team.notifSearchChannelPlaceholder")}
-            />
-          </div>
-        </div>
-
-        <div className="tm-notif-side-list">
-          <div className="tm-sidenav-group-head">
-            <span>{t("contacts:team.notifConnectedHeading")}</span>
-            <span className="tm-sidenav-count">{filteredChannels.length}</span>
-          </div>
-
-          {filteredChannels.length === 0 ? (
-            <div className="tm-inline-empty">{t("contacts:team.notifNoChannelsYet")}</div>
-          ) : (
-            filteredChannels.map((ch) => {
-              const meta = channelMeta(ch.kind);
-              const onCount = ch.groups.filter((g) => g.enabled).length;
-              const isActiveCh = activeChannel?.id === ch.id;
-              return (
-                <button
-                  key={ch.id}
-                  type="button"
-                  className={`tm-channel-row ${isActiveCh ? "active" : ""}`}
-                  onClick={() => setSelectedChannelId(ch.id)}
-                >
-                  <span
-                    className={`tm-channel-badge ${isActiveCh ? "is-active-obsidian" : "is-soft"}`}
-                  >
-                    {meta.badge}
-                  </span>
-                  <span className="tm-channel-copy">
-                    <strong>{ch.name}</strong>
-                    <span>
-                      <span
-                        className={`tm-status-dot ${ch.status === "connected" ? "is-ok" : "is-warn"}`}
-                        aria-hidden="true"
-                      />
-                      {ch.accountHint || t("contacts:team.notifConnectedTag")}
-                    </span>
-                  </span>
-                  <span className="tm-channel-ratio">
-                    {onCount}/{ch.groups.length}
-                  </span>
-                </button>
-              );
-            })
-          )}
-
-          <div className="tm-sidenav-divider" />
-          <div className="tm-sidenav-group-head">
-            <span>{t("contacts:team.notifMoreChannelsHeading")}</span>
-          </div>
-
-          {CHANNEL_CATALOG.map((item) => (
-            <button
-              key={item.kind}
-              type="button"
-              className="tm-channel-add-row"
-              onClick={() => openAddChannelModal(item.kind)}
-            >
-              <span className="tm-channel-badge is-soft">{item.badge}</span>
-              <span className="tm-sidenav-label">{String(t(item.labelKey as never))}</span>
-              <PlusIcon size={12} />
-            </button>
-          ))}
-        </div>
-
-        <div className="tm-notif-side-foot">{t("contacts:team.notifSideFootHint")}</div>
-      </aside>
-
-      {/* Right Main Whitelisted Groups Stage */}
-      <section className="tm-notif-main">
-        {activeChannel ? (
-          <>
-            <header className="tm-topbar is-notif-head" data-tauri-drag-region>
-              <div className="tm-topbar-left">
-                <span
-                  className="tm-channel-badge is-sm"
-                  style={{
-                    color: channelMeta(activeChannel.kind).color,
-                    backgroundColor: `${channelMeta(activeChannel.kind).color}16`,
-                  }}
-                >
-                  {channelMeta(activeChannel.kind).badge}
-                </span>
-                <h1>{activeChannel.name}</h1>
-                <span className="tm-share-live">
-                  <span className="tm-status-dot is-ok" aria-hidden="true" />
-                  <span className="tm-topbar-sub">{t("contacts:team.notifConnectedTag")}</span>
-                </span>
-              </div>
-
-              <div className="tm-topbar-right">
-                <button
-                  type="button"
-                  className="tm-hdr-btn"
-                  onClick={() => {
-                    deleteExternalNotifChannel(activeChannel.id);
-                    setSelectedChannelId(null);
-                    toast(t("contacts:team.notifChannelRemovedToast", { name: activeChannel.name }));
-                  }}
-                >
-                  {t("contacts:team.notifDisconnectBtn")}
-                </button>
-                <button
-                  type="button"
-                  className="tm-hdr-btn is-primary"
-                  onClick={() => {
-                    setNewGroupWsId(rootWorkspaces[0]?.id || "");
-                    setAddGroupOpen(true);
-                  }}
-                >
-                  {t("contacts:team.notifAddGroupBtn")}
-                </button>
-              </div>
-            </header>
-
-            <div className="tm-scroll is-fixed-stage">
-              <div className="tm-inner is-fixed-stage">
-                <div className="tm-notif-toolbar">
-                  <div className="tm-notif-toolbar-left">
-                    <div className="tm-filter-tabs" role="tablist">
-                      <button
-                        type="button"
-                        role="tab"
-                        aria-selected={groupTab === "enabled"}
-                        className={`tm-filter-tab ${groupTab === "enabled" ? "active" : ""}`}
-                        onClick={() => setGroupTab("enabled")}
-                      >
-                        {t("contacts:team.notifTabEnabled", { count: enabledGroupCount })}
-                      </button>
-                      <button
-                        type="button"
-                        role="tab"
-                        aria-selected={groupTab === "all"}
-                        className={`tm-filter-tab ${groupTab === "all" ? "active" : ""}`}
-                        onClick={() => setGroupTab("all")}
-                      >
-                        {t("contacts:team.notifTabAll", { count: activeChannel.groups.length })}
-                      </button>
-                      <button
-                        type="button"
-                        role="tab"
-                        aria-selected={groupTab === "muted"}
-                        className={`tm-filter-tab ${groupTab === "muted" ? "active" : ""}`}
-                        onClick={() => setGroupTab("muted")}
-                      >
-                        {t("contacts:team.notifTabMuted", { count: mutedGroupCount })}
-                      </button>
-                    </div>
-
-                    <Select
-                      size="sm"
-                      value={wsFilter}
-                      onChange={setWsFilter}
-                      options={wsFilterOptions}
-                      style={{ width: 134, height: 30, flexShrink: 0 }}
-                    />
-                  </div>
-
-                  <div className="tm-search-box">
-                    <SearchIcon size={13.5} className="tm-search-ico" />
-                    <input
-                      type="text"
-                      value={groupQuery}
-                      onChange={(e) => setGroupQuery(e.target.value)}
-                      placeholder={t("contacts:team.notifSearchGroupPlaceholder")}
-                    />
-                  </div>
+      <div className="tm-scroll">
+        <div className="tm-inner">
+          {/* Section 1: Connected Channels & Whitelisted Groups (rendered when >= 1 channel connected) */}
+          {channels.length > 0 && activeChannel && (
+            <section className="tm-section">
+              <div className="tm-section-head">
+                <div className="tm-section-head-left">
+                  <h3>{t("contacts:team.notifConnectedHeading")}</h3>
+                  <span className="tm-section-count">{channels.length}</span>
                 </div>
+                <span className="tm-section-desc">{t("contacts:team.notifSideFootHint")}</span>
+              </div>
 
-                {visibleGroups.length === 0 ? (
-                  <div className="tm-empty-card">
-                    <h4>{t("contacts:team.notifGroupsEmptyTitle")}</h4>
-                    <p>{t("contacts:team.notifGroupsEmptyDesc")}</p>
+              {/* Selectable Connected Channel Pills */}
+              <div className="tm-notif-channel-strip" role="tablist">
+                {channels.map((ch) => {
+                  const meta = channelMeta(ch.kind);
+                  const onCount = ch.groups.filter((g) => g.enabled).length;
+                  const isActiveCh = activeChannel.id === ch.id;
+                  return (
+                    <button
+                      key={ch.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={isActiveCh}
+                      className={`tm-notif-channel-card ${isActiveCh ? "is-active" : ""}`}
+                      onClick={() => setSelectedChannelId(ch.id)}
+                    >
+                      <span
+                        className="tm-cli-mono is-sm"
+                        style={{ backgroundColor: meta.bg, color: meta.color }}
+                      >
+                        {meta.badge}
+                      </span>
+                      <span className="tm-notif-channel-copy">
+                        <strong>{ch.name}</strong>
+                        <span>
+                          <span
+                            className={`tm-status-dot ${
+                              ch.status === "connected" ? "is-ok" : "is-warn"
+                            }`}
+                            aria-hidden="true"
+                          />
+                          {ch.accountHint || t("contacts:team.notifConnectedTag")}
+                        </span>
+                      </span>
+                      <span className="tm-notif-channel-ratio">
+                        {onCount}/{ch.groups.length}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Active Channel Whitelisted Workgroups Card */}
+              <div className="tm-table-card">
+                <div className="tm-notif-panel-head">
+                  <div className="tm-notif-panel-title">
+                    <span
+                      className="tm-cli-mono is-xs"
+                      style={{
+                        backgroundColor: channelMeta(activeChannel.kind).bg,
+                        color: channelMeta(activeChannel.kind).color,
+                      }}
+                    >
+                      {channelMeta(activeChannel.kind).badge}
+                    </span>
+                    <strong>{activeChannel.name}</strong>
+                    <span className="tm-soft-badge is-green">
+                      {t("contacts:team.notifConnectedTag")}
+                    </span>
+                  </div>
+
+                  <div className="tm-notif-panel-actions">
                     <button
                       type="button"
-                      className="btn btn-primary btn-sm"
+                      className="tm-hdr-btn is-compact"
+                      onClick={() => {
+                        deleteExternalNotifChannel(activeChannel.id);
+                        setSelectedChannelId(null);
+                        toast(
+                          t("contacts:team.notifChannelRemovedToast", { name: activeChannel.name })
+                        );
+                      }}
+                    >
+                      {t("contacts:team.notifDisconnectBtn")}
+                    </button>
+                    <button
+                      type="button"
+                      className="tm-hdr-btn is-compact is-primary"
                       onClick={() => {
                         setNewGroupWsId(rootWorkspaces[0]?.id || "");
                         setAddGroupOpen(true);
                       }}
                     >
-                      {t("contacts:team.notifAddGroupBtn")}
+                      <PlusIcon size={12.5} />
+                      <span>{t("contacts:team.notifAddGroupBtn")}</span>
                     </button>
                   </div>
+                </div>
+
+                {activeChannel.groups.length > 0 && (
+                  <div className="tm-notif-toolbar">
+                    <div className="tm-notif-toolbar-left">
+                      <div className="tm-filter-tabs" role="tablist">
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={groupTab === "enabled"}
+                          className={`tm-filter-tab ${groupTab === "enabled" ? "active" : ""}`}
+                          onClick={() => setGroupTab("enabled")}
+                        >
+                          {t("contacts:team.notifTabEnabled", { count: enabledGroupCount })}
+                        </button>
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={groupTab === "all"}
+                          className={`tm-filter-tab ${groupTab === "all" ? "active" : ""}`}
+                          onClick={() => setGroupTab("all")}
+                        >
+                          {t("contacts:team.notifTabAll", { count: activeChannel.groups.length })}
+                        </button>
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={groupTab === "muted"}
+                          className={`tm-filter-tab ${groupTab === "muted" ? "active" : ""}`}
+                          onClick={() => setGroupTab("muted")}
+                        >
+                          {t("contacts:team.notifTabMuted", { count: mutedGroupCount })}
+                        </button>
+                      </div>
+
+                      <Select
+                        size="sm"
+                        value={wsFilter}
+                        onChange={setWsFilter}
+                        options={wsFilterOptions}
+                        style={{ width: 134, height: 30, flexShrink: 0 }}
+                      />
+                    </div>
+
+                    <div className="tm-search-box">
+                      <SearchIcon size={13.5} className="tm-search-ico" />
+                      <input
+                        type="text"
+                        value={groupQuery}
+                        onChange={(e) => setGroupQuery(e.target.value)}
+                        placeholder={t("contacts:team.notifSearchGroupPlaceholder")}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {visibleGroups.length === 0 ? (
+                  <div className="tm-notif-inline-empty">
+                    <p>
+                      {activeChannel.groups.length === 0
+                        ? t("contacts:team.notifGroupsEmptyDesc")
+                        : t("contacts:team.notifGroupsEmptyTitle")}
+                    </p>
+                    {activeChannel.groups.length === 0 && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primary"
+                        onClick={() => {
+                          setNewGroupWsId(rootWorkspaces[0]?.id || "");
+                          setAddGroupOpen(true);
+                        }}
+                      >
+                        {t("contacts:team.notifAddGroupBtn")}
+                      </button>
+                    )}
+                  </div>
                 ) : (
-                  <div className="tm-table-card is-scroll-card is-fill-card">
+                  <>
                     <div className="tm-table-head is-notif">
                       <span>{t("contacts:team.colGroupName")}</span>
                       <span>{t("contacts:team.colDefaultProject")}</span>
@@ -403,137 +496,176 @@ export const TeamExternalNotifView: React.FC = () => {
                     </div>
 
                     <div className="tm-table-body">
-                    {visibleGroups.map((grp) => (
-                      <div key={grp.id} className="tm-table-row is-notif">
-                        <div className="tm-row-cell">
-                          <span className="tm-share-live">
-                            <span
-                              className={`tm-status-dot ${grp.enabled ? "is-ok" : "is-muted"}`}
-                              aria-hidden="true"
+                      {visibleGroups.map((grp) => (
+                        <div key={grp.id} className="tm-table-row is-notif">
+                          <div className="tm-row-cell">
+                            <span className="tm-share-live">
+                              <span
+                                className={`tm-status-dot ${grp.enabled ? "is-ok" : "is-muted"}`}
+                                aria-hidden="true"
+                              />
+                              <strong>{grp.name}</strong>
+                            </span>
+                            <span>{grp.kindLabel}</span>
+                          </div>
+
+                          <div className="tm-row-cell">
+                            <Select
+                              size="sm"
+                              value={grp.defaultWorkspaceId}
+                              onChange={(wsId) =>
+                                updateGroup(grp.id, { defaultWorkspaceId: wsId })
+                              }
+                              options={wsAssignOptions}
+                              style={{ width: 148, height: 28 }}
                             />
-                            <strong>{grp.name}</strong>
-                          </span>
-                          <span>{grp.kindLabel}</span>
-                        </div>
+                          </div>
 
-                        <div className="tm-row-cell">
-                          <Select
-                            size="sm"
-                            value={grp.defaultWorkspaceId}
-                            onChange={(wsId) =>
-                              updateGroup(grp.id, { defaultWorkspaceId: wsId })
-                            }
-                            options={wsAssignOptions}
-                            style={{ width: 148, height: 28 }}
-                          />
-                        </div>
+                          <div className="tm-row-cell">
+                            <Select
+                              size="sm"
+                              value={grp.ingestScope}
+                              onChange={(scope) =>
+                                updateGroup(grp.id, {
+                                  ingestScope: scope as ExternalIngestScope,
+                                  enabled: scope !== "muted",
+                                })
+                              }
+                              options={scopeOptions}
+                              style={{ width: 168, height: 28 }}
+                            />
+                            <span>{t("contacts:team.notifPushbackHumanHint")}</span>
+                          </div>
 
-                        <div className="tm-row-cell">
-                          <Select
-                            size="sm"
-                            value={grp.ingestScope}
-                            onChange={(scope) =>
-                              updateGroup(grp.id, {
-                                ingestScope: scope as ExternalIngestScope,
-                                enabled: scope !== "muted",
-                              })
-                            }
-                            options={scopeOptions}
-                            style={{ width: 168, height: 28 }}
-                          />
-                          <span>{t("contacts:team.notifPushbackHumanHint")}</span>
-                        </div>
+                          <div className="tm-row-cell">
+                            <strong>
+                              {grp.lastSyncedAt ? formatTimestamp(grp.lastSyncedAt) : "—"}
+                            </strong>
+                            <span>
+                              {grp.enabled
+                                ? t("contacts:team.notifIngestingSub")
+                                : t("contacts:team.notifPausedSub")}
+                            </span>
+                          </div>
 
-                        <div className="tm-row-cell">
-                          <strong>
-                            {grp.lastSyncedAt ? formatTimestamp(grp.lastSyncedAt) : "—"}
-                          </strong>
-                          <span>
-                            {grp.enabled
-                              ? t("contacts:team.notifIngestingSub")
-                              : t("contacts:team.notifPausedSub")}
-                          </span>
+                          <div className="tm-row-actions">
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={grp.enabled}
+                              className={`one-toggle ${grp.enabled ? "is-on" : ""}`}
+                              onClick={() => updateGroup(grp.id, { enabled: !grp.enabled })}
+                            >
+                              <span className="one-toggle-knob" />
+                            </button>
+                          </div>
                         </div>
-
-                        <div className="tm-row-actions">
-                          <button
-                            type="button"
-                            role="switch"
-                            aria-checked={grp.enabled}
-                            className={`one-toggle ${grp.enabled ? "is-on" : ""}`}
-                            onClick={() => updateGroup(grp.id, { enabled: !grp.enabled })}
-                          >
-                            <span className="one-toggle-knob" />
-                          </button>
-                        </div>
-                      </div>
-                    ))}
+                      ))}
                     </div>
-                  </div>
+                  </>
                 )}
               </div>
+            </section>
+          )}
+
+          {/* Section 2: Connectable Collaboration Channels Catalog (matches CLI Discover Grid) */}
+          <section className="tm-section">
+            <div className="tm-section-head">
+              <div className="tm-section-head-left">
+                <h3>
+                  {channels.length > 0
+                    ? t("contacts:team.notifMoreChannelsHeading")
+                    : t("contacts:team.notifCatalogHeading")}
+                </h3>
+                <span className="tm-section-count">{CHANNEL_CATALOG.length}</span>
+              </div>
+              <span className="tm-section-desc">{t("contacts:team.notifCatalogHint")}</span>
             </div>
 
-            {/* Pinned Bottom Safety Guardrail Footer (03-I Penpot spec) */}
-            <footer className="tm-notif-footer">
-              <div className="tm-safety-banner">
-                <ShieldCheckIcon size={14} className="tm-safety-ico" />
-                <strong>{t("contacts:team.notifSafetyTitle")}</strong>
-                <span className="tm-safety-sep" aria-hidden="true" />
-                <span>{t("contacts:team.notifSafetyBody")}</span>
-              </div>
-              <p className="tm-notif-footnote">{t("contacts:team.notifScopeFootnote")}</p>
-            </footer>
-          </>
-        ) : (
-          <>
-            <div className="tm-scroll is-fixed-stage">
-              <div className="tm-inner is-fixed-stage">
-                <div className="tm-empty-card">
-                  <h4>{t("contacts:team.notifEmptyStageTitle")}</h4>
-                  <p>{t("contacts:team.notifEmptyStageDesc")}</p>
-                  <div className="tm-empty-actions">
-                    <button
-                      type="button"
-                      className="btn btn-primary btn-sm"
-                      onClick={() => openAddChannelModal("feishu")}
-                    >
-                      {t("contacts:team.notifAddChannelBtn")}
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </div>
-            <footer className="tm-notif-footer">
-              <div className="tm-safety-banner">
-                <ShieldCheckIcon size={14} className="tm-safety-ico" />
-                <strong>{t("contacts:team.notifSafetyTitle")}</strong>
-                <span className="tm-safety-sep" aria-hidden="true" />
-                <span>{t("contacts:team.notifSafetyBody")}</span>
-              </div>
-              <p className="tm-notif-footnote">{t("contacts:team.notifScopeFootnote")}</p>
-            </footer>
-          </>
-        )}
-      </section>
+            <div className="tm-squad-grid">
+              {CHANNEL_CATALOG.map((item) => {
+                const count = channelCountByKind.get(item.kind) || 0;
+                return (
+                  <article key={item.kind} className="tm-discover-card">
+                    <div className="tm-discover-top">
+                      <span
+                        className="tm-cli-mono is-sm"
+                        style={{ backgroundColor: item.bg, color: item.color }}
+                      >
+                        {item.badge}
+                      </span>
+                      <div className="tm-row-identity-copy">
+                        <div className="tm-row-name-line">
+                          <strong>{String(t(item.labelKey as never))}</strong>
+                          {count > 0 && (
+                            <span className="tm-soft-badge is-green">
+                              {t("contacts:team.notifConnectedCountBadge", { count })}
+                            </span>
+                          )}
+                        </div>
+                        <p>{String(t(item.descKey as never))}</p>
+                      </div>
+                    </div>
 
-      {addChannelKind && (
+                    <div className="tm-discover-foot">
+                      <span className="tm-squad-time">{String(t(item.tagKey as never))}</span>
+                      <button
+                        type="button"
+                        className="tm-link-btn"
+                        onClick={() => openAddChannelModal(item.kind)}
+                      >
+                        {t("contacts:team.cliConnectNowLink")} ›
+                      </button>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* Subtle Inline Safety Guardrail Note */}
+          <div className="tm-notif-guardrail-wrap">
+            <div className="tm-safety-banner">
+              <ShieldCheckIcon size={14} className="tm-safety-ico" />
+              <strong>{t("contacts:team.notifSafetyTitle")}</strong>
+              <span className="tm-safety-sep" aria-hidden="true" />
+              <span>{t("contacts:team.notifSafetyBody")}</span>
+            </div>
+            <p className="tm-notif-footnote">{t("contacts:team.notifScopeFootnote")}</p>
+          </div>
+        </div>
+      </div>
+
+      {addChannelOpen && (
         <Modal
           title={t("contacts:team.notifAddChannelTitle")}
           size="compact"
-          onClose={() => setAddChannelKind(null)}
+          onClose={() => setAddChannelOpen(false)}
           footer={
             <>
-              <button type="button" className="btn" onClick={() => setAddChannelKind(null)}>
+              <button type="button" className="btn" onClick={() => setAddChannelOpen(false)}>
                 {t("common:actions.cancel")}
               </button>
-              <button type="button" className="btn btn-primary" onClick={handleCreateChannel}>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={!newChannelName.trim()}
+                onClick={handleCreateChannel}
+              >
                 {t("contacts:team.notifConnectSubmit")}
               </button>
             </>
           }
         >
           <div className="tm-form-stack">
+            <div className="field">
+              <label className="field-label-text">{t("contacts:team.notifPlatformLabel")}</label>
+              <Select
+                value={addChannelKind}
+                onChange={handleChangeModalKind}
+                options={channelKindOptions}
+              />
+            </div>
             <div className="field">
               <label className="field-label-text">{t("contacts:team.notifChannelNameLabel")}</label>
               <input
@@ -567,7 +699,12 @@ export const TeamExternalNotifView: React.FC = () => {
               <button type="button" className="btn" onClick={() => setAddGroupOpen(false)}>
                 {t("common:actions.cancel")}
               </button>
-              <button type="button" className="btn btn-primary" onClick={handleCreateGroup}>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={!newGroupName.trim()}
+                onClick={handleCreateGroup}
+              >
                 {t("contacts:modal.submitSave")}
               </button>
             </>

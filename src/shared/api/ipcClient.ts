@@ -30,6 +30,7 @@ import type {
   CreateCloudInviteInput,
   CreateCloudTeamInput,
   CreateMilestoneInput,
+  CreateSpaceInput,
   CreateWorkOrderInput,
   DeliverWorkOrderInput,
   DissolveRoomResult,
@@ -76,6 +77,9 @@ import type {
   RuntimeInteractionRequest,
   RuntimeInteractionResponse,
   Skill,
+  Space,
+  SpaceSnapshot,
+  SpaceSummary,
   StorageReport,
   SyncDefaultNicknameResult,
   TeamServerHealth,
@@ -85,6 +89,7 @@ import type {
   UpdateCloudTeamInput,
   UpdateCloudTeamMemberRoleInput,
   UpdateMilestoneInput,
+  UpdateSpaceInput,
   UpdateWorkOrderMetaInput,
   VerifyCloudOtpInput,
   WorkArtifact,
@@ -677,6 +682,16 @@ export const ipc = {
     call<ProviderTestResult>("cmd_test_provider", { providerId }),
 
   // Workspaces
+  // Top-level Isolated Spaces
+  listSpaces: () => call<Space[]>("cmd_list_spaces"),
+  listSpaceSummaries: () => call<SpaceSummary[]>("cmd_list_space_summaries"),
+  createSpace: (input: CreateSpaceInput) => call<Space>("cmd_create_space", { input }),
+  updateSpace: (spaceId: string, patch: UpdateSpaceInput) =>
+    call<Space>("cmd_update_space", { spaceId, patch }),
+  switchSpace: (spaceId: string) => call<SpaceSnapshot>("cmd_switch_space", { spaceId }),
+  deleteSpace: (spaceId: string) => call<SpaceSnapshot>("cmd_delete_space", { spaceId }),
+
+  // Workspaces (Projects inside the active Space)
   listWorkspaces: () => call<Workspace[]>("cmd_list_workspaces"),
   createWorkspace: (input: {
     name: string;

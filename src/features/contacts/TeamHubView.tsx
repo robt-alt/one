@@ -11,7 +11,7 @@ import { TeamMemberAgentsView } from "@/features/contacts/TeamMemberAgentsView";
 import { TeamMyAgentsView } from "@/features/contacts/TeamMyAgentsView";
 import { TeamSideNav } from "@/features/contacts/TeamSideNav";
 import { TeamSquadsView } from "@/features/contacts/TeamSquadsView";
-import { ArrowLeftIcon, SidebarToggleIcon } from "@/shared/ui/Icons";
+import { ArrowLeftIcon } from "@/shared/ui/Icons";
 
 /**
  * 03 · Team Workbench Shell (`features/contacts/`).
@@ -25,9 +25,8 @@ export const TeamHubView: React.FC = () => {
   const teamSubView = useAppStore((s) => s.teamSubView);
   const activeAgentId = useAppStore((s) => s.activeAgentId);
   const agents = useAppStore((s) => s.agents);
-  const pinnedFlyoutTabs = useAppStore((s) => s.pinnedFlyoutTabs);
+  const sidebarPinned = useAppStore((s) => s.sidebarPinned);
 
-  const toggleFlyoutPinned = useAppStore((s) => s.toggleFlyoutPinned);
   const selectAgent = useAppStore((s) => s.selectAgent);
   const setActiveHumanTeamId = useAppStore((s) => s.setActiveHumanTeamId);
   const openModal = useAppStore((s) => s.openModal);
@@ -38,8 +37,7 @@ export const TeamHubView: React.FC = () => {
     offerId?: string;
   } | null>(null);
 
-  const isSidebarPinned =
-    pinnedFlyoutTabs.includes("contacts") && teamSubView !== "notifications";
+  const isSidebarPinned = sidebarPinned;
   const activeAgent = activeAgentId ? agents.find((a) => a.id === activeAgentId) || null : null;
 
   const renderStage = () => {
@@ -120,15 +118,6 @@ export const TeamHubView: React.FC = () => {
         <aside className="tm-sidebar">
           <div className="tm-sidebar-head" data-tauri-drag-region>
             <h2>{t("common:nav.contacts")}</h2>
-            <button
-              type="button"
-              className="side-header-pin-btn"
-              title={t("common:shell.collapseSidebar")}
-              aria-label={t("common:shell.collapseSidebar")}
-              onClick={() => toggleFlyoutPinned("contacts")}
-            >
-              <SidebarToggleIcon size={14} />
-            </button>
           </div>
           <TeamSideNav
             onOpenCreateTeam={() => {

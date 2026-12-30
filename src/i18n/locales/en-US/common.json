@@ -480,5 +480,33 @@
       "submitForm": "Quick Send / Submit Task",
       "dismiss": "Close modal, popover, or drawer"
     }
+  },
+  "spaces": {
+    "defaultName": "Default Workspace",
+    "switcherTitle": "Workspaces",
+    "switcherAriaLabel": "Switch or manage workspaces",
+    "switcherSubtitle": "Projects, chats, tasks & docs are isolated per workspace",
+    "railTriggerTip": "Current workspace: {{name}} (click to switch or create)",
+    "metaSummary": "{{projects}} projects · {{tasks}} tasks",
+    "bgActivityTip": "Background activity: {{unread}} unread · {{tasks}} active tasks",
+    "editBtnTip": "Edit workspace",
+    "createAction": "New Workspace",
+    "createModalTitle": "New Workspace",
+    "editModalTitle": "Edit Workspace",
+    "namePlaceholder": "Workspace name",
+    "nameRequiredToast": "Please enter a workspace name",
+    "isolationBoundaryNote": "Projects, chats, tasks & docs stay isolated; agents and CLIs are shared.",
+    "createSubmitBtn": "Create & Switch",
+    "savingBtn": "Saving…",
+    "deleteBtn": "Delete Workspace",
+    "deleteConfirmTitle": "Permanently delete \"{{name}}\"?",
+    "deleteConfirmDesc": "This permanently removes {{projects}} project(s), {{rooms}} chat(s), {{tasks}} task(s), and {{docs}} doc(s) inside this workspace. Shared agents, squads, and CLI engines are unaffected.",
+    "deleteConfirmBtn": "Delete Permanently",
+    "switchedToast": "Switched to workspace \"{{name}}\"",
+    "createdToast": "Created workspace \"{{name}}\"",
+    "updatedToast": "Updated workspace \"{{name}}\"",
+    "deletedToast": "Deleted workspace \"{{name}}\"",
+    "switchToSpaceHint": "Switch to this isolated workspace",
+    "switchShortMeta": "Switch"
   }
 }

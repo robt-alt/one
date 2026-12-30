@@ -1,15 +1,10 @@
 import { useRef } from "react";
 import type React from "react";
 import { useDismissibleLayer } from "@/shared/hooks/useDismissibleLayer";
-import { PinIcon } from "@/shared/ui/Icons";
 
 export interface RailHoverFlyoutProps {
   open: boolean;
   title: string;
-  pinned: boolean;
-  pinLabel: string;
-  unpinLabel: string;
-  onTogglePin: () => void;
   onClose: () => void;
   onPointerEnter?: () => void;
   onPointerLeave?: () => void;
@@ -26,10 +21,6 @@ export interface RailHoverFlyoutProps {
 export const RailHoverFlyout: React.FC<RailHoverFlyoutProps> = ({
   open,
   title,
-  pinned,
-  pinLabel,
-  unpinLabel,
-  onTogglePin,
   onClose,
   onPointerEnter,
   onPointerLeave,
@@ -57,19 +48,7 @@ export const RailHoverFlyout: React.FC<RailHoverFlyoutProps> = ({
     >
       <header className="rail-flyout-header">
         <h3 className="rail-flyout-title">{title}</h3>
-        <div className="rail-flyout-header-actions">
-          {headerAction}
-          <button
-            type="button"
-            className={`rail-flyout-icon-btn ${pinned ? "is-pinned" : ""}`}
-            title={pinned ? unpinLabel : pinLabel}
-            aria-label={pinned ? unpinLabel : pinLabel}
-            aria-pressed={pinned}
-            onClick={onTogglePin}
-          >
-            <PinIcon size={13} />
-          </button>
-        </div>
+        {headerAction && <div className="rail-flyout-header-actions">{headerAction}</div>}
       </header>
       <div className="rail-flyout-body">{children}</div>
       {footer && <footer className="rail-flyout-footer">{footer}</footer>}

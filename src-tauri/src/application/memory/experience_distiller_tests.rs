@@ -118,6 +118,7 @@ fn rework_distillation_triggers_only_when_changes_requested_reviews_exist() {
 
     let make_order = |id: &str, verdict: &str| WorkOrder {
         id: id.to_string(),
+        space_id: String::new(),
         title: "实现异步流式代理".to_string(),
         brief: String::new(),
         root_workspace_id: "ws_default".to_string(),

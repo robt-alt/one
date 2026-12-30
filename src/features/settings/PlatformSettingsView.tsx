@@ -8,7 +8,6 @@ import { SettingsNotificationsSection } from "@/features/settings/SettingsNotifi
 import { SettingsSecretarySection } from "@/features/settings/SettingsSecretarySection";
 import { SettingsSideNav } from "@/features/settings/SettingsSideNav";
 import { remoteApi } from "@/shared/api/ipcClient";
-import { SidebarToggleIcon } from "@/shared/ui/Icons";
 
 /**
  * 05 · Minimalist Settings Shell (pure centered `780px` editorial column by default;
@@ -18,14 +17,13 @@ export const PlatformSettingsView: React.FC = () => {
   const { t } = useTranslation(["settings", "common"]);
   const appUpdateState = useAppStore((s) => s.appUpdateState);
   const activeNav = useAppStore((s) => s.settingsNav);
-  const pinnedFlyoutTabs = useAppStore((s) => s.pinnedFlyoutTabs);
-  const toggleFlyoutPinned = useAppStore((s) => s.toggleFlyoutPinned);
+  const sidebarPinned = useAppStore((s) => s.sidebarPinned);
   const openTeamCliAccess = useAppStore((s) => s.openTeamCliAccess);
   const setRemoteTunnelStatus = useAppStore((s) => s.setRemoteTunnelStatus);
   const setRemoteNodes = useAppStore((s) => s.setRemoteNodes);
 
   const stageRef = useRef<HTMLDivElement>(null);
-  const isSidebarPinned = pinnedFlyoutTabs.includes("settings");
+  const isSidebarPinned = sidebarPinned;
 
   useEffect(() => {
     void remoteApi.getGatewayStatus().then((st) => {
@@ -61,15 +59,6 @@ export const PlatformSettingsView: React.FC = () => {
         <aside className="set2-sidebar">
           <div className="set2-sidebar-head" data-tauri-drag-region>
             <h2>{t("settings:heading")}</h2>
-            <button
-              type="button"
-              className="side-header-pin-btn"
-              title={t("common:shell.collapseSidebar")}
-              aria-label={t("common:shell.collapseSidebar")}
-              onClick={() => toggleFlyoutPinned("settings")}
-            >
-              <SidebarToggleIcon size={14} />
-            </button>
           </div>
 
           <SettingsSideNav />

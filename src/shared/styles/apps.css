@@ -547,8 +547,8 @@
 .apps-mkt-sidebar {
   width: var(--flyout-width);
   flex-shrink: 0;
-  background: var(--bg-side);
-  border-right: 1px solid var(--border-hairline);
+  background: var(--bg-canvas);
+  border-right: 1px solid var(--border-row);
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -645,7 +645,7 @@
 }
 
 .apps-mkt-nav-row.active {
-  background: var(--bg-active);
+  background: var(--bg-row-selected);
   color: var(--text-main);
   font-weight: 600;
 }
@@ -690,7 +690,7 @@
   height: 54px;
   min-height: 54px;
   padding: 0 32px;
-  border-bottom: 1px solid var(--border-hairline);
+  border-bottom: 1px solid var(--border-row);
   display: flex;
   align-items: center;
   justify-content: space-between;

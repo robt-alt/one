@@ -10,6 +10,7 @@ import type {
   RemoteTunnelStatus,
 } from "@/shared/types/domain/platform";
 import type { ProviderInstallState } from "@/shared/types/domain/providers";
+import type { Space, SpaceSummary } from "@/shared/types/domain/space";
 import type {
   ExecutionStep,
   LiveWorkUnitProgress,
@@ -79,6 +80,7 @@ export type DomainEventPayload =
   | { event: "memories_changed"; data: Record<string, never> }
   | { event: "skills_changed"; data: Record<string, never> }
   | { event: "settings_changed"; data: { settings: AppSettings } }
+  | { event: "spaces_changed"; data: { spaces: Space[]; space_summaries: SpaceSummary[] } }
   | { event: "workspaces_changed"; data: { workspaces: Workspace[] } }
   | { event: "project_docs_changed"; data: { docs: ProjectDoc[] } }
   | { event: "project_doc_proposals_changed"; data: { proposals: ProjectDocProposal[] } }

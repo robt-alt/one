@@ -14,7 +14,6 @@ import { useImeInput } from "@/shared/hooks/useImeInput";
 import type { RemoteGatewayStatus, RemotePairingOffer } from "@/shared/types/domain";
 import { JoinClusterModal } from "@/features/settings/JoinClusterModal";
 import { SettingsSubpageShell } from "@/features/settings/SettingsSubpageShell";
-import { CollapsibleCard } from "@/shared/ui/CollapsibleCard";
 import {
   ChevronRightIcon,
   CopyIcon,
@@ -40,7 +39,6 @@ interface RemoteConnectionCardProps {
  */
 export const RemoteConnectionCard: React.FC<RemoteConnectionCardProps> = ({
   collapsed = false,
-  onToggle,
   onBack,
 }) => {
   const { t } = useTranslation(["settings", "common"]);
@@ -498,113 +496,77 @@ export const RemoteConnectionCard: React.FC<RemoteConnectionCardProps> = ({
     </div>
   );
 
-  const stackedSections = (
-    <div className="remote-sections-stack">
-      {/* Section 1: Full-Width Mobile Remote Access & QR Code */}
-      <section className="detail-card remote-section-card">
-        <div className="remote-hero-row">
-          <div className="remote-hero-main">
-            <div className="remote-panel-title-group">
-              <span className="remote-panel-icon is-blue" aria-hidden="true">
-                <QrCodeIcon size={18} />
-              </span>
-              <div className="remote-panel-title-text">
-                <div className="remote-panel-title-row is-inline">
-                  <h3 className="remote-section-title">{t("settings:remote.mobileQrTitle")}</h3>
-                  <span className={`badge ${tunnelPillClass}`}>{tunnelPillLabel}</span>
-                </div>
-                <div className="remote-section-desc">{t("settings:remote.mobileQrDesc")}</div>
-              </div>
+  const flatCardContent = (
+    <div className="set2-card">
+      {/* Row 1: Runtime Core Connection */}
+      <div className="set2-row">
+        <div className="set2-sec-lead">
+          <span className={`set2-dot-badge ${statusDotClass}`} aria-hidden="true" />
+          <div className="set2-row-copy">
+            <div className="set2-title-inline">
+              <strong>
+                {isRemote ? t("settings:remote.modeRemote") : t("settings:remote.localModeBadge")}
+              </strong>
+              {!isRemote && gatewayStatus?.running && (
+                <code className="set2-mono-tag">{gatewayStatus.local_url}</code>
+              )}
+              {isRemote && remoteServerUrl && (
+                <code className="set2-mono-tag">{remoteServerUrl}</code>
+              )}
             </div>
+            <span>{t("settings:remote.desc")}</span>
+          </div>
+        </div>
 
-            {isTunnelTransitioning && (
-              <div className="remote-tunnel-status-box is-loading" role="status">
-                <span className="remote-tunnel-spinner" aria-hidden="true" />
-                <span>
-                  {tState === "installing"
-                    ? t("settings:remote.tunnelInstallingHint")
-                    : t("settings:remote.tunnelStartingHint")}
-                </span>
+        <div className="set2-inline-actions">
+          <button type="button" className="btn btn-sm" onClick={openRemoteSetup}>
+            {isRemote
+              ? t("settings:remote.reconfigureBtn")
+              : t("settings:remote.connectRemoteBtn")}
+          </button>
+          {isRemote && remoteServerUrl && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={testing}
+              onClick={() => void handleTest()}
+            >
+              {testing ? t("common:remote.testingBtn") : t("common:remote.testBtn")}
+            </button>
+          )}
+          {isRemote && (
+            <button
+              type="button"
+              className="btn btn-sm btn-danger-ghost"
+              onClick={() => void handleDisconnect()}
+            >
+              {isTauriRuntime()
+                ? t("common:remote.useLocalCoreBtn")
+                : t("settings:remote.disconnectBtn")}
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="set2-divider" />
+
+      {/* Row 2: Mobile Direct Remote Access & QR */}
+      <div className="set2-sec-block">
+        <div className="set2-sec-head">
+          <div className="set2-sec-lead">
+            <QrCodeIcon size={16} className="set2-sec-ico" />
+            <div className="set2-row-copy">
+              <div className="set2-title-inline">
+                <strong>{t("settings:remote.mobileQrTitle")}</strong>
+                <span className={`set2-state-pill ${tunnelPillClass}`}>{tunnelPillLabel}</span>
               </div>
-            )}
+              <span>{t("settings:remote.mobileQrDesc")}</span>
+            </div>
+          </div>
 
-            {tState === "error" && tunnelStatus?.last_error && (
-              <div className="remote-error-box" role="alert">
-                {tunnelStatus.last_error}
-              </div>
-            )}
-
-            {isTunnelRunning && tunnelStatus?.public_url && (
-              <div className="remote-tunnel-url-row">
-                <div className="remote-tunnel-url-inline">
-                  <span className="remote-tunnel-url-label">
-                    <span className="remote-status-dot is-ok" aria-hidden="true" />
-                    <span>{t("settings:remote.tunnelLiveUrlLabel")}</span>
-                  </span>
-                  <code className="remote-tunnel-live-url">{tunnelStatus.public_url}</code>
-                </div>
-                <button
-                  type="button"
-                  className="icon-only-btn"
-                  title={t("common:actions.copy")}
-                  aria-label={t("common:actions.copy")}
-                  onClick={() =>
-                    void handleCopyText(
-                      tunnelStatus.public_url,
-                      t("settings:remote.copiedPairLinkToast")
-                    )
-                  }
-                >
-                  <CopyIcon size={13} />
-                </button>
-              </div>
-            )}
-
-            {pairingOffer && (
-              <div className="remote-pair-meta-strip">
-                {isTunnelRunning && (
-                  <div className="remote-qr-ready-hint">{t("settings:remote.tunnelReadyHint")}</div>
-                )}
-                <div className="remote-qr-code-line">
-                  <span className="remote-qr-code-pill">{pairingOffer.pairing_code}</span>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() =>
-                      void handleCopyText(
-                        pairingOffer.pair_url,
-                        t("settings:remote.copiedPairLinkToast")
-                      )
-                    }
-                  >
-                    {t("settings:remote.copyPairLinkBtn")}
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {(isTunnelRunning || isTunnelTransitioning || pairingOffer) && (
-              <div className="remote-tunnel-hero-actions">
-                {isTunnelRunning || isTunnelTransitioning ? (
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    disabled={tunnelBusy}
-                    onClick={() => void handleStopTunnel()}
-                  >
-                    {t("settings:remote.tunnelStopBtn")}
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm"
-                    disabled={tunnelBusy}
-                    onClick={() => void handleStartTunnel()}
-                  >
-                    {t("settings:remote.tunnelStartBtn")}
-                  </button>
-                )}
-
+          <div className="set2-inline-actions">
+            {isTunnelRunning || isTunnelTransitioning ? (
+              <>
                 {isTunnelRunning && (
                   <button
                     type="button"
@@ -617,34 +579,21 @@ export const RemoteConnectionCard: React.FC<RemoteConnectionCardProps> = ({
                       : t("settings:remote.refreshQrBtn")}
                   </button>
                 )}
-              </div>
-            )}
-          </div>
-
-          {/* Right side of Hero: clean CTA when idle, dedicated spacious QR pedestal when active */}
-          <div className="remote-hero-side">
-            {pairingOffer?.qr_data_url ? (
-              <div className="remote-qr-pedestal">
-                <img
-                  src={pairingOffer.qr_data_url}
-                  alt={t("settings:remote.mobileQrTitle")}
-                  className="remote-qr-image-lg"
-                />
-              </div>
-            ) : !isTunnelRunning && !isTunnelTransitioning ? (
-              <div className="remote-hero-cta-group">
                 <button
                   type="button"
-                  className="btn btn-primary remote-hero-primary-btn"
+                  className="btn btn-sm"
                   disabled={tunnelBusy}
-                  onClick={() => void handleStartTunnel()}
+                  onClick={() => void handleStopTunnel()}
                 >
-                  {t("settings:remote.tunnelStartBtn")}
+                  {t("settings:remote.tunnelStopBtn")}
                 </button>
+              </>
+            ) : (
+              <>
                 {isRemote && (
                   <button
                     type="button"
-                    className="btn"
+                    className="btn btn-sm"
                     disabled={generatingQr}
                     onClick={() => void handleGenerateQr(remoteServerUrl || undefined)}
                   >
@@ -653,34 +602,131 @@ export const RemoteConnectionCard: React.FC<RemoteConnectionCardProps> = ({
                       : t("settings:remote.generateQrBtn")}
                   </button>
                 )}
-              </div>
-            ) : null}
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  disabled={tunnelBusy}
+                  onClick={() => void handleStartTunnel()}
+                >
+                  {t("settings:remote.tunnelStartBtn")}
+                </button>
+              </>
+            )}
           </div>
         </div>
 
-        {/* Collapsible Fixed Domain Drawer (Full Width, 2-Column Form on Desktop) */}
-        <div className="remote-advanced-box">
+        {(isTunnelTransitioning ||
+          (tState === "error" && tunnelStatus?.last_error) ||
+          (isTunnelRunning && tunnelStatus?.public_url) ||
+          pairingOffer) && (
+          <div className="set2-sec-indent">
+            <div className="set2-tunnel-live-grid">
+              <div className="set2-tunnel-live-main">
+                {isTunnelTransitioning && (
+                  <div className="remote-tunnel-status-box is-loading" role="status">
+                    <span className="remote-tunnel-spinner" aria-hidden="true" />
+                    <span>
+                      {tState === "installing"
+                        ? t("settings:remote.tunnelInstallingHint")
+                        : t("settings:remote.tunnelStartingHint")}
+                    </span>
+                  </div>
+                )}
+
+                {tState === "error" && tunnelStatus?.last_error && (
+                  <div className="remote-error-box" role="alert">
+                    {tunnelStatus.last_error}
+                  </div>
+                )}
+
+                {isTunnelRunning && tunnelStatus?.public_url && (
+                  <div className="remote-tunnel-url-row">
+                    <div className="remote-tunnel-url-inline">
+                      <span className="remote-tunnel-url-label">
+                        <span className="remote-status-dot is-ok" aria-hidden="true" />
+                        <span>{t("settings:remote.tunnelLiveUrlLabel")}</span>
+                      </span>
+                      <code className="remote-tunnel-live-url">{tunnelStatus.public_url}</code>
+                    </div>
+                    <button
+                      type="button"
+                      className="icon-only-btn"
+                      title={t("common:actions.copy")}
+                      aria-label={t("common:actions.copy")}
+                      onClick={() =>
+                        void handleCopyText(
+                          tunnelStatus.public_url,
+                          t("settings:remote.copiedPairLinkToast")
+                        )
+                      }
+                    >
+                      <CopyIcon size={13} />
+                    </button>
+                  </div>
+                )}
+
+                {pairingOffer && (
+                  <div className="remote-pair-meta-strip">
+                    {isTunnelRunning && (
+                      <div className="remote-qr-ready-hint">
+                        {t("settings:remote.tunnelReadyHint")}
+                      </div>
+                    )}
+                    <div className="remote-qr-code-line">
+                      <span className="remote-qr-code-pill">{pairingOffer.pairing_code}</span>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() =>
+                          void handleCopyText(
+                            pairingOffer.pair_url,
+                            t("settings:remote.copiedPairLinkToast")
+                          )
+                        }
+                      >
+                        {t("settings:remote.copyPairLinkBtn")}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {pairingOffer?.qr_data_url && (
+                <div className="remote-qr-pedestal">
+                  <img
+                    src={pairingOffer.qr_data_url}
+                    alt={t("settings:remote.mobileQrTitle")}
+                    className="remote-qr-image-lg"
+                  />
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Quiet Inline Disclosure for Optional Fixed Domain */}
+        <div className="set2-sec-indent">
           <button
             type="button"
-            className="remote-advanced-toggle"
+            className="set2-disclosure-btn"
             onClick={() => setAdvancedOpen((v) => !v)}
             aria-expanded={advancedOpen}
           >
-            <span className="remote-advanced-toggle-left">
-              <ChevronRightIcon
-                size={12}
-                className={`remote-advanced-chevron ${advancedOpen ? "is-open" : ""}`}
-              />
-              <span>{t("settings:remote.advancedFixedToggle")}</span>
-            </span>
+            <ChevronRightIcon
+              size={11.5}
+              className={`remote-advanced-chevron ${advancedOpen ? "is-open" : ""}`}
+            />
+            <span>{t("settings:remote.advancedFixedToggle")}</span>
             {tunnelStatus?.has_named_token && (
-              <span className="badge ok">{t("settings:providerSetup.advancedConfiguredTag")}</span>
+              <span className="set2-state-pill ok">
+                {t("settings:providerSetup.advancedConfiguredTag")}
+              </span>
             )}
           </button>
 
           {advancedOpen && (
             <form
-              className="remote-advanced-form"
+              className="set2-disclosure-form"
               onSubmit={(e) => void handleSaveFixedTunnel(e)}
             >
               <div className="remote-advanced-grid">
@@ -758,27 +804,27 @@ export const RemoteConnectionCard: React.FC<RemoteConnectionCardProps> = ({
             </form>
           )}
         </div>
-      </section>
+      </div>
 
-      {/* Section 2: Full-Width Multi-Machine Compute Cluster */}
-      <section className="detail-card remote-section-card">
-        <div className="remote-section-head">
-          <div className="remote-panel-title-group">
-            <span className="remote-panel-icon is-teal" aria-hidden="true">
-              <MonitorIcon size={18} />
-            </span>
-            <div className="remote-panel-title-text">
-              <div className="remote-panel-title-row is-inline">
-                <h3 className="remote-section-title">{t("settings:remote.pcConnectTitle")}</h3>
-                <span className="badge primary">{t("settings:remote.pcConnectBadge")}</span>
-                <span className={`badge ${onlineNodeCount > 0 ? "ok" : ""}`}>
+      <div className="set2-divider" />
+
+      {/* Row 3: Multi-Machine Compute Cluster */}
+      <div className="set2-sec-block">
+        <div className="set2-sec-head">
+          <div className="set2-sec-lead">
+            <MonitorIcon size={16} className="set2-sec-ico" />
+            <div className="set2-row-copy">
+              <div className="set2-title-inline">
+                <strong>{t("settings:remote.pcConnectTitle")}</strong>
+                <span className={`set2-state-pill ${onlineNodeCount > 0 ? "ok" : ""}`}>
                   {t("settings:remote.nodesTitle", { count: clusterNodes.length })}
                 </span>
               </div>
-              <div className="remote-section-desc">{t("settings:remote.pcConnectDesc")}</div>
+              <span>{t("settings:remote.pcConnectDesc")}</span>
             </div>
           </div>
-          <div className="remote-cluster-head-actions">
+
+          <div className="set2-inline-actions">
             {!isJoinedToHub && (
               <button
                 type="button"
@@ -790,7 +836,7 @@ export const RemoteConnectionCard: React.FC<RemoteConnectionCardProps> = ({
             )}
             <button
               type="button"
-              className="btn btn-primary btn-sm"
+              className="btn btn-sm btn-primary"
               disabled={generatingJoinCmd || pendingInviteAfterTunnel}
               onClick={() => void handleAddComputer()}
             >
@@ -801,255 +847,256 @@ export const RemoteConnectionCard: React.FC<RemoteConnectionCardProps> = ({
           </div>
         </div>
 
-        {/* If this computer is joined as an Edge Worker to another Hub, show calm status banner */}
-        {isJoinedToHub && edgeStatus && (
-          <div className={`remote-edge-banner is-${edgeStatus.state}`}>
-            <div className="remote-edge-banner-main">
-              <span
-                className={`remote-status-dot ${
-                  edgeStatus.state === "connected"
-                    ? "is-ok"
-                    : edgeStatus.state === "error"
-                      ? "is-err"
-                      : "is-warn"
-                }`}
-                aria-hidden="true"
-              />
-              <div className="remote-edge-banner-text">
-                <div className="remote-edge-banner-title">
-                  {edgeStatus.state === "connected"
-                    ? t("settings:remote.edgeBannerConnected", {
-                        hub: edgeStatus.hub_name || edgeStatus.hub_url,
-                      })
-                    : edgeStatus.state === "error"
-                      ? t("settings:remote.edgeBannerError")
-                      : t("settings:remote.edgeBannerConnecting")}
-                </div>
-                <div className="remote-edge-banner-sub">
-                  <span>
-                    {t("settings:remote.edgeBannerAsName", { name: edgeStatus.node_name })}
-                  </span>
-                  {edgeStatus.hub_url && (
-                    <code className="remote-edge-banner-url">{edgeStatus.hub_url}</code>
-                  )}
-                </div>
-              </div>
-            </div>
-            <button
-              type="button"
-              className="btn btn-sm btn-danger-ghost"
-              disabled={leavingCluster}
-              onClick={() => void handleLeaveCluster()}
-            >
-              {t("settings:remote.edgeLeaveBtn")}
-            </button>
-          </div>
-        )}
-
-        {/* Auto-tunnel preparation indicator when beginner clicked "Add Computer" before opening tunnel */}
-        {pendingInviteAfterTunnel && (
-          <div className="remote-tunnel-status-box is-loading" role="status">
-            <span className="remote-tunnel-spinner" aria-hidden="true" />
-            <span>{t("settings:remote.preparingInviteHint")}</span>
-          </div>
-        )}
-
-        {/* Zero-CLI Beginner 2-Step Invite Card */}
-        {nodeInvite && (
-          <div className="remote-invite-card">
-            <div className="remote-invite-head">
-              <span className="remote-invite-title">{t("settings:remote.inviteReadyTitle")}</span>
-              <button
-                type="button"
-                className="icon-only-btn"
-                title={t("common:actions.close")}
-                aria-label={t("common:actions.close")}
-                onClick={() => {
-                  setNodeInvite(null);
-                  setCliAdvancedOpen(false);
-                }}
-              >
-                ✕
-              </button>
-            </div>
-
-            <ol className="remote-invite-steps">
-              <li>
-                <span className="remote-step-num">1</span>
-                <span>{t("settings:remote.inviteStep1")}</span>
-              </li>
-              <li>
-                <span className="remote-step-num">2</span>
-                <span>{t("settings:remote.inviteStep2")}</span>
-              </li>
-            </ol>
-
-            <div className="remote-invite-copy-row">
-              <code className="remote-invite-code-preview">{nodeInvite.invite}</code>
-              <div className="remote-invite-copy-actions">
-                <button
-                  type="button"
-                  className={`btn btn-sm ${inviteCopied ? "" : "btn-primary"}`}
-                  onClick={() => void handleCopyInvite()}
-                >
-                  {inviteCopied
-                    ? t("settings:remote.copiedInviteBtn")
-                    : t("settings:remote.copyInviteBtn")}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  disabled={generatingJoinCmd}
-                  onClick={() => void handleAddComputer()}
-                >
-                  {t("settings:remote.refreshInviteBtn")}
-                </button>
-              </div>
-            </div>
-
-            {/* Quiet collapsible CLI command for headless Linux servers */}
-            <div className="remote-cli-disclosure">
-              <button
-                type="button"
-                className="remote-cli-toggle"
-                aria-expanded={cliAdvancedOpen}
-                onClick={() => setCliAdvancedOpen((v) => !v)}
-              >
-                <ChevronRightIcon
-                  size={11}
-                  className={`remote-advanced-chevron ${cliAdvancedOpen ? "is-open" : ""}`}
-                />
-                <span>{t("settings:remote.cliAdvancedToggle")}</span>
-              </button>
-              {cliAdvancedOpen && (
-                <div className="remote-cli-body">
-                  <div className="remote-node-join-hint">{t("settings:remote.nodeJoinHint")}</div>
-                  <div className="remote-cmd-box">
-                    <code>{nodeInvite.cliCmd}</code>
-                    <button
-                      type="button"
-                      className="icon-only-btn"
-                      title={t("common:actions.copy")}
-                      aria-label={t("common:actions.copy")}
-                      onClick={() =>
-                        void handleCopyText(nodeInvite.cliCmd, t("settings:remote.copiedJoinCmdToast"))
-                      }
-                    >
-                      <CopyIcon size={13} />
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-
-        {clusterNodes.length > 0 && (
-          <div className="remote-nodes-grid">
-            {clusterNodes.map((node) => (
-              <div key={node.node_id} className="remote-node-row">
-                <div className="remote-node-main">
-                  <div className="remote-node-name-row">
-                    <span
-                      className={`remote-node-dot ${node.online ? "is-online" : "is-offline"}`}
-                      aria-hidden="true"
-                    />
-                    <span className="remote-node-name">{node.node_name}</span>
-                    {node.is_local ? (
-                      <span className="badge ok">{t("settings:remote.nodeLocalTag")}</span>
-                    ) : (
-                      <span className={`badge ${node.online ? "ok" : ""}`}>
-                        {node.online
-                          ? t("settings:remote.nodeOnline")
-                          : t("settings:remote.nodeOffline")}
+        {(isJoinedToHub || pendingInviteAfterTunnel || nodeInvite || clusterNodes.length > 0) && (
+          <div className="set2-sec-indent">
+            {isJoinedToHub && edgeStatus && (
+              <div className={`remote-edge-banner is-${edgeStatus.state}`}>
+                <div className="remote-edge-banner-main">
+                  <span
+                    className={`remote-status-dot ${
+                      edgeStatus.state === "connected"
+                        ? "is-ok"
+                        : edgeStatus.state === "error"
+                          ? "is-err"
+                          : "is-warn"
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <div className="remote-edge-banner-text">
+                    <div className="remote-edge-banner-title">
+                      {edgeStatus.state === "connected"
+                        ? t("settings:remote.edgeBannerConnected", {
+                            hub: edgeStatus.hub_name || edgeStatus.hub_url,
+                          })
+                        : edgeStatus.state === "error"
+                          ? t("settings:remote.edgeBannerError")
+                          : t("settings:remote.edgeBannerConnecting")}
+                    </div>
+                    <div className="remote-edge-banner-sub">
+                      <span>
+                        {t("settings:remote.edgeBannerAsName", { name: edgeStatus.node_name })}
                       </span>
-                    )}
-                    {node.active_jobs > 0 && (
-                      <span className="badge primary">
-                        {t("settings:remote.nodeActiveJobs", { count: node.active_jobs })}
-                      </span>
-                    )}
-                  </div>
-                  <div className="remote-node-chips">
-                    {node.os && (
-                      <span className="remote-node-arch-tag">
-                        {node.arch ? `${node.os}/${node.arch}` : node.os}
-                      </span>
-                    )}
-                    {node.providers.map((pid) => (
-                      <span key={pid} className="remote-node-provider-chip">
-                        {pid}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-                {!node.is_local && (
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-danger-ghost"
-                    disabled={removingNodeId === node.node_id}
-                    onClick={() => void handleRemoveNode(node.node_id)}
-                  >
-                    {t("settings:remote.nodeRemoveBtn")}
-                  </button>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
-
-      {/* Section 3: Full-Width Paired Mobile & Browser Devices */}
-      <section className="detail-card remote-section-card">
-        <div className="remote-section-head">
-          <div className="remote-panel-title-group">
-            <span className="remote-panel-icon is-slate" aria-hidden="true">
-              <SmartphoneIcon size={17} />
-            </span>
-            <div className="remote-panel-title-text">
-              <div className="remote-panel-title-row is-inline">
-                <h3 className="remote-section-title">
-                  {t("settings:remote.pairedDevicesTitle", { count: pairedDevices.length })}
-                </h3>
-              </div>
-              <div className="remote-section-desc">{t("settings:remote.pairedDevicesDesc")}</div>
-            </div>
-          </div>
-        </div>
-
-        {pairedDevices.length === 0 ? (
-          <div className="remote-devices-empty">
-            <SmartphoneIcon size={14} />
-            <span>{t("settings:remote.pairedDevicesEmpty")}</span>
-          </div>
-        ) : (
-          <div className="remote-devices-grid">
-            {pairedDevices.map((dev) => (
-              <div key={dev.id} className="remote-device-row">
-                <div className="remote-device-left">
-                  <span className="remote-device-icon" aria-hidden="true">
-                    <SmartphoneIcon size={14} />
-                  </span>
-                  <div className="remote-device-info">
-                    <span className="remote-device-name">{dev.device_name}</span>
-                    <span className="remote-device-time">
-                      {formatTimestamp(dev.last_seen_at)}
-                    </span>
+                      {edgeStatus.hub_url && (
+                        <code className="remote-edge-banner-url">{edgeStatus.hub_url}</code>
+                      )}
+                    </div>
                   </div>
                 </div>
                 <button
                   type="button"
                   className="btn btn-sm btn-danger-ghost"
-                  disabled={revokingId === dev.id}
-                  onClick={() => void handleRevokeDevice(dev.id)}
+                  disabled={leavingCluster}
+                  onClick={() => void handleLeaveCluster()}
                 >
-                  {t("settings:remote.revokeDeviceBtn")}
+                  {t("settings:remote.edgeLeaveBtn")}
                 </button>
               </div>
-            ))}
+            )}
+
+            {pendingInviteAfterTunnel && (
+              <div className="remote-tunnel-status-box is-loading" role="status">
+                <span className="remote-tunnel-spinner" aria-hidden="true" />
+                <span>{t("settings:remote.preparingInviteHint")}</span>
+              </div>
+            )}
+
+            {nodeInvite && (
+              <div className="remote-invite-card">
+                <div className="remote-invite-head">
+                  <span className="remote-invite-title">
+                    {t("settings:remote.inviteReadyTitle")}
+                  </span>
+                  <button
+                    type="button"
+                    className="icon-only-btn"
+                    title={t("common:actions.close")}
+                    aria-label={t("common:actions.close")}
+                    onClick={() => {
+                      setNodeInvite(null);
+                      setCliAdvancedOpen(false);
+                    }}
+                  >
+                    ✕
+                  </button>
+                </div>
+
+                <ol className="remote-invite-steps">
+                  <li>
+                    <span className="remote-step-num">1</span>
+                    <span>{t("settings:remote.inviteStep1")}</span>
+                  </li>
+                  <li>
+                    <span className="remote-step-num">2</span>
+                    <span>{t("settings:remote.inviteStep2")}</span>
+                  </li>
+                </ol>
+
+                <div className="remote-invite-copy-row">
+                  <code className="remote-invite-code-preview">{nodeInvite.invite}</code>
+                  <div className="remote-invite-copy-actions">
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${inviteCopied ? "" : "btn-primary"}`}
+                      onClick={() => void handleCopyInvite()}
+                    >
+                      {inviteCopied
+                        ? t("settings:remote.copiedInviteBtn")
+                        : t("settings:remote.copyInviteBtn")}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={generatingJoinCmd}
+                      onClick={() => void handleAddComputer()}
+                    >
+                      {t("settings:remote.refreshInviteBtn")}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="remote-cli-disclosure">
+                  <button
+                    type="button"
+                    className="remote-cli-toggle"
+                    aria-expanded={cliAdvancedOpen}
+                    onClick={() => setCliAdvancedOpen((v) => !v)}
+                  >
+                    <ChevronRightIcon
+                      size={11}
+                      className={`remote-advanced-chevron ${cliAdvancedOpen ? "is-open" : ""}`}
+                    />
+                    <span>{t("settings:remote.cliAdvancedToggle")}</span>
+                  </button>
+                  {cliAdvancedOpen && (
+                    <div className="remote-cli-body">
+                      <div className="remote-node-join-hint">
+                        {t("settings:remote.nodeJoinHint")}
+                      </div>
+                      <div className="remote-cmd-box">
+                        <code>{nodeInvite.cliCmd}</code>
+                        <button
+                          type="button"
+                          className="icon-only-btn"
+                          title={t("common:actions.copy")}
+                          aria-label={t("common:actions.copy")}
+                          onClick={() =>
+                            void handleCopyText(
+                              nodeInvite.cliCmd,
+                              t("settings:remote.copiedJoinCmdToast")
+                            )
+                          }
+                        >
+                          <CopyIcon size={13} />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {clusterNodes.length > 0 && (
+              <div className="set2-sublist">
+                {clusterNodes.map((node) => (
+                  <div key={node.node_id} className="set2-sublist-row">
+                    <div className="set2-sublist-left">
+                      <span
+                        className={`remote-node-dot ${node.online ? "is-online" : "is-offline"}`}
+                        aria-hidden="true"
+                      />
+                      <span className="set2-sublist-name">{node.node_name}</span>
+                      {node.is_local ? (
+                        <span className="set2-state-pill ok">
+                          {t("settings:remote.nodeLocalTag")}
+                        </span>
+                      ) : (
+                        <span className={`set2-state-pill ${node.online ? "ok" : ""}`}>
+                          {node.online
+                            ? t("settings:remote.nodeOnline")
+                            : t("settings:remote.nodeOffline")}
+                        </span>
+                      )}
+                      {node.os && (
+                        <code className="set2-mono-tag">
+                          {node.arch ? `${node.os}/${node.arch}` : node.os}
+                        </code>
+                      )}
+                      {node.providers.map((pid) => (
+                        <span key={pid} className="set2-chip-tag">
+                          {pid}
+                        </span>
+                      ))}
+                      {node.active_jobs > 0 && (
+                        <span className="set2-state-pill primary">
+                          {t("settings:remote.nodeActiveJobs", { count: node.active_jobs })}
+                        </span>
+                      )}
+                    </div>
+                    {!node.is_local && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-danger-ghost"
+                        disabled={removingNodeId === node.node_id}
+                        onClick={() => void handleRemoveNode(node.node_id)}
+                      >
+                        {t("settings:remote.nodeRemoveBtn")}
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
-      </section>
+      </div>
+
+      <div className="set2-divider" />
+
+      {/* Row 4: Paired Mobile & Browser Devices */}
+      <div className="set2-sec-block">
+        <div className="set2-sec-head">
+          <div className="set2-sec-lead">
+            <SmartphoneIcon size={16} className="set2-sec-ico" />
+            <div className="set2-row-copy">
+              <div className="set2-title-inline">
+                <strong>
+                  {t("settings:remote.pairedDevicesTitle", { count: pairedDevices.length })}
+                </strong>
+              </div>
+              <span>
+                {pairedDevices.length === 0
+                  ? t("settings:remote.pairedDevicesEmpty")
+                  : t("settings:remote.pairedDevicesDesc")}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {pairedDevices.length > 0 && (
+          <div className="set2-sec-indent">
+            <div className="set2-sublist">
+              {pairedDevices.map((dev) => (
+                <div key={dev.id} className="set2-sublist-row">
+                  <div className="set2-sublist-left">
+                    <SmartphoneIcon size={13.5} className="set2-sec-ico" />
+                    <span className="set2-sublist-name">{dev.device_name}</span>
+                    <span className="set2-sublist-meta">{formatTimestamp(dev.last_seen_at)}</span>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-danger-ghost"
+                    disabled={revokingId === dev.id}
+                    onClick={() => void handleRevokeDevice(dev.id)}
+                  >
+                    {t("settings:remote.revokeDeviceBtn")}
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+
       {joinModalOpen && (
         <JoinClusterModal
           defaultNodeName={defaultLocalNodeName}
@@ -1068,21 +1115,10 @@ export const RemoteConnectionCard: React.FC<RemoteConnectionCardProps> = ({
         bare
         onBack={onBack}
       >
-        {stackedSections}
+        {flatCardContent}
       </SettingsSubpageShell>
     );
   }
 
-  return (
-    <CollapsibleCard
-      title={t("settings:remote.title")}
-      subtitle={t("settings:remote.desc")}
-      collapsed={collapsed}
-      onToggle={() => onToggle?.()}
-      summary={summaryNodes}
-      actions={topHeaderActions}
-    >
-      {stackedSections}
-    </CollapsibleCard>
-  );
+  return flatCardContent;
 };

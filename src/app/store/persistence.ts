@@ -5,28 +5,18 @@ import type {
   ExecutionStep,
   ExternalNotifChannel,
   Message,
-  NavTab,
 } from "@/shared/types/domain";
 import type { AppState } from "@/app/store/types";
 
 const COLLAPSED_WS_KEY = "agent_chat_collapsed_ws";
 const DISMISSED_DOC_CITE_KEY = "agent_chat_dismissed_doc_cites";
 const LAST_ACTIVE_ROOM_KEY = "agent_chat_last_active_room";
-const PINNED_FLYOUT_TABS_KEY = "one_pinned_flyout_tabs_v2";
+const SIDEBAR_PINNED_KEY = "one_sidebar_pinned_v1";
 const TASK_DRAFTS_KEY = "one_task_drafts_v1";
 const TEAM_SQUADS_KEY = "one_team_squads_v1";
 const TEAM_SHARE_CONFIGS_KEY = "one_team_share_configs_v1";
 const TEAM_NOTIF_CHANNELS_KEY = "one_team_notif_channels_v1";
 const LOCAL_MODE_CHOSEN_KEY = "one_local_mode_chosen_v1";
-const DEFAULT_PINNED_FLYOUT_TABS: NavTab[] = [];
-const VALID_FLYOUT_TABS = new Set<NavTab>([
-  "work",
-  "projectSpace",
-  "contacts",
-  "messages",
-  "apps",
-  "settings",
-]);
 
 const MAX_CACHED_ROOMS = 12;
 const MAX_CACHED_MESSAGES_PER_ROOM = 200;
@@ -103,21 +93,21 @@ export function saveCollapsedWorkspaces(ids: string[]): void {
   }
 }
 
-export function loadPinnedFlyoutTabs(): NavTab[] {
+export function loadSidebarPinned(): boolean {
   try {
-    const raw = localStorage.getItem(PINNED_FLYOUT_TABS_KEY);
-    if (!raw) return [...DEFAULT_PINNED_FLYOUT_TABS];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [...DEFAULT_PINNED_FLYOUT_TABS];
-    return parsed.filter((x): x is NavTab => typeof x === "string" && VALID_FLYOUT_TABS.has(x as NavTab));
+    return localStorage.getItem(SIDEBAR_PINNED_KEY) === "1";
   } catch {
-    return [...DEFAULT_PINNED_FLYOUT_TABS];
+    return false;
   }
 }
 
-export function savePinnedFlyoutTabs(tabs: NavTab[]): void {
+export function saveSidebarPinned(pinned: boolean): void {
   try {
-    localStorage.setItem(PINNED_FLYOUT_TABS_KEY, JSON.stringify(tabs));
+    if (pinned) {
+      localStorage.setItem(SIDEBAR_PINNED_KEY, "1");
+    } else {
+      localStorage.removeItem(SIDEBAR_PINNED_KEY);
+    }
   } catch {
     // ignore
   }

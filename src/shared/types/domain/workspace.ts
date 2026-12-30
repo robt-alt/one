@@ -1,5 +1,6 @@
 export interface Workspace {
   id: string;
+  space_id?: string;
   name: string;
   cwd: string;
   description: string;

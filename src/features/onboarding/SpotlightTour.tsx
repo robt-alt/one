@@ -3,6 +3,7 @@ import type React from "react";
 import { useTranslation } from "react-i18next";
 import oneLogoUrl from "@/assets/one-logo.png";
 import { useAppStore } from "@/app/store";
+import { getSpaceDisplayName } from "@/features/spaces/spaceUtils";
 import {
   type BoxRect,
   computePopoverPosition,
@@ -43,6 +44,8 @@ export const SpotlightTour: React.FC = () => {
   const providers = useAppStore((s) => s.providers);
   const settings = useAppStore((s) => s.settings);
   const agents = useAppStore((s) => s.agents);
+  const spaces = useAppStore((s) => s.spaces);
+  const activeSpaceId = useAppStore((s) => s.activeSpaceId);
   const rooms = useAppStore((s) => s.rooms);
   const activeRoomId = useAppStore((s) => s.activeRoomId);
   const messages = useAppStore((s) => s.messages);
@@ -91,6 +94,7 @@ export const SpotlightTour: React.FC = () => {
 
   const [stepIndex, setStepIndex] = useState<number>(() => {
     if (readyCliProviders.length === 0) return 0;
+    if (nonAdminAgents.length > 0 && spaces.length > 1) return 4;
     if (nonAdminAgents.length > 0) return 3;
     if (adminConfirmed || activeDownload) return 2;
     return 0;
@@ -295,7 +299,9 @@ export const SpotlightTour: React.FC = () => {
     const isAllowedScrollable = (target: EventTarget | null): boolean => {
       if (!(target instanceof Element)) return false;
       return Boolean(
-        target.closest("textarea, .ui-select-menu, .tour-popover, .tm-table-body")
+        target.closest(
+          "textarea, .ui-select-menu, .tour-popover, .tm-table-body, .space-switcher-list"
+        )
       );
     };
 
@@ -388,8 +394,26 @@ export const SpotlightTour: React.FC = () => {
   const activeTargetPadding = activeSubStep ? activeSubStep.padding : step.padding;
 
   const measureTarget = useCallback(() => {
-    setTargetRect(measureElementRect(activeTargetSelector, activeTargetPadding));
-  }, [activeTargetSelector, activeTargetPadding]);
+    const primaryRect = measureElementRect(activeTargetSelector, activeTargetPadding);
+    if (!activeSubStep && step.id === "space" && primaryRect) {
+      const popoverRect = measureElementRect(".space-switcher-popover", 6);
+      if (popoverRect) {
+        const top = Math.min(primaryRect.top, popoverRect.top);
+        const left = Math.min(primaryRect.left, popoverRect.left);
+        const right = Math.max(
+          primaryRect.left + primaryRect.width,
+          popoverRect.left + popoverRect.width
+        );
+        const bottom = Math.max(
+          primaryRect.top + primaryRect.height,
+          popoverRect.top + popoverRect.height
+        );
+        setTargetRect({ top, left, width: right - left, height: bottom - top });
+        return;
+      }
+    }
+    setTargetRect(primaryRect);
+  }, [activeSubStep, step.id, activeTargetSelector, activeTargetPadding]);
 
   useEffect(() => {
     let rafId = 0;
@@ -466,8 +490,15 @@ export const SpotlightTour: React.FC = () => {
     cli: readyCliProviders.length > 0,
     admin: adminConfirmed || activeDownload || readyCliProviders.length > 0,
     friends: nonAdminAgents.length > 0,
+    space: true,
     firstMessage: false,
   };
+
+  const activeSpace = useMemo(
+    () => spaces.find((sp) => sp.id === activeSpaceId) || spaces[0] || null,
+    [spaces, activeSpaceId]
+  );
+  const activeSpaceName = getSpaceDisplayName(activeSpace, t("common:spaces.defaultName"));
 
   const canNext = stepSatisfied[step.id];
   const currentLocale = (i18n.language || settings.locale || "zh-CN").startsWith("en")
@@ -768,7 +799,7 @@ export const SpotlightTour: React.FC = () => {
     );
   }
 
-  // Mode C: Outer 4-step v4 In-App Spotlight Tour.
+  // Mode C: Outer 5-step v4 In-App Spotlight Tour.
   const popPos = computePopoverPosition(targetRect, step.preferSide, popoverHeight);
   const adminProviderLabel =
     providers.find((p) => p.id === settings.default_admin_provider)?.label ||
@@ -802,6 +833,15 @@ export const SpotlightTour: React.FC = () => {
     statusText = canNext
       ? t("onboarding:tour.steps.friends.readyStatus", { count: nonAdminAgents.length })
       : t("onboarding:tour.steps.friends.pendingStatus");
+  } else if (step.id === "space") {
+    statusClass = "is-ok";
+    statusText =
+      spaces.length > 1
+        ? t("onboarding:tour.steps.space.multiStatus", {
+            count: spaces.length,
+            name: activeSpaceName,
+          })
+        : t("onboarding:tour.steps.space.defaultStatus", { name: activeSpaceName });
   }
 
   return (

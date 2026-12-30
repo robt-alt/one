@@ -179,7 +179,7 @@ impl ImporterService {
                     &default_cwd,
                 )?;
                 self.events.emit(DomainEvent::WorkspacesChanged {
-                    workspaces: self.ws_repo.list()?,
+                    workspaces: self.ws_repo.list_active_space()?,
                 });
                 created
             }
@@ -315,7 +315,7 @@ impl ImporterService {
 
         let fresh = self.room_repo.get(&room.id)?.unwrap_or(room);
         self.events.emit(DomainEvent::RoomsChanged {
-            rooms: self.room_repo.list()?,
+            rooms: self.room_repo.list_active_space()?,
         });
         Ok(fresh)
     }

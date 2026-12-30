@@ -50,6 +50,10 @@ fn default_auto_distill_experience_mode() -> String {
     "off".to_string()
 }
 
+fn default_active_space_id() -> String {
+    crate::domain::space::DEFAULT_SPACE_ID.to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
     pub locale: String,
@@ -87,6 +91,8 @@ pub struct AppSettings {
     /// or `"auto_save"` (distill and auto-approve directly into active experiences).
     #[serde(default = "default_auto_distill_experience_mode")]
     pub auto_distill_experience_mode: String,
+    #[serde(default = "default_active_space_id")]
+    pub active_space_id: String,
 }
 
 impl AppSettings {
@@ -114,6 +120,7 @@ impl AppSettings {
             default_user_nickname: String::new(),
             work_autonomy_policy: default_work_autonomy_policy(),
             auto_distill_experience_mode: default_auto_distill_experience_mode(),
+            active_space_id: default_active_space_id(),
         }
     }
 }
@@ -142,6 +149,7 @@ pub struct UpdateSettingsInput {
     pub default_user_nickname: Option<String>,
     pub work_autonomy_policy: Option<String>,
     pub auto_distill_experience_mode: Option<String>,
+    pub active_space_id: Option<String>,
 }
 
 /// Outcome returned after updating the global default user nickname and syncing eligible rooms.

@@ -1,5 +1,6 @@
 use rusqlite::{params, OptionalExtension};
 
+use crate::domain::space::DEFAULT_SPACE_ID;
 use crate::domain::workspace::{CreateWorkspaceInput, UpdateWorkspaceInput, Workspace};
 use crate::infra::sqlite::db::Database;
 use crate::shared::error::AppResult;
@@ -17,11 +18,21 @@ impl WorkspaceRepo {
     }
 
     pub fn ensure_default(&self, default_cwd: &str) -> AppResult<Workspace> {
+        let active_space = self.db.active_space_id();
+        self.ensure_default_in_space(&active_space, default_cwd)
+    }
+
+    pub fn ensure_default_in_space(&self, space_id: &str, default_cwd: &str) -> AppResult<Workspace> {
+        let sid = if space_id.trim().is_empty() {
+            DEFAULT_SPACE_ID
+        } else {
+            space_id.trim()
+        };
         let conn = self.db.lock();
         let existing = conn
             .query_row(
-                "SELECT * FROM workspaces WHERE is_default = 1 ORDER BY created_at ASC LIMIT 1",
-                [],
+                "SELECT * FROM workspaces WHERE space_id = ?1 AND is_default = 1 ORDER BY created_at ASC LIMIT 1",
+                params![sid],
                 Database::decode_workspace,
             )
             .optional()?;
@@ -29,13 +40,22 @@ impl WorkspaceRepo {
             Some(w) => w,
             None => {
                 let ts = now_epoch();
-                let ws_id = "ws_default";
+                let ws_id = if sid == DEFAULT_SPACE_ID {
+                    "ws_default".to_string()
+                } else {
+                    uid("ws")
+                };
+                let ws_name = if sid == DEFAULT_SPACE_ID {
+                    "默认空间"
+                } else {
+                    "默认项目"
+                };
                 conn.execute(
                     r#"
-                    INSERT OR IGNORE INTO workspaces (id, name, cwd, description, is_default, sort_order, created_at, updated_at)
-                    VALUES (?1, '默认空间', ?2, '', 1, 0, ?3, ?4)
+                    INSERT OR IGNORE INTO workspaces (id, space_id, name, cwd, description, is_default, sort_order, created_at, updated_at)
+                    VALUES (?1, ?2, ?3, ?4, '', 1, 0, ?5, ?6)
                     "#,
-                    params![ws_id, default_cwd.trim(), ts, ts],
+                    params![ws_id, sid, ws_name, default_cwd.trim(), ts, ts],
                 )?;
                 conn.query_row(
                     "SELECT * FROM workspaces WHERE id = ?1",
@@ -45,8 +65,8 @@ impl WorkspaceRepo {
             }
         };
         conn.execute(
-            "UPDATE rooms SET workspace_id = ?1 WHERE COALESCE(workspace_id, '') = '' AND kind != 'self'",
-            params![ws.id],
+            "UPDATE rooms SET workspace_id = ?1 WHERE space_id = ?2 AND COALESCE(workspace_id, '') = '' AND kind != 'self'",
+            params![ws.id, sid],
         )?;
         Ok(ws)
     }
@@ -62,6 +82,27 @@ impl WorkspaceRepo {
         Ok(rows)
     }
 
+    pub fn list_in_space(&self, space_id: &str) -> AppResult<Vec<Workspace>> {
+        let sid = if space_id.trim().is_empty() {
+            DEFAULT_SPACE_ID
+        } else {
+            space_id.trim()
+        };
+        let conn = self.db.lock();
+        let mut stmt = conn.prepare(
+            "SELECT * FROM workspaces WHERE space_id = ?1 ORDER BY is_default DESC, sort_order ASC, created_at ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![sid], Database::decode_workspace)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn list_active_space(&self) -> AppResult<Vec<Workspace>> {
+        let active_space = self.db.active_space_id();
+        self.list_in_space(&active_space)
+    }
+
     pub fn get(&self, workspace_id: &str) -> AppResult<Option<Workspace>> {
         let conn = self.db.lock();
         let row = conn
@@ -74,32 +115,61 @@ impl WorkspaceRepo {
         Ok(row)
     }
 
-    pub fn create(&self, input: &CreateWorkspaceInput, _fallback_cwd: &str) -> AppResult<Workspace> {
+    pub fn create(&self, input: &CreateWorkspaceInput, fallback_cwd: &str) -> AppResult<Workspace> {
+        let active_space = self.db.active_space_id();
+        self.create_in_space(&active_space, input, fallback_cwd)
+    }
+
+    pub fn create_in_space(
+        &self,
+        space_id: &str,
+        input: &CreateWorkspaceInput,
+        _fallback_cwd: &str,
+    ) -> AppResult<Workspace> {
         let ts = now_epoch();
         let ws_id = uid("ws");
         // Non-default projects may leave `cwd` empty to serve purely as Feishu-style hierarchy
         // categories; individual chats/groups or sub-projects inside can bind their own directories.
         let cwd = input.cwd.trim();
         let raw_parent = input.parent_id.trim();
-        let parent_id = if !raw_parent.is_empty() && self.get(raw_parent)?.is_some() {
-            raw_parent.to_string()
+        let (parent_id, resolved_space_id) = if !raw_parent.is_empty() {
+            if let Some(parent_ws) = self.get(raw_parent)? {
+                (parent_ws.id, parent_ws.space_id)
+            } else {
+                (
+                    String::new(),
+                    if space_id.trim().is_empty() {
+                        DEFAULT_SPACE_ID.to_string()
+                    } else {
+                        space_id.trim().to_string()
+                    },
+                )
+            }
         } else {
-            String::new()
+            (
+                String::new(),
+                if space_id.trim().is_empty() {
+                    DEFAULT_SPACE_ID.to_string()
+                } else {
+                    space_id.trim().to_string()
+                },
+            )
         };
         {
             let conn = self.db.lock();
             let max_order: i64 = conn.query_row(
-                "SELECT COALESCE(MAX(sort_order), 0) FROM workspaces",
-                [],
+                "SELECT COALESCE(MAX(sort_order), 0) FROM workspaces WHERE space_id = ?1",
+                params![&resolved_space_id],
                 |row| row.get(0),
             )?;
             conn.execute(
                 r#"
-                INSERT INTO workspaces (id, name, cwd, description, parent_id, setup_cmd, verify_cmd, is_default, sort_order, created_at, updated_at)
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8, ?9, ?10)
+                INSERT INTO workspaces (id, space_id, name, cwd, description, parent_id, setup_cmd, verify_cmd, is_default, sort_order, created_at, updated_at)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?10, ?11)
                 "#,
                 params![
                     ws_id,
+                    resolved_space_id,
                     input.name.trim(),
                     cwd,
                     input.description.trim(),

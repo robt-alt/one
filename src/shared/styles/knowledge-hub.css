@@ -33,8 +33,8 @@
   max-width: 248px;
   display: flex;
   flex-direction: column;
-  background: #fafbfd;
-  border-right: 1px solid #ebedf0;
+  background: var(--bg-canvas);
+  border-right: 1px solid var(--border-row);
   min-height: 0;
   user-select: none;
 }
@@ -187,11 +187,11 @@
 }
 
 .kb-sb-proj-row:hover {
-  background: #f0f2f5;
+  background: var(--bg-hover);
 }
 
 .kb-sb-proj-row.is-active {
-  background: #eaecef;
+  background: var(--bg-row-selected);
 }
 
 .kb-sb-proj-main {
@@ -277,9 +277,14 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  background: #fafbfd;
-  border-right: 1px solid #f0f2f5;
+  background: var(--bg-canvas);
+  border-right: 1px solid var(--border-row);
   user-select: none;
+}
+
+.kb-doc-tree-pane .ptree-row.active,
+.kb-doc-tree-pane .ptree-pinned-row.active {
+  background: var(--bg-row-selected);
 }
 
 .kb-doc-tree-head {
@@ -520,11 +525,11 @@
 }
 
 .kb-sb-doc-row:hover {
-  background: #f0f2f5;
+  background: var(--bg-hover);
 }
 
 .kb-sb-doc-row.is-active {
-  background: #eaecef;
+  background: var(--bg-row-selected);
 }
 
 .kb-sb-doc-left {
@@ -640,11 +645,11 @@
 }
 
 .kb-sb-asset-row:hover {
-  background: #f0f2f5;
+  background: var(--bg-hover);
 }
 
 .kb-sb-asset-row.is-active {
-  background: #eaecef;
+  background: var(--bg-row-selected);
 }
 
 .kb-sb-asset-left {
@@ -739,7 +744,7 @@
   height: 54px;
   flex-shrink: 0;
   padding: 0 24px;
-  border-bottom: 1px solid #ebedf0;
+  border-bottom: 1px solid var(--border-row);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1017,12 +1022,12 @@
 }
 
 .kb-tree-home-btn:hover {
-  background: #f0f2f5;
+  background: var(--bg-hover);
   color: #17191c;
 }
 
 .kb-tree-home-btn.is-active {
-  background: #eaecef;
+  background: var(--bg-row-selected);
   color: #17191c;
   font-weight: 600;
 }
@@ -1150,21 +1155,6 @@
   display: flex;
   flex-direction: column;
   gap: 1px;
-}
-
-.kb-yuque-empty {
-  padding: 36px 24px;
-  border-radius: 10px;
-  border: 1px dashed #e2e5ea;
-  background: #fafbfd;
-  text-align: center;
-}
-
-.kb-yuque-empty p {
-  margin: 0 0 18px;
-  font-size: 13px;
-  color: #8f959e;
-  line-height: 1.6;
 }
 
 .kb-more-btn {
