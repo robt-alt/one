@@ -37,6 +37,8 @@ export const CloudLoginPage: React.FC<CloudLoginPageProps> = ({
   const { t } = useTranslation("common");
   const cloudAuth = useAppStore((s) => s.cloudAuth);
   const setCloudAuth = useAppStore((s) => s.setCloudAuth);
+  const refreshCloudTeams = useAppStore((s) => s.refreshCloudTeams);
+  const openTeamOnboarding = useAppStore((s) => s.openTeamOnboarding);
   const toast = useAppStore((s) => s.toast);
 
   const serverUrl = (initialServerUrl || cloudAuth.server_url || DEFAULT_TEAM_SERVER_URL).trim();
@@ -149,12 +151,17 @@ export const CloudLoginPage: React.FC<CloudLoginPageProps> = ({
         code: targetCode,
       });
       setCloudAuth(nextAuth);
+      const snap = await refreshCloudTeams();
       toast(
         t("cloudAuth.signedInToast", {
           email: nextAuth.user?.email || email.trim(),
         })
       );
-      onSignedIn();
+      if (snap && snap.teams.length === 0) {
+        openTeamOnboarding();
+      } else {
+        onSignedIn();
+      }
     } catch (e) {
       setFormError((e as Error).message);
       setOtpShakeNonce((n) => n + 1);

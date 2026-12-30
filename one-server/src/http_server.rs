@@ -3,7 +3,10 @@ use std::net::SocketAddr;
 
 use bytes::Bytes;
 use http::StatusCode;
-use one_team_protocol::{OtpRequestInput, OtpVerifyInput, RefreshTokenInput, UpdateProfileInput};
+use one_team_protocol::{
+    CreateInviteInput, CreateTeamInput, JoinTeamInput, OtpRequestInput, OtpVerifyInput,
+    RefreshTokenInput, UpdateProfileInput, UpdateTeamInput, UpdateTeamMemberRoleInput,
+};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::json;
@@ -202,9 +205,146 @@ async fn dispatch_request(req: &ParsedRequest, state: &AppState) -> HttpResponse
             }
         }
 
+        // ── Phase 2: Teams, Invites & Member Directory (Human JWT required) ──
+        ("GET", "/api/v1/teams") => {
+            let human = match state.auth.authenticate_human(auth_header) {
+                Ok(h) => h,
+                Err(err) => return HttpResponse::from_error(err),
+            };
+            match state.team.list_teams(&human) {
+                Ok(teams) => HttpResponse::json(StatusCode::OK, &teams),
+                Err(err) => HttpResponse::from_error(err),
+            }
+        }
+
+        ("GET", "/api/v1/teams/snapshot") => {
+            let human = match state.auth.authenticate_human(auth_header) {
+                Ok(h) => h,
+                Err(err) => return HttpResponse::from_error(err),
+            };
+            match state.team.get_snapshot(&human) {
+                Ok(snap) => HttpResponse::json(StatusCode::OK, &snap),
+                Err(err) => HttpResponse::from_error(err),
+            }
+        }
+
+        ("POST", "/api/v1/teams") => {
+            let human = match state.auth.authenticate_human(auth_header) {
+                Ok(h) => h,
+                Err(err) => return HttpResponse::from_error(err),
+            };
+            let input: CreateTeamInput = match parse_json_body(&req.body) {
+                Ok(v) => v,
+                Err(err) => return HttpResponse::from_error(err),
+            };
+            match state.team.create_team(&human, &input) {
+                Ok(team) => HttpResponse::json(StatusCode::CREATED, &team),
+                Err(err) => HttpResponse::from_error(err),
+            }
+        }
+
+        ("POST", "/api/v1/teams/join") => {
+            let human = match state.auth.authenticate_human(auth_header) {
+                Ok(h) => h,
+                Err(err) => return HttpResponse::from_error(err),
+            };
+            let input: JoinTeamInput = match parse_json_body(&req.body) {
+                Ok(v) => v,
+                Err(err) => return HttpResponse::from_error(err),
+            };
+            match state.team.join_team(&human, &input) {
+                Ok(team) => HttpResponse::json(StatusCode::OK, &team),
+                Err(err) => HttpResponse::from_error(err),
+            }
+        }
+
+        (method, path) if path.starts_with("/api/v1/teams/") => {
+            dispatch_team_subroute(method, path, auth_header, &req.body, state)
+        }
+
         _ => HttpResponse::from_error(ServerError::not_found(
             "server.route_not_found",
             format!("Route not found: {} {}", req.method, req.path),
+        )),
+    }
+}
+
+fn dispatch_team_subroute(
+    method: &str,
+    path: &str,
+    auth_header: Option<&str>,
+    body: &[u8],
+    state: &AppState,
+) -> HttpResponse {
+    let human = match state.auth.authenticate_human(auth_header) {
+        Ok(h) => h,
+        Err(err) => return HttpResponse::from_error(err),
+    };
+    let rest = path.trim_start_matches("/api/v1/teams/");
+    let segs: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
+
+    match (method, segs.as_slice()) {
+        ("PATCH", [team_id]) => {
+            let input: UpdateTeamInput = match parse_json_body(body) {
+                Ok(v) => v,
+                Err(err) => return HttpResponse::from_error(err),
+            };
+            match state.team.update_team(&human, team_id, &input) {
+                Ok(team) => HttpResponse::json(StatusCode::OK, &team),
+                Err(err) => HttpResponse::from_error(err),
+            }
+        }
+        ("DELETE", [team_id]) => match state.team.delete_team(&human, team_id) {
+            Ok(()) => HttpResponse::json(StatusCode::OK, &json!({ "ok": true })),
+            Err(err) => HttpResponse::from_error(err),
+        },
+        ("GET", [team_id, "invites"]) => match state.team.list_invites(&human, team_id) {
+            Ok(list) => HttpResponse::json(StatusCode::OK, &list),
+            Err(err) => HttpResponse::from_error(err),
+        },
+        ("POST", [team_id, "invites"]) => {
+            let input: CreateInviteInput = if body.is_empty() {
+                CreateInviteInput::default()
+            } else {
+                match parse_json_body(body) {
+                    Ok(v) => v,
+                    Err(err) => return HttpResponse::from_error(err),
+                }
+            };
+            match state.team.create_invite(&human, team_id, &input) {
+                Ok(invite) => HttpResponse::json(StatusCode::CREATED, &invite),
+                Err(err) => HttpResponse::from_error(err),
+            }
+        }
+        ("DELETE", [team_id, "invites", inv_id]) => {
+            match state.team.revoke_invite(&human, team_id, inv_id) {
+                Ok(()) => HttpResponse::json(StatusCode::OK, &json!({ "ok": true })),
+                Err(err) => HttpResponse::from_error(err),
+            }
+        }
+        ("GET", [team_id, "members"]) => match state.team.list_members(&human, team_id) {
+            Ok(list) => HttpResponse::json(StatusCode::OK, &list),
+            Err(err) => HttpResponse::from_error(err),
+        },
+        ("PATCH", [team_id, "members", uid]) => {
+            let input: UpdateTeamMemberRoleInput = match parse_json_body(body) {
+                Ok(v) => v,
+                Err(err) => return HttpResponse::from_error(err),
+            };
+            match state.team.update_member_role(&human, team_id, uid, &input) {
+                Ok(list) => HttpResponse::json(StatusCode::OK, &list),
+                Err(err) => HttpResponse::from_error(err),
+            }
+        }
+        ("DELETE", [team_id, "members", uid]) => {
+            match state.team.remove_or_leave_member(&human, team_id, uid) {
+                Ok(()) => HttpResponse::json(StatusCode::OK, &json!({ "ok": true })),
+                Err(err) => HttpResponse::from_error(err),
+            }
+        }
+        _ => HttpResponse::from_error(ServerError::not_found(
+            "server.route_not_found",
+            format!("Route not found: {method} {path}"),
         )),
     }
 }

@@ -84,6 +84,18 @@ pub fn random_6digit_code() -> String {
     format!("{val:06}")
 }
 
+/// Cryptographically random human-readable invite code (`ONE-XXXX-XXXX`) excluding ambiguous chars.
+pub fn random_invite_code() -> String {
+    const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let mut rng = rand::rng();
+    let mut part = || -> String {
+        (0..4)
+            .map(|_| ALPHABET[rng.random_range(0..ALPHABET.len())] as char)
+            .collect()
+    };
+    format!("ONE-{}-{}", part(), part())
+}
+
 pub fn otp_digest(secret: &str, email_lower: &str, code: &str) -> String {
     let msg = format!("one-otp-v1:{email_lower}:{code}");
     hex::encode(hmac_sha256(secret.as_bytes(), msg.as_bytes()))

@@ -266,6 +266,37 @@ impl CloudAuthService {
         Ok(self.clear_session_to_local_only())
     }
 
+    /// Execute an authenticated `one-server` request with proactive access-token refresh
+    /// and a single transparent retry on `401` token invalidation.
+    pub async fn with_authed_client<T, F, Fut>(&self, mut op: F) -> AppResult<T>
+    where
+        F: FnMut(TeamServerHttpClient, String, String) -> Fut,
+        Fut: std::future::Future<Output = AppResult<T>>,
+    {
+        let sess = self.require_fresh_session().await?;
+        match op(
+            self.http.clone(),
+            sess.server_url.clone(),
+            sess.access_token.clone(),
+        )
+        .await
+        {
+            Ok(val) => Ok(val),
+            Err(err) if is_token_invalid_error(&err.code) => {
+                let rotated = match self.perform_refresh(&sess).await {
+                    Ok(r) => r,
+                    Err(ref_err) if is_auth_revocation_error(&ref_err.code) => {
+                        let _ = self.clear_session_to_local_only();
+                        return Err(ref_err);
+                    }
+                    Err(ref_err) => return Err(ref_err),
+                };
+                op(self.http.clone(), rotated.server_url, rotated.access_token).await
+            }
+            Err(err) => Err(err),
+        }
+    }
+
     async fn require_fresh_session(&self) -> AppResult<StoredCloudSession> {
         let current = self
             .session

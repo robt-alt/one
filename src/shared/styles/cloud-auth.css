@@ -378,6 +378,129 @@
   color: #9ca3af;
 }
 
+.cauth-onb-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 18px;
+  margin: -8px 0 18px;
+  border-bottom: 1px solid #eceef2;
+}
+
+.cauth-onb-tab {
+  position: relative;
+  border: none;
+  background: transparent;
+  padding: 0 0 9px;
+  font-family: inherit;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: #6b7280;
+  cursor: pointer;
+}
+
+.cauth-onb-tab.is-active {
+  color: #111318;
+  font-weight: 600;
+}
+
+.cauth-onb-tab.is-active::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  background: #111318;
+}
+
+.cauth-onb-skip-btn {
+  align-self: center;
+  margin-top: 4px;
+  border: none;
+  background: transparent;
+  padding: 6px 8px;
+  font-family: inherit;
+  font-size: 12.5px;
+  color: #6b7280;
+  cursor: pointer;
+}
+
+.cauth-onb-skip-btn:hover:not(:disabled) {
+  color: #111318;
+}
+
+/* Phase 2 real team invite list & member RBAC polish */
+.tm-invite-list-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+}
+
+.tm-invite-list-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.tm-invite-list-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.tm-inline-err-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  border-radius: 10px;
+  border: 1px solid #fecaca;
+  background: #fef2f2;
+  color: #b91c1c;
+  font-size: 12.5px;
+}
+
+.tm-empty-team-card {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-style: dashed;
+}
+
+.tm-empty-team-body {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.tm-empty-team-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.tm-member-head-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.tm-muted-link.is-danger {
+  color: var(--danger);
+}
+
 .cauth-dot {
   width: 7px;
   height: 7px;

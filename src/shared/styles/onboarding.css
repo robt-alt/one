@@ -2,7 +2,8 @@
 body.tour-scroll-locked .detail-view,
 body.tour-scroll-locked .side-list,
 body.tour-scroll-locked .msg-list,
-body.tour-scroll-locked .main-stage {
+body.tour-scroll-locked .main-stage,
+body.tour-scroll-locked .tm-scroll {
   overflow: hidden !important;
   overscroll-behavior: none !important;
 }
@@ -16,6 +17,12 @@ body.tour-scroll-locked .main-stage {
 
 .tour-layer.is-modal-subtour {
   z-index: 130;
+}
+
+.tm-tpl-tour-group {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
 }
 
 /* Invisible 4-panel click-blocker around the interactive spotlight hole (zero visual edges) */
@@ -48,9 +55,9 @@ body.tour-scroll-locked .main-stage {
 
 .tour-spotlight-cutout.is-modal-subtour {
   box-shadow:
-    0 0 0 1px rgba(255, 255, 255, 0.82),
-    0 8px 22px rgba(15, 23, 42, 0.12),
-    0 0 0 9999px rgba(15, 23, 42, 0.28);
+    0 0 0 1px rgba(255, 255, 255, 0.85),
+    0 8px 22px rgba(15, 23, 42, 0.14),
+    0 0 0 9999px rgba(15, 23, 42, 0.32);
 }
 
 .tour-spotlight-cutout.is-nudge {
@@ -59,6 +66,27 @@ body.tour-scroll-locked .main-stage {
 
 .tour-spotlight-cutout.is-modal-subtour.is-nudge {
   animation: tourSubCutoutNudge 0.38s ease;
+}
+
+@keyframes tourSubCutoutNudge {
+  0% {
+    box-shadow:
+      0 0 0 1px rgba(255, 255, 255, 0.85),
+      0 8px 22px rgba(15, 23, 42, 0.14),
+      0 0 0 9999px rgba(15, 23, 42, 0.32);
+  }
+  50% {
+    box-shadow:
+      0 0 0 5px rgba(255, 255, 255, 0.5),
+      0 8px 22px rgba(15, 23, 42, 0.18),
+      0 0 0 9999px rgba(15, 23, 42, 0.32);
+  }
+  100% {
+    box-shadow:
+      0 0 0 1px rgba(255, 255, 255, 0.85),
+      0 8px 22px rgba(15, 23, 42, 0.14),
+      0 0 0 9999px rgba(15, 23, 42, 0.32);
+  }
 }
 
 @keyframes tourCutoutNudge {
@@ -82,32 +110,11 @@ body.tour-scroll-locked .main-stage {
   }
 }
 
-@keyframes tourSubCutoutNudge {
-  0% {
-    box-shadow:
-      0 0 0 1px rgba(255, 255, 255, 0.82),
-      0 8px 22px rgba(15, 23, 42, 0.12),
-      0 0 0 9999px rgba(15, 23, 42, 0.28);
-  }
-  50% {
-    box-shadow:
-      0 0 0 5px rgba(255, 255, 255, 0.46),
-      0 8px 22px rgba(15, 23, 42, 0.16),
-      0 0 0 9999px rgba(15, 23, 42, 0.28);
-  }
-  100% {
-    box-shadow:
-      0 0 0 1px rgba(255, 255, 255, 0.82),
-      0 8px 22px rgba(15, 23, 42, 0.12),
-      0 0 0 9999px rgba(15, 23, 42, 0.28);
-  }
-}
-
 /* Floating Coachmark Popover Card */
 .tour-popover {
   position: fixed;
   z-index: 108;
-  width: 308px;
+  width: 312px;
   max-width: calc(100vw - 32px);
   background: #fff;
   border: 1px solid rgba(15, 23, 42, 0.08);
@@ -115,7 +122,7 @@ body.tour-scroll-locked .main-stage {
   box-shadow:
     0 14px 36px rgba(15, 23, 42, 0.16),
     0 2px 8px rgba(15, 23, 42, 0.06);
-  padding: 13px 15px;
+  padding: 14px 16px;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -125,7 +132,7 @@ body.tour-scroll-locked .main-stage {
 
 .tour-popover.is-modal-subtour {
   z-index: 135;
-  width: 284px;
+  width: 292px;
 }
 
 .tour-popover-top {
@@ -141,8 +148,8 @@ body.tour-scroll-locked .main-stage {
   gap: 6px;
   font-size: 11.5px;
   font-weight: 600;
-  color: var(--primary);
-  background: rgba(20, 86, 240, 0.09);
+  color: #111318;
+  background: rgba(17, 19, 24, 0.07);
   padding: 3px 9px;
   border-radius: 99px;
 }
@@ -173,7 +180,7 @@ body.tour-scroll-locked .main-stage {
 
 .tour-dot.is-active {
   width: 16px;
-  background: var(--primary);
+  background: #111318;
 }
 
 .tour-lang-switch {
@@ -198,7 +205,7 @@ body.tour-scroll-locked .main-stage {
 
 .tour-lang-btn.active {
   background: #fff;
-  color: var(--primary);
+  color: #111318;
   box-shadow: 0 1px 2px rgba(31, 35, 41, 0.08);
 }
 
@@ -270,9 +277,24 @@ body.tour-scroll-locked .main-stage {
 }
 
 .tour-quick-btn:hover {
-  border-color: var(--primary);
-  background: #f5f8ff;
+  border-color: #111318;
+  background: #f5f6f8;
   color: var(--text-main);
+}
+
+.tour-skip-link {
+  border: none;
+  background: transparent;
+  padding: 4px 2px;
+  font-family: inherit;
+  font-size: 12px;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.tour-skip-link:hover {
+  color: var(--text-main);
+  text-decoration: underline;
 }
 
 .tour-actions {
@@ -343,7 +365,7 @@ body.tour-scroll-locked .main-stage {
   position: fixed;
   z-index: 125;
   background: #fff;
-  border: 1px solid rgba(20, 86, 240, 0.2);
+  border: 1px solid rgba(15, 23, 42, 0.1);
   border-radius: 13px;
   box-shadow:
     0 16px 40px rgba(15, 23, 42, 0.2),
@@ -385,7 +407,7 @@ body.tour-scroll-locked .main-stage {
 .tour-modal-guide-title {
   font-size: 13px;
   font-weight: 700;
-  color: var(--primary);
+  color: var(--text-main);
 }
 
 .tour-modal-guide-close {
@@ -509,9 +531,9 @@ body.tour-scroll-locked .main-stage {
 }
 
 .tour-lang-card.is-selected {
-  border-color: var(--primary);
-  background: #f5f8ff;
-  box-shadow: 0 0 0 3px rgba(20, 86, 240, 0.1);
+  border-color: #111318;
+  background: #fafafa;
+  box-shadow: 0 0 0 3px rgba(17, 19, 24, 0.08);
 }
 
 .tour-lang-card-main {
@@ -527,7 +549,9 @@ body.tour-scroll-locked .main-stage {
 
 .tour-welcome-foot {
   display: flex;
-  justify-content: flex-end;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
 }
 
 .tour-welcome-start {

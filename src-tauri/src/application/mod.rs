@@ -1,5 +1,6 @@
 pub mod agent_service;
 pub mod cloud_auth_service;
+pub mod cloud_team_service;
 pub mod group_admin_service;
 pub mod importer_service;
 pub mod local_runtime_service;
@@ -24,6 +25,7 @@ use std::sync::Arc;
 use crate::application::{
     agent_service::AgentService,
     cloud_auth_service::CloudAuthService,
+    cloud_team_service::CloudTeamService,
     importer_service::ImporterService,
     local_runtime_service::LocalRuntimeService,
     maintenance_service::MaintenanceService,
@@ -70,6 +72,7 @@ pub struct AppServices {
     pub updater: UpdaterService,
     pub work: WorkService,
     pub cloud_auth: CloudAuthService,
+    pub cloud_teams: CloudTeamService,
     pub milestones: MilestoneService,
     pub journals: JournalService,
     pub journal_scheduler: JournalScheduler,
@@ -155,12 +158,14 @@ impl AppServices {
         let project_docs = ProjectDocService::new(db.clone(), events.clone());
         let room_docs = RoomDocService::new(db.clone(), project_docs.clone(), events.clone());
         let cloud_auth = CloudAuthService::new(paths.data_dir.clone(), events.clone());
+        let cloud_teams = CloudTeamService::new(cloud_auth.clone());
         Self {
             local_runtime,
             provider_setup,
             maintenance,
             updater,
             cloud_auth,
+            cloud_teams,
             milestones,
             journals,
             journal_scheduler,

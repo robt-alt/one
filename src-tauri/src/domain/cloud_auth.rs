@@ -1,7 +1,9 @@
 use serde::{Deserialize, Serialize};
 
 pub use one_team_protocol::{
-    CloudUser, HealthResponse, OtpRequestResponse, UpdateProfileInput, UserSessionInfo,
+    CloudTeam, CloudTeamInvite, CloudTeamMember, CloudUser, CreateInviteInput, CreateTeamInput,
+    HealthResponse, JoinTeamInput, OtpRequestResponse, TeamWorkspaceSnapshot, UpdateProfileInput,
+    UpdateTeamInput, UpdateTeamMemberRoleInput, UserSessionInfo,
 };
 
 pub const CLOUD_MODE_LOCAL_ONLY: &str = "local_only";

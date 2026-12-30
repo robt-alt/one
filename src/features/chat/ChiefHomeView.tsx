@@ -353,6 +353,7 @@ export const ChiefHomeView: React.FC = () => {
 
           <div
             className="chief-prompt-card"
+            data-tour="chief-home-composer"
             onDragOver={(e) => e.preventDefault()}
             onDrop={(e) => {
               e.preventDefault();

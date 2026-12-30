@@ -370,6 +370,86 @@ export interface CloudUserSessionInfo {
   is_current: boolean;
 }
 
+export interface CloudTeam {
+  id: string;
+  name: string;
+  description: string;
+  owner_user_id: string;
+  owner_name: string;
+  my_role: "owner" | "admin" | "member";
+  member_count: number;
+  active_invite_code: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface CloudTeamInvite {
+  id: string;
+  team_id: string;
+  code: string;
+  max_uses: number;
+  used_count: number;
+  expires_at: number;
+  created_at: number;
+}
+
+export interface CloudSharedAgentOffer {
+  id: string;
+  owner_user_id: string;
+  local_agent_id: string;
+  name: string;
+  role_key: string;
+  description: string;
+  avatar_emoji: string;
+  avatar_color: string;
+  allow_clone: boolean;
+  allow_full: boolean;
+  remote_node_id: string;
+  updated_at: number;
+}
+
+export interface CloudTeamMember {
+  user_id: string;
+  team_id: string;
+  email: string;
+  display_name: string;
+  role_title: string;
+  avatar_url: string;
+  team_role: "owner" | "admin" | "member";
+  is_self: boolean;
+  online: boolean;
+  shared_agents: CloudSharedAgentOffer[];
+  joined_at: number;
+}
+
+export interface TeamWorkspaceSnapshot {
+  teams: CloudTeam[];
+  members: CloudTeamMember[];
+}
+
+export interface CreateCloudTeamInput {
+  name: string;
+  description?: string;
+}
+
+export interface UpdateCloudTeamInput {
+  name?: string;
+  description?: string;
+}
+
+export interface JoinCloudTeamInput {
+  code: string;
+}
+
+export interface CreateCloudInviteInput {
+  max_uses?: number;
+  expires_in_hours?: number;
+}
+
+export interface UpdateCloudTeamMemberRoleInput {
+  role: "admin" | "member";
+}
+
 export interface BootstrapPayload {
   providers: ProviderInfo[];
   default_workspace: string;

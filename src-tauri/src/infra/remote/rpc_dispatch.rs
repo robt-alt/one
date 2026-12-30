@@ -8,7 +8,8 @@ use crate::application::memory::journal_service::StageGenerationOutcome;
 use crate::application::AppServices;
 use crate::domain::agent::{CreateAgentInput, UpdateAgentInput};
 use crate::domain::cloud_auth::{
-    RequestCloudOtpInput, UpdateProfileInput, VerifyCloudOtpInput,
+    CreateInviteInput, CreateTeamInput, JoinTeamInput, RequestCloudOtpInput, UpdateProfileInput,
+    UpdateTeamInput, UpdateTeamMemberRoleInput, VerifyCloudOtpInput,
 };
 use crate::domain::harness::HarnessImportInput;
 use crate::domain::message::Attachment;
@@ -1098,6 +1099,61 @@ pub async fn dispatch(
             to_val(services.cloud_auth.revoke_session(&session_id).await?)
         }
         "cmd_cloud_logout" => to_val(services.cloud_auth.logout().await?),
+        "cmd_cloud_get_team_snapshot" => to_val(services.cloud_teams.get_snapshot().await?),
+        "cmd_cloud_create_team" => {
+            let input: CreateTeamInput = req_typed(&args, "input", "input")?;
+            to_val(services.cloud_teams.create_team(&input).await?)
+        }
+        "cmd_cloud_update_team" => {
+            let team_id = req_str(&args, "teamId", "team_id")?;
+            let input: UpdateTeamInput = req_typed(&args, "input", "input")?;
+            to_val(services.cloud_teams.update_team(&team_id, &input).await?)
+        }
+        "cmd_cloud_delete_team" => {
+            let team_id = req_str(&args, "teamId", "team_id")?;
+            services.cloud_teams.delete_team(&team_id).await?;
+            Ok(json!({ "ok": true }))
+        }
+        "cmd_cloud_list_team_invites" => {
+            let team_id = req_str(&args, "teamId", "team_id")?;
+            to_val(services.cloud_teams.list_invites(&team_id).await?)
+        }
+        "cmd_cloud_create_team_invite" => {
+            let team_id = req_str(&args, "teamId", "team_id")?;
+            let input: CreateInviteInput = opt_typed(&args, "input", "input")?.unwrap_or_default();
+            to_val(services.cloud_teams.create_invite(&team_id, &input).await?)
+        }
+        "cmd_cloud_revoke_team_invite" => {
+            let team_id = req_str(&args, "teamId", "team_id")?;
+            let invite_id = req_str(&args, "inviteId", "invite_id")?;
+            services.cloud_teams.revoke_invite(&team_id, &invite_id).await?;
+            Ok(json!({ "ok": true }))
+        }
+        "cmd_cloud_join_team" => {
+            let input: JoinTeamInput = req_typed(&args, "input", "input")?;
+            to_val(services.cloud_teams.join_team(&input).await?)
+        }
+        "cmd_cloud_list_team_members" => {
+            let team_id = req_str(&args, "teamId", "team_id")?;
+            to_val(services.cloud_teams.list_members(&team_id).await?)
+        }
+        "cmd_cloud_update_team_member_role" => {
+            let team_id = req_str(&args, "teamId", "team_id")?;
+            let user_id = req_str(&args, "userId", "user_id")?;
+            let input: UpdateTeamMemberRoleInput = req_typed(&args, "input", "input")?;
+            to_val(
+                services
+                    .cloud_teams
+                    .update_member_role(&team_id, &user_id, &input)
+                    .await?,
+            )
+        }
+        "cmd_cloud_remove_team_member" => {
+            let team_id = req_str(&args, "teamId", "team_id")?;
+            let user_id = req_str(&args, "userId", "user_id")?;
+            services.cloud_teams.remove_member(&team_id, &user_id).await?;
+            Ok(json!({ "ok": true }))
+        }
 
         other => Err(AppError::with_detail(
             "remote.unknown_command",

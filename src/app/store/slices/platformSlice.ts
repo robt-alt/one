@@ -12,8 +12,61 @@ import {
   type PlatformSlice,
 } from "@/app/store/types";
 import { ipc, remoteApi } from "@/shared/api/ipcClient";
-import type { Message } from "@/shared/types/domain";
+import type {
+  CloudTeam,
+  CloudTeamMember,
+  HumanMember,
+  HumanTeam,
+  Message,
+  TeamWorkspaceSnapshot,
+} from "@/shared/types/domain";
 import { getAncestorWorkspaceIds } from "@/shared/utils/workspaceTree";
+
+function mapCloudTeamToHumanTeam(ct: CloudTeam): HumanTeam {
+  return {
+    id: ct.id,
+    name: ct.name,
+    description: ct.description || "",
+    workspaceIds: [],
+    relation: ct.my_role === "owner" ? "created" : "joined",
+    myRole: ct.my_role,
+    ownerUserId: ct.owner_user_id,
+    ownerName: ct.owner_name || undefined,
+    memberCount: ct.member_count,
+    inviteCode: ct.active_invite_code || undefined,
+    createdAt: ct.created_at,
+    updatedAt: ct.updated_at,
+  };
+}
+
+function mapCloudMemberToHumanMember(cm: CloudTeamMember): HumanMember {
+  const displayName = cm.display_name?.trim() || cm.email;
+  return {
+    id: `${cm.team_id}:${cm.user_id}`,
+    userId: cm.user_id,
+    teamId: cm.team_id,
+    email: cm.email,
+    name: displayName,
+    roleTitle: cm.role_title || "",
+    teamRole: cm.team_role,
+    avatarText: displayName.slice(0, 1).toUpperCase(),
+    avatarUrl: cm.avatar_url || undefined,
+    isSelf: cm.is_self,
+    online: Boolean(cm.online),
+    sharedAgents: (cm.shared_agents || []).map((o) => ({
+      id: o.id,
+      name: o.name,
+      roleKey: o.role_key,
+      description: o.description || "",
+      avatarEmoji: o.avatar_emoji || o.name.slice(0, 1),
+      avatarColor: o.avatar_color || "#2563eb",
+      allowClone: o.allow_clone,
+      allowFull: o.allow_full,
+      remoteNodeId: o.remote_node_id || undefined,
+    })),
+    createdAt: cm.joined_at,
+  };
+}
 
 let bootstrapInFlight: Promise<void> | null = null;
 let localRuntimeInFlight: Promise<void> | null = null;
@@ -41,6 +94,9 @@ export const createPlatformSlice: AppSliceCreator<PlatformSlice> = (set, get) =>
   appUpdateState: null,
   appUpdateStartedAt: 0,
   cloudAuth: INITIAL_CLOUD_AUTH,
+  cloudTeamsLoading: false,
+  cloudTeamsSynced: false,
+  cloudTeamsError: null,
 
   setCloudAuth: (auth) => {
     set((s) => ({
@@ -51,6 +107,10 @@ export const createPlatformSlice: AppSliceCreator<PlatformSlice> = (set, get) =>
             humanMembers: [],
             borrowedLeases: [],
             activeHumanTeamId: null,
+            cloudTeamsLoading: false,
+            cloudTeamsSynced: false,
+            cloudTeamsError: null,
+            teamOnboardingOpen: false,
           }
         : {}),
       userProfile:
@@ -58,6 +118,48 @@ export const createPlatformSlice: AppSliceCreator<PlatformSlice> = (set, get) =>
           ? { ...s.userProfile, defaultNickname: auth.user.display_name }
           : s.userProfile,
     }));
+  },
+
+  refreshCloudTeams: async (): Promise<TeamWorkspaceSnapshot | null> => {
+    if (get().cloudAuth.mode !== "signed_in") {
+      set({
+        humanTeams: [],
+        humanMembers: [],
+        borrowedLeases: [],
+        activeHumanTeamId: null,
+        cloudTeamsLoading: false,
+        cloudTeamsSynced: false,
+        cloudTeamsError: null,
+      });
+      return null;
+    }
+    set({ cloudTeamsLoading: true, cloudTeamsError: null });
+    try {
+      const snap = await ipc.cloudGetTeamSnapshot();
+      const nextTeams = (snap.teams || []).map(mapCloudTeamToHumanTeam);
+      const nextMembers = (snap.members || [])
+        .filter((m) => !m.is_self)
+        .map(mapCloudMemberToHumanMember);
+      set((s) => {
+        const activeStillValid =
+          s.activeHumanTeamId && nextTeams.some((tm) => tm.id === s.activeHumanTeamId);
+        return {
+          humanTeams: nextTeams,
+          humanMembers: nextMembers,
+          activeHumanTeamId: activeStillValid ? s.activeHumanTeamId : null,
+          cloudTeamsLoading: false,
+          cloudTeamsSynced: true,
+          cloudTeamsError: null,
+        };
+      });
+      return snap;
+    } catch (e) {
+      set({
+        cloudTeamsLoading: false,
+        cloudTeamsError: (e as Error).message,
+      });
+      return null;
+    }
   },
 
   cloudLogout: async () => {
@@ -178,6 +280,9 @@ export const createPlatformSlice: AppSliceCreator<PlatformSlice> = (set, get) =>
           ) {
             void get().markRoomRead(initialRoomId, latestId);
           }
+        }
+        if (data.cloud_auth?.mode === "signed_in") {
+          void get().refreshCloudTeams();
         }
         // Defer background local runtime probe slightly so first frame & initial clicks stay snappy.
         window.setTimeout(() => {

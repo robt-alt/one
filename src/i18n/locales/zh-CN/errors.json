@@ -149,5 +149,16 @@
   "auth.session_revoked": "当前设备登录态已被下线，请重新登录",
   "auth.session_not_found": "未找到对应的设备会话",
   "auth.user_not_found": "账号不存在，请重新登录",
-  "mail.delivery_failed": "验证码邮件发送失败，请检查服务端发信配置（{{detail}}）"
+  "mail.delivery_failed": "验证码邮件发送失败，请检查服务端发信配置（{{detail}}）",
+  "team.name_required": "请填写团队名称",
+  "team.not_found": "未找到对应的团队",
+  "team.not_member": "你不是该团队成员",
+  "team.forbidden": "没有权限执行该团队操作",
+  "team.owner_required": "仅团队负责人可执行此操作",
+  "team.owner_cannot_leave": "团队负责人不能直接退出，请改为解散团队",
+  "team.invalid_role": "无效的成员角色",
+  "team.invite_not_found": "未找到该邀请码，请核对后重试",
+  "team.invite_revoked": "该邀请码已被作废",
+  "team.invite_expired": "该邀请码已过期",
+  "team.invite_exhausted": "该邀请码已达到使用次数上限"
 }

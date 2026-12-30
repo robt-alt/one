@@ -8,6 +8,7 @@ import { MobileShell } from "@/app/shells/MobileShell";
 import { useAppStore } from "@/app/store";
 import { useAppBootstrap } from "@/app/useAppBootstrap";
 import { CloudLoginPage } from "@/features/auth/CloudLoginPage";
+import { TeamOnboardingPage } from "@/features/auth/TeamOnboardingPage";
 import { SpotlightTour } from "@/features/onboarding/SpotlightTour";
 import { requiresRemotePairing } from "@/shared/api/runtimeEnv";
 import { useViewportMode } from "@/shared/hooks/useViewportMode";
@@ -37,8 +38,10 @@ export const AppShell: React.FC = () => {
   const cloudAuth = useAppStore((s) => s.cloudAuth);
   const cloudLoginOpen = useAppStore((s) => s.cloudLoginOpen);
   const cloudLoginOptions = useAppStore((s) => s.cloudLoginOptions);
+  const teamOnboardingOpen = useAppStore((s) => s.teamOnboardingOpen);
   const localModeChosen = useAppStore((s) => s.localModeChosen);
   const closeCloudLogin = useAppStore((s) => s.closeCloudLogin);
+  const closeTeamOnboarding = useAppStore((s) => s.closeTeamOnboarding);
   const chooseLocalMode = useAppStore((s) => s.chooseLocalMode);
 
   const needsRemoteGate =
@@ -54,6 +57,8 @@ export const AppShell: React.FC = () => {
     !localModeChosen;
 
   const showCloudLoginPage = ready && (cloudLoginOpen || showFirstLaunchLogin);
+  const showTeamOnboarding =
+    ready && !showCloudLoginPage && cloudAuth.mode === "signed_in" && teamOnboardingOpen;
   const mountWorkspaceShell = ready && !showFirstLaunchLogin;
 
   return (
@@ -68,7 +73,10 @@ export const AppShell: React.FC = () => {
           {mountWorkspaceShell && (
             <>
               {isMobile ? <MobileShell /> : <DesktopShell />}
-              {!isMobile && !settings.admin_onboarding_completed && <SpotlightTour />}
+              {!isMobile &&
+                !showCloudLoginPage &&
+                !showTeamOnboarding &&
+                !settings.admin_onboarding_completed && <SpotlightTour />}
               <ModalRoot />
               <ImageLightbox />
             </>
@@ -82,6 +90,7 @@ export const AppShell: React.FC = () => {
               onSignedIn={closeCloudLogin}
             />
           )}
+          {showTeamOnboarding && <TeamOnboardingPage onDone={closeTeamOnboarding} />}
           <AppLaunchScreen
             ready={ready}
             stage={bootstrapStage}

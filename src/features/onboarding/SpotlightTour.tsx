@@ -5,11 +5,11 @@ import oneLogoUrl from "@/assets/one-logo.png";
 import { useAppStore } from "@/app/store";
 import {
   type BoxRect,
-  computeModalSubPopoverPosition,
   computePopoverPosition,
   MODAL_SUB_TOURS,
   type ModalSubTourId,
   OUTER_TOUR_STEPS,
+  SUB_POPOVER_WIDTH,
   type TourStepId,
 } from "@/features/onboarding/tourConfig";
 import { applyLocale } from "@/i18n";
@@ -43,7 +43,6 @@ export const SpotlightTour: React.FC = () => {
   const providers = useAppStore((s) => s.providers);
   const settings = useAppStore((s) => s.settings);
   const agents = useAppStore((s) => s.agents);
-  const workspaces = useAppStore((s) => s.workspaces);
   const rooms = useAppStore((s) => s.rooms);
   const activeRoomId = useAppStore((s) => s.activeRoomId);
   const messages = useAppStore((s) => s.messages);
@@ -51,8 +50,7 @@ export const SpotlightTour: React.FC = () => {
   const downloadState = useAppStore((s) => s.downloadState);
   const activeModal = useAppStore((s) => s.activeModal);
   const setupProviderId = useAppStore((s) => s.setupProviderId);
-  const selectRoom = useAppStore((s) => s.selectRoom);
-  const setComposerDraft = useAppStore((s) => s.setComposerDraft);
+  const startNewChiefChat = useAppStore((s) => s.startNewChiefChat);
   const refreshLocalRuntime = useAppStore((s) => s.refreshLocalRuntime);
   const toast = useAppStore((s) => s.toast);
 
@@ -63,10 +61,6 @@ export const SpotlightTour: React.FC = () => {
   const nonAdminAgents = useMemo(
     () => agents.filter((a) => a.id !== settings.default_admin_agent_id),
     [agents, settings.default_admin_agent_id]
-  );
-  const customProjects = useMemo(
-    () => workspaces.filter((w) => !w.is_default),
-    [workspaces]
   );
   const groupRooms = useMemo(
     () => rooms.filter((r) => r.kind === "group" && !r.dissolved_at),
@@ -91,15 +85,12 @@ export const SpotlightTour: React.FC = () => {
       adminConfirmed ||
       activeDownload ||
       nonAdminAgents.length > 0 ||
-      customProjects.length > 0 ||
       groupRooms.length > 0
     );
   });
 
   const [stepIndex, setStepIndex] = useState<number>(() => {
     if (readyCliProviders.length === 0) return 0;
-    if (groupRooms.length > 0) return 5;
-    if (customProjects.length > 0 && nonAdminAgents.length > 0) return 4;
     if (nonAdminAgents.length > 0) return 3;
     if (adminConfirmed || activeDownload) return 2;
     return 0;
@@ -110,57 +101,66 @@ export const SpotlightTour: React.FC = () => {
   const [modalOpenInDom, setModalOpenInDom] = useState(false);
   const [modalGuideCollapsed, setModalGuideCollapsed] = useState(false);
   const [subStepIndex, setSubStepIndex] = useState(0);
-  const [subInputFilled, setSubInputFilled] = useState(false);
+  const [subInputFilled, setSubInputFilled] = useState(true);
+  const [subTourDismissed, setSubTourDismissed] = useState(false);
   const [scrollLocked, setScrollLocked] = useState(false);
   const [nudgeTick, setNudgeTick] = useState(0);
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const [popoverHeight, setPopoverHeight] = useState(210);
   const finishingRef = useRef(false);
-  const prevProjectCountRef = useRef(customProjects.length);
-  const prevGroupCountRef = useRef(groupRooms.length);
+  const initialGroupCountRef = useRef(groupRooms.length);
 
   const step = OUTER_TOUR_STEPS[stepIndex];
   const anyModalOpen = Boolean(activeModal || setupProviderId || modalOpenInDom);
 
-  // Activate field-by-field spotlight inside first-time Agent, Workspace, and Group creation modals.
+  // Activate section-by-section spotlight inside the first-time AgentTemplateModal.
   const activeSubTourId: ModalSubTourId | null = useMemo(() => {
     if (
       step.id === "friends" &&
-      activeModal?.type === "agent" &&
-      !activeModal.existing &&
-      nonAdminAgents.length === 0
+      activeModal?.type === "agentTemplate" &&
+      nonAdminAgents.length === 0 &&
+      !subTourDismissed
     ) {
-      return "agent";
-    }
-    if (
-      step.id === "project" &&
-      activeModal?.type === "workspace" &&
-      !activeModal.existing &&
-      customProjects.length === 0
-    ) {
-      return "workspace";
-    }
-    if (
-      step.id === "group" &&
-      activeModal?.type === "createGroup" &&
-      groupRooms.length === 0
-    ) {
-      return "createGroup";
+      return "agentTemplate";
     }
     return null;
-  }, [step.id, activeModal, nonAdminAgents.length, customProjects.length, groupRooms.length]);
+  }, [step.id, activeModal, nonAdminAgents.length, subTourDismissed]);
 
   const activeSubSteps = activeSubTourId ? MODAL_SUB_TOURS[activeSubTourId] : null;
   const activeSubStep =
     activeSubSteps && subStepIndex < activeSubSteps.length ? activeSubSteps[subStepIndex] : null;
 
-  // Reset sub-step index whenever a modal sub-tour opens or closes.
+  // Reset sub-tour dismissal whenever the modal closes.
+  useEffect(() => {
+    if (!activeModal) {
+      setSubTourDismissed(false);
+    }
+  }, [activeModal]);
+
   useEffect(() => {
     setSubStepIndex(0);
-    setSubInputFilled(false);
+    setSubInputFilled(true);
   }, [activeSubTourId]);
 
-  // Listen for explicit Admin configuration events from LocalRuntimeCard & AdminOnboardingModal.
+  const completeTour = useCallback(
+    (silent = false) => {
+      if (finishingRef.current) return;
+      finishingRef.current = true;
+      void ipc
+        .completeAdminOnboarding()
+        .then(() => {
+          if (!silent) {
+            toast(t("onboarding:tour.completedToast"));
+          }
+        })
+        .catch(() => {
+          finishingRef.current = false;
+        });
+    },
+    [toast, t]
+  );
+
+  // Listen for explicit Admin configuration events from LocalModelsModal & AdminOnboardingModal.
   useEffect(() => {
     const onConfigured = () => setAdminConfirmed(true);
     window.addEventListener("one:tour-admin-configured", onConfigured);
@@ -177,7 +177,8 @@ export const SpotlightTour: React.FC = () => {
     }
   }, [settings.default_admin_provider, localRuntime]);
 
-  // Detect any modal overlay (including local-state modals like AcpAgentsModal) and track its card box.
+  // Detect any modal overlay (including local-state modals like AcpAgentsModal / LocalModelsModal)
+  // and track its card box so the non-blocking tip pill + side guide card dock beside it.
   useEffect(() => {
     const checkModal = () => {
       const backdrop = document.querySelector(".modal-backdrop");
@@ -209,90 +210,57 @@ export const SpotlightTour: React.FC = () => {
     setModalGuideCollapsed(false);
   }, [stepIndex, anyModalOpen]);
 
-  // Automatically navigate to the required tab, expand Settings card, and select newly created group.
+  // Keep baseline room count fresh before entering the final Chief Home step.
   useEffect(() => {
-    if (!languageChosen) return;
-    if (tab !== step.tab) {
+    if (step.id !== "firstMessage") {
+      initialGroupCountRef.current = groupRooms.length;
+    }
+  }, [step.id, groupRooms.length]);
+
+  // Automatically navigate to the required v4 tab & sub-view for each outer step.
+  useEffect(() => {
+    if (!languageChosen || finishingRef.current) return;
+    if (step.id === "firstMessage") {
+      startNewChiefChat(null);
+      return;
+    }
+    if (useAppStore.getState().tab !== step.tab) {
       setTab(step.tab);
+    }
+    if (step.id === "friends") {
+      useAppStore.getState().setTeamSubView("allAgents");
+      return;
     }
     if (step.expandSettingsSection) {
       const section = step.expandSettingsSection;
-      if (section === "providers" || section === "localRuntime") {
-        useAppStore.getState().openTeamCliAccess();
-        if (section === "localRuntime") {
-          void refreshLocalRuntime(false);
-        }
-        return;
-      }
-      const fire = () =>
-        window.dispatchEvent(new CustomEvent("one:tour-expand-settings", { detail: section }));
-      fire();
-      const timer = window.setTimeout(fire, 80);
-      return () => window.clearTimeout(timer);
-    }
-    if (step.id === "firstMessage" && groupRooms.length > 0) {
-      const isActiveGroup = groupRooms.some((r) => r.id === activeRoomId);
-      if (!isActiveGroup) {
-        void selectRoom(groupRooms[0].id);
+      useAppStore.getState().openTeamCliAccess();
+      if (section === "localRuntime") {
+        void refreshLocalRuntime(false);
       }
     }
   }, [
     languageChosen,
+    step.id,
     step.tab,
     step.expandSettingsSection,
-    step.id,
-    tab,
     setTab,
     refreshLocalRuntime,
-    groupRooms,
-    activeRoomId,
-    selectRoom,
+    startNewChiefChat,
   ]);
 
-  // Track required text input inside modal sub-steps & auto-focus it when entering the field.
+  // Complete onboarding the instant the user launches their first Chief prompt or sends a message.
   useEffect(() => {
-    if (!activeSubStep) {
-      setSubInputFilled(false);
-      return;
-    }
-    const checkInput = () => {
-      if (!activeSubStep.requireNonEmptyInput) {
-        setSubInputFilled(true);
-        return;
-      }
-      const container = document.querySelector(`[data-tour="${activeSubStep.target}"]`);
-      const input = container?.querySelector("input, textarea");
-      const val =
-        input instanceof HTMLInputElement || input instanceof HTMLTextAreaElement
-          ? input.value.trim()
-          : "";
-      setSubInputFilled(val.length > 0);
-    };
+    if (step.id !== "firstMessage" || finishingRef.current) return;
+    const createdNewRoom = groupRooms.length > initialGroupCountRef.current;
+    const hasUserMessage = Boolean(
+      activeRoomId &&
+        messages.some((m) => m.room_id === activeRoomId && m.sender_type === "user")
+    );
+    if (!createdNewRoom && !hasUserMessage) return;
+    completeTour(false);
+  }, [step.id, groupRooms.length, activeRoomId, messages, completeTour]);
 
-    checkInput();
-    const focusTimer = window.setTimeout(() => {
-      const container = document.querySelector(`[data-tour="${activeSubStep.target}"]`);
-      if (container instanceof HTMLElement) {
-        container.scrollIntoView({ behavior: "auto", block: "nearest" });
-        if (activeSubStep.requireNonEmptyInput) {
-          const input = container.querySelector<HTMLInputElement>("input");
-          input?.focus();
-        }
-      }
-      checkInput();
-      window.requestAnimationFrame(() => window.dispatchEvent(new Event("resize")));
-    }, 60);
-
-    document.addEventListener("input", checkInput, true);
-    document.addEventListener("change", checkInput, true);
-    return () => {
-      window.clearTimeout(focusTimer);
-      document.removeEventListener("input", checkInput, true);
-      document.removeEventListener("change", checkInput, true);
-    };
-  }, [activeSubStep]);
-
-  // Position the highlighted outer target into view on step change, then lock CSS overflow.
+  // Position the highlighted outer target into view on step change, then lock outer scroll.
   useEffect(() => {
     if (!languageChosen || anyModalOpen) return;
     setScrollLocked(false);
@@ -302,7 +270,7 @@ export const SpotlightTour: React.FC = () => {
         const elHeight = el.getBoundingClientRect().height;
         el.scrollIntoView({
           behavior: "auto",
-          block: elHeight > window.innerHeight - 80 ? "start" : "center",
+          block: elHeight > window.innerHeight - 100 ? "start" : "center",
         });
       }
       setScrollLocked(true);
@@ -311,10 +279,13 @@ export const SpotlightTour: React.FC = () => {
     return () => window.clearTimeout(timer);
   }, [languageChosen, step.target, tab, anyModalOpen]);
 
-  // Enforce strict scroll lock while welcome card or outer spotlight is visible (released for modals).
+  // Enforce scroll lock while welcome card or outer spotlight is visible (released for modals).
   useEffect(() => {
     const lockOuter = !anyModalOpen;
-    document.body.classList.toggle("tour-scroll-locked", (!languageChosen || scrollLocked) && lockOuter);
+    document.body.classList.toggle(
+      "tour-scroll-locked",
+      (!languageChosen || scrollLocked) && lockOuter
+    );
     if (!lockOuter) {
       return () => {
         document.body.classList.remove("tour-scroll-locked");
@@ -323,7 +294,9 @@ export const SpotlightTour: React.FC = () => {
 
     const isAllowedScrollable = (target: EventTarget | null): boolean => {
       if (!(target instanceof Element)) return false;
-      return Boolean(target.closest("textarea, .ui-select-menu, .tour-popover"));
+      return Boolean(
+        target.closest("textarea, .ui-select-menu, .tour-popover, .tm-table-body")
+      );
     };
 
     const blockScroll = (e: Event) => {
@@ -366,45 +339,49 @@ export const SpotlightTour: React.FC = () => {
     };
   }, [languageChosen, scrollLocked, anyModalOpen]);
 
-  // Auto-advance single-action steps once the user creates their first project or first group.
+  // Track required text input inside modal sub-steps and keep the highlighted section visible.
   useEffect(() => {
-    const prev = prevProjectCountRef.current;
-    prevProjectCountRef.current = customProjects.length;
-    if (step.id === "project" && prev === 0 && customProjects.length > 0) {
-      setStepIndex(4);
+    if (!activeSubStep) {
+      setSubInputFilled(true);
+      return;
     }
-  }, [customProjects.length, step.id]);
+    const checkInput = () => {
+      if (!activeSubStep.requireNonEmptyInput) {
+        setSubInputFilled(true);
+        return;
+      }
+      const container = document.querySelector(`[data-tour="${activeSubStep.target}"]`);
+      const input = container?.querySelector("input");
+      const val = input instanceof HTMLInputElement ? input.value.trim() : "";
+      setSubInputFilled(val.length > 0);
+    };
 
-  useEffect(() => {
-    const prev = prevGroupCountRef.current;
-    prevGroupCountRef.current = groupRooms.length;
-    if (step.id === "group" && prev === 0 && groupRooms.length > 0) {
-      setStepIndex(5);
-    }
-  }, [groupRooms.length, step.id]);
+    checkInput();
+    const timer = window.setTimeout(() => {
+      const container = document.querySelector(`[data-tour="${activeSubStep.target}"]`);
+      if (container instanceof HTMLElement) {
+        container.scrollIntoView({ behavior: "auto", block: "nearest" });
+        if (activeSubStep.requireNonEmptyInput) {
+          const input = container.querySelector<HTMLInputElement>("input");
+          if (input && !input.value.trim()) {
+            input.focus();
+          }
+        }
+      }
+      checkInput();
+      window.requestAnimationFrame(() => window.dispatchEvent(new Event("resize")));
+    }, 60);
 
-  // Complete onboarding the instant the user sends their first message in the newly created group.
-  useEffect(() => {
-    if (step.id !== "firstMessage" || finishingRef.current) return;
-    const activeGroup = groupRooms.find((r) => r.id === activeRoomId);
-    if (!activeGroup) return;
-    const hasUserMessage = messages.some(
-      (m) => m.room_id === activeGroup.id && m.sender_type === "user"
-    );
-    if (!hasUserMessage) return;
+    document.addEventListener("input", checkInput, true);
+    document.addEventListener("change", checkInput, true);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("input", checkInput, true);
+      document.removeEventListener("change", checkInput, true);
+    };
+  }, [activeSubStep]);
 
-    finishingRef.current = true;
-    void ipc
-      .completeAdminOnboarding()
-      .then(() => {
-        toast(t("onboarding:tour.completedToast"));
-      })
-      .catch(() => {
-        finishingRef.current = false;
-      });
-  }, [step.id, groupRooms, activeRoomId, messages, toast, t]);
-
-  // Continuously measure whichever spotlight target is active (outer step OR in-modal sub-step).
+  // Continuously measure the active spotlight target (outer step OR in-modal sub-step).
   const activeTargetSelector = activeSubStep
     ? `[data-tour="${activeSubStep.target}"]`
     : `[data-tour="${step.target}"]`;
@@ -487,10 +464,8 @@ export const SpotlightTour: React.FC = () => {
 
   const stepSatisfied: Record<TourStepId, boolean> = {
     cli: readyCliProviders.length > 0,
-    admin: adminConfirmed || activeDownload,
+    admin: adminConfirmed || activeDownload || readyCliProviders.length > 0,
     friends: nonAdminAgents.length > 0,
-    project: customProjects.length > 0,
-    group: groupRooms.length > 0,
     firstMessage: false,
   };
 
@@ -507,11 +482,7 @@ export const SpotlightTour: React.FC = () => {
   };
 
   const handleQuickFillPrompt = (sample: string) => {
-    setComposerDraft(sample);
-    const textarea = document.querySelector<HTMLTextAreaElement>(
-      '[data-tour="chat-composer"] textarea'
-    );
-    textarea?.focus();
+    startNewChiefChat(null, { prompt: sample });
   };
 
   const triggerNudge = () => setNudgeTick((n) => n + 1);
@@ -566,15 +537,27 @@ export const SpotlightTour: React.FC = () => {
             >
               {t("onboarding:tour.welcome.startBtn")} →
             </button>
+            <button
+              type="button"
+              className="tour-skip-link"
+              onClick={() => completeTour(true)}
+            >
+              {t("onboarding:tour.skipGuideBtn")}
+            </button>
           </div>
         </div>
       </div>
     );
   }
 
-  // Mode A: In-Modal Field-by-Field Spotlight Sub-Tour (first Agent / Workspace / Group modal).
+  // Mode A: In-Modal Section-by-Section Spotlight Sub-Tour (first-time AgentTemplateModal).
   if (anyModalOpen && activeSubSteps && activeSubStep) {
-    const subPopPos = computeModalSubPopoverPosition(targetRect, modalRect, popoverHeight);
+    const subPopPos = computePopoverPosition(
+      targetRect,
+      activeSubStep.preferSide,
+      popoverHeight,
+      SUB_POPOVER_WIDTH
+    );
     const subCanNext = !activeSubStep.requireNonEmptyInput || subInputFilled;
 
     return (
@@ -648,7 +631,9 @@ export const SpotlightTour: React.FC = () => {
               {activeSubSteps.map((s, idx) => (
                 <span
                   key={s.key}
-                  className={`tour-dot ${idx === subStepIndex ? "is-active" : idx < subStepIndex ? "is-done" : ""}`}
+                  className={`tour-dot ${
+                    idx === subStepIndex ? "is-active" : idx < subStepIndex ? "is-done" : ""
+                  }`}
                 />
               ))}
             </div>
@@ -669,7 +654,7 @@ export const SpotlightTour: React.FC = () => {
           )}
 
           <div className="tour-actions">
-            <div>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
               {subStepIndex > 0 && (
                 <button
                   type="button"
@@ -679,6 +664,13 @@ export const SpotlightTour: React.FC = () => {
                   ← {t("onboarding:tour.prevBtn")}
                 </button>
               )}
+              <button
+                type="button"
+                className="tour-skip-link"
+                onClick={() => setSubTourDismissed(true)}
+              >
+                {t("onboarding:tour.skipSubTourBtn")}
+              </button>
             </div>
             {!activeSubStep.isSubmit && (
               <button
@@ -698,7 +690,7 @@ export const SpotlightTour: React.FC = () => {
     );
   }
 
-  // Mode B: Other modals (ProviderSetupModal, AcpAgentsModal, AdminOnboardingModal, or 2nd+ friend)
+  // Mode B: Modals (ProviderSetupModal, AcpAgentsModal, LocalModelsModal, AgentTemplateModal)
   // — non-blocking top pill + contextual side field guide card.
   if (anyModalOpen) {
     const rawGuideItems =
@@ -748,7 +740,9 @@ export const SpotlightTour: React.FC = () => {
         {hasGuide && showGuideCard && (
           <aside
             className={`tour-modal-guide ${canDockRight ? "" : "is-compact-top"}`}
-            style={canDockRight ? { top: sideTop, left: sideLeft, width: sideCardWidth } : undefined}
+            style={
+              canDockRight ? { top: sideTop, left: sideLeft, width: sideCardWidth } : undefined
+            }
           >
             <div className="tour-modal-guide-head">
               <span className="tour-modal-guide-title">{guideTitle}</span>
@@ -774,7 +768,7 @@ export const SpotlightTour: React.FC = () => {
     );
   }
 
-  // Mode C: Outer 6-step In-App Spotlight Tour.
+  // Mode C: Outer 4-step v4 In-App Spotlight Tour.
   const popPos = computePopoverPosition(targetRect, step.preferSide, popoverHeight);
   const adminProviderLabel =
     providers.find((p) => p.id === settings.default_admin_provider)?.label ||
@@ -808,16 +802,6 @@ export const SpotlightTour: React.FC = () => {
     statusText = canNext
       ? t("onboarding:tour.steps.friends.readyStatus", { count: nonAdminAgents.length })
       : t("onboarding:tour.steps.friends.pendingStatus");
-  } else if (step.id === "project") {
-    statusClass = canNext ? "is-ok" : "";
-    statusText = canNext
-      ? t("onboarding:tour.steps.project.readyStatus", { name: customProjects[0]?.name || "" })
-      : t("onboarding:tour.steps.project.pendingStatus");
-  } else if (step.id === "group") {
-    statusClass = canNext ? "is-ok" : "";
-    statusText = canNext
-      ? t("onboarding:tour.steps.group.readyStatus", { name: groupRooms[0]?.name || "" })
-      : t("onboarding:tour.steps.group.pendingStatus");
   }
 
   return (
@@ -898,7 +882,9 @@ export const SpotlightTour: React.FC = () => {
               {OUTER_TOUR_STEPS.map((s, idx) => (
                 <span
                   key={s.id}
-                  className={`tour-dot ${idx === stepIndex ? "is-active" : stepSatisfied[s.id] ? "is-done" : ""}`}
+                  className={`tour-dot ${
+                    idx === stepIndex ? "is-active" : stepSatisfied[s.id] ? "is-done" : ""
+                  }`}
                 />
               ))}
             </div>
@@ -960,6 +946,15 @@ export const SpotlightTour: React.FC = () => {
                 ← {t("onboarding:tour.prevBtn")}
               </button>
             )}
+            {step.id !== "firstMessage" && (
+              <button
+                type="button"
+                className="tour-skip-link"
+                onClick={() => completeTour(true)}
+              >
+                {t("onboarding:tour.skipGuideBtn")}
+              </button>
+            )}
             {activeDownload && step.id !== "admin" && (
               <span className="tour-bg-dl-tag">
                 {t("onboarding:tour.bgDownloadPill", { percent: downloadPct })}
@@ -967,7 +962,15 @@ export const SpotlightTour: React.FC = () => {
             )}
           </div>
 
-          {step.id !== "firstMessage" && (
+          {step.id === "firstMessage" ? (
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              onClick={() => completeTour(false)}
+            >
+              {t("onboarding:tour.finishGuideBtn")}
+            </button>
+          ) : (
             <button
               type="button"
               className="btn btn-sm btn-primary"

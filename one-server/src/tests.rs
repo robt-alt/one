@@ -1,8 +1,10 @@
 use std::sync::{Arc, Mutex};
 
 use one_team_protocol::{
-    ApiErrorEnvelope, AuthTokensResponse, CloudUser, HealthResponse, OtpRequestInput,
-    OtpRequestResponse, OtpVerifyInput, RefreshTokenInput, UpdateProfileInput, UserSessionInfo,
+    ApiErrorEnvelope, AuthTokensResponse, CloudTeam, CloudTeamInvite, CloudTeamMember, CloudUser,
+    CreateInviteInput, CreateTeamInput, HealthResponse, JoinTeamInput, OtpRequestInput,
+    OtpRequestResponse, OtpVerifyInput, RefreshTokenInput, TeamWorkspaceSnapshot, UpdateProfileInput,
+    UpdateTeamInput, UpdateTeamMemberRoleInput, UserSessionInfo,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -376,4 +378,277 @@ async fn signup_policy_and_allowed_email_domains_are_enforced() {
     assert_eq!(status, 403);
     let e2: ApiErrorEnvelope = parse_json(&body);
     assert_eq!(e2.code, "auth.signup_disabled");
+}
+
+async fn sign_in_test_user(
+    state: &AppState,
+    mailer: &CaptureMailer,
+    email: &str,
+) -> AuthTokensResponse {
+    let (status, _) = call_http(
+        state,
+        "POST",
+        "/api/v1/auth/otp/request",
+        None,
+        Some(&OtpRequestInput {
+            email: email.to_string(),
+        }),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let code = mailer.last_code_for(&email.to_ascii_lowercase()).unwrap();
+    let (status, body) = call_http(
+        state,
+        "POST",
+        "/api/v1/auth/otp/verify",
+        None,
+        Some(&OtpVerifyInput {
+            email: email.to_string(),
+            code,
+            device_name: "Test Mac".to_string(),
+            device_os: "macos".to_string(),
+        }),
+    )
+    .await;
+    assert_eq!(status, 200);
+    parse_json(&body)
+}
+
+#[tokio::test]
+async fn multi_user_team_crud_invites_rbac_and_snapshot_work_end_to_end() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut cfg = ServerConfig::for_testing(tmp.path().to_path_buf());
+    cfg.otp_cooldown_secs = 0;
+    let mailer = Arc::new(CaptureMailer::default());
+    let state = build_app_state_with_mailer(cfg, mailer.clone()).unwrap();
+
+    let alice = sign_in_test_user(&state, &mailer, "alice@one.dev").await;
+    let bob = sign_in_test_user(&state, &mailer, "bob@one.dev").await;
+    let carol = sign_in_test_user(&state, &mailer, "carol@one.dev").await;
+
+    // Machine token rejected on team routes
+    let (status, body) = call_http::<()>(
+        &state,
+        "GET",
+        "/api/v1/teams/snapshot",
+        Some("one_node_fake_machine_token"),
+        None,
+    )
+    .await;
+    assert_eq!(status, 403);
+    assert_eq!(parse_json::<ApiErrorEnvelope>(&body).code, "auth.human_token_required");
+
+    // 1. Alice creates a team -> gets auto-generated active_invite_code
+    let (status, body) = call_http(
+        &state,
+        "POST",
+        "/api/v1/teams",
+        Some(&alice.access_token),
+        Some(&CreateTeamInput {
+            name: "Core Platform".to_string(),
+            description: "Platform engineering squad".to_string(),
+        }),
+    )
+    .await;
+    assert_eq!(status, 201);
+    let team: CloudTeam = parse_json(&body);
+    assert_eq!(team.name, "Core Platform");
+    assert_eq!(team.my_role, "owner");
+    assert_eq!(team.member_count, 1);
+    assert!(team.active_invite_code.starts_with("ONE-"));
+
+    // 2. Alice generates a single-use invite
+    let (status, body) = call_http(
+        &state,
+        "POST",
+        &format!("/api/v1/teams/{}/invites", team.id),
+        Some(&alice.access_token),
+        Some(&CreateInviteInput {
+            max_uses: Some(1),
+            expires_in_hours: Some(24),
+        }),
+    )
+    .await;
+    assert_eq!(status, 201);
+    let single_invite: CloudTeamInvite = parse_json(&body);
+    assert_eq!(single_invite.max_uses, 1);
+
+    // 3. Bob redeems the single-use invite -> joins as member
+    let (status, body) = call_http(
+        &state,
+        "POST",
+        "/api/v1/teams/join",
+        Some(&bob.access_token),
+        Some(&JoinTeamInput {
+            code: single_invite.code.to_lowercase(),
+        }),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let bob_team: CloudTeam = parse_json(&body);
+    assert_eq!(bob_team.id, team.id);
+    assert_eq!(bob_team.my_role, "member");
+    assert_eq!(bob_team.member_count, 2);
+    // Regular member does not see active_invite_code
+    assert!(bob_team.active_invite_code.is_empty());
+
+    // 4. Carol tries the exhausted single-use invite -> rejected with team.invite_exhausted
+    let (status, body) = call_http(
+        &state,
+        "POST",
+        "/api/v1/teams/join",
+        Some(&carol.access_token),
+        Some(&JoinTeamInput {
+            code: single_invite.code.clone(),
+        }),
+    )
+    .await;
+    assert_eq!(status, 400);
+    assert_eq!(parse_json::<ApiErrorEnvelope>(&body).code, "team.invite_exhausted");
+
+    // 5. Bob as regular member cannot create invites or delete team
+    let (status, body) = call_http(
+        &state,
+        "POST",
+        &format!("/api/v1/teams/{}/invites", team.id),
+        Some(&bob.access_token),
+        Some(&CreateInviteInput::default()),
+    )
+    .await;
+    assert_eq!(status, 403);
+    assert_eq!(parse_json::<ApiErrorEnvelope>(&body).code, "team.forbidden");
+
+    let (status, body) = call_http::<()>(
+        &state,
+        "DELETE",
+        &format!("/api/v1/teams/{}", team.id),
+        Some(&bob.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, 403);
+    assert_eq!(parse_json::<ApiErrorEnvelope>(&body).code, "team.owner_required");
+
+    // 6. Snapshot for Bob returns real team & both Alice + Bob members
+    let (status, body) = call_http::<()>(
+        &state,
+        "GET",
+        "/api/v1/teams/snapshot",
+        Some(&bob.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200);
+    let snap: TeamWorkspaceSnapshot = parse_json(&body);
+    assert_eq!(snap.teams.len(), 1);
+    assert_eq!(snap.members.len(), 2);
+    assert!(snap.members.iter().any(|m| m.user_id == alice.user.id && !m.is_self && m.team_role == "owner"));
+    assert!(snap.members.iter().any(|m| m.user_id == bob.user.id && m.is_self && m.team_role == "member"));
+
+    // 7. Alice promotes Bob to admin -> Bob can now update team name
+    let (status, body) = call_http(
+        &state,
+        "PATCH",
+        &format!("/api/v1/teams/{}/members/{}", team.id, bob.user.id),
+        Some(&alice.access_token),
+        Some(&UpdateTeamMemberRoleInput {
+            role: "admin".to_string(),
+        }),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let members_after: Vec<CloudTeamMember> = parse_json(&body);
+    assert!(members_after.iter().any(|m| m.user_id == bob.user.id && m.team_role == "admin"));
+
+    let (status, body) = call_http(
+        &state,
+        "PATCH",
+        &format!("/api/v1/teams/{}", team.id),
+        Some(&bob.access_token),
+        Some(&UpdateTeamInput {
+            name: Some("Core Platform v2".to_string()),
+            description: None,
+        }),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(parse_json::<CloudTeam>(&body).name, "Core Platform v2");
+
+    // 8. Alice revokes default invite -> Carol fails with team.invite_revoked
+    let (status, body) = call_http::<()>(
+        &state,
+        "GET",
+        &format!("/api/v1/teams/{}/invites", team.id),
+        Some(&alice.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200);
+    let invites: Vec<CloudTeamInvite> = parse_json(&body);
+    let default_inv = invites.iter().find(|i| i.code == team.active_invite_code).unwrap();
+    let (status, _) = call_http::<()>(
+        &state,
+        "DELETE",
+        &format!("/api/v1/teams/{}/invites/{}", team.id, default_inv.id),
+        Some(&alice.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200);
+
+    let (status, body) = call_http(
+        &state,
+        "POST",
+        "/api/v1/teams/join",
+        Some(&carol.access_token),
+        Some(&JoinTeamInput {
+            code: default_inv.code.clone(),
+        }),
+    )
+    .await;
+    assert_eq!(status, 400);
+    assert_eq!(parse_json::<ApiErrorEnvelope>(&body).code, "team.invite_revoked");
+
+    // 9. Owner cannot leave directly; Bob leaves; Alice dissolves team
+    let (status, body) = call_http::<()>(
+        &state,
+        "DELETE",
+        &format!("/api/v1/teams/{}/members/{}", team.id, alice.user.id),
+        Some(&alice.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, 400);
+    assert_eq!(parse_json::<ApiErrorEnvelope>(&body).code, "team.owner_cannot_leave");
+
+    let (status, _) = call_http::<()>(
+        &state,
+        "DELETE",
+        &format!("/api/v1/teams/{}/members/{}", team.id, bob.user.id),
+        Some(&bob.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200);
+
+    let (status, _) = call_http::<()>(
+        &state,
+        "DELETE",
+        &format!("/api/v1/teams/{}", team.id),
+        Some(&alice.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200);
+
+    let (status, body) = call_http::<()>(
+        &state,
+        "GET",
+        "/api/v1/teams",
+        Some(&alice.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert!(parse_json::<Vec<CloudTeam>>(&body).is_empty());
 }

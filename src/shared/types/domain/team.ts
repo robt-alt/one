@@ -45,6 +45,7 @@ export interface BorrowedAgentLease {
 }
 
 export type HumanTeamRelation = "created" | "joined";
+export type CloudTeamRole = "owner" | "admin" | "member";
 
 export interface HumanTeam {
   id: string;
@@ -52,9 +53,13 @@ export interface HumanTeam {
   description: string;
   workspaceIds: string[];
   relation?: HumanTeamRelation;
+  myRole?: CloudTeamRole;
+  ownerUserId?: string;
   inviteCode?: string;
   ownerName?: string;
+  memberCount?: number;
   createdAt: number;
+  updatedAt?: number;
 }
 
 export interface HumanSharedAgentOffer {
@@ -71,10 +76,14 @@ export interface HumanSharedAgentOffer {
 
 export interface HumanMember {
   id: string;
+  userId?: string;
   teamId: string;
+  email?: string;
   name: string;
   roleTitle: string;
+  teamRole?: CloudTeamRole;
   avatarText: string;
+  avatarUrl?: string;
   isSelf?: boolean;
   online: boolean;
   sharedAgents: HumanSharedAgentOffer[];

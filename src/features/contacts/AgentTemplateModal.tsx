@@ -381,7 +381,7 @@ export const AgentTemplateModal: React.FC<AgentTemplateModalProps> = ({ onClose 
     >
       <div className="modal-card tm-split-modal" role="dialog" aria-modal="true">
         {/* Left Pane: Identity Template Browser */}
-        <aside className="tm-split-left">
+        <aside className="tm-split-left" data-tour="tpl-field-picker">
           <div className="tm-split-left-head">
             <h3>{t("contacts:team.templatePaneTitle")}</h3>
             <div className="tm-search-box is-full">
@@ -513,60 +513,62 @@ export const AgentTemplateModal: React.FC<AgentTemplateModalProps> = ({ onClose 
 
           <div className="tm-split-right-body">
             {/* 1. Agent Name + Role Category & Role Prompt */}
-            <div className="tm-tpl-identity-row">
-              <div className="field">
-                <label className="field-label-text">{t("contacts:modal.nameLabel")}</label>
-                <input
-                  type="text"
-                  className="tm-input-primary"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder={t("contacts:modal.namePlaceholder")}
-                />
+            <div className="tm-tpl-tour-group" data-tour="tpl-field-identity">
+              <div className="tm-tpl-identity-row">
+                <div className="field">
+                  <label className="field-label-text">{t("contacts:modal.nameLabel")}</label>
+                  <input
+                    type="text"
+                    className="tm-input-primary"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder={t("contacts:modal.namePlaceholder")}
+                  />
+                </div>
+
+                <div className="field">
+                  <label className="field-label-text">{t("contacts:modal.titleLabel")}</label>
+                  <Select
+                    value={roleKey}
+                    onChange={handleRoleChange}
+                    placeholder={t("contacts:modal.titlePlaceholder")}
+                    options={roleOptions}
+                  />
+                </div>
               </div>
 
               <div className="field">
-                <label className="field-label-text">{t("contacts:modal.titleLabel")}</label>
-                <Select
-                  value={roleKey}
-                  onChange={handleRoleChange}
-                  placeholder={t("contacts:modal.titlePlaceholder")}
-                  options={roleOptions}
+                <div className="tm-field-label-row">
+                  <label className="field-label-text">{t("contacts:modal.promptLabel")}</label>
+                  {recommendedPrompt &&
+                    (isUsingRecommendedPrompt ? (
+                      <span className="tm-plugin-hint">{t("contacts:modal.promptDefaultHint")}</span>
+                    ) : (
+                      <button
+                        type="button"
+                        className="tm-field-inline-link"
+                        onClick={() => setRolePrompt(recommendedPrompt)}
+                      >
+                        {t("contacts:modal.promptUseDefault")}
+                      </button>
+                    ))}
+                </div>
+                <textarea
+                  rows={3}
+                  className="tm-input-sub tm-prompt-textarea"
+                  value={rolePrompt}
+                  onChange={(e) => setRolePrompt(e.target.value)}
+                  placeholder={
+                    isCustomBlank
+                      ? t("contacts:team.customBlankRolePlaceholder")
+                      : t("contacts:modal.promptPlaceholder")
+                  }
                 />
               </div>
-            </div>
-
-            <div className="field">
-              <div className="tm-field-label-row">
-                <label className="field-label-text">{t("contacts:modal.promptLabel")}</label>
-                {recommendedPrompt &&
-                  (isUsingRecommendedPrompt ? (
-                    <span className="tm-plugin-hint">{t("contacts:modal.promptDefaultHint")}</span>
-                  ) : (
-                    <button
-                      type="button"
-                      className="tm-field-inline-link"
-                      onClick={() => setRolePrompt(recommendedPrompt)}
-                    >
-                      {t("contacts:modal.promptUseDefault")}
-                    </button>
-                  ))}
-              </div>
-              <textarea
-                rows={3}
-                className="tm-input-sub tm-prompt-textarea"
-                value={rolePrompt}
-                onChange={(e) => setRolePrompt(e.target.value)}
-                placeholder={
-                  isCustomBlank
-                    ? t("contacts:team.customBlankRolePlaceholder")
-                    : t("contacts:modal.promptPlaceholder")
-                }
-              />
             </div>
 
             {/* 2. Default CLI Engine (196px) + Preset Skills */}
-            <div className="tm-tpl-engine-row">
+            <div className="tm-tpl-engine-row" data-tour="tpl-field-engine">
               <div className="field">
                 <label className="field-label-text">{t("contacts:team.defaultCliLabel")}</label>
                 <div className="tm-cli-select-wrap">
@@ -614,7 +616,8 @@ export const AgentTemplateModal: React.FC<AgentTemplateModalProps> = ({ onClose 
               </div>
             </div>
 
-            {/* 3. Allowed Local Device Plugins / MCP (scalable chips + searchable popover) */}
+            {/* 3. Allowed Local Device Plugins / MCP + 4. Share To Team */}
+            <div className="tm-tpl-tour-group" data-tour="tpl-field-permissions">
             <div className="tm-plugin-section">
               <div className="tm-plugin-head">
                 <span>{t("contacts:team.localPluginsLabel")}</span>
@@ -682,6 +685,7 @@ export const AgentTemplateModal: React.FC<AgentTemplateModalProps> = ({ onClose 
 
               <p className="tm-share-note">{t("contacts:team.shareFeedbackHint")}</p>
             </div>
+            </div>
           </div>
 
           <footer className="tm-split-right-foot">
@@ -693,6 +697,7 @@ export const AgentTemplateModal: React.FC<AgentTemplateModalProps> = ({ onClose 
               <button
                 type="button"
                 className="btn btn-primary"
+                data-tour="tpl-submit-btn"
                 disabled={submitting}
                 onClick={() => void handleCreate()}
               >

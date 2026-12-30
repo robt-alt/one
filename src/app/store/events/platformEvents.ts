@@ -193,7 +193,14 @@ export async function handlePlatformDomainEvent(
       break;
     }
     case "cloud_auth_changed": {
+      const prevMode = get().cloudAuth.mode;
       get().setCloudAuth(payload.data.auth);
+      if (
+        payload.data.auth.mode === "signed_in" &&
+        (prevMode !== "signed_in" || !get().cloudTeamsSynced)
+      ) {
+        void get().refreshCloudTeams();
+      }
       break;
     }
   }

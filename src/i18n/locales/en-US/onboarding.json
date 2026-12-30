@@ -63,153 +63,94 @@
   "tour": {
     "welcome": {
       "title": "Welcome to One",
-      "subtitle": "Pick your preferred language, then follow a quick 1-minute setup.",
+      "subtitle": "Choose your language, then finish engine and agent setup in 4 quick steps.",
       "startBtn": "Start Guide"
     },
     "stepCounter": "{{current}} / {{total}}",
     "prevBtn": "Back",
     "nextBtn": "Next",
+    "skipGuideBtn": "Skip Guide",
+    "finishGuideBtn": "Finish Guide",
     "bgDownloadPill": "Downloading {{percent}}%",
-    "tempFallbackToast": "Small model downloading in background; {{provider}} will cover as Admin until it's ready",
-    "completedToast": "All set! Start chatting with your AI team.",
+    "tempFallbackToast": "Small model downloading in background; using {{provider}} for routing until ready",
+    "completedToast": "Onboarding complete — ready to collaborate!",
     "guideToggleExpand": "Tips",
     "guideToggleCollapse": "Hide",
     "subStepCounter": "Tip {{current}} / {{total}}",
-    "subStepFillRequired": "Type a name first to continue",
+    "subStepFillRequired": "Enter an agent name first to continue",
+    "skipSubTourBtn": "Skip tips",
     "modalSubSteps": {
-      "agent_name": {
-        "title": "Give Them a Name",
-        "desc": "Pick any name you like (e.g., Planner, Reviewer), then hit Next."
+      "tpl_picker": {
+        "title": "Pick an Identity Template (or Blank)",
+        "desc": "Choose a ready-made Product, Design, Engineering, or QA template on the left to prefill prompts and plugins—or click Custom Blank at the bottom."
       },
-      "agent_role": {
-        "title": "Pick What They Do",
-        "desc": "Group Admin uses this to decide who should reply—and it auto-fills the prompt below."
+      "tpl_identity": {
+        "title": "Review Name & Role Prompt",
+        "desc": "Name, role category, and starter instructions are prefilled. My Chief dispatches tasks by role—edit anything freely."
       },
-      "agent_personality": {
-        "title": "Pick a Vibe (Optional)",
-        "desc": "Want them sharp, witty, or calm? Tap a tag below, or just skip it."
+      "tpl_engine": {
+        "title": "Choose Engine & Preset Skills",
+        "desc": "Assign a connected local CLI engine (one CLI can power multiple agents). Once you install skills in Apps, you can attach them here too."
       },
-      "agent_provider": {
-        "title": "Pick the Engine Behind Them",
-        "desc": "Choose a ready CLI—one CLI can power as many different teammates as you want."
+      "tpl_permissions": {
+        "title": "Local Plugins & Team Borrowing",
+        "desc": "Choose which local plugins this agent can call (e.g., Git Sandbox, Knowledge Read). When signed into a team, you can also enable colleague borrowing below."
       },
-      "agent_sandbox": {
-        "title": "Can They Edit Files?",
-        "desc": "Keep it Read-Only for chatting or reviews; pick Safe Write if they'll edit code or files."
-      },
-      "agent_model": {
-        "title": "Model & Effort",
-        "desc": "Not sure? Leave it on Default—you can change this anytime."
-      },
-      "agent_prompt": {
-        "title": "How They Should Work",
-        "desc": "Tell them what to focus on and how to reply. We filled in a starter for you—edit freely."
-      },
-      "agent_submit": {
-        "title": "Hit Create",
-        "desc": "Your first AI teammate is ready—click Create Agent to add them!"
-      },
-      "ws_name": {
-        "title": "Name Your Project",
-        "desc": "Each project keeps its own chats, docs, and learnings separate so nothing mixes up."
-      },
-      "ws_folder": {
-        "title": "Link a Folder? (Optional)",
-        "desc": "Pick a folder if they'll read or edit local files; leave blank for writing or brainstorming."
-      },
-      "ws_submit": {
-        "title": "Create the Project",
-        "desc": "Click Create, and we'll start your first group chat next!"
-      },
-      "group_meta": {
-        "title": "Group Name & Project",
-        "desc": "Your new project is already picked—leave the name blank to auto-name from members."
-      },
-      "group_members": {
-        "title": "Add Your Teammates",
-        "desc": "Group Admin is already in—just check the teammates you created on the left."
-      },
-      "group_submit": {
-        "title": "Start the Group",
-        "desc": "Click Create Group, then send your very first message!"
+      "tpl_submit": {
+        "title": "Click Create Agent",
+        "desc": "Everything looks ready—click Create Agent to add them, then head over to send your first brief to My Chief!"
       }
     },
     "steps": {
       "cli": {
-        "title": "Connect a Local AI",
-        "desc": "Click any card to install or sign in—once at least 1 shows Ready, you're good to go.",
-        "modalHint": "1/6 · Install or sign in, then close this dialog",
-        "modalGuideTitle": "Quick Setup Tips",
+        "title": "Connect a Local AI Engine",
+        "desc": "One reuses coding CLIs already on your Mac. Click Configure on any row to adjust auth or models, or Connect CLI to add more—continue once 1 shows Connected.",
+        "modalHint": "1/4 · Finish installing or signing in, then close this dialog",
+        "modalGuideTitle": "Setup Tips",
         "modalGuideItems": [
-          "Install or Reuse|One-click install if missing; CLIs already on your Mac are detected automatically.",
-          "Sign In|Use terminal login or paste an API key, then hit Test to make sure it works.",
-          "Just 1 to Start|You only need 1 ready engine now—add more anytime in Settings."
+          "Auto-Detected CLIs|Codex, Claude Code, Gemini, and other installed CLIs appear automatically.",
+          "Authorize Once|Click Configure to sign in via terminal or API key, then assign to any agent.",
+          "Start with Just 1|One connected CLI is enough to continue—add more anytime in Team → CLI Access."
         ],
-        "readyStatus": "{{count}} ready",
-        "pendingStatus": "Connect at least 1 local CLI"
+        "readyStatus": "{{count}} connected",
+        "pendingStatus": "Connect at least 1 local AI engine"
       },
       "admin": {
-        "title": "Pick a Small Model for Admin",
-        "desc": "Group Admin decides who speaks next. A local small model is fast and free—you can keep going while it downloads.",
-        "modalHint": "2/6 · Pick a model and hit Enable or Save",
-        "modalGuideTitle": "Which One to Pick?",
+        "title": "Configure Local Small Model (Recommended)",
+        "desc": "Powers instant offline turn-routing and stop controls with zero cloud quota. Click Manage Models to download the built-in small model or connect Ollama—or skip straight to Next.",
+        "modalHint": "2/4 · Download or enable a local small model in this dialog",
+        "modalGuideTitle": "Which Option to Pick?",
         "modalGuideItems": [
-          "Built-in Small Model|Fast, offline, zero CLI quota—starts downloading in the background.",
-          "Local Ollama|Already use Ollama? Just pick a model you already have.",
-          "Existing CLI|Skip downloading and let one of your ready CLIs act as Admin."
+          "Built-in Small Model|One-click download runs in the background and activates automatically when ready.",
+          "Local Ollama|Already running Ollama? Select any installed small model directly.",
+          "Skip for Now|If you already have a connected CLI, click Next to start right away."
         ],
-        "readyStatus": "Admin set to {{provider}}",
-        "downloadingStatus": "Downloading {{percent}}% — you can hit Next now",
-        "pendingStatus": "Download a small model or open the wizard above"
+        "readyStatus": "Router model active: {{provider}}",
+        "downloadingStatus": "Downloading {{percent}}% — you can click Next now",
+        "pendingStatus": "Click Manage Models for an offline router, or Next to use a connected CLI"
       },
       "friends": {
-        "title": "Add an AI Teammate",
-        "desc": "Click \"+ Agent\" to create your first teammate—feel free to add a couple with different roles.",
-        "modalHint": "3/6 · Fill in the form and hit Create Agent",
-        "modalGuideTitle": "What Each Field Does",
+        "title": "Create Your First Agent",
+        "desc": "Click Create from Template in the top right to spin up an Architect, Engineer, or Designer from built-in templates—or customize one from scratch.",
+        "modalHint": "3/4 · Pick a template or customize and create to continue",
+        "modalGuideTitle": "Agent Tips",
         "modalGuideItems": [
-          "Name & Role|Group Admin assigns work by role and auto-fills a starter prompt for you.",
-          "Vibe|Tap a preset tag for their tone, or leave it blank.",
-          "Engine & Model|One CLI can power multiple teammates—leave Model on Default if unsure.",
-          "File Access|Read-Only for reviews/chat; Safe Write when they need to edit files.",
-          "Instructions|How you want them to work—prefilled for you and editable anytime."
+          "Ready-Made Templates|Built-in engineering, product, and design templates work out of the box once paired with an engine.",
+          "Flexible Squads|One CLI engine can power multiple specialized agents that you can group into squads later.",
+          "Controlled Access|Pick allowed local plugins like Git Sandbox or Knowledge Read, and optionally share with teammates when signed in."
         ],
-        "readyStatus": "{{count}} added — add more or hit Next",
-        "pendingStatus": "Click \"+ Agent\" to add your first teammate"
-      },
-      "project": {
-        "title": "Create Your First Project",
-        "desc": "Click \"+ New Project\" to keep each project's chats and docs neatly separated.",
-        "modalHint": "4/6 · Type a project name and hit Create",
-        "modalGuideTitle": "Why Projects?",
-        "modalGuideItems": [
-          "Stay Organized|Every project has its own chats, docs, and learned tips—nothing bleeds over.",
-          "Folder Optional|Link a local folder for code/files, or leave blank for pure discussion."
-        ],
-        "readyStatus": "Created \"{{name}}\"",
-        "pendingStatus": "Click \"+ New Project\" to create one"
-      },
-      "group": {
-        "title": "Start a Group Chat",
-        "desc": "Click \"+ Group\" to bring your new teammates into one chat.",
-        "modalHint": "5/6 · Check your teammates and hit Create Group",
-        "modalGuideTitle": "Group Tips",
-        "modalGuideItems": [
-          "Admin Included|Group Admin routes turns automatically so you don't have to @mention everyone.",
-          "Mix Roles|Adding teammates with different roles lets them brainstorm and review each other."
-        ],
-        "readyStatus": "Created \"{{name}}\"",
-        "pendingStatus": "Click \"+ Group\" to start your first group"
+        "readyStatus": "{{count}} agent(s) created — add more or click Next",
+        "pendingStatus": "Click Create from Template in the top right to create your first teammate"
       },
       "firstMessage": {
-        "title": "Say Hello to Your Team",
-        "desc": "Type a message below or tap a starter—hitting Send finishes the tour!",
-        "modalHint": "6/6 · Send a message to wrap up",
-        "quickPromptsLabel": "Or tap a quick starter:",
+        "title": "Send Your First Brief to My Chief",
+        "desc": "Describe your goal directly—My Chief plans and dispatches agents automatically, while Tasks tracks deliverables. Send a prompt or click Finish Guide to begin!",
+        "modalHint": "4/4 · Send your first prompt or click Finish Guide",
+        "quickPromptsLabel": "Or click a sample prompt to fill the input:",
         "quickPrompts": [
-          "Hi team, please briefly introduce yourselves!",
-          "Help me outline this project's goals and first steps.",
-          "I have a new idea—share feasibility & risks from your angle."
+          "Introduce yourself and what my available agents can help me with.",
+          "Help me outline a new project's folder structure and week-1 milestones.",
+          "I want to build a small desktop tool—help me draft the plan and roles."
         ]
       }
     }

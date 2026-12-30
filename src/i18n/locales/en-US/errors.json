@@ -149,5 +149,16 @@
   "auth.session_revoked": "This device session was revoked — please sign in again",
   "auth.session_not_found": "Device session not found",
   "auth.user_not_found": "Account not found — please sign in again",
-  "mail.delivery_failed": "Failed to deliver verification email — check server mail configuration ({{detail}})"
+  "mail.delivery_failed": "Failed to deliver verification email — check server mail configuration ({{detail}})",
+  "team.name_required": "Team name is required",
+  "team.not_found": "Team not found",
+  "team.not_member": "You are not a member of this team",
+  "team.forbidden": "You do not have permission for this team action",
+  "team.owner_required": "Only the team owner can perform this action",
+  "team.owner_cannot_leave": "Team owners cannot leave directly — dissolve the team instead",
+  "team.invalid_role": "Invalid team member role",
+  "team.invite_not_found": "Invite code not found — please check and try again",
+  "team.invite_revoked": "This invite code has been revoked",
+  "team.invite_expired": "This invite code has expired",
+  "team.invite_exhausted": "This invite code has reached its maximum uses"
 }

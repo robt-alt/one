@@ -177,8 +177,9 @@ export const DesktopShell: React.FC = () => {
   useGlobalShortcut("k", handleGlobalSearchClick, {
     mod: true,
     shouldTrigger: () => {
-      const { activeModal, lightboxUrl, cloudLoginOpen } = useAppStore.getState();
-      return !activeModal && !lightboxUrl && !cloudLoginOpen;
+      const { activeModal, lightboxUrl, cloudLoginOpen, teamOnboardingOpen } =
+        useAppStore.getState();
+      return !activeModal && !lightboxUrl && !cloudLoginOpen && !teamOnboardingOpen;
     },
   });
 

@@ -204,6 +204,7 @@ export const TeamMyAgentsView: React.FC<TeamMyAgentsViewProps> = ({
           <button
             type="button"
             className="tm-hdr-btn is-primary"
+            data-tour="add-friend-btn"
             onClick={onOpenCreateFromTemplate}
           >
             {t("contacts:team.createAgentFromTemplateBtn")}

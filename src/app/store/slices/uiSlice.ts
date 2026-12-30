@@ -35,6 +35,7 @@ export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
   remoteSetupOpen: false,
   cloudLoginOpen: false,
   cloudLoginOptions: null,
+  teamOnboardingOpen: false,
   localModeChosen: loadLocalModeChosen(),
   remoteTunnelStatus: null,
   remoteNodes: [],
@@ -182,15 +183,25 @@ export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
     set({
       cloudLoginOpen: true,
       cloudLoginOptions: options ?? null,
+      teamOnboardingOpen: false,
       activeModal: null,
     }),
   closeCloudLogin: () => set({ cloudLoginOpen: false, cloudLoginOptions: null }),
+  openTeamOnboarding: () =>
+    set({
+      teamOnboardingOpen: true,
+      cloudLoginOpen: false,
+      cloudLoginOptions: null,
+      activeModal: null,
+    }),
+  closeTeamOnboarding: () => set({ teamOnboardingOpen: false }),
   chooseLocalMode: () => {
     saveLocalModeChosen(true);
     set({
       localModeChosen: true,
       cloudLoginOpen: false,
       cloudLoginOptions: null,
+      teamOnboardingOpen: false,
     });
   },
   setRemoteTunnelStatus: (remoteTunnelStatus) => set({ remoteTunnelStatus }),
@@ -394,33 +405,6 @@ export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
   removeBorrowedLease: (leaseId) => {
     const next = get().borrowedLeases.filter((l) => l.id !== leaseId);
     set({ borrowedLeases: next });
-  },
-  saveHumanTeam: (team) => {
-    if (get().cloudAuth.mode !== "signed_in") return;
-    const cur = get().humanTeams;
-    const exists = cur.some((t) => t.id === team.id);
-    const next = exists ? cur.map((t) => (t.id === team.id ? team : t)) : [...cur, team];
-    set({ humanTeams: next });
-  },
-  deleteHumanTeam: (teamId) => {
-    const nextTeams = get().humanTeams.filter((t) => t.id !== teamId);
-    const nextMembers = get().humanMembers.filter((m) => m.teamId !== teamId);
-    set((s) => ({
-      humanTeams: nextTeams,
-      humanMembers: nextMembers,
-      activeHumanTeamId: s.activeHumanTeamId === teamId ? null : s.activeHumanTeamId,
-    }));
-  },
-  saveHumanMember: (member) => {
-    if (get().cloudAuth.mode !== "signed_in") return;
-    const cur = get().humanMembers;
-    const exists = cur.some((m) => m.id === member.id);
-    const next = exists ? cur.map((m) => (m.id === member.id ? member : m)) : [...cur, member];
-    set({ humanMembers: next });
-  },
-  deleteHumanMember: (memberId) => {
-    const next = get().humanMembers.filter((m) => m.id !== memberId);
-    set({ humanMembers: next });
   },
   saveExternalNotifChannel: (channel) => {
     const cur = get().externalNotifChannels;

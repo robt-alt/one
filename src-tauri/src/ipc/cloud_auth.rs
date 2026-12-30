@@ -2,7 +2,9 @@ use tauri::State;
 
 use crate::application::AppServices;
 use crate::domain::cloud_auth::{
-    CloudAuthState, HealthResponse, OtpRequestResponse, RequestCloudOtpInput, UpdateProfileInput,
+    CloudAuthState, CloudTeam, CloudTeamInvite, CloudTeamMember, CreateInviteInput,
+    CreateTeamInput, HealthResponse, JoinTeamInput, OtpRequestResponse, RequestCloudOtpInput,
+    TeamWorkspaceSnapshot, UpdateProfileInput, UpdateTeamInput, UpdateTeamMemberRoleInput,
     UserSessionInfo, VerifyCloudOtpInput,
 };
 use crate::shared::error::AppResult;
@@ -71,4 +73,111 @@ pub async fn cmd_revoke_cloud_session(
 #[tauri::command]
 pub async fn cmd_cloud_logout(services: State<'_, AppServices>) -> AppResult<CloudAuthState> {
     services.cloud_auth.logout().await
+}
+
+// ── Phase 2: Teams, Invites & Member Directory ───────────────────────────────
+
+#[tauri::command]
+pub async fn cmd_cloud_get_team_snapshot(
+    services: State<'_, AppServices>,
+) -> AppResult<TeamWorkspaceSnapshot> {
+    services.cloud_teams.get_snapshot().await
+}
+
+#[tauri::command]
+pub async fn cmd_cloud_create_team(
+    services: State<'_, AppServices>,
+    input: CreateTeamInput,
+) -> AppResult<CloudTeam> {
+    services.cloud_teams.create_team(&input).await
+}
+
+#[tauri::command]
+pub async fn cmd_cloud_update_team(
+    services: State<'_, AppServices>,
+    team_id: String,
+    input: UpdateTeamInput,
+) -> AppResult<CloudTeam> {
+    services.cloud_teams.update_team(&team_id, &input).await
+}
+
+#[tauri::command]
+pub async fn cmd_cloud_delete_team(
+    services: State<'_, AppServices>,
+    team_id: String,
+) -> AppResult<()> {
+    services.cloud_teams.delete_team(&team_id).await
+}
+
+#[tauri::command]
+pub async fn cmd_cloud_list_team_invites(
+    services: State<'_, AppServices>,
+    team_id: String,
+) -> AppResult<Vec<CloudTeamInvite>> {
+    services.cloud_teams.list_invites(&team_id).await
+}
+
+#[tauri::command]
+pub async fn cmd_cloud_create_team_invite(
+    services: State<'_, AppServices>,
+    team_id: String,
+    input: Option<CreateInviteInput>,
+) -> AppResult<CloudTeamInvite> {
+    services
+        .cloud_teams
+        .create_invite(&team_id, &input.unwrap_or_default())
+        .await
+}
+
+#[tauri::command]
+pub async fn cmd_cloud_revoke_team_invite(
+    services: State<'_, AppServices>,
+    team_id: String,
+    invite_id: String,
+) -> AppResult<()> {
+    services
+        .cloud_teams
+        .revoke_invite(&team_id, &invite_id)
+        .await
+}
+
+#[tauri::command]
+pub async fn cmd_cloud_join_team(
+    services: State<'_, AppServices>,
+    input: JoinTeamInput,
+) -> AppResult<CloudTeam> {
+    services.cloud_teams.join_team(&input).await
+}
+
+#[tauri::command]
+pub async fn cmd_cloud_list_team_members(
+    services: State<'_, AppServices>,
+    team_id: String,
+) -> AppResult<Vec<CloudTeamMember>> {
+    services.cloud_teams.list_members(&team_id).await
+}
+
+#[tauri::command]
+pub async fn cmd_cloud_update_team_member_role(
+    services: State<'_, AppServices>,
+    team_id: String,
+    user_id: String,
+    input: UpdateTeamMemberRoleInput,
+) -> AppResult<Vec<CloudTeamMember>> {
+    services
+        .cloud_teams
+        .update_member_role(&team_id, &user_id, &input)
+        .await
+}
+
+#[tauri::command]
+pub async fn cmd_cloud_remove_team_member(
+    services: State<'_, AppServices>,
+    team_id: String,
+    user_id: String,
+) -> AppResult<()> {
+    services
+        .cloud_teams
+        .remove_member(&team_id, &user_id)
+        .await
 }

@@ -1,8 +1,10 @@
 use std::time::Duration;
 
 use one_team_protocol::{
-    ApiErrorEnvelope, AuthTokensResponse, CloudUser, HealthResponse, OtpRequestInput,
-    OtpRequestResponse, OtpVerifyInput, RefreshTokenInput, UpdateProfileInput, UserSessionInfo,
+    ApiErrorEnvelope, AuthTokensResponse, CloudTeam, CloudTeamInvite, CloudTeamMember, CloudUser,
+    CreateInviteInput, CreateTeamInput, HealthResponse, JoinTeamInput, OtpRequestInput,
+    OtpRequestResponse, OtpVerifyInput, RefreshTokenInput, TeamWorkspaceSnapshot,
+    UpdateProfileInput, UpdateTeamInput, UpdateTeamMemberRoleInput, UserSessionInfo,
 };
 use serde::de::DeserializeOwned;
 
@@ -181,6 +183,219 @@ impl TeamServerHttpClient {
         let resp = self
             .client
             .delete(format!("{base}/api/v1/me/sessions/{clean_sid}"))
+            .bearer_auth(access_token)
+            .send()
+            .await
+            .map_err(map_network_err)?;
+        let _: serde_json::Value = decode_response(resp).await?;
+        Ok(())
+    }
+
+    // ── Phase 2: Teams, Invites & Members ──────────────────────────────────
+
+    pub async fn get_team_snapshot(
+        &self,
+        server_url: &str,
+        access_token: &str,
+    ) -> AppResult<TeamWorkspaceSnapshot> {
+        let base = Self::normalize_server_url(server_url)?;
+        let resp = self
+            .client
+            .get(format!("{base}/api/v1/teams/snapshot"))
+            .bearer_auth(access_token)
+            .send()
+            .await
+            .map_err(map_network_err)?;
+        decode_response(resp).await
+    }
+
+    pub async fn create_team(
+        &self,
+        server_url: &str,
+        access_token: &str,
+        input: &CreateTeamInput,
+    ) -> AppResult<CloudTeam> {
+        let base = Self::normalize_server_url(server_url)?;
+        let resp = self
+            .client
+            .post(format!("{base}/api/v1/teams"))
+            .bearer_auth(access_token)
+            .json(input)
+            .send()
+            .await
+            .map_err(map_network_err)?;
+        decode_response(resp).await
+    }
+
+    pub async fn update_team(
+        &self,
+        server_url: &str,
+        access_token: &str,
+        team_id: &str,
+        input: &UpdateTeamInput,
+    ) -> AppResult<CloudTeam> {
+        let base = Self::normalize_server_url(server_url)?;
+        let tid = team_id.trim();
+        let resp = self
+            .client
+            .patch(format!("{base}/api/v1/teams/{tid}"))
+            .bearer_auth(access_token)
+            .json(input)
+            .send()
+            .await
+            .map_err(map_network_err)?;
+        decode_response(resp).await
+    }
+
+    pub async fn delete_team(
+        &self,
+        server_url: &str,
+        access_token: &str,
+        team_id: &str,
+    ) -> AppResult<()> {
+        let base = Self::normalize_server_url(server_url)?;
+        let tid = team_id.trim();
+        let resp = self
+            .client
+            .delete(format!("{base}/api/v1/teams/{tid}"))
+            .bearer_auth(access_token)
+            .send()
+            .await
+            .map_err(map_network_err)?;
+        let _: serde_json::Value = decode_response(resp).await?;
+        Ok(())
+    }
+
+    pub async fn list_team_invites(
+        &self,
+        server_url: &str,
+        access_token: &str,
+        team_id: &str,
+    ) -> AppResult<Vec<CloudTeamInvite>> {
+        let base = Self::normalize_server_url(server_url)?;
+        let tid = team_id.trim();
+        let resp = self
+            .client
+            .get(format!("{base}/api/v1/teams/{tid}/invites"))
+            .bearer_auth(access_token)
+            .send()
+            .await
+            .map_err(map_network_err)?;
+        decode_response(resp).await
+    }
+
+    pub async fn create_team_invite(
+        &self,
+        server_url: &str,
+        access_token: &str,
+        team_id: &str,
+        input: &CreateInviteInput,
+    ) -> AppResult<CloudTeamInvite> {
+        let base = Self::normalize_server_url(server_url)?;
+        let tid = team_id.trim();
+        let resp = self
+            .client
+            .post(format!("{base}/api/v1/teams/{tid}/invites"))
+            .bearer_auth(access_token)
+            .json(input)
+            .send()
+            .await
+            .map_err(map_network_err)?;
+        decode_response(resp).await
+    }
+
+    pub async fn revoke_team_invite(
+        &self,
+        server_url: &str,
+        access_token: &str,
+        team_id: &str,
+        invite_id: &str,
+    ) -> AppResult<()> {
+        let base = Self::normalize_server_url(server_url)?;
+        let tid = team_id.trim();
+        let iid = invite_id.trim();
+        let resp = self
+            .client
+            .delete(format!("{base}/api/v1/teams/{tid}/invites/{iid}"))
+            .bearer_auth(access_token)
+            .send()
+            .await
+            .map_err(map_network_err)?;
+        let _: serde_json::Value = decode_response(resp).await?;
+        Ok(())
+    }
+
+    pub async fn join_team(
+        &self,
+        server_url: &str,
+        access_token: &str,
+        input: &JoinTeamInput,
+    ) -> AppResult<CloudTeam> {
+        let base = Self::normalize_server_url(server_url)?;
+        let resp = self
+            .client
+            .post(format!("{base}/api/v1/teams/join"))
+            .bearer_auth(access_token)
+            .json(input)
+            .send()
+            .await
+            .map_err(map_network_err)?;
+        decode_response(resp).await
+    }
+
+    pub async fn list_team_members(
+        &self,
+        server_url: &str,
+        access_token: &str,
+        team_id: &str,
+    ) -> AppResult<Vec<CloudTeamMember>> {
+        let base = Self::normalize_server_url(server_url)?;
+        let tid = team_id.trim();
+        let resp = self
+            .client
+            .get(format!("{base}/api/v1/teams/{tid}/members"))
+            .bearer_auth(access_token)
+            .send()
+            .await
+            .map_err(map_network_err)?;
+        decode_response(resp).await
+    }
+
+    pub async fn update_team_member_role(
+        &self,
+        server_url: &str,
+        access_token: &str,
+        team_id: &str,
+        target_user_id: &str,
+        input: &UpdateTeamMemberRoleInput,
+    ) -> AppResult<Vec<CloudTeamMember>> {
+        let base = Self::normalize_server_url(server_url)?;
+        let tid = team_id.trim();
+        let uid = target_user_id.trim();
+        let resp = self
+            .client
+            .patch(format!("{base}/api/v1/teams/{tid}/members/{uid}"))
+            .bearer_auth(access_token)
+            .json(input)
+            .send()
+            .await
+            .map_err(map_network_err)?;
+        decode_response(resp).await
+    }
+
+    pub async fn remove_team_member(
+        &self,
+        server_url: &str,
+        access_token: &str,
+        team_id: &str,
+        target_user_id: &str,
+    ) -> AppResult<()> {
+        let base = Self::normalize_server_url(server_url)?;
+        let tid = team_id.trim();
+        let uid = target_user_id.trim();
+        let resp = self
+            .client
+            .delete(format!("{base}/api/v1/teams/{tid}/members/{uid}"))
             .bearer_auth(access_token)
             .send()
             .await

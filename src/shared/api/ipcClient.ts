@@ -23,7 +23,12 @@ import type {
   BootstrapPayload,
   CloudAuthState,
   CloudOtpRequestResponse,
+  CloudTeam,
+  CloudTeamInvite,
+  CloudTeamMember,
   CloudUserSessionInfo,
+  CreateCloudInviteInput,
+  CreateCloudTeamInput,
   CreateMilestoneInput,
   CreateWorkOrderInput,
   DeliverWorkOrderInput,
@@ -35,6 +40,7 @@ import type {
   HarnessConversation,
   HarnessPreview,
   HarnessSourceMeta,
+  JoinCloudTeamInput,
   JoinHubClusterInput,
   LocalFilePreview,
   LocalRuntimeStatus,
@@ -73,8 +79,11 @@ import type {
   StorageReport,
   SyncDefaultNicknameResult,
   TeamServerHealth,
+  TeamWorkspaceSnapshot,
   TopicIndexItem,
   UpdateCloudProfileInput,
+  UpdateCloudTeamInput,
+  UpdateCloudTeamMemberRoleInput,
   UpdateMilestoneInput,
   UpdateWorkOrderMetaInput,
   VerifyCloudOtpInput,
@@ -1148,4 +1157,37 @@ export const ipc = {
   revokeCloudSession: (sessionId: string) =>
     call<CloudAuthState>("cmd_revoke_cloud_session", { sessionId }),
   cloudLogout: () => call<CloudAuthState>("cmd_cloud_logout"),
+
+  // Phase 2: Real Multi-Team CRUD, Invites & Member Directory
+  cloudGetTeamSnapshot: () => call<TeamWorkspaceSnapshot>("cmd_cloud_get_team_snapshot"),
+  cloudCreateTeam: (input: CreateCloudTeamInput) =>
+    call<CloudTeam>("cmd_cloud_create_team", { input }),
+  cloudUpdateTeam: (teamId: string, input: UpdateCloudTeamInput) =>
+    call<CloudTeam>("cmd_cloud_update_team", { teamId, input }),
+  cloudDeleteTeam: (teamId: string) => call<void>("cmd_cloud_delete_team", { teamId }),
+  cloudListTeamInvites: (teamId: string) =>
+    call<CloudTeamInvite[]>("cmd_cloud_list_team_invites", { teamId }),
+  cloudCreateTeamInvite: (teamId: string, input?: CreateCloudInviteInput) =>
+    call<CloudTeamInvite>("cmd_cloud_create_team_invite", {
+      teamId,
+      input: input || {},
+    }),
+  cloudRevokeTeamInvite: (teamId: string, inviteId: string) =>
+    call<void>("cmd_cloud_revoke_team_invite", { teamId, inviteId }),
+  cloudJoinTeam: (input: JoinCloudTeamInput) =>
+    call<CloudTeam>("cmd_cloud_join_team", { input }),
+  cloudListTeamMembers: (teamId: string) =>
+    call<CloudTeamMember[]>("cmd_cloud_list_team_members", { teamId }),
+  cloudUpdateTeamMemberRole: (
+    teamId: string,
+    userId: string,
+    input: UpdateCloudTeamMemberRoleInput
+  ) =>
+    call<CloudTeamMember[]>("cmd_cloud_update_team_member_role", {
+      teamId,
+      userId,
+      input,
+    }),
+  cloudRemoveTeamMember: (teamId: string, userId: string) =>
+    call<void>("cmd_cloud_remove_team_member", { teamId, userId }),
 };

@@ -178,7 +178,7 @@ export const TeamCliAccessView: React.FC = () => {
   };
 
   return (
-    <div className="tm-stage one-view-enter" data-tour="settings-providers">
+    <div className="tm-stage one-view-enter">
       <header className="tm-page-header" data-tauri-drag-region>
         <div className="tm-page-header-left">
           <h1>{t("contacts:subNav.cli")}</h1>
@@ -222,7 +222,10 @@ export const TeamCliAccessView: React.FC = () => {
       <div className="tm-scroll">
         <div className="tm-inner">
           {/* Section 1: Cloud & Coding CLI Table */}
-          <section className="tm-section">
+          <section
+            className="tm-section"
+            data-tour={installedProviders.length > 0 ? "settings-providers" : undefined}
+          >
             <div className="tm-section-head">
               <div className="tm-section-head-left">
                 <h3>{t("contacts:team.cliCloudHeading")}</h3>
@@ -491,7 +494,10 @@ export const TeamCliAccessView: React.FC = () => {
           </section>
 
           {/* Section 3: Discoverable CLI & Generic ACP */}
-          <section className="tm-section">
+          <section
+            className="tm-section"
+            data-tour={installedProviders.length === 0 ? "settings-providers" : undefined}
+          >
             <div className="tm-section-head">
               <div className="tm-section-head-left">
                 <h3>{t("contacts:team.cliDiscoverHeading")}</h3>

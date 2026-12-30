@@ -364,6 +364,17 @@ pub fn run() {
             ipc::cloud_auth::cmd_list_cloud_sessions,
             ipc::cloud_auth::cmd_revoke_cloud_session,
             ipc::cloud_auth::cmd_cloud_logout,
+            ipc::cloud_auth::cmd_cloud_get_team_snapshot,
+            ipc::cloud_auth::cmd_cloud_create_team,
+            ipc::cloud_auth::cmd_cloud_update_team,
+            ipc::cloud_auth::cmd_cloud_delete_team,
+            ipc::cloud_auth::cmd_cloud_list_team_invites,
+            ipc::cloud_auth::cmd_cloud_create_team_invite,
+            ipc::cloud_auth::cmd_cloud_revoke_team_invite,
+            ipc::cloud_auth::cmd_cloud_join_team,
+            ipc::cloud_auth::cmd_cloud_list_team_members,
+            ipc::cloud_auth::cmd_cloud_update_team_member_role,
+            ipc::cloud_auth::cmd_cloud_remove_team_member,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

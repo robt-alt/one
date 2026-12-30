@@ -50,6 +50,7 @@ import type {
   RuntimeInteractionResponse,
   Skill,
   TeamSubView,
+  TeamWorkspaceSnapshot,
   TransportMode,
   VaultSelection,
   VaultSubTab,
@@ -175,6 +176,7 @@ export interface UiSlice {
   remoteSetupOpen: boolean;
   cloudLoginOpen: boolean;
   cloudLoginOptions: { initialServerUrl?: string; reason?: string } | null;
+  teamOnboardingOpen: boolean;
   localModeChosen: boolean;
   remoteTunnelStatus: RemoteTunnelStatus | null;
   remoteNodes: RemoteNodeInfo[];
@@ -236,6 +238,8 @@ export interface UiSlice {
   closeRemoteSetup: () => void;
   openCloudLogin: (options?: { initialServerUrl?: string; reason?: string }) => void;
   closeCloudLogin: () => void;
+  openTeamOnboarding: () => void;
+  closeTeamOnboarding: () => void;
   chooseLocalMode: () => void;
   setRemoteTunnelStatus: (status: RemoteTunnelStatus | null) => void;
   setRemoteNodes: (nodes: RemoteNodeInfo[]) => void;
@@ -270,10 +274,6 @@ export interface UiSlice {
   setAgentShareConfig: (cfg: AgentShareConfig) => void;
   addBorrowedLease: (lease: BorrowedAgentLease) => void;
   removeBorrowedLease: (leaseId: string) => void;
-  saveHumanTeam: (team: HumanTeam) => void;
-  deleteHumanTeam: (teamId: string) => void;
-  saveHumanMember: (member: HumanMember) => void;
-  deleteHumanMember: (memberId: string) => void;
   saveExternalNotifChannel: (channel: ExternalNotifChannel) => void;
   deleteExternalNotifChannel: (channelId: string) => void;
   setKnowledgeSubView: (view: "docs" | "experiences", rootWorkspaceId?: string | null) => void;
@@ -398,9 +398,13 @@ export interface PlatformSlice {
   appUpdateState: AppUpdateState | null;
   appUpdateStartedAt: number;
   cloudAuth: CloudAuthState;
+  cloudTeamsLoading: boolean;
+  cloudTeamsSynced: boolean;
+  cloudTeamsError: string | null;
 
   bootstrap: () => Promise<void>;
   setCloudAuth: (auth: CloudAuthState) => void;
+  refreshCloudTeams: () => Promise<TeamWorkspaceSnapshot | null>;
   cloudLogout: () => Promise<void>;
   refreshLocalRuntime: (force?: boolean) => Promise<void>;
   refreshAppUpdateState: () => Promise<void>;
