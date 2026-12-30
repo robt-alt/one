@@ -70,24 +70,6 @@ impl HuddleContextScope {
             && self.journal_ids.is_empty()
             && self.message_ranges.is_empty()
     }
-
-    pub fn allows_room_doc(&self, doc_id: i64) -> bool {
-        doc_id > 0 && self.room_doc_ids.contains(&doc_id)
-    }
-
-    pub fn allows_journal(&self, journal_id: &str) -> bool {
-        let jid = journal_id.trim();
-        !jid.is_empty() && self.journal_ids.iter().any(|allowed| allowed == jid)
-    }
-
-    pub fn allows_message_range(&self, start_msg_id: i64, end_msg_id: i64) -> bool {
-        if start_msg_id <= 0 || end_msg_id < start_msg_id {
-            return false;
-        }
-        self.message_ranges
-            .iter()
-            .any(|&(a, b)| start_msg_id >= a && end_msg_id <= b)
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

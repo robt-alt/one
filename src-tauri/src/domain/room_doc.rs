@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::domain::project_doc::{deserialize_double_option, normalize_doc_category};
+use crate::domain::project_doc::deserialize_double_option;
 
 pub fn normalize_room_doc_relation(raw: &str) -> &'static str {
     match raw.trim().to_ascii_lowercase().as_str() {
@@ -55,10 +55,6 @@ pub struct RoomDoc {
 }
 
 impl RoomDoc {
-    pub fn normalized_category(&self) -> &'static str {
-        normalize_doc_category(&self.category)
-    }
-
     pub fn has_unpromoted_updates(&self) -> bool {
         self.promoted_project_doc_id.is_some() && self.version > self.promoted_version
     }

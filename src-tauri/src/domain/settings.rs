@@ -36,8 +36,6 @@ fn default_work_autonomy_policy() -> String {
     "gate_start_and_deliver".to_string()
 }
 
-pub const AUTO_DISTILL_EXPERIENCE_MODES: &[&str] = &["off", "review", "auto_save"];
-
 pub fn normalize_auto_distill_experience_mode(raw: &str) -> &'static str {
     match raw.trim().to_ascii_lowercase().as_str() {
         "review" | "confirm" | "pending" => "review",

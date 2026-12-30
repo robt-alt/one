@@ -11,7 +11,7 @@ use crate::domain::provider::ProviderTurnResult;
 use crate::domain::room::Room;
 use crate::infra::providers::adapter::{ProbeContext, ProbeOutcome};
 use crate::infra::providers::cli_locator::{
-    build_augmented_path, is_windows_cmd_shim, resolve_cli, resolve_cli_for_provider,
+    build_augmented_path, is_windows_cmd_shim, resolve_cli_for_provider,
 };
 use crate::infra::providers::output_parser::{
     extract_denied_actions, extract_stream_error_diagnostic, parse_json_or_jsonl,
@@ -66,14 +66,6 @@ pub fn collect_provider_env(
     env_pairs
 }
 
-/// Probe whether a CLI executable exists on `PATH` or standard OS install directories.
-pub fn probe_cli_binary(cli_name: &str) -> ProbeOutcome {
-    match resolve_cli(cli_name) {
-        Some(path) => ProbeOutcome::ready(path.to_string_lossy().into_owned(), false, ""),
-        None => ProbeOutcome::default(),
-    }
-}
-
 /// Probe a CLI executable honoring user `binary_path` override and One-managed CLI directories.
 pub fn probe_cli_for_provider(
     provider_id: &str,
@@ -117,16 +109,6 @@ pub fn run_cli_sync_with_exe(
 
     let output = cmd.output().ok()?;
     Some(String::from_utf8_lossy(&output.stdout).into_owned())
-}
-
-/// Run a short synchronous CLI helper command (such as listing models) cross-platform.
-pub fn run_cli_sync(cli_name: &str, args: &[&str], extra_env: &[(&str, &str)]) -> Option<String> {
-    let exe = resolve_cli(cli_name)?;
-    let owned: Vec<(String, String)> = extra_env
-        .iter()
-        .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
-        .collect();
-    run_cli_sync_with_exe(&exe, args, &owned)
 }
 
 /// Resolve the effective working directory for an agent turn.

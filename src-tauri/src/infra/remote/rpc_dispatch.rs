@@ -932,11 +932,6 @@ pub async fn dispatch(
         }
 
         // Workbench / Work Orders
-        "cmd_detect_work_driver" => {
-            let cwd = req_str(&args, "cwd", "cwd")?;
-            let svc = services.work.clone();
-            to_val(run_blocking(move || Ok(svc.detect_driver(&cwd))).await?)
-        }
         "cmd_list_work_orders" => {
             let svc = services.work.clone();
             to_val(run_blocking(move || svc.list_orders()).await?)

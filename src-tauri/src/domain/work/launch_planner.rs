@@ -23,15 +23,6 @@ pub fn is_non_pipeline_role(role_key: &str) -> bool {
     matches!(role_key, "coordination" | "companion")
 }
 
-/// Returns true when the room contains at least one non-admin, pipeline-eligible worker member.
-pub fn room_has_pipeline_worker(room: &Room) -> bool {
-    let admin_id = room.admin_agent_id.trim();
-    room.members.iter().any(|m| {
-        (admin_id.is_empty() || m.agent.id != admin_id)
-            && !is_non_pipeline_role(normalize_role_key(&m.agent.title))
-    })
-}
-
 /// Default execution driver by stage role:
 /// - `research` / `planning` / `review` default to zero-copy read-only `knowledge_doc`;
 /// - mutating roles (`execution`, `creative`, `general`) leave empty so directory detection picks

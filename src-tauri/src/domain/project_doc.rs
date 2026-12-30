@@ -1,9 +1,5 @@
 use serde::{Deserialize, Deserializer, Serialize};
 
-pub const DOC_CATEGORIES: &[&str] = &["design", "contract", "decision", "experience", "note"];
-pub const DOC_CONTEXT_WEIGHTS: &[&str] = &["core", "on_demand", "excluded"];
-pub const DOC_PROPOSAL_STATUSES: &[&str] = &["pending", "accepted", "rejected"];
-
 pub fn normalize_proposal_status(raw: &str) -> &'static str {
     match raw.trim().to_ascii_lowercase().as_str() {
         "accepted" | "approved" => "accepted",

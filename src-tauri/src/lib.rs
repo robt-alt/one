@@ -326,7 +326,6 @@ pub fn run() {
             ipc::local_runtime::cmd_delete_managed_model,
             ipc::local_runtime::cmd_configure_admin,
             ipc::local_runtime::cmd_complete_admin_onboarding,
-            ipc::work::cmd_detect_work_driver,
             ipc::work::cmd_list_work_orders,
             ipc::work::cmd_get_work_order,
             ipc::work::cmd_create_work_order,

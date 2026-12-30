@@ -52,12 +52,3 @@ pub fn truncate_chars(text: &str, max_chars: usize) -> String {
 pub fn take_chars(text: &str, max_chars: usize) -> String {
     text.chars().take(max_chars).collect()
 }
-
-/// Take the last `max_chars` characters of a string safely on char boundaries.
-pub fn take_tail_chars(text: &str, max_chars: usize) -> String {
-    let total = text.chars().count();
-    if total <= max_chars {
-        return text.to_string();
-    }
-    text.chars().skip(total - max_chars).collect()
-}

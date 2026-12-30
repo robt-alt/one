@@ -37,7 +37,6 @@ import type {
   DocRevisionSummary,
   DocStructuredDiff,
   DownloadTaskState,
-  DriverDetectionInfo,
   HarnessConversation,
   HarnessPreview,
   HarnessSourceMeta,
@@ -1080,8 +1079,6 @@ export const ipc = {
   installAppUpdate: () => call<AppUpdateState>("cmd_install_app_update"),
 
   // P2 Universal Work Execution Layer
-  detectWorkDriver: (cwd: string) =>
-    call<DriverDetectionInfo>("cmd_detect_work_driver", { cwd }),
   listWorkOrders: () => call<WorkOrder[]>("cmd_list_work_orders"),
   getWorkOrder: (orderId: string) => call<WorkOrder>("cmd_get_work_order", { orderId }),
   createWorkOrder: (input: CreateWorkOrderInput) =>

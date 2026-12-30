@@ -145,8 +145,3 @@ pub fn compute_storage_categories_with_index(
     ];
     (categories, unit_index)
 }
-
-/// Compute disk usage across One's 5 logical storage buckets.
-pub fn compute_storage_categories(paths: &AppPaths) -> Vec<StorageCategoryStat> {
-    compute_storage_categories_with_index(paths).0
-}

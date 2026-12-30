@@ -51,13 +51,6 @@ pub fn register_remote_turn_dispatcher(dispatcher: Arc<dyn RemoteTurnDispatcher>
     }
 }
 
-/// Clear the global remote dispatcher (used by isolated tests).
-pub fn clear_remote_turn_dispatcher() {
-    if let Ok(mut guard) = GLOBAL_REMOTE_DISPATCHER.write() {
-        *guard = None;
-    }
-}
-
 fn current_remote_dispatcher() -> Option<Arc<dyn RemoteTurnDispatcher>> {
     GLOBAL_REMOTE_DISPATCHER
         .read()

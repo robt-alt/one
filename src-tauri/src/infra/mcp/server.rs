@@ -61,10 +61,6 @@ impl McpTurnLease {
         &self.tool_catalog
     }
 
-    pub fn has_tool(&self, name: &str) -> bool {
-        self.mount.allowed_tools.iter().any(|t| t == name)
-    }
-
     /// Peek at whether a Workbench WorkOrder or write-permission request has already been recorded
     /// during this turn without releasing the lease (used before read-only recovery retries).
     pub fn launched_work_order_id(&self) -> Option<String> {

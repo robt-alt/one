@@ -319,26 +319,6 @@ impl RoomRepo {
         Ok(total)
     }
 
-    pub fn total_unread_in_space(&self, space_id: &str) -> AppResult<i64> {
-        let sid = if space_id.trim().is_empty() {
-            DEFAULT_SPACE_ID
-        } else {
-            space_id.trim()
-        };
-        let conn = self.db.lock();
-        let total: i64 = conn.query_row(
-            r#"
-            SELECT COUNT(*)
-            FROM messages m
-            JOIN rooms r ON r.id = m.room_id
-            WHERE r.space_id = ?1 AND r.dissolved_at IS NULL AND m.sender_type = 'agent' AND m.id > r.last_read_msg_id
-            "#,
-            params![sid],
-            |r| r.get(0),
-        )?;
-        Ok(total)
-    }
-
     fn resolve_room_space_id(&self, explicit_space_id: &str, workspace_id: &str) -> String {
         let wid = workspace_id.trim();
         if !wid.is_empty() {
@@ -646,31 +626,6 @@ impl RoomRepo {
             .query_map(params![parent_room_id], |row| Self::enrich_room(&conn, row))?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
-    }
-
-    pub fn find_active_huddle_for_role(
-        &self,
-        parent_room_id: &str,
-        role_key: &str,
-    ) -> AppResult<Option<Room>> {
-        let rk = normalize_role_key(role_key);
-        let conn = self.db.lock();
-        let room = conn
-            .query_row(
-                r#"
-                SELECT * FROM rooms
-                WHERE parent_room_id = ?1
-                  AND huddle_role_key = ?2
-                  AND dissolved_at IS NULL
-                  AND huddle_status IN ('active', 'awaiting_human')
-                ORDER BY created_at DESC
-                LIMIT 1
-                "#,
-                params![parent_room_id, rk],
-                |row| Self::enrich_room(&conn, row),
-            )
-            .optional()?;
-        Ok(room)
     }
 
     /// Return the most recent child Role Huddle for `(parent_room_id, role_key)` regardless of

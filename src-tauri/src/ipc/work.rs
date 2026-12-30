@@ -3,22 +3,11 @@ use tauri::State;
 use crate::application::AppServices;
 use crate::domain::work::{
     ArtifactPreview, AskWorkOrderAgentInput, AskWorkOrderAgentResult, CreateWorkOrderInput,
-    DeliverWorkOrderInput, DriverDetectionInfo, QuickLaunchWorkOrderInput, ReworkWorkOrderInput,
+    DeliverWorkOrderInput, QuickLaunchWorkOrderInput, ReworkWorkOrderInput,
     UpdateWorkOrderMetaInput, WorkArtifact, WorkDeliveryResult, WorkOrder, WorkRosterSnapshot,
 };
 use crate::ipc::run_blocking;
 use crate::shared::error::{AppError, AppResult};
-
-#[tauri::command]
-pub async fn cmd_detect_work_driver(
-    services: State<'_, AppServices>,
-    cwd: String,
-) -> AppResult<DriverDetectionInfo> {
-    let svc = services.work.clone();
-    tokio::task::spawn_blocking(move || svc.detect_driver(&cwd))
-        .await
-        .map_err(|e| AppError::internal(e.to_string()))
-}
 
 #[tauri::command]
 pub async fn cmd_list_work_orders(services: State<'_, AppServices>) -> AppResult<Vec<WorkOrder>> {

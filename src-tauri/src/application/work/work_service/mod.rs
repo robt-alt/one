@@ -36,10 +36,9 @@ use crate::domain::work::planner::{
     sanitize_relative_subdir, DynamicSpawnSpec, WorkPlanState, MAX_DYNAMIC_SPAWNS_PER_ORDER,
 };
 use crate::domain::work::{
-    AskWorkOrderAgentInput, AskWorkOrderAgentResult, CreateWorkOrderInput, DriverDetectionInfo,
-    EffectLevel, IsolationMode, ReworkWorkOrderInput, UpdateWorkOrderMetaInput, WorkOrder,
-    WorkOrderStatus, WorkRosterSnapshot, WorkStageKind, WorkStageStatus, WorkUnitStatus,
-    WritePermissionRequest,
+    AskWorkOrderAgentInput, AskWorkOrderAgentResult, CreateWorkOrderInput, EffectLevel,
+    IsolationMode, ReworkWorkOrderInput, UpdateWorkOrderMetaInput, WorkOrder, WorkOrderStatus,
+    WorkRosterSnapshot, WorkStageKind, WorkStageStatus, WorkUnitStatus, WritePermissionRequest,
 };
 use crate::infra::work::drivers::direct_action::resolve_safe_additive_subdir;
 use crate::infra::local_runtime::sidecar::BuiltinSidecarManager;
@@ -201,10 +200,6 @@ impl WorkService {
         })
     }
 
-    pub fn detect_driver(&self, cwd: &str) -> DriverDetectionInfo {
-        detect_best_driver(&PathBuf::from(cwd.trim()))
-    }
-
     pub fn list_orders(&self) -> AppResult<Vec<WorkOrder>> {
         self.work_repo.list_orders_active_space()
     }
@@ -335,14 +330,6 @@ impl WorkService {
 
     pub fn create_order(&self, input: &CreateWorkOrderInput) -> AppResult<WorkOrder> {
         self.create_order_with_subdir_hint(input, false, "")
-    }
-
-    pub fn create_order_with_launch_flag(
-        &self,
-        input: &CreateWorkOrderInput,
-        explicit_launch: bool,
-    ) -> AppResult<WorkOrder> {
-        self.create_order_with_subdir_hint(input, explicit_launch, "")
     }
 
     pub fn create_order_with_subdir_hint(

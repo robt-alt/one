@@ -104,12 +104,3 @@ pub fn warmup_cacheable_provider_catalogs(
         );
     }
 }
-
-/// Resolve UI `(model, effort)` selection into concrete arguments via the registered adapter.
-pub fn resolve_provider_model_args(provider: &str, model: &str, effort: &str) -> (String, String) {
-    let ctx = ProbeContext::default_loopback();
-    match find_adapter(provider) {
-        Some(adapter) => adapter.resolve_model_args(model, effort, &ctx),
-        None => (model.trim().to_string(), effort.trim().to_ascii_lowercase()),
-    }
-}

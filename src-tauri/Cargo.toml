@@ -39,7 +39,6 @@ hex = "0.4"
 rand = "0.10"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
-rustls-pki-types = "1"
 webpki-roots = "1"
 rusqlite = { version = "0.32", features = ["bundled", "backup"] }
 regex = "1"
@@ -52,7 +51,6 @@ base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-thiserror = "2"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
 futures-util = "0.3"
 zip = { version = "2", default-features = false, features = ["deflate"] }

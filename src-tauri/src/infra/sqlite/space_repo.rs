@@ -71,43 +71,6 @@ impl SpaceRepo {
         Ok(row)
     }
 
-    /// Resolve the owning Space ID for a given project (`workspace_id`), falling back to active space.
-    pub fn resolve_space_for_workspace(&self, workspace_id: &str) -> AppResult<String> {
-        let wid = workspace_id.trim();
-        if wid.is_empty() {
-            return Ok(self.db.active_space_id());
-        }
-        let conn = self.db.lock();
-        let found: Option<String> = conn
-            .query_row(
-                "SELECT space_id FROM workspaces WHERE id = ?1",
-                params![wid],
-                |r| r.get(0),
-            )
-            .optional()?;
-        Ok(found
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| self.db.active_space_id()))
-    }
-
-    /// Resolve the owning Space ID for a given room (`room_id`).
-    pub fn resolve_space_for_room(&self, room_id: &str) -> AppResult<Option<String>> {
-        let rid = room_id.trim();
-        if rid.is_empty() {
-            return Ok(None);
-        }
-        let conn = self.db.lock();
-        let found: Option<String> = conn
-            .query_row(
-                "SELECT space_id FROM rooms WHERE id = ?1",
-                params![rid],
-                |r| r.get(0),
-            )
-            .optional()?;
-        Ok(found.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()))
-    }
-
     /// Atomically create a new Space together with its dedicated default Project (`is_default = 1`).
     pub fn create(&self, input: &CreateSpaceInput) -> AppResult<Space> {
         let ts = now_epoch();

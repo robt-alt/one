@@ -37,9 +37,6 @@ pub const STAGE_EXTENSION_CONTAINMENT_THRESHOLD: f64 = 0.55;
 /// Sørensen–Dice threshold for equal-length follow-up continuation detection.
 pub const STAGE_EXTENSION_DICE_THRESHOLD: f64 = 0.45;
 
-/// Auto-rollover threshold for long-lived group CLI sessions (Plan 1A).
-pub const AUTO_ROLLOVER_TURN_THRESHOLD: i64 = 25;
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AgentJournal {
     pub id: String,

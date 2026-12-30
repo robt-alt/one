@@ -2,19 +2,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::domain::orchestration::prompt_templates::PromptLocale;
 
-/// Canonical universal role categories stored in `agents.title`.
-/// Keeps routing, filtering, and cross-domain teams independent of user-chosen job titles.
-pub const AGENT_ROLE_KEYS: &[&str] = &[
-    "planning",
-    "execution",
-    "review",
-    "research",
-    "creative",
-    "coordination",
-    "companion",
-    "general",
-];
-
 /// Parse an exact role enum key or its official localized label into a canonical enum key.
 pub fn parse_role_enum(raw: &str) -> Option<&'static str> {
     let trimmed = raw

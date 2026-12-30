@@ -17,13 +17,6 @@ impl PromptLocale {
             Self::ZhCn
         }
     }
-
-    pub fn as_code(self) -> &'static str {
-        match self {
-            Self::ZhCn => "zh-CN",
-            Self::EnUs => "en-US",
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

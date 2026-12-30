@@ -18,10 +18,6 @@ static WORK_DRIVERS: &[&'static dyn WorkDriver] = &[
     &KnowledgeDocDriver,
 ];
 
-pub fn all_drivers() -> &'static [&'static dyn WorkDriver] {
-    WORK_DRIVERS
-}
-
 pub fn find_driver(id: &str) -> Option<&'static dyn WorkDriver> {
     let needle = id.trim().to_ascii_lowercase();
     WORK_DRIVERS
