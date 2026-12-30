@@ -133,6 +133,12 @@ export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
         patch.projectSpaceSelectedDocId = null;
         patch.knowledgeSubView = "docs";
       }
+      if (tab === "automation") {
+        patch.activeWorkflowId = null;
+        patch.activeWorkflowRunId = null;
+        patch.workflowEditorMode = "edit";
+        patch.scheduleDrawerOpen = false;
+      }
       if (tab === "apps" && FEATURE_FLAGS.VAULT_ENABLED) {
         patch.vaultSubTab = "skills";
         patch.vaultSelection = { kind: "skills" };
@@ -144,10 +150,16 @@ export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
         s.activeProjectSpaceRootId === null &&
         s.projectSpaceSelectedDocId === null &&
         s.knowledgeSubView === "docs";
+      const alreadyAtAutomationRoot =
+        tab === "automation" &&
+        s.activeWorkflowId === null &&
+        s.activeWorkflowRunId === null &&
+        !s.scheduleDrawerOpen;
       return s.tab === tab &&
         s.mobileView === "list" &&
         (tab !== "work" || alreadyAtWorkRoot) &&
-        (tab !== "projectSpace" || alreadyAtSpaceRoot)
+        (tab !== "projectSpace" || alreadyAtSpaceRoot) &&
+        (tab !== "automation" || alreadyAtAutomationRoot)
         ? {}
         : patch;
     });

@@ -7,6 +7,7 @@
     "vault": "经验技能",
     "projectSpace": "知识库",
     "work": "任务",
+    "automation": "自动化",
     "apps": "应用",
     "settings": "设置",
     "settingsUpdateAvailable": "设置（发现新版本 {{version}}）",

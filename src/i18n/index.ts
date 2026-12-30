@@ -12,6 +12,7 @@ import zhOnboarding from "./locales/zh-CN/onboarding.json";
 import zhSettings from "./locales/zh-CN/settings.json";
 import zhWork from "./locales/zh-CN/work.json";
 import zhApps from "./locales/zh-CN/apps.json";
+import zhAutomation from "./locales/zh-CN/automation.json";
 import zhErrors from "./locales/zh-CN/errors.json";
 
 import enCommon from "./locales/en-US/common.json";
@@ -25,6 +26,7 @@ import enOnboarding from "./locales/en-US/onboarding.json";
 import enSettings from "./locales/en-US/settings.json";
 import enWork from "./locales/en-US/work.json";
 import enApps from "./locales/en-US/apps.json";
+import enAutomation from "./locales/en-US/automation.json";
 import enErrors from "./locales/en-US/errors.json";
 
 export const SUPPORTED_LOCALES = ["zh-CN", "en-US"] as const;
@@ -42,6 +44,7 @@ export const resources = {
     onboarding: zhOnboarding,
     settings: zhSettings,
     work: zhWork,
+    automation: zhAutomation,
     apps: zhApps,
     errors: zhErrors,
   },
@@ -56,6 +59,7 @@ export const resources = {
     onboarding: enOnboarding,
     settings: enSettings,
     work: enWork,
+    automation: enAutomation,
     apps: enApps,
     errors: enErrors,
   },
@@ -89,6 +93,7 @@ i18n.use(initReactI18next).init({
     "onboarding",
     "settings",
     "work",
+    "automation",
     "apps",
     "errors",
   ],

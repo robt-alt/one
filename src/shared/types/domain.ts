@@ -1,3 +1,4 @@
+export * from "@/shared/types/domain/automation";
 export * from "@/shared/types/domain/chat";
 export * from "@/shared/types/domain/events";
 export * from "@/shared/types/domain/platform";

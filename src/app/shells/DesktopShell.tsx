@@ -8,6 +8,7 @@ import { useRailHoverFlyout } from "@/app/shells/useRailHoverFlyout";
 import { useShellMetrics } from "@/app/shells/useShellMetrics";
 import { useAppStore } from "@/app/store";
 import { AppsHubView } from "@/features/apps/AppsHubView";
+import { AutomationHubView } from "@/features/automation/AutomationHubView";
 import { AccountMenuPopover } from "@/features/auth/AccountMenuPopover";
 import { SpaceSwitcherPopover } from "@/features/spaces/SpaceSwitcherPopover";
 import {
@@ -35,6 +36,7 @@ import { useResizablePane } from "@/shared/hooks/useResizablePane";
 import type { NavTab } from "@/shared/types/domain";
 import { UserAvatar } from "@/shared/ui/Avatar";
 import {
+  AlarmClockRailIcon,
   AppsRailIcon,
   ArrowLeftIcon,
   ArrowRightIcon,
@@ -67,6 +69,16 @@ export const DesktopShell: React.FC = () => {
   const localFileDockHistory = useAppStore((s) => s.localFileDockHistory);
   const activeWorkOrderId = useAppStore((s) => s.activeWorkOrderId);
   const searchQuery = useAppStore((s) => s.searchQuery);
+  const workflowRuns = useAppStore((s) => s.workflowRuns);
+  const scheduleRules = useAppStore((s) => s.scheduleRules);
+
+  const automationAttentionCount = useMemo(
+    () =>
+      workflowRuns.filter(
+        (r) => r.status === "awaiting_confirm" || r.status === "interrupted"
+      ).length + scheduleRules.filter((r) => r.lastRunStatus === "missed_sleep").length,
+    [workflowRuns, scheduleRules]
+  );
 
   const setTab = useAppStore((s) => s.setTab);
   const setSearchQuery = useAppStore((s) => s.setSearchQuery);
@@ -368,7 +380,29 @@ export const DesktopShell: React.FC = () => {
           )}
         </button>
 
-        {/* 5. Apps (apps) */}
+        {/* 5. Automation (Workflows & Schedules) */}
+        <button
+          type="button"
+          className={`rail-btn ${tab === "automation" ? "active" : ""} ${
+            flyout.hoveredTab === "automation" ? "is-flyout-open" : ""
+          }`}
+          title={
+            automationAttentionCount > 0
+              ? `${t("common:nav.automation")} (${automationAttentionCount})`
+              : t("common:nav.automation")
+          }
+          aria-label={t("common:nav.automation")}
+          onMouseEnter={() => flyout.openForTab("automation")}
+          onMouseLeave={flyout.scheduleClose}
+          onClick={() => handleRailClick("automation")}
+        >
+          <AlarmClockRailIcon size={18} />
+          {automationAttentionCount > 0 && (
+            <span className="rail-status-dot" aria-hidden="true" />
+          )}
+        </button>
+
+        {/* 6. Apps (apps) */}
         <button
           type="button"
           className={`rail-btn ${tab === "apps" ? "active" : ""} ${
@@ -577,6 +611,7 @@ export const DesktopShell: React.FC = () => {
         {FEATURE_FLAGS.VAULT_ENABLED && tab === "vault" && <VaultView />}
         {tab === "projectSpace" && <KnowledgeHubView />}
         {tab === "work" && <WorkHubView />}
+        {tab === "automation" && <AutomationHubView />}
         {tab === "apps" && <AppsHubView />}
         {tab === "settings" && <PlatformSettingsView />}
       </main>

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAppStore } from "@/app/store";
 import type { AppsMode, SettingsNavId, TasksViewMode } from "@/app/store/types";
 import { useGlobalShortcut } from "@/shared/hooks/useGlobalShortcut";
-import type { NavTab, TeamSubView } from "@/shared/types/domain";
+import type { AutomationSubView, NavTab, TeamSubView } from "@/shared/types/domain";
 
 export interface NavLocation {
   tab: NavTab;
@@ -18,6 +18,9 @@ export interface NavLocation {
   projectSpaceSelectedDocId: number | null;
   settingsNav: SettingsNavId;
   appsMode: AppsMode;
+  automationSubView: AutomationSubView;
+  activeWorkflowId: string | null;
+  activeWorkflowRunId: string | null;
 }
 
 const MAX_HISTORY_ENTRIES = 50;
@@ -39,6 +42,10 @@ function locationKey(loc: NavLocation): string {
       return `contacts:${loc.teamSubView}:${loc.activeAgentId ?? "none"}`;
     case "settings":
       return `settings:${loc.settingsNav}`;
+    case "automation":
+      if (loc.activeWorkflowRunId) return `automation:run:${loc.activeWorkflowRunId}`;
+      if (loc.activeWorkflowId) return `automation:wf:${loc.activeWorkflowId}`;
+      return `automation:${loc.automationSubView}`;
     case "apps":
       return `apps:${loc.appsMode}`;
     default:
@@ -72,6 +79,9 @@ export function useNavigationHistory() {
   const projectSpaceSelectedDocId = useAppStore((s) => s.projectSpaceSelectedDocId);
   const settingsNav = useAppStore((s) => s.settingsNav);
   const appsMode = useAppStore((s) => s.appsMode);
+  const automationSubView = useAppStore((s) => s.automationSubView);
+  const activeWorkflowId = useAppStore((s) => s.activeWorkflowId);
+  const activeWorkflowRunId = useAppStore((s) => s.activeWorkflowRunId);
 
   const currentLoc = useMemo<NavLocation>(
     () => ({
@@ -88,6 +98,9 @@ export function useNavigationHistory() {
       projectSpaceSelectedDocId,
       settingsNav,
       appsMode,
+      automationSubView,
+      activeWorkflowId,
+      activeWorkflowRunId,
     }),
     [
       tab,
@@ -103,6 +116,9 @@ export function useNavigationHistory() {
       projectSpaceSelectedDocId,
       settingsNav,
       appsMode,
+      automationSubView,
+      activeWorkflowId,
+      activeWorkflowRunId,
     ]
   );
 
@@ -224,6 +240,28 @@ export function useNavigationHistory() {
       pendingRestoreKeyRef.current = locationKey(resolved);
       state.setTab("settings");
       state.setSettingsNav(resolved.settingsNav);
+      return;
+    }
+
+    if (resolved.tab === "automation") {
+      if (
+        resolved.activeWorkflowRunId &&
+        state.workflowRuns.some((r) => r.id === resolved.activeWorkflowRunId)
+      ) {
+        pendingRestoreKeyRef.current = locationKey(resolved);
+        state.openWorkflowRun(resolved.activeWorkflowRunId);
+      } else if (
+        resolved.activeWorkflowId &&
+        state.workflows.some((w) => w.id === resolved.activeWorkflowId)
+      ) {
+        pendingRestoreKeyRef.current = locationKey(resolved);
+        state.openWorkflowEditor(resolved.activeWorkflowId);
+      } else {
+        resolved.activeWorkflowId = null;
+        resolved.activeWorkflowRunId = null;
+        pendingRestoreKeyRef.current = locationKey(resolved);
+        state.setAutomationSubView(resolved.automationSubView);
+      }
       return;
     }
 

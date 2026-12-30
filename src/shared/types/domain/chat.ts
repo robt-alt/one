@@ -6,6 +6,7 @@ export type NavTab =
   | "vault"
   | "projectSpace"
   | "work"
+  | "automation"
   | "apps"
   | "settings";
 export type VaultSubTab = "memories" | "skills";

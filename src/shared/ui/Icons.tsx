@@ -358,3 +358,65 @@ export const BranchIcon: React.FC<IconProps> = ({ size = 14, className }) => (
     <path d="M6 8.5v7M6 12h9.5" />
   </svg>
 );
+
+export const AlarmClockRailIcon: React.FC<IconProps> = ({ size = 18, className }) => (
+  <svg viewBox="0 0 24 24" width={size} height={size} className={className} fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <circle cx="12" cy="13" r="8" />
+    <path d="M12 9v4l2.5 1.8" />
+    <path d="M5 3 2 6" />
+    <path d="m22 6-3-3" />
+    <path d="M6.38 18.7 4 21" />
+    <path d="M17.64 18.67 20 21" />
+  </svg>
+);
+
+export const WorkflowFlowIcon: React.FC<IconProps> = ({ size = 14, className }) => (
+  <svg viewBox="0 0 24 24" width={size} height={size} className={className} fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <circle cx="5.5" cy="12" r="2.5" />
+    <circle cx="18.5" cy="6.5" r="2.5" />
+    <circle cx="18.5" cy="17.5" r="2.5" />
+    <path d="M8 12h4.5m0 0V6.5H16m-3.5 5.5v5.5H16" />
+  </svg>
+);
+
+export const SplitForkIcon: React.FC<IconProps> = ({ size = 14, className }) => (
+  <svg viewBox="0 0 24 24" width={size} height={size} className={className} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M12 4v6" />
+    <path d="M5.5 10h13" />
+    <path d="M5.5 10v10" />
+    <path d="M18.5 10v10" />
+  </svg>
+);
+
+export const PlayTriangleIcon: React.FC<IconProps> = ({ size = 11, className }) => (
+  <svg viewBox="0 0 16 16" width={size} height={size} className={className} fill="currentColor" aria-hidden="true">
+    <path d="M4 2.8v10.4L13 8 4 2.8z" />
+  </svg>
+);
+
+export const GripDotsIcon: React.FC<IconProps> = ({ size = 12, className }) => (
+  <svg viewBox="0 0 12 16" width={size} height={size} className={className} fill="currentColor" aria-hidden="true">
+    <circle cx="3.5" cy="3" r="1.25" />
+    <circle cx="8.5" cy="3" r="1.25" />
+    <circle cx="3.5" cy="8" r="1.25" />
+    <circle cx="8.5" cy="8" r="1.25" />
+    <circle cx="3.5" cy="13" r="1.25" />
+    <circle cx="8.5" cy="13" r="1.25" />
+  </svg>
+);
+
+export const CloseXIcon: React.FC<IconProps> = ({ size = 14, className }) => (
+  <svg viewBox="0 0 24 24" width={size} height={size} className={className} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <line x1="18" y1="6" x2="6" y2="18" />
+    <line x1="6" y1="6" x2="18" y2="18" />
+  </svg>
+);
+
+export const PlugToolIcon: React.FC<IconProps> = ({ size = 14, className }) => (
+  <svg viewBox="0 0 24 24" width={size} height={size} className={className} fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M12 22v-5" />
+    <path d="M9 8V2" />
+    <path d="M15 8V2" />
+    <path d="M18 8v4a6 6 0 0 1-12 0V8z" />
+  </svg>
+);

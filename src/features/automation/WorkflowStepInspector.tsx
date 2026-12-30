@@ -1,0 +1,470 @@
+import type React from "react";
+import { useTranslation } from "react-i18next";
+import { useAppStore } from "@/app/store";
+import {
+  flattenStepRefs,
+  makeId,
+} from "@/features/automation/automationHelpers";
+import type {
+  PartialRunSelection,
+  WorkflowBranchRoute,
+  WorkflowDefinition,
+  WorkflowEditorMode,
+  WorkflowStep,
+} from "@/shared/types/domain";
+import { CheckIcon, FileTextIcon } from "@/shared/ui/Icons";
+import { ToggleSwitch } from "@/shared/ui/ToggleSwitch";
+
+interface WorkflowStepInspectorProps {
+  workflow: WorkflowDefinition;
+  selectedStep: WorkflowStep | null;
+  selectedDisplayCode: string;
+  editorMode: WorkflowEditorMode;
+  partialSelection: PartialRunSelection;
+  onChangePartialSelection: (patch: Partial<PartialRunSelection>) => void;
+  onDeletedStep: () => void;
+}
+
+/**
+ * Borderless Apple-Settings-style right inspector for `08-B / 08-D / 08-E`:
+ * - Edit mode: plain-language step fields, AI Semantic / Fixed Rule branch config, and schedule toggles.
+ * - Partial test-run mode: Start/End scope summary, replacement input file, and safety guarantees.
+ */
+export const WorkflowStepInspector: React.FC<WorkflowStepInspectorProps> = ({
+  workflow,
+  selectedStep,
+  selectedDisplayCode,
+  editorMode,
+  partialSelection,
+  onChangePartialSelection,
+  onDeletedStep,
+}) => {
+  const { t } = useTranslation(["automation", "common"]);
+  const updateWorkflow = useAppStore((s) => s.updateWorkflow);
+  const updateWorkflowStep = useAppStore((s) => s.updateWorkflowStep);
+  const removeWorkflowStep = useAppStore((s) => s.removeWorkflowStep);
+  const settings = useAppStore((s) => s.settings);
+
+  const activeProviderLabel =
+    settings.default_admin_provider === "codex"
+      ? "Codex / GPT"
+      : settings.default_admin_provider === "claude"
+        ? "Claude Code"
+        : "Claude";
+
+  if (editorMode === "partial_run") {
+    const flat = flattenStepRefs(workflow.steps);
+    const startRef = flat.find((r) => r.step.id === partialSelection.startStepId) || flat[0];
+    const endRef =
+      flat.find((r) => r.step.id === partialSelection.endStepId) || flat[flat.length - 1];
+    const startIdx = startRef ? flat.indexOf(startRef) : 0;
+
+    return (
+      <aside className="auto-inspector">
+        <div className="auto-inspector-head">
+          <h2>{t("automation:editor.partial.panelTitle")}</h2>
+          <p>{t("automation:editor.partial.panelSub")}</p>
+        </div>
+
+        <div className="auto-kv-list">
+          <div className="auto-kv-row">
+            <span className="auto-kv-label">{t("automation:editor.partial.startLabel")}</span>
+            <div className="auto-kv-val">
+              <strong>
+                {startRef ? `步骤 ${startRef.displayCode} · ${startRef.step.title}` : "—"}
+              </strong>
+            </div>
+          </div>
+          <div className="auto-kv-row">
+            <span className="auto-kv-label">{t("automation:editor.partial.endLabel")}</span>
+            <div className="auto-kv-val">
+              <strong className="is-accent">
+                {endRef ? `步骤 ${endRef.displayCode} · ${endRef.step.title}` : "—"}
+              </strong>
+            </div>
+          </div>
+        </div>
+
+        {startIdx > 0 && (
+          <>
+            <div className="auto-inspector-divider" />
+            <div className="auto-inspector-section">
+              <h3>{t("automation:editor.partial.replacementTitle")}</h3>
+              <p className="auto-inspector-hint">{t("automation:editor.partial.replacementDesc")}</p>
+              <label className="auto-file-chip">
+                <FileTextIcon size={15} className="auto-file-chip-ico" />
+                <div className="auto-file-chip-copy">
+                  <strong>{partialSelection.replacementFileName}</strong>
+                  <span>
+                    {t("automation:editor.partial.replacementHint", {
+                      size: partialSelection.replacementFileSize,
+                    })}
+                  </span>
+                </div>
+                <span className="auto-file-chip-action">
+                  {t("automation:editor.partial.replacementChange")}
+                </span>
+                <input
+                  type="file"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (!f) return;
+                    const kb = Math.max(0.1, f.size / 1024).toFixed(1);
+                    onChangePartialSelection({
+                      replacementFileName: f.name,
+                      replacementFileSize: `${kb} KB`,
+                    });
+                  }}
+                />
+              </label>
+            </div>
+          </>
+        )}
+
+        <div className="auto-inspector-divider" />
+
+        <div className="auto-inspector-section">
+          <h3>{t("automation:editor.partial.safetyTitle")}</h3>
+          <ul className="auto-safety-list">
+            <li>
+              <span className="auto-safety-check" aria-hidden="true">
+                <CheckIcon size={10} />
+              </span>
+              <span>{t("automation:editor.partial.safetyNoWrite")}</span>
+            </li>
+            <li>
+              <span className="auto-safety-check" aria-hidden="true">
+                <CheckIcon size={10} />
+              </span>
+              <span>{t("automation:editor.partial.safetySeparate")}</span>
+            </li>
+          </ul>
+        </div>
+      </aside>
+    );
+  }
+
+  if (!selectedStep) {
+    return (
+      <aside className="auto-inspector">
+        <div className="auto-inspector-head">
+          <h2>{workflow.name}</h2>
+          <p>{workflow.description}</p>
+        </div>
+      </aside>
+    );
+  }
+
+  const kindLabel = t(`automation:editor.stepTags.${selectedStep.kind}` as never);
+
+  const handleAddConditionRoute = () => {
+    if (selectedStep.kind !== "condition") return;
+    const newRoute: WorkflowBranchRoute = {
+      id: makeId("route"),
+      label: `条件 ${(selectedStep.routes?.length || 1)}`,
+      conditionText: "填写命中此分支的自然语言条件或判断规则…",
+      tone: "blue",
+      steps: [],
+    };
+    updateWorkflowStep(workflow.id, selectedStep.id, (st) => {
+      const existing = st.routes || [];
+      const nonDefault = existing.filter((r) => !r.isDefault);
+      const defaults = existing.filter((r) => r.isDefault);
+      const routes = [...nonDefault, newRoute, ...defaults];
+      return {
+        ...st,
+        subtitle: `AI 按内容自动分流 · ${routes.length} 条路线`,
+        routes,
+      };
+    });
+  };
+
+  const handleUpdateRoute = (routeId: string, patch: Partial<WorkflowBranchRoute>) => {
+    updateWorkflowStep(workflow.id, selectedStep.id, (st) => ({
+      ...st,
+      routes: (st.routes || []).map((r) => (r.id === routeId ? { ...r, ...patch } : r)),
+    }));
+  };
+
+  return (
+    <aside className="auto-inspector">
+      <div className="auto-inspector-head">
+        <input
+          type="text"
+          className="auto-inspector-title-input"
+          value={selectedStep.title}
+          aria-label={t("automation:editor.inspector.titleLabel")}
+          onChange={(e) =>
+            updateWorkflowStep(workflow.id, selectedStep.id, (st) => ({
+              ...st,
+              title: e.target.value,
+            }))
+          }
+        />
+        <p>
+          {selectedStep.kind === "condition"
+            ? t("automation:editor.inspector.branchSubtitle")
+            : t("automation:editor.inspector.stepMeta", {
+                num: selectedDisplayCode,
+                kind: kindLabel,
+              })}
+        </p>
+      </div>
+
+      {selectedStep.kind === "condition" ? (
+        <>
+          <div className="auto-inspector-section">
+            <span className="auto-field-label">{t("automation:editor.inspector.judgeModeLabel")}</span>
+            <div className="auto-segmented">
+              <button
+                type="button"
+                className={`auto-seg-btn ${
+                  (selectedStep.conditionMode || "ai_semantic") === "ai_semantic" ? "active" : ""
+                }`}
+                onClick={() =>
+                  updateWorkflowStep(workflow.id, selectedStep.id, (st) => ({
+                    ...st,
+                    conditionMode: "ai_semantic",
+                  }))
+                }
+              >
+                {t("automation:editor.inspector.judgeAi")}
+              </button>
+              <button
+                type="button"
+                className={`auto-seg-btn ${
+                  selectedStep.conditionMode === "fixed_rule" ? "active" : ""
+                }`}
+                onClick={() =>
+                  updateWorkflowStep(workflow.id, selectedStep.id, (st) => ({
+                    ...st,
+                    conditionMode: "fixed_rule",
+                  }))
+                }
+              >
+                {t("automation:editor.inspector.judgeRule")}
+              </button>
+            </div>
+          </div>
+
+          <div className="auto-inspector-section">
+            <div className="auto-section-inline-head">
+              <span className="auto-field-label">{t("automation:editor.inspector.routesLabel")}</span>
+              <button
+                type="button"
+                className="auto-accent-link"
+                onClick={handleAddConditionRoute}
+              >
+                {t("automation:editor.inspector.addBranch")}
+              </button>
+            </div>
+
+            <div className="auto-routes-editor">
+              {(selectedStep.routes || []).map((route, idx) => (
+                <div
+                  key={route.id}
+                  className={`auto-route-block ${idx > 0 ? "has-divider" : ""}`}
+                >
+                  <div className="auto-route-head">
+                    <span
+                      className={`apps-status-dot ${
+                        route.isDefault ? "is-muted" : route.tone === "amber" ? "is-warn" : "is-ok"
+                      }`}
+                      aria-hidden="true"
+                    />
+                    <input
+                      type="text"
+                      className="auto-route-label-input"
+                      value={route.label}
+                      onChange={(e) => handleUpdateRoute(route.id, { label: e.target.value })}
+                    />
+                  </div>
+
+                  {!route.isDefault && (
+                    <textarea
+                      className="auto-soft-textarea"
+                      rows={2}
+                      value={route.conditionText}
+                      onChange={(e) =>
+                        handleUpdateRoute(route.id, { conditionText: e.target.value })
+                      }
+                    />
+                  )}
+
+                  <p className="auto-route-target-hint">
+                    {route.isDefault
+                      ? t("automation:editor.inspector.routeDefaultPrefix")
+                      : t("automation:editor.inspector.routeHitPrefix")}
+                    {route.steps[0]?.title || t("automation:editor.inspector.routeEmptyTarget")}
+                  </p>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="auto-inspector-divider" />
+
+          <div className="auto-kv-list">
+            <div className="auto-kv-row">
+              <span className="auto-kv-label">{t("automation:editor.inspector.inputLabel")}</span>
+              <div className="auto-kv-val">
+                <strong>{selectedStep.inputHint || t("automation:editor.autoWireDefault")}</strong>
+                <span>{t("automation:editor.inspector.inputSub")}</span>
+              </div>
+            </div>
+            <div className="auto-kv-row">
+              <span className="auto-kv-label">{t("automation:editor.inspector.harnessLabel")}</span>
+              <div className="auto-kv-val">
+                <strong>
+                  {t("automation:editor.inspector.harnessValue", { provider: activeProviderLabel })}
+                </strong>
+                <span>{t("automation:editor.inspector.harnessSub")}</span>
+              </div>
+            </div>
+          </div>
+        </>
+      ) : (
+        <>
+          {selectedStep.kind === "tool" ? (
+            <div className="auto-inspector-section">
+              <span className="auto-field-label">
+                {t("automation:editor.inspector.toolSourceLabel")}
+              </span>
+              <input
+                type="text"
+                className="auto-soft-input"
+                value={selectedStep.toolSource || ""}
+                onChange={(e) =>
+                  updateWorkflowStep(workflow.id, selectedStep.id, (st) => ({
+                    ...st,
+                    toolSource: e.target.value,
+                    subtitle: e.target.value || st.subtitle,
+                  }))
+                }
+              />
+            </div>
+          ) : (
+            <div className="auto-inspector-section">
+              <span className="auto-field-label">
+                {selectedStep.kind === "human_confirm"
+                  ? t("automation:editor.inspector.confirmSummaryLabel")
+                  : t("automation:editor.inspector.promptLabel")}
+              </span>
+              <textarea
+                className="auto-soft-textarea"
+                rows={3}
+                value={selectedStep.prompt || selectedStep.subtitle || ""}
+                onChange={(e) =>
+                  updateWorkflowStep(workflow.id, selectedStep.id, (st) => ({
+                    ...st,
+                    prompt: e.target.value,
+                  }))
+                }
+              />
+            </div>
+          )}
+
+          <div className="auto-inspector-divider" />
+
+          <div className="auto-kv-list">
+            {selectedStep.kind === "dynamic_agent" && (
+              <div className="auto-kv-row">
+                <span className="auto-kv-label">{t("automation:editor.inspector.roleLabel")}</span>
+                <div className="auto-kv-val">
+                  <strong>{selectedStep.agentRole || "动态执行专家"}</strong>
+                  <span>
+                    {t("automation:editor.inspector.roleSub", {
+                      skills: (selectedStep.attachedSkills || ["通用规范"]).join("、"),
+                    })}
+                  </span>
+                </div>
+              </div>
+            )}
+
+            <div className="auto-kv-row">
+              <span className="auto-kv-label">{t("automation:editor.inspector.inputLabel")}</span>
+              <div className="auto-kv-val">
+                <strong>{selectedStep.inputHint || t("automation:editor.autoWireDefault")}</strong>
+                <span>{t("automation:editor.inspector.inputSub")}</span>
+              </div>
+            </div>
+
+            {selectedStep.kind === "dynamic_agent" && (
+              <div className="auto-kv-row">
+                <span className="auto-kv-label">
+                  {t("automation:editor.inspector.harnessLabel")}
+                </span>
+                <div className="auto-kv-val">
+                  <strong>
+                    {t("automation:editor.inspector.harnessValue", {
+                      provider: activeProviderLabel,
+                    })}
+                  </strong>
+                  <span>{t("automation:editor.inspector.harnessSub")}</span>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="auto-inspector-divider" />
+
+          <div className="auto-toggle-list">
+            <div className="auto-toggle-row">
+              <div>
+                <strong>
+                  {workflow.scheduleSummary
+                    ? t("automation:editor.inspector.scheduleToggleTitle", {
+                        summary: workflow.scheduleSummary,
+                      })
+                    : t("automation:editor.inspector.scheduleToggleFallback")}
+                </strong>
+                <span>{t("automation:editor.inspector.scheduleToggleSub")}</span>
+              </div>
+              <ToggleSwitch
+                checked={workflow.scheduleEnabled}
+                ariaLabel={t("automation:editor.inspector.scheduleToggleFallback")}
+                onChange={(next) =>
+                  updateWorkflow(workflow.id, (wf) => ({
+                    ...wf,
+                    scheduleEnabled: next,
+                    scheduleSummary: next ? wf.scheduleSummary || "每周五 17:00" : wf.scheduleSummary,
+                  }))
+                }
+              />
+            </div>
+
+            <div className="auto-toggle-row">
+              <div>
+                <strong>{t("automation:editor.inspector.chatCallableTitle")}</strong>
+                <span>{t("automation:editor.inspector.chatCallableSub")}</span>
+              </div>
+              <ToggleSwitch
+                checked={workflow.chatCallable}
+                ariaLabel={t("automation:editor.inspector.chatCallableTitle")}
+                onChange={(next) =>
+                  updateWorkflow(workflow.id, (wf) => ({ ...wf, chatCallable: next }))
+                }
+              />
+            </div>
+          </div>
+        </>
+      )}
+
+      {workflow.steps.length > 1 && (
+        <div className="auto-inspector-danger-foot">
+          <button
+            type="button"
+            className="apps-link-btn is-danger"
+            onClick={() => {
+              removeWorkflowStep(workflow.id, selectedStep.id);
+              onDeletedStep();
+            }}
+          >
+            {t("automation:editor.inspector.deleteStep")}
+          </button>
+        </div>
+      )}
+    </aside>
+  );
+};

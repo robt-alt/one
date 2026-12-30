@@ -2,6 +2,7 @@ import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
 import { AppsSideNav } from "@/features/apps/AppsSideNav";
+import { AutomationSideNav } from "@/features/automation/AutomationSideNav";
 import { TeamSideNav } from "@/features/contacts/TeamSideNav";
 import { KnowledgeSideNav } from "@/features/projectSpace/KnowledgeSideNav";
 import { SettingsSideNav } from "@/features/settings/SettingsSideNav";
@@ -34,7 +35,7 @@ export const DesktopRailFlyout: React.FC<DesktopRailFlyoutProps> = ({
   onPointerLeave,
   onClose,
 }) => {
-  const { t } = useTranslation(["common", "chat", "settings", "apps", "projectSpace"]);
+  const { t } = useTranslation(["common", "chat", "settings", "apps", "projectSpace", "automation"]);
   const appUpdateState = useAppStore((s) => s.appUpdateState);
   const searchQuery = useAppStore((s) => s.searchQuery);
 
@@ -51,6 +52,7 @@ export const DesktopRailFlyout: React.FC<DesktopRailFlyoutProps> = ({
     projectSpace: t("common:nav.projectSpace"),
     contacts: t("common:nav.contacts"),
     messages: t("common:nav.messages"),
+    automation: t("common:nav.automation"),
     apps: t("common:nav.apps"),
     settings: t("common:nav.settings"),
   };
@@ -150,6 +152,14 @@ export const DesktopRailFlyout: React.FC<DesktopRailFlyoutProps> = ({
       );
     }
 
+    if (hoveredTab === "automation") {
+      return (
+        <div className="rail-flyout-rich-wrap">
+          <AutomationSideNav onItemActivated={onClose} />
+        </div>
+      );
+    }
+
     if (hoveredTab === "settings") {
       return (
         <div className="rail-flyout-rich-wrap">
@@ -195,6 +205,8 @@ export const DesktopRailFlyout: React.FC<DesktopRailFlyoutProps> = ({
               })}
             </span>
           </span>
+        ) : hoveredTab === "automation" ? (
+          t("automation:sidebar.footerHint")
         ) : hoveredTab === "apps" ? (
           t("apps:marketplace.footerHint")
         ) : hoveredTab === "projectSpace" ? (

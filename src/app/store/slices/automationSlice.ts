@@ -1,0 +1,664 @@
+import i18n from "@/i18n";
+import type { AppSliceCreator, AutomationSlice } from "@/app/store/types";
+import {
+  applyNaturalWorkflowPrompt,
+  createDefaultStep,
+  flattenStepRefs,
+  formatScheduleTimeLabel,
+  generateWorkflowFromPrompt,
+  insertStepAtTarget,
+  makeId,
+  removeStepById,
+  reorderTrunkSteps,
+  updateStepById,
+} from "@/features/automation/automationHelpers";
+import {
+  loadSpaceAutomationState,
+  saveSpaceAutomationState,
+} from "@/features/automation/automationStorage";
+import type {
+  PartialRunSelection,
+  ScheduleRule,
+  WorkflowDefinition,
+  WorkflowRun,
+  WorkflowStep,
+  WorkflowStepKind,
+} from "@/shared/types/domain";
+import { DEFAULT_SPACE_ID } from "@/shared/types/domain";
+
+const initialSpaceState = loadSpaceAutomationState(DEFAULT_SPACE_ID);
+
+export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get) => {
+  const persistCurrent = () => {
+    const s = get();
+    saveSpaceAutomationState(s.activeSpaceId || DEFAULT_SPACE_ID, {
+      workflows: s.workflows,
+      runs: s.workflowRuns,
+      schedules: s.scheduleRules,
+      aiDrafts: s.aiWorkflowDrafts,
+      nextRunSeq: s.automationRunSeq,
+    });
+  };
+
+  return {
+    automationSubView: "workflows",
+    activeWorkflowId: null,
+    activeWorkflowRunId: null,
+    workflowEditorMode: "edit",
+    automationSearchQuery: "",
+    scheduleDrawerOpen: false,
+    editingScheduleId: null,
+    workflows: initialSpaceState.workflows,
+    workflowRuns: initialSpaceState.runs,
+    scheduleRules: initialSpaceState.schedules,
+    aiWorkflowDrafts: initialSpaceState.aiDrafts,
+    automationRunSeq: initialSpaceState.nextRunSeq,
+
+    syncAutomationForSpace: (spaceId) => {
+      const loaded = loadSpaceAutomationState(spaceId);
+      set({
+        workflows: loaded.workflows,
+        workflowRuns: loaded.runs,
+        scheduleRules: loaded.schedules,
+        aiWorkflowDrafts: loaded.aiDrafts,
+        automationRunSeq: loaded.nextRunSeq,
+        activeWorkflowId: null,
+        activeWorkflowRunId: null,
+        workflowEditorMode: "edit",
+        scheduleDrawerOpen: false,
+        editingScheduleId: null,
+      });
+    },
+
+    setAutomationSubView: (subView) =>
+      set({
+        tab: "automation",
+        automationSubView: subView,
+        activeWorkflowId: null,
+        activeWorkflowRunId: null,
+        workflowEditorMode: "edit",
+        scheduleDrawerOpen: false,
+        editingScheduleId: null,
+      }),
+
+    setAutomationSearchQuery: (query) => set({ automationSearchQuery: query }),
+
+    openWorkflowEditor: (workflowId, mode = "edit") =>
+      set({
+        tab: "automation",
+        automationSubView: "workflows",
+        activeWorkflowId: workflowId,
+        activeWorkflowRunId: null,
+        workflowEditorMode: mode,
+        scheduleDrawerOpen: false,
+      }),
+
+    closeWorkflowEditor: () =>
+      set({
+        activeWorkflowId: null,
+        workflowEditorMode: "edit",
+      }),
+
+    setWorkflowEditorMode: (mode) => set({ workflowEditorMode: mode }),
+
+    openWorkflowRun: (runId) =>
+      set({
+        tab: "automation",
+        activeWorkflowRunId: runId,
+        activeWorkflowId: null,
+        workflowEditorMode: "edit",
+        scheduleDrawerOpen: false,
+      }),
+
+    closeWorkflowRun: () => set({ activeWorkflowRunId: null }),
+
+    openScheduleDrawer: (scheduleId = null) =>
+      set({
+        tab: "automation",
+        automationSubView: "schedules",
+        activeWorkflowId: null,
+        activeWorkflowRunId: null,
+        scheduleDrawerOpen: true,
+        editingScheduleId: scheduleId,
+      }),
+
+    closeScheduleDrawer: () =>
+      set({
+        scheduleDrawerOpen: false,
+        editingScheduleId: null,
+      }),
+
+    createWorkflowFromInput: ({ mode, name, description, prompt }) => {
+      const spaceId = get().activeSpaceId || DEFAULT_SPACE_ID;
+      const wf: WorkflowDefinition =
+        mode === "chat"
+          ? generateWorkflowFromPrompt(spaceId, prompt || description || "", name)
+          : {
+              id: makeId("wf"),
+              spaceId,
+              name: name?.trim() || "未命名工作流",
+              description: description?.trim() || "按步骤顺序推进，AI 自动衔接上下游数据。",
+              icon: "flow",
+              tag: "手动 / 对话",
+              version: 1,
+              scheduleEnabled: false,
+              chatCallable: true,
+              harnessPolicy: "follow_global",
+              steps: [createDefaultStep("tool"), createDefaultStep("dynamic_agent")],
+              lastRunSummary: "尚未运行",
+              lastRunTone: "muted",
+              updatedAt: Date.now(),
+            };
+
+      set((s) => ({
+        workflows: [wf, ...s.workflows],
+        tab: "automation",
+        automationSubView: "workflows",
+        activeWorkflowId: wf.id,
+        activeWorkflowRunId: null,
+        workflowEditorMode: "edit",
+      }));
+      persistCurrent();
+      get().toast(i18n.t("automation:toasts.workflowCreated", { name: wf.name }));
+      return wf;
+    },
+
+    updateWorkflow: (workflowId, updater) => {
+      set((s) => ({
+        workflows: s.workflows.map((wf) =>
+          wf.id === workflowId ? { ...updater(wf), updatedAt: Date.now() } : wf
+        ),
+      }));
+      persistCurrent();
+    },
+
+    updateWorkflowStep: (workflowId, stepId, updater) => {
+      set((s) => ({
+        workflows: s.workflows.map((wf) =>
+          wf.id === workflowId
+            ? {
+                ...wf,
+                steps: updateStepById(wf.steps, stepId, updater),
+                updatedAt: Date.now(),
+              }
+            : wf
+        ),
+      }));
+      persistCurrent();
+    },
+
+    insertWorkflowStep: (workflowId, target, kind: WorkflowStepKind) => {
+      const newStep = createDefaultStep(kind);
+      set((s) => ({
+        workflows: s.workflows.map((wf) =>
+          wf.id === workflowId
+            ? {
+                ...wf,
+                version: wf.version + 1,
+                steps: insertStepAtTarget(wf.steps, target, newStep),
+                updatedAt: Date.now(),
+              }
+            : wf
+        ),
+      }));
+      persistCurrent();
+      return newStep.id;
+    },
+
+    removeWorkflowStep: (workflowId, stepId) => {
+      set((s) => ({
+        workflows: s.workflows.map((wf) =>
+          wf.id === workflowId
+            ? {
+                ...wf,
+                version: wf.version + 1,
+                steps: removeStepById(wf.steps, stepId),
+                updatedAt: Date.now(),
+              }
+            : wf
+        ),
+      }));
+      persistCurrent();
+    },
+
+    reorderWorkflowTrunk: (workflowId, fromIndex, toIndex) => {
+      set((s) => ({
+        workflows: s.workflows.map((wf) =>
+          wf.id === workflowId
+            ? {
+                ...wf,
+                version: wf.version + 1,
+                steps: reorderTrunkSteps(wf.steps, fromIndex, toIndex),
+                updatedAt: Date.now(),
+              }
+            : wf
+        ),
+      }));
+      persistCurrent();
+    },
+
+    applyNaturalEditToWorkflow: (workflowId, prompt) => {
+      let nextSelected: string | null = null;
+      set((s) => ({
+        workflows: s.workflows.map((wf) => {
+          if (wf.id !== workflowId) return wf;
+          const res = applyNaturalWorkflowPrompt(wf, prompt);
+          nextSelected = res.selectedStepId;
+          return res.workflow;
+        }),
+      }));
+      persistCurrent();
+      get().toast(i18n.t("automation:toasts.aiAdjusted"));
+      return nextSelected;
+    },
+
+    adoptAiWorkflowDraft: (draftId) => {
+      const draft = get().aiWorkflowDrafts.find((d) => d.id === draftId);
+      if (!draft) return;
+      const wf: WorkflowDefinition = {
+        id: makeId("wf"),
+        spaceId: get().activeSpaceId || DEFAULT_SPACE_ID,
+        name: draft.name,
+        description: draft.description,
+        icon: "spark",
+        tag: "AI 提炼",
+        version: 1,
+        scheduleEnabled: false,
+        chatCallable: true,
+        harnessPolicy: "follow_global",
+        steps: draft.steps,
+        lastRunSummary: "尚未运行",
+        lastRunTone: "muted",
+        updatedAt: Date.now(),
+      };
+      set((s) => ({
+        workflows: [wf, ...s.workflows],
+        aiWorkflowDrafts: s.aiWorkflowDrafts.filter((d) => d.id !== draftId),
+        activeWorkflowId: wf.id,
+        activeWorkflowRunId: null,
+        workflowEditorMode: "edit",
+      }));
+      persistCurrent();
+      get().toast(i18n.t("automation:toasts.draftAdopted", { name: wf.name }));
+    },
+
+    dismissAiWorkflowDraft: (draftId) => {
+      set((s) => ({
+        aiWorkflowDrafts: s.aiWorkflowDrafts.filter((d) => d.id !== draftId),
+      }));
+      persistCurrent();
+      get().toast(i18n.t("automation:toasts.draftDismissed"));
+    },
+
+    startWorkflowRun: (workflowId, partial?: PartialRunSelection) => {
+      const wf = get().workflows.find((w) => w.id === workflowId);
+      if (!wf) return null;
+      const runNumber = get().automationRunSeq;
+      const flat = flattenStepRefs(wf.steps);
+
+      let slice = flat;
+      let partialRangeLabel: string | undefined;
+      if (partial && partial.startStepId) {
+        const sIdx = flat.findIndex((r) => r.step.id === partial.startStepId);
+        const eIdx = partial.endStepId
+          ? flat.findIndex((r) => r.step.id === partial.endStepId)
+          : flat.length - 1;
+        if (sIdx >= 0) {
+          const endClamped = eIdx >= sIdx ? eIdx : flat.length - 1;
+          slice = flat.slice(sIdx, endClamped + 1);
+          partialRangeLabel = `${flat[sIdx].displayCode} → ${flat[endClamped].displayCode}`;
+        }
+      }
+
+      const confirmIdx = slice.findIndex((r) => r.step.kind === "human_confirm");
+      const hasConfirm = confirmIdx >= 0;
+      const confirmStep: WorkflowStep | null = hasConfirm ? slice[confirmIdx].step : null;
+
+      const stepsProgress = slice.map((ref, idx) => {
+        if (hasConfirm && idx > confirmIdx) {
+          return { stepId: ref.step.id, title: ref.step.title, status: "pending" as const };
+        }
+        if (hasConfirm && idx === confirmIdx) {
+          return {
+            stepId: ref.step.id,
+            title: ref.step.title,
+            status: "awaiting_confirm" as const,
+            meta: "等待中",
+          };
+        }
+        if (ref.step.kind === "condition") {
+          const firstRoute = ref.step.routes?.[0]?.label || "命中分支";
+          return {
+            stepId: ref.step.id,
+            title: ref.step.title,
+            status: "branch_matched" as const,
+            meta: firstRoute.slice(0, 4),
+          };
+        }
+        return {
+          stepId: ref.step.id,
+          title: ref.step.title,
+          status: "done" as const,
+          meta: ref.step.kind === "dynamic_agent" ? "12s" : "0.4s",
+        };
+      });
+
+      const run: WorkflowRun = {
+        id: makeId("run"),
+        runNumber,
+        spaceId: get().activeSpaceId || DEFAULT_SPACE_ID,
+        workflowId: wf.id,
+        workflowName: wf.name,
+        status: hasConfirm ? "awaiting_confirm" : "completed",
+        triggerLabel: partial ? "局部范围试跑" : "手动运行",
+        harnessLabel: "Claude Code",
+        isPartialTest: Boolean(partial),
+        partialRangeLabel,
+        startedAt: Date.now(),
+        updatedAt: Date.now(),
+        skippedBranchNote: slice.some((r) => r.step.kind === "condition")
+          ? "未命中已跳过：默认分支"
+          : undefined,
+        steps: stepsProgress,
+        confirmPayload:
+          hasConfirm && confirmStep
+            ? {
+                eyebrow: partial
+                  ? `局部试跑 · ${confirmStep.title}`
+                  : `步骤 ${slice[confirmIdx].displayCode} · ${confirmStep.title}`,
+                sourceNote: partial?.replacementFileName
+                  ? `基于替代材料「${partial.replacementFileName}」生成 · 不触发终点后写入`
+                  : `基于当前工作流上游产出生成 · 由 One 本地持久化现场`,
+                draftTitle: `${wf.name} · 运行 #${runNumber} 草稿`,
+                draftBody:
+                  "一、本次执行摘要\n已完成上游信息整理与校验，所有产物与检查点保存在 One 本机。\n\n二、待你确认事项\n请直接点击修改正文内容，并在下方勾选本次需要放行的后续操作。",
+                actions: (confirmStep.confirmActions || []).map((a) => ({
+                  id: a.id,
+                  label: a.label,
+                  hint: a.hint,
+                  checked: partial ? false : a.defaultChecked,
+                  external: a.external,
+                })),
+              }
+            : undefined,
+      };
+
+      set((s) => ({
+        workflowRuns: [run, ...s.workflowRuns],
+        automationRunSeq: s.automationRunSeq + 1,
+        workflows: s.workflows.map((w) =>
+          w.id === wf.id && !partial
+            ? {
+                ...w,
+                lastRunSummary: hasConfirm
+                  ? `运行 #${runNumber} 待你确认`
+                  : `刚刚 已完成`,
+                lastRunTone: hasConfirm ? "warn" : "ok",
+              }
+            : w
+        ),
+        activeWorkflowRunId: run.id,
+        activeWorkflowId: null,
+        workflowEditorMode: "edit",
+      }));
+      persistCurrent();
+      get().toast(
+        partial
+          ? i18n.t("automation:toasts.partialRunStarted", { num: runNumber })
+          : i18n.t("automation:toasts.runStarted", { num: runNumber })
+      );
+      return run.id;
+    },
+
+    resumeInterruptedRun: (runId) => {
+      const target = get().workflowRuns.find((r) => r.id === runId);
+      if (!target) return;
+      set((s) => ({
+        workflowRuns: s.workflowRuns.map((r) => {
+          if (r.id !== runId) return r;
+          const nextSteps = r.steps.map((st) => {
+            if (st.status === "interrupted") {
+              return { ...st, status: "done" as const, meta: "11s" };
+            }
+            if (st.title.includes("确认")) {
+              return { ...st, status: "awaiting_confirm" as const, meta: "等待中" };
+            }
+            if (st.title.includes("判断")) {
+              return { ...st, status: "branch_matched" as const, meta: "有风险" };
+            }
+            return st;
+          });
+          return {
+            ...r,
+            status: "awaiting_confirm",
+            updatedAt: Date.now(),
+            interruptedAtStepTitle: undefined,
+            interruptedSummary: undefined,
+            steps: nextSteps,
+            confirmPayload: r.confirmPayload || {
+              eyebrow: `断点恢复 · 运行 #${r.runNumber}`,
+              sourceNote: "已保留原步骤 1 检查点，从断点续接生成本稿",
+              draftTitle: `${r.workflowName} · 断点恢复草稿`,
+              draftBody:
+                "一、恢复状态说明\n已跳过中断前已完成的步骤，直接续接中断点并生成最新草稿。\n\n二、请核对正文后勾选后续动作放行。",
+              actions: [
+                {
+                  id: "act_resume_save",
+                  label: "保存为项目文档草稿",
+                  hint: "写入项目文档",
+                  checked: true,
+                },
+                {
+                  id: "act_resume_chat",
+                  label: "回传摘要到原对话",
+                  hint: "原会话入口",
+                  checked: true,
+                },
+              ],
+            },
+          };
+        }),
+        activeWorkflowRunId: runId,
+        activeWorkflowId: null,
+      }));
+      persistCurrent();
+      get().toast(i18n.t("automation:toasts.runResumed", { num: target.runNumber }));
+    },
+
+    discardInterruptedRun: (runId) => {
+      const target = get().workflowRuns.find((r) => r.id === runId);
+      if (!target) return;
+      set((s) => ({
+        workflowRuns: s.workflowRuns.filter((r) => r.id !== runId),
+        activeWorkflowRunId: s.activeWorkflowRunId === runId ? null : s.activeWorkflowRunId,
+      }));
+      persistCurrent();
+      get().toast(i18n.t("automation:toasts.runDiscarded", { num: target.runNumber }));
+    },
+
+    submitRunConfirmation: (runId, payload) => {
+      const target = get().workflowRuns.find((r) => r.id === runId);
+      if (!target) return;
+      const selectedCount = payload.actions.filter((a) => a.checked).length;
+      set((s) => ({
+        workflowRuns: s.workflowRuns.map((r) =>
+          r.id !== runId
+            ? r
+            : {
+                ...r,
+                status: "completed",
+                updatedAt: Date.now(),
+                steps: r.steps.map((st) =>
+                  st.status === "awaiting_confirm" || st.status === "pending"
+                    ? { ...st, status: "done", meta: "已完成" }
+                    : st
+                ),
+                confirmPayload: r.confirmPayload
+                  ? {
+                      ...r.confirmPayload,
+                      draftTitle: payload.draftTitle,
+                      draftBody: payload.draftBody,
+                      actions: payload.actions,
+                    }
+                  : undefined,
+              }
+        ),
+        workflows: s.workflows.map((w) =>
+          w.id === target.workflowId && !target.isPartialTest
+            ? { ...w, lastRunSummary: "刚刚 已完成", lastRunTone: "ok" }
+            : w
+        ),
+      }));
+      persistCurrent();
+      get().toast(i18n.t("automation:toasts.confirmSubmitted", { count: selectedCount }));
+    },
+
+    returnRunForRevision: (runId) => {
+      set((s) => ({
+        workflowRuns: s.workflowRuns.map((r) =>
+          r.id !== runId || !r.confirmPayload
+            ? r
+            : {
+                ...r,
+                updatedAt: Date.now(),
+                confirmPayload: {
+                  ...r.confirmPayload,
+                  sourceNote: "已按你的要求重新整理草稿（v2）· 点击文字可直接微调",
+                },
+              }
+        ),
+      }));
+      persistCurrent();
+      get().toast(i18n.t("automation:toasts.returnedForRevision"));
+    },
+
+    cancelWorkflowRun: (runId) => {
+      const target = get().workflowRuns.find((r) => r.id === runId);
+      if (!target) return;
+      set((s) => ({
+        workflowRuns: s.workflowRuns.map((r) =>
+          r.id === runId ? { ...r, status: "cancelled", updatedAt: Date.now() } : r
+        ),
+      }));
+      persistCurrent();
+      get().toast(i18n.t("automation:toasts.runCancelled", { num: target.runNumber }));
+    },
+
+    saveScheduleRule: (input) => {
+      const spaceId = get().activeSpaceId || DEFAULT_SPACE_ID;
+      const wf = input.workflowId
+        ? get().workflows.find((w) => w.id === input.workflowId)
+        : undefined;
+      const existing = input.id
+        ? get().scheduleRules.find((r) => r.id === input.id)
+        : undefined;
+
+      const rule: ScheduleRule = {
+        id: existing?.id || makeId("sched"),
+        spaceId,
+        enabled: true,
+        cycle: input.cycle,
+        weekdays: input.weekdays.length ? input.weekdays : [5],
+        dayOfMonth: input.dayOfMonth || 1,
+        time: input.time || "17:00",
+        actionKind: input.actionKind,
+        workflowId: input.actionKind === "workflow" ? wf?.id || input.workflowId : undefined,
+        workflowName:
+          input.actionKind === "workflow" ? wf?.name || input.workflowName || "未选工作流" : undefined,
+        instructionText:
+          input.actionKind === "chief_instruction" ? input.instructionText?.trim() : undefined,
+        taskTitle: input.actionKind === "create_task" ? input.taskTitle?.trim() : undefined,
+        taskProjectName:
+          input.actionKind === "create_task"
+            ? input.taskProjectName?.trim() || "默认项目"
+            : undefined,
+        deliveryNote: input.deliveryNote || "回传原对话与通知中心",
+        missPolicy: input.missPolicy,
+        lastRunStatus: existing?.lastRunStatus === "missed_sleep" ? "ok" : existing?.lastRunStatus || "never",
+        lastRunLabel: `下次：${formatScheduleTimeLabel(input)}`,
+        createdBy: existing?.createdBy || "manual",
+        updatedAt: Date.now(),
+      };
+
+      set((s) => ({
+        scheduleRules: existing
+          ? s.scheduleRules.map((r) => (r.id === existing.id ? rule : r))
+          : [rule, ...s.scheduleRules],
+        scheduleDrawerOpen: false,
+        editingScheduleId: null,
+      }));
+      persistCurrent();
+      get().toast(i18n.t("automation:toasts.scheduleSaved"));
+    },
+
+    toggleScheduleRule: (ruleId, enabled) => {
+      set((s) => ({
+        scheduleRules: s.scheduleRules.map((r) =>
+          r.id !== ruleId
+            ? r
+            : {
+                ...r,
+                enabled,
+                lastRunStatus: enabled
+                  ? r.lastRunStatus === "paused"
+                    ? "ok"
+                    : r.lastRunStatus
+                  : "paused",
+                lastRunLabel: enabled
+                  ? `已启用 · 下次：${formatScheduleTimeLabel(r)}`
+                  : `已暂停 · ${r.createdBy === "chat" ? "来自对话创建" : "手动暂停"}`,
+                updatedAt: Date.now(),
+              }
+        ),
+      }));
+      persistCurrent();
+    },
+
+    deleteScheduleRule: (ruleId) => {
+      set((s) => ({
+        scheduleRules: s.scheduleRules.filter((r) => r.id !== ruleId),
+        scheduleDrawerOpen: false,
+        editingScheduleId: null,
+      }));
+      persistCurrent();
+      get().toast(i18n.t("automation:toasts.scheduleDeleted"));
+    },
+
+    triggerScheduleOnce: (ruleId, isCatchUp = false) => {
+      const rule = get().scheduleRules.find((r) => r.id === ruleId);
+      if (!rule) return;
+      const label =
+        rule.actionKind === "workflow"
+          ? rule.workflowName || "工作流"
+          : rule.actionKind === "chief_instruction"
+            ? "主管定时指令"
+            : rule.taskTitle || "定时任务";
+
+      set((s) => ({
+        scheduleRules: s.scheduleRules.map((r) =>
+          r.id !== ruleId
+            ? r
+            : {
+                ...r,
+                lastRunStatus: "ok",
+                lastRunLabel: isCatchUp
+                  ? `刚刚已补跑成功 · 下次：${formatScheduleTimeLabel(r)}`
+                  : `刚刚试跑成功 · 下次：${formatScheduleTimeLabel(r)}`,
+                updatedAt: Date.now(),
+              }
+        ),
+      }));
+      persistCurrent();
+
+      if (rule.actionKind === "workflow" && rule.workflowId) {
+        get().startWorkflowRun(rule.workflowId);
+      } else {
+        get().toast(
+          isCatchUp
+            ? i18n.t("automation:toasts.scheduleCaughtUp", { name: label })
+            : i18n.t("automation:toasts.scheduleTriggered", { name: label })
+        );
+      }
+    },
+  };
+};

@@ -10,8 +10,10 @@ import type {
   Agent,
   AgentShareConfig,
   AgentSquad,
+  AiWorkflowDraft,
   AppSettings,
   AppUpdateState,
+  AutomationSubView,
   BorrowedAgentLease,
   CloudAuthState,
   ConnectionStatus,
@@ -34,6 +36,7 @@ import type {
   MilestonePrefill,
   MobilePaneView,
   NavTab,
+  PartialRunSelection,
   ProjectDoc,
   ProjectDocCategory,
   ProjectDocNodeType,
@@ -49,6 +52,10 @@ import type {
   RoomMemoryTab,
   RuntimeInteractionRequest,
   RuntimeInteractionResponse,
+  ScheduleActionKind,
+  ScheduleCycle,
+  ScheduleMissPolicy,
+  ScheduleRule,
   Skill,
   Space,
   SpaceSnapshot,
@@ -59,6 +66,12 @@ import type {
   UpdateSpaceInput,
   VaultSelection,
   VaultSubTab,
+  WorkflowDefinition,
+  WorkflowEditorMode,
+  WorkflowRun,
+  WorkflowRunConfirmAction,
+  WorkflowStep,
+  WorkflowStepKind,
   WorkOrder,
   Workspace,
 } from "@/shared/types/domain";
@@ -433,10 +446,97 @@ export interface PlatformSlice {
   refreshProviders: () => Promise<void>;
 }
 
+export interface SaveScheduleRuleInput {
+  id?: string;
+  cycle: ScheduleCycle;
+  weekdays: number[];
+  dayOfMonth: number;
+  time: string;
+  actionKind: ScheduleActionKind;
+  workflowId?: string;
+  workflowName?: string;
+  instructionText?: string;
+  taskTitle?: string;
+  taskProjectName?: string;
+  deliveryNote?: string;
+  missPolicy: ScheduleMissPolicy;
+}
+
+export interface AutomationSlice {
+  automationSubView: AutomationSubView;
+  activeWorkflowId: string | null;
+  activeWorkflowRunId: string | null;
+  workflowEditorMode: WorkflowEditorMode;
+  automationSearchQuery: string;
+  scheduleDrawerOpen: boolean;
+  editingScheduleId: string | null;
+  workflows: WorkflowDefinition[];
+  workflowRuns: WorkflowRun[];
+  scheduleRules: ScheduleRule[];
+  aiWorkflowDrafts: AiWorkflowDraft[];
+  automationRunSeq: number;
+
+  syncAutomationForSpace: (spaceId: string) => void;
+  setAutomationSubView: (subView: AutomationSubView) => void;
+  setAutomationSearchQuery: (query: string) => void;
+  openWorkflowEditor: (workflowId: string, mode?: WorkflowEditorMode) => void;
+  closeWorkflowEditor: () => void;
+  setWorkflowEditorMode: (mode: WorkflowEditorMode) => void;
+  openWorkflowRun: (runId: string) => void;
+  closeWorkflowRun: () => void;
+  openScheduleDrawer: (scheduleId?: string | null) => void;
+  closeScheduleDrawer: () => void;
+  createWorkflowFromInput: (input: {
+    mode: "chat" | "blank";
+    name?: string;
+    description?: string;
+    prompt?: string;
+  }) => WorkflowDefinition;
+  updateWorkflow: (
+    workflowId: string,
+    updater: (wf: WorkflowDefinition) => WorkflowDefinition
+  ) => void;
+  updateWorkflowStep: (
+    workflowId: string,
+    stepId: string,
+    updater: (step: WorkflowStep) => WorkflowStep
+  ) => void;
+  insertWorkflowStep: (
+    workflowId: string,
+    target:
+      | { scope: "trunk"; index: number }
+      | { scope: "route"; conditionStepId: string; routeId: string; index: number },
+    kind: WorkflowStepKind
+  ) => string;
+  removeWorkflowStep: (workflowId: string, stepId: string) => void;
+  reorderWorkflowTrunk: (workflowId: string, fromIndex: number, toIndex: number) => void;
+  applyNaturalEditToWorkflow: (workflowId: string, prompt: string) => string | null;
+  adoptAiWorkflowDraft: (draftId: string) => void;
+  dismissAiWorkflowDraft: (draftId: string) => void;
+  startWorkflowRun: (workflowId: string, partial?: PartialRunSelection) => string | null;
+  resumeInterruptedRun: (runId: string) => void;
+  discardInterruptedRun: (runId: string) => void;
+  submitRunConfirmation: (
+    runId: string,
+    payload: {
+      draftTitle: string;
+      draftBody: string;
+      actions: WorkflowRunConfirmAction[];
+    }
+  ) => void;
+  returnRunForRevision: (runId: string) => void;
+  cancelWorkflowRun: (runId: string) => void;
+  saveScheduleRule: (input: SaveScheduleRuleInput) => void;
+  toggleScheduleRule: (ruleId: string, enabled: boolean) => void;
+  deleteScheduleRule: (ruleId: string) => void;
+  triggerScheduleOnce: (ruleId: string, isCatchUp?: boolean) => void;
+}
+
 export type AppState = UiSlice &
   ChatSlice &
   ProjectSpaceSlice &
   WorkSlice &
+  AutomationSlice &
   PlatformSlice & {
     handleDomainEvent: (payload: DomainEventPayload) => Promise<void>;
   };

@@ -10,6 +10,7 @@ import {
   getSpaceMonogram,
 } from "@/features/spaces/spaceUtils";
 import { AppsHubView } from "@/features/apps/AppsHubView";
+import { AutomationHubView } from "@/features/automation/AutomationHubView";
 import { ChatView } from "@/features/chat/ChatView";
 import { RoomDocDock } from "@/features/chat/RoomDocDock";
 import { ContactDetail } from "@/features/contacts/ContactDetail";
@@ -130,7 +131,9 @@ export const MobileShell: React.FC = () => {
           ? t("common:nav.projectSpace")
           : tab === "contacts"
             ? t("common:nav.contacts")
-            : tab === "apps"
+            : tab === "automation"
+              ? t("common:nav.automation")
+              : tab === "apps"
               ? t("common:nav.apps")
               : tab === "vault"
                 ? t("common:nav.vault")
@@ -382,6 +385,12 @@ export const MobileShell: React.FC = () => {
               mobilePane={isInWorkDetail ? "detail" : "list"}
               onSelectOrderMobile={() => setMobileView("detail")}
             />
+          </div>
+        )}
+
+        {tab === "automation" && (
+          <div className="mobile-detail-pane">
+            <AutomationHubView />
           </div>
         )}
 

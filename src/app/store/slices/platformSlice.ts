@@ -167,6 +167,7 @@ export const createPlatformSlice: AppSliceCreator<PlatformSlice> = (set, get) =>
       memoryDrawerOpen: false,
       pulseDrawerOpen: false,
     }));
+    get().syncAutomationForSpace(snapshot.active_space_id || DEFAULT_SPACE_ID);
     get().syncDocumentTitle();
   },
 
@@ -394,6 +395,10 @@ export const createPlatformSlice: AppSliceCreator<PlatformSlice> = (set, get) =>
           activeAgentId: initialAgentId,
           activeModal: s.activeModal,
         }));
+
+        get().syncAutomationForSpace(
+          data.active_space_id || effectiveSettings.active_space_id || DEFAULT_SPACE_ID
+        );
 
         if (hasLegacyExistingWorkspace) {
           void ipc.completeAdminOnboarding().catch(() => {});
