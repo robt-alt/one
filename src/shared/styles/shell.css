@@ -412,12 +412,8 @@ html.platform-macos-overlay .topbar-nav-history {
   transform: scale(0.97);
 }
 
-.avatar.is-user {
-  border-radius: 999px;
-  font-weight: 600;
-}
-
-.rail-user-avatar-btn .avatar {
+.rail-user-avatar-btn .avatar,
+.rail-user-avatar-btn .avatar.sm {
   width: 28px;
   height: 28px;
   border-radius: 999px;
@@ -1436,6 +1432,14 @@ body.is-resizing-y * {
   height: 54px;
   font-size: 26px;
   border-radius: 14px;
+}
+
+/* Keep human user avatars circular across all sizes (sm / md / lg). */
+.avatar.is-user,
+.avatar.is-user.sm,
+.avatar.is-user.lg {
+  border-radius: 999px;
+  font-weight: 600;
 }
 
 .avatar-img {

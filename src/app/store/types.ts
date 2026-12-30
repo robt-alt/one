@@ -496,6 +496,8 @@ export interface AutomationSlice {
     workflowId: string,
     updater: (wf: WorkflowDefinition) => WorkflowDefinition
   ) => void;
+  publishWorkflow: (workflowId: string) => void;
+  deleteWorkflow: (workflowId: string) => void;
   updateWorkflowStep: (
     workflowId: string,
     stepId: string,
@@ -505,9 +507,35 @@ export interface AutomationSlice {
     workflowId: string,
     target:
       | { scope: "trunk"; index: number }
-      | { scope: "route"; conditionStepId: string; routeId: string; index: number },
+      | { scope: "route"; conditionStepId: string; routeId: string; index: number }
+      | { scope: "parallel_branch"; parallelStepId: string; branchId: string; index: number },
     kind: WorkflowStepKind
   ) => string;
+  splitWorkflowTrunkBranch: (
+    workflowId: string,
+    target:
+      | number
+      | { scope: "trunk"; afterIndex: number }
+      | { scope: "route"; conditionStepId: string; routeId: string; afterIndex: number }
+      | { scope: "parallel_branch"; parallelStepId: string; branchId: string; afterIndex: number },
+    kind: WorkflowStepKind,
+    forkKind?: "parallel" | "condition"
+  ) => string;
+  appendWorkflowConditionRoute: (
+    workflowId: string,
+    conditionStepId: string,
+    kind: WorkflowStepKind
+  ) => string;
+  appendWorkflowParallelLane: (
+    workflowId: string,
+    parallelStepId: string,
+    kind: WorkflowStepKind
+  ) => string;
+  convertWorkflowForkKind: (
+    workflowId: string,
+    stepId: string,
+    targetKind: "parallel" | "condition"
+  ) => void;
   removeWorkflowStep: (workflowId: string, stepId: string) => void;
   reorderWorkflowTrunk: (workflowId: string, fromIndex: number, toIndex: number) => void;
   applyNaturalEditToWorkflow: (workflowId: string, prompt: string) => string | null;

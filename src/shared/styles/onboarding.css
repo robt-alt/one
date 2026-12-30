@@ -483,9 +483,8 @@ body.tour-scroll-locked .tm-scroll {
 .tour-welcome-logo {
   width: 42px;
   height: 42px;
-  border-radius: 12px;
-  object-fit: cover;
-  box-shadow: 0 3px 10px rgba(20, 86, 240, 0.16);
+  object-fit: contain;
+  filter: drop-shadow(0 3px 8px rgba(15, 23, 42, 0.14));
   flex-shrink: 0;
 }
 

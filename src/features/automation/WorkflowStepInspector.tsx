@@ -12,7 +12,7 @@ import type {
   WorkflowEditorMode,
   WorkflowStep,
 } from "@/shared/types/domain";
-import { CheckIcon, FileTextIcon } from "@/shared/ui/Icons";
+import { CheckIcon, CloseXIcon, FileTextIcon } from "@/shared/ui/Icons";
 import { ToggleSwitch } from "@/shared/ui/ToggleSwitch";
 
 interface WorkflowStepInspectorProps {
@@ -23,6 +23,7 @@ interface WorkflowStepInspectorProps {
   partialSelection: PartialRunSelection;
   onChangePartialSelection: (patch: Partial<PartialRunSelection>) => void;
   onDeletedStep: () => void;
+  onCollapse?: () => void;
 }
 
 /**
@@ -38,11 +39,13 @@ export const WorkflowStepInspector: React.FC<WorkflowStepInspectorProps> = ({
   partialSelection,
   onChangePartialSelection,
   onDeletedStep,
+  onCollapse,
 }) => {
   const { t } = useTranslation(["automation", "common"]);
   const updateWorkflow = useAppStore((s) => s.updateWorkflow);
   const updateWorkflowStep = useAppStore((s) => s.updateWorkflowStep);
   const removeWorkflowStep = useAppStore((s) => s.removeWorkflowStep);
+  const convertWorkflowForkKind = useAppStore((s) => s.convertWorkflowForkKind);
   const settings = useAppStore((s) => s.settings);
 
   const activeProviderLabel =
@@ -62,7 +65,20 @@ export const WorkflowStepInspector: React.FC<WorkflowStepInspectorProps> = ({
     return (
       <aside className="auto-inspector">
         <div className="auto-inspector-head">
-          <h2>{t("automation:editor.partial.panelTitle")}</h2>
+          <div className="auto-inspector-head-row">
+            <h2>{t("automation:editor.partial.panelTitle")}</h2>
+            {onCollapse && (
+              <button
+                type="button"
+                className="auto-inspector-close-btn"
+                title={t("automation:editor.collapseInspector")}
+                aria-label={t("automation:editor.collapseInspector")}
+                onClick={onCollapse}
+              >
+                <CloseXIcon size={14} />
+              </button>
+            )}
+          </div>
           <p>{t("automation:editor.partial.panelSub")}</p>
         </div>
 
@@ -149,7 +165,20 @@ export const WorkflowStepInspector: React.FC<WorkflowStepInspectorProps> = ({
     return (
       <aside className="auto-inspector">
         <div className="auto-inspector-head">
-          <h2>{workflow.name}</h2>
+          <div className="auto-inspector-head-row">
+            <h2>{workflow.name}</h2>
+            {onCollapse && (
+              <button
+                type="button"
+                className="auto-inspector-close-btn"
+                title={t("automation:editor.collapseInspector")}
+                aria-label={t("automation:editor.collapseInspector")}
+                onClick={onCollapse}
+              >
+                <CloseXIcon size={14} />
+              </button>
+            )}
+          </div>
           <p>{workflow.description}</p>
         </div>
       </aside>
@@ -187,30 +216,96 @@ export const WorkflowStepInspector: React.FC<WorkflowStepInspectorProps> = ({
     }));
   };
 
+  const handleAddParallelLane = () => {
+    if (selectedStep.kind !== "parallel") return;
+    updateWorkflowStep(workflow.id, selectedStep.id, (st) => {
+      const existing = st.parallelBranches || [];
+      const next = [
+        ...existing,
+        {
+          id: makeId("par"),
+          label: `${t("automation:editor.wire.parallelLanePrefix")} ${existing.length + 1}`,
+          steps: [],
+        },
+      ];
+      return {
+        ...st,
+        subtitle: `同时执行 ${next.length} 条路线，完成后自动汇总`,
+        parallelBranches: next,
+      };
+    });
+  };
+
+  const handleUpdateParallelLaneLabel = (laneId: string, label: string) => {
+    updateWorkflowStep(workflow.id, selectedStep.id, (st) => ({
+      ...st,
+      parallelBranches: (st.parallelBranches || []).map((l) =>
+        l.id === laneId ? { ...l, label } : l
+      ),
+    }));
+  };
+
   return (
     <aside className="auto-inspector">
       <div className="auto-inspector-head">
-        <input
-          type="text"
-          className="auto-inspector-title-input"
-          value={selectedStep.title}
-          aria-label={t("automation:editor.inspector.titleLabel")}
-          onChange={(e) =>
-            updateWorkflowStep(workflow.id, selectedStep.id, (st) => ({
-              ...st,
-              title: e.target.value,
-            }))
-          }
-        />
+        <div className="auto-inspector-head-row">
+          <input
+            type="text"
+            className="auto-inspector-title-input"
+            value={selectedStep.title}
+            aria-label={t("automation:editor.inspector.titleLabel")}
+            onChange={(e) =>
+              updateWorkflowStep(workflow.id, selectedStep.id, (st) => ({
+                ...st,
+                title: e.target.value,
+              }))
+            }
+          />
+          {onCollapse && (
+            <button
+              type="button"
+              className="auto-inspector-close-btn"
+              title={t("automation:editor.collapseInspector")}
+              aria-label={t("automation:editor.collapseInspector")}
+              onClick={onCollapse}
+            >
+              <CloseXIcon size={14} />
+            </button>
+          )}
+        </div>
         <p>
           {selectedStep.kind === "condition"
             ? t("automation:editor.inspector.branchSubtitle")
-            : t("automation:editor.inspector.stepMeta", {
-                num: selectedDisplayCode,
-                kind: kindLabel,
-              })}
+            : selectedStep.kind === "parallel"
+              ? t("automation:editor.inspector.parallelSubtitle")
+              : t("automation:editor.inspector.stepMeta", {
+                  num: selectedDisplayCode,
+                  kind: kindLabel,
+                })}
         </p>
       </div>
+
+      {(selectedStep.kind === "condition" || selectedStep.kind === "parallel") && (
+        <div className="auto-inspector-section">
+          <span className="auto-field-label">{t("automation:editor.inspector.forkModeLabel")}</span>
+          <div className="auto-segmented">
+            <button
+              type="button"
+              className={`auto-seg-btn ${selectedStep.kind === "parallel" ? "active" : ""}`}
+              onClick={() => convertWorkflowForkKind(workflow.id, selectedStep.id, "parallel")}
+            >
+              {t("automation:editor.inspector.forkModeParallel")}
+            </button>
+            <button
+              type="button"
+              className={`auto-seg-btn ${selectedStep.kind === "condition" ? "active" : ""}`}
+              onClick={() => convertWorkflowForkKind(workflow.id, selectedStep.id, "condition")}
+            >
+              {t("automation:editor.inspector.forkModeCondition")}
+            </button>
+          </div>
+        </div>
+      )}
 
       {selectedStep.kind === "condition" ? (
         <>
@@ -320,6 +415,60 @@ export const WorkflowStepInspector: React.FC<WorkflowStepInspectorProps> = ({
                   {t("automation:editor.inspector.harnessValue", { provider: activeProviderLabel })}
                 </strong>
                 <span>{t("automation:editor.inspector.harnessSub")}</span>
+              </div>
+            </div>
+          </div>
+        </>
+      ) : selectedStep.kind === "parallel" ? (
+        <>
+          <div className="auto-inspector-section">
+            <div className="auto-section-inline-head">
+              <span className="auto-field-label">
+                {t("automation:editor.inspector.parallelLanesLabel")}
+              </span>
+              <button
+                type="button"
+                className="auto-accent-link"
+                onClick={handleAddParallelLane}
+              >
+                {t("automation:editor.inspector.addParallelLane")}
+              </button>
+            </div>
+
+            <div className="auto-routes-editor">
+              {(selectedStep.parallelBranches || []).map((lane, idx) => (
+                <div
+                  key={lane.id}
+                  className={`auto-route-block ${idx > 0 ? "has-divider" : ""}`}
+                >
+                  <div className="auto-route-head">
+                    <span className="apps-status-dot is-ok" aria-hidden="true" />
+                    <input
+                      type="text"
+                      className="auto-route-label-input"
+                      value={lane.label}
+                      onChange={(e) => handleUpdateParallelLaneLabel(lane.id, e.target.value)}
+                    />
+                  </div>
+                  <p className="auto-route-target-hint">
+                    {lane.steps[0]?.title || t("automation:editor.inspector.routeEmptyTarget")}
+                  </p>
+                </div>
+              ))}
+            </div>
+            <p className="auto-inspector-hint">
+              {t("automation:editor.inspector.parallelLaneHint")}
+            </p>
+          </div>
+
+          <div className="auto-inspector-divider" />
+
+          <div className="auto-kv-list">
+            <div className="auto-kv-row">
+              <span className="auto-kv-label">{t("automation:editor.inspector.inputLabel")}</span>
+              <div className="auto-kv-val">
+                <strong>{selectedStep.inputHint || t("automation:editor.autoWireDefault")}</strong>
+                <span>{t("automation:editor.inspector.inputSub")}</span>
               </div>
             </div>
           </div>

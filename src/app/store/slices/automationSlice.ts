@@ -1,7 +1,10 @@
 import i18n from "@/i18n";
 import type { AppSliceCreator, AutomationSlice } from "@/app/store/types";
 import {
+  appendLaneToParallel,
+  appendRouteToCondition,
   applyNaturalWorkflowPrompt,
+  convertForkStepKind,
   createDefaultStep,
   flattenStepRefs,
   formatScheduleTimeLabel,
@@ -10,6 +13,7 @@ import {
   makeId,
   removeStepById,
   reorderTrunkSteps,
+  splitSequenceIntoBranch,
   updateStepById,
 } from "@/features/automation/automationHelpers";
 import {
@@ -139,7 +143,8 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
               name: name?.trim() || "未命名工作流",
               description: description?.trim() || "按步骤顺序推进，AI 自动衔接上下游数据。",
               icon: "flow",
-              tag: "手动 / 对话",
+              tag: "草稿",
+              lifecycle: "draft",
               version: 1,
               scheduleEnabled: false,
               chatCallable: true,
@@ -170,6 +175,43 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
         ),
       }));
       persistCurrent();
+    },
+
+    publishWorkflow: (workflowId) => {
+      let publishedName = "";
+      set((s) => ({
+        workflows: s.workflows.map((wf) => {
+          if (wf.id !== workflowId) return wf;
+          publishedName = wf.name;
+          return {
+            ...wf,
+            lifecycle: "ready",
+            tag: wf.tag === "草稿" || wf.tag === "Draft" ? "手动 / 对话" : wf.tag,
+            version: wf.version + 1,
+            updatedAt: Date.now(),
+          };
+        }),
+      }));
+      persistCurrent();
+      if (publishedName) {
+        get().toast(i18n.t("automation:toasts.workflowPublished", { name: publishedName }));
+      }
+    },
+
+    deleteWorkflow: (workflowId) => {
+      let deletedName = "";
+      set((s) => {
+        const target = s.workflows.find((wf) => wf.id === workflowId);
+        if (target) deletedName = target.name;
+        return {
+          workflows: s.workflows.filter((wf) => wf.id !== workflowId),
+          activeWorkflowId: s.activeWorkflowId === workflowId ? null : s.activeWorkflowId,
+        };
+      });
+      persistCurrent();
+      if (deletedName) {
+        get().toast(i18n.t("automation:toasts.workflowDeleted", { name: deletedName }));
+      }
     },
 
     updateWorkflowStep: (workflowId, stepId, updater) => {
@@ -203,6 +245,104 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
       }));
       persistCurrent();
       return newStep.id;
+    },
+
+    splitWorkflowTrunkBranch: (
+      workflowId,
+      target,
+      kind: WorkflowStepKind,
+      forkKind: "parallel" | "condition" = "parallel"
+    ) => {
+      const normalizedTarget =
+        typeof target === "number" ? { scope: "trunk" as const, afterIndex: target } : target;
+      const newStep = createDefaultStep(kind);
+      let createdId = newStep.id;
+      set((s) => ({
+        workflows: s.workflows.map((wf) => {
+          if (wf.id !== workflowId) return wf;
+          const res = splitSequenceIntoBranch(wf.steps, normalizedTarget, newStep, forkKind, {
+            conditionTitle: i18n.t("automation:editor.wire.newBranchTitle"),
+            conditionSubtitle: i18n.t("automation:editor.wire.newBranchSub"),
+            existingRouteLabel: i18n.t("automation:editor.wire.existingRouteLabel"),
+            newRouteLabel: i18n.t("automation:editor.wire.newRouteLabel"),
+            parallelTitle: i18n.t("automation:editor.wire.newParallelTitle"),
+            parallelSubtitle: i18n.t("automation:editor.wire.newParallelSub"),
+            parallelLaneA: i18n.t("automation:editor.wire.parallelLaneA"),
+            parallelLaneB: i18n.t("automation:editor.wire.parallelLaneB"),
+          });
+          createdId = res.createdStepId;
+          return {
+            ...wf,
+            version: wf.version + 1,
+            steps: res.steps,
+            updatedAt: Date.now(),
+          };
+        }),
+      }));
+      persistCurrent();
+      return createdId;
+    },
+
+    appendWorkflowConditionRoute: (workflowId, conditionStepId, kind: WorkflowStepKind) => {
+      const newStep = createDefaultStep(kind);
+      set((s) => ({
+        workflows: s.workflows.map((wf) =>
+          wf.id === workflowId
+            ? {
+                ...wf,
+                version: wf.version + 1,
+                steps: appendRouteToCondition(
+                  wf.steps,
+                  conditionStepId,
+                  newStep,
+                  i18n.t("automation:editor.wire.newRouteLabel")
+                ),
+                updatedAt: Date.now(),
+              }
+            : wf
+        ),
+      }));
+      persistCurrent();
+      return newStep.id;
+    },
+
+    appendWorkflowParallelLane: (workflowId, parallelStepId, kind: WorkflowStepKind) => {
+      const newStep = createDefaultStep(kind);
+      set((s) => ({
+        workflows: s.workflows.map((wf) =>
+          wf.id === workflowId
+            ? {
+                ...wf,
+                version: wf.version + 1,
+                steps: appendLaneToParallel(
+                  wf.steps,
+                  parallelStepId,
+                  newStep,
+                  i18n.t("automation:editor.wire.parallelLanePrefix")
+                ),
+                updatedAt: Date.now(),
+              }
+            : wf
+        ),
+      }));
+      persistCurrent();
+      return newStep.id;
+    },
+
+    convertWorkflowForkKind: (workflowId, stepId, targetKind) => {
+      set((s) => ({
+        workflows: s.workflows.map((wf) =>
+          wf.id === workflowId
+            ? {
+                ...wf,
+                version: wf.version + 1,
+                steps: convertForkStepKind(wf.steps, stepId, targetKind),
+                updatedAt: Date.now(),
+              }
+            : wf
+        ),
+      }));
+      persistCurrent();
     },
 
     removeWorkflowStep: (workflowId, stepId) => {
@@ -390,6 +530,8 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
           w.id === wf.id && !partial
             ? {
                 ...w,
+                lifecycle: "ready",
+                tag: w.tag === "草稿" || w.tag === "Draft" ? "手动 / 对话" : w.tag,
                 lastRunSummary: hasConfirm
                   ? `运行 #${runNumber} 待你确认`
                   : `刚刚 已完成`,

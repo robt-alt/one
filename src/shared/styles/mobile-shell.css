@@ -81,9 +81,9 @@
 .remote-connect-logo {
   width: 46px;
   height: 46px;
-  border-radius: 12px;
+  object-fit: contain;
   flex-shrink: 0;
-  box-shadow: 0 3px 12px rgba(20, 86, 240, 0.16);
+  filter: drop-shadow(0 3px 10px rgba(15, 23, 42, 0.14));
 }
 
 .remote-connect-title {
@@ -252,8 +252,8 @@
 .remote-scan-brand-logo {
   width: 64px;
   height: 64px;
-  border-radius: 16px;
-  box-shadow: 0 6px 20px rgba(20, 86, 240, 0.18);
+  object-fit: contain;
+  filter: drop-shadow(0 6px 16px rgba(15, 23, 42, 0.16));
   margin-bottom: 16px;
 }
 

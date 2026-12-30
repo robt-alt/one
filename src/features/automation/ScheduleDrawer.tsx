@@ -17,7 +17,6 @@ import {
   ClockIcon,
   CloseXIcon,
   FileTextIcon,
-  SparkIcon,
 } from "@/shared/ui/Icons";
 
 interface ScheduleDrawerProps {
@@ -160,7 +159,6 @@ export const ScheduleDrawer: React.FC<ScheduleDrawerProps> = ({ existing, onClos
 
       <div className="auto-sched-drawer-body">
         <form className="auto-drawer-nl-box" onSubmit={handleApplyNl}>
-          <SparkIcon size={13.5} className="auto-nl-ico" />
           <input
             type="text"
             value={nlText}

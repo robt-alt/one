@@ -2,15 +2,16 @@ import { useMemo, useState } from "react";
 import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
-import { WorkflowCreateModal } from "@/features/automation/WorkflowCreateModal";
+import { resolveWorkflowLifecycle } from "@/features/automation/automationHelpers";
 import { WorkflowIconTile } from "@/features/automation/WorkflowIconTile";
-import { ChevronRightIcon } from "@/shared/ui/Icons";
+import type { WorkflowRun } from "@/shared/types/domain";
+import { ChevronRightIcon, TrashIcon } from "@/shared/ui/Icons";
 
-type OverviewFilterTab = "all" | "scheduled" | "recent";
+type WorkflowStatusTab = "all" | "active" | "ready" | "draft";
 
 /**
  * 08-A · Automation Workflow Overview:
- * Airy 3-column flush grid, quiet top crash-recovery "一键恢复" strip,
+ * Airy 3-column flush grid with card-level status/recovery actions
  * and bottom "从历史任务发现" AI-distilled workflow draft row.
  */
 export const WorkflowOverviewView: React.FC = () => {
@@ -23,40 +24,59 @@ export const WorkflowOverviewView: React.FC = () => {
 
   const openWorkflowEditor = useAppStore((s) => s.openWorkflowEditor);
   const openWorkflowRun = useAppStore((s) => s.openWorkflowRun);
+  const createWorkflowFromInput = useAppStore((s) => s.createWorkflowFromInput);
   const startWorkflowRun = useAppStore((s) => s.startWorkflowRun);
   const resumeInterruptedRun = useAppStore((s) => s.resumeInterruptedRun);
-  const discardInterruptedRun = useAppStore((s) => s.discardInterruptedRun);
+  const deleteWorkflow = useAppStore((s) => s.deleteWorkflow);
   const adoptAiWorkflowDraft = useAppStore((s) => s.adoptAiWorkflowDraft);
   const dismissAiWorkflowDraft = useAppStore((s) => s.dismissAiWorkflowDraft);
-  const setAutomationSubView = useAppStore((s) => s.setAutomationSubView);
 
-  const [activeTab, setActiveTab] = useState<OverviewFilterTab>("all");
-  const [createModalMode, setCreateModalMode] = useState<"chat" | "blank" | null>(null);
+  const [statusTab, setStatusTab] = useState<WorkflowStatusTab>("all");
 
   const scheduledWorkflowCount = useMemo(
     () => workflows.filter((w) => w.scheduleEnabled).length,
     [workflows]
   );
 
-  const latestInterruptedRun = useMemo(
-    () => workflowRuns.find((r) => r.status === "interrupted") || null,
-    [workflowRuns]
-  );
-
-  const pendingConfirmByWorkflow = useMemo(() => {
-    const map = new Map<string, string>();
+  const activeRunByWorkflow = useMemo(() => {
+    const map = new Map<string, WorkflowRun>();
     for (const run of workflowRuns) {
-      if (run.status === "awaiting_confirm" && !map.has(run.workflowId)) {
-        map.set(run.workflowId, run.id);
+      if (
+        (run.status === "running" ||
+          run.status === "awaiting_confirm" ||
+          run.status === "interrupted") &&
+        !map.has(run.workflowId)
+      ) {
+        map.set(run.workflowId, run);
       }
     }
     return map;
   }, [workflowRuns]);
 
+  const classifyWorkflow = (wf: (typeof workflows)[number]): Exclude<WorkflowStatusTab, "all"> => {
+    if (activeRunByWorkflow.has(wf.id)) return "active";
+    return resolveWorkflowLifecycle(wf) === "draft" ? "draft" : "ready";
+  };
+
+  const tabCounts = useMemo(() => {
+    let active = 0;
+    let ready = 0;
+    let draft = 0;
+    for (const wf of workflows) {
+      const bucket = classifyWorkflow(wf);
+      if (bucket === "active") active += 1;
+      else if (bucket === "draft") draft += 1;
+      else ready += 1;
+    }
+    return { all: workflows.length, active, ready, draft };
+  }, [workflows, activeRunByWorkflow]);
+
   const filteredWorkflows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return workflows.filter((wf) => {
-      if (activeTab === "scheduled" && !wf.scheduleEnabled) return false;
+      if (statusTab !== "all" && classifyWorkflow(wf) !== statusTab) {
+        return false;
+      }
       if (!q) return true;
       return (
         wf.name.toLowerCase().includes(q) ||
@@ -64,7 +84,7 @@ export const WorkflowOverviewView: React.FC = () => {
         wf.tag.toLowerCase().includes(q)
       );
     });
-  }, [workflows, activeTab, searchQuery]);
+  }, [workflows, statusTab, activeRunByWorkflow, searchQuery]);
 
   const enabledScheduleCount = useMemo(
     () => scheduleRules.filter((r) => r.enabled).length,
@@ -89,15 +109,8 @@ export const WorkflowOverviewView: React.FC = () => {
           <div className="auto-header-actions">
             <button
               type="button"
-              className="btn"
-              onClick={() => setCreateModalMode("chat")}
-            >
-              {t("automation:overview.createByChat")}
-            </button>
-            <button
-              type="button"
               className="btn btn-primary"
-              onClick={() => setCreateModalMode("blank")}
+              onClick={() => createWorkflowFromInput({ mode: "blank" })}
             >
               {t("automation:overview.createNew")}
             </button>
@@ -107,78 +120,103 @@ export const WorkflowOverviewView: React.FC = () => {
         <nav className="apps-underline-tabs" aria-label={t("automation:overview.title")}>
           <button
             type="button"
-            className={`apps-tab-btn ${activeTab === "all" ? "active" : ""}`}
-            onClick={() => setActiveTab("all")}
+            className={`apps-tab-btn ${statusTab === "all" ? "active" : ""}`}
+            onClick={() => setStatusTab("all")}
           >
-            {t("automation:overview.tabs.all", { count: workflows.length })}
+            {t("automation:overview.tabs.all", { count: tabCounts.all })}
           </button>
           <button
             type="button"
-            className={`apps-tab-btn ${activeTab === "scheduled" ? "active" : ""}`}
-            onClick={() => setActiveTab("scheduled")}
+            className={`apps-tab-btn ${statusTab === "active" ? "active" : ""}`}
+            onClick={() => setStatusTab("active")}
           >
-            {t("automation:overview.tabs.scheduled", { count: enabledScheduleCount })}
+            <span>{t("automation:overview.tabs.active", { count: tabCounts.active })}</span>
+            {tabCounts.active > 0 && (
+              <span className="auto-tab-attention-dot" aria-hidden="true" />
+            )}
           </button>
           <button
             type="button"
-            className="apps-tab-btn"
-            onClick={() => setAutomationSubView("runs")}
+            className={`apps-tab-btn ${statusTab === "ready" ? "active" : ""}`}
+            onClick={() => setStatusTab("ready")}
           >
-            {t("automation:overview.tabs.recent")}
+            {t("automation:overview.tabs.ready", { count: tabCounts.ready })}
+          </button>
+          <button
+            type="button"
+            className={`apps-tab-btn ${statusTab === "draft" ? "active" : ""}`}
+            onClick={() => setStatusTab("draft")}
+          >
+            {t("automation:overview.tabs.draft", { count: tabCounts.draft })}
           </button>
         </nav>
-
-        {latestInterruptedRun && (
-          <div className="auto-recovery-bar" role="status">
-            <span className="apps-status-dot is-warn" aria-hidden="true" />
-            <span className="auto-recovery-text">
-              {t("automation:overview.recoveryMessage", {
-                name: latestInterruptedRun.workflowName,
-                step: latestInterruptedRun.interruptedAtStepTitle || "步骤 2",
-              })}
-            </span>
-            <div className="auto-recovery-actions">
-              <button
-                type="button"
-                className="auto-ghost-link"
-                onClick={() => discardInterruptedRun(latestInterruptedRun.id)}
-              >
-                {t("automation:overview.recoveryDiscard")}
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                onClick={() => resumeInterruptedRun(latestInterruptedRun.id)}
-              >
-                {t("automation:overview.recoveryResume")}
-              </button>
-            </div>
-          </div>
-        )}
 
         {filteredWorkflows.length > 0 ? (
           <section className="auto-workflow-grid">
             {filteredWorkflows.map((wf) => {
-              const pendingRunId = pendingConfirmByWorkflow.get(wf.id);
-              const isHighlight = Boolean(pendingRunId) || wf.lastRunTone === "warn";
+              const activeRun = activeRunByWorkflow.get(wf.id) || null;
+              const isDraft = !activeRun && resolveWorkflowLifecycle(wf) === "draft";
+              const isConfirm = activeRun?.status === "awaiting_confirm";
+              const isInterrupted = activeRun?.status === "interrupted";
+              const isRunning = activeRun?.status === "running";
+              const isHighlight = isConfirm || isInterrupted;
+
               const dotTone = isHighlight
                 ? "is-warn"
-                : wf.lastRunTone === "ok"
+                : isRunning || (!isDraft && wf.lastRunTone === "ok")
                   ? "is-ok"
                   : "is-muted";
+
+              const statusLabel = isConfirm
+                ? wf.lastRunSummary || t("automation:overview.actionConfirm")
+                : isInterrupted
+                  ? t("automation:overview.cardInterrupted", {
+                      step: activeRun.interruptedAtStepTitle || "步骤 2",
+                    })
+                  : isRunning
+                    ? t("automation:overview.cardRunning")
+                    : isDraft
+                      ? t("automation:overview.cardDraftStatus")
+                      : wf.lastRunSummary || t("automation:overview.actionRun");
+
+              const actionLabel = isConfirm
+                ? t("automation:overview.actionConfirm")
+                : isInterrupted
+                  ? t("automation:overview.recoveryResume")
+                  : isRunning
+                    ? t("automation:overview.actionViewRun")
+                    : isDraft
+                      ? t("automation:overview.actionEdit")
+                      : t("automation:overview.actionRun");
 
               return (
                 <article
                   key={wf.id}
-                  className={`auto-wf-card ${isHighlight ? "is-highlight" : ""}`}
+                  className={`auto-wf-card ${isHighlight ? "is-highlight" : ""} ${
+                    isDraft ? "is-draft" : ""
+                  }`}
                   onClick={() => openWorkflowEditor(wf.id)}
                 >
                   <div className="auto-wf-card-head">
                     <WorkflowIconTile kind={wf.icon} />
                     <div className="auto-wf-card-titles">
                       <h3>{wf.name}</h3>
-                      <span className="auto-wf-tag">{wf.tag}</span>
+                      <span className="auto-wf-tag">
+                        {isDraft ? t("automation:overview.draftBadge") : wf.tag}
+                      </span>
                     </div>
+                    <button
+                      type="button"
+                      className="auto-wf-delete-btn"
+                      title={t("automation:overview.deleteWorkflow")}
+                      aria-label={t("automation:overview.deleteWorkflow")}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        deleteWorkflow(wf.id);
+                      }}
+                    >
+                      <TrashIcon size={13} />
+                    </button>
                   </div>
 
                   <p className="auto-wf-card-desc">{wf.description}</p>
@@ -186,7 +224,7 @@ export const WorkflowOverviewView: React.FC = () => {
                   <div className="auto-wf-card-foot">
                     <span className={`auto-wf-status ${isHighlight ? "is-warn" : ""}`}>
                       <span className={`apps-status-dot ${dotTone}`} aria-hidden="true" />
-                      <span>{wf.lastRunSummary || t("automation:overview.tabs.recent")}</span>
+                      <span>{statusLabel}</span>
                     </span>
 
                     <button
@@ -194,18 +232,18 @@ export const WorkflowOverviewView: React.FC = () => {
                       className={`auto-wf-action-btn ${isHighlight ? "is-emphasis" : ""}`}
                       onClick={(e) => {
                         e.stopPropagation();
-                        if (pendingRunId) {
-                          openWorkflowRun(pendingRunId);
+                        if (isConfirm || isRunning) {
+                          openWorkflowRun(activeRun.id);
+                        } else if (isInterrupted) {
+                          resumeInterruptedRun(activeRun.id);
+                        } else if (isDraft) {
+                          openWorkflowEditor(wf.id);
                         } else {
                           startWorkflowRun(wf.id);
                         }
                       }}
                     >
-                      <span>
-                        {pendingRunId
-                          ? t("automation:overview.actionConfirm")
-                          : t("automation:overview.actionRun")}
-                      </span>
+                      <span>{actionLabel}</span>
                       <ChevronRightIcon size={12} />
                     </button>
                   </div>
@@ -220,9 +258,9 @@ export const WorkflowOverviewView: React.FC = () => {
             <button
               type="button"
               className="btn btn-sm"
-              onClick={() => setCreateModalMode("chat")}
+              onClick={() => createWorkflowFromInput({ mode: "blank" })}
             >
-              {t("automation:overview.createByChat")}
+              {t("automation:overview.createNew")}
             </button>
           </div>
         )}
@@ -269,13 +307,6 @@ export const WorkflowOverviewView: React.FC = () => {
 
         <footer className="auto-overview-footnote">{t("automation:overview.footnote")}</footer>
       </div>
-
-      {createModalMode && (
-        <WorkflowCreateModal
-          initialMode={createModalMode}
-          onClose={() => setCreateModalMode(null)}
-        />
-      )}
     </div>
   );
 };

@@ -2,6 +2,8 @@ export type AutomationSubView = "workflows" | "schedules" | "runs";
 
 export type WorkflowEditorMode = "edit" | "partial_run";
 
+export type WorkflowLifecycleState = "draft" | "ready";
+
 export type WorkflowStepKind =
   | "tool"
   | "dynamic_agent"
@@ -63,6 +65,8 @@ export interface WorkflowDefinition {
   description: string;
   icon: WorkflowIconKind;
   tag: string;
+  /** Lifecycle status: "draft" (new/editing) vs "ready" (published & reusable). */
+  lifecycle?: WorkflowLifecycleState;
   version: number;
   scheduleEnabled: boolean;
   scheduleSummary?: string;

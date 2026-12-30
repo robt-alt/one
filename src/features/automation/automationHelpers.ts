@@ -5,6 +5,7 @@ import type {
   ScheduleRule,
   WorkflowBranchRoute,
   WorkflowDefinition,
+  WorkflowLifecycleState,
   WorkflowRun,
   WorkflowStep,
   WorkflowStepKind,
@@ -28,6 +29,22 @@ export interface StepLocationRef {
 
 export function makeId(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+/**
+ * Resolves a workflow's lifecycle state with backward compatibility for legacy stored items
+ * that predate the explicit `lifecycle` field.
+ */
+export function resolveWorkflowLifecycle(wf: WorkflowDefinition): WorkflowLifecycleState {
+  if (wf.lifecycle === "draft" || wf.lifecycle === "ready") {
+    return wf.lifecycle;
+  }
+  const cleanName = wf.name.trim();
+  const isUnnamed = cleanName === "未命名工作流" || cleanName === "Untitled Workflow";
+  if (isUnnamed && wf.lastRunTone === "muted") {
+    return "draft";
+  }
+  return "ready";
 }
 
 export function createDefaultStep(kind: WorkflowStepKind): WorkflowStep {
@@ -165,8 +182,41 @@ export function createDefaultStep(kind: WorkflowStepKind): WorkflowStep {
   };
 }
 
+export type WorkflowInsertTarget =
+  | { scope: "trunk"; index: number }
+  | { scope: "route"; conditionStepId: string; routeId: string; index: number }
+  | { scope: "parallel_branch"; parallelStepId: string; branchId: string; index: number };
+
 export function flattenStepRefs(steps: WorkflowStep[]): StepLocationRef[] {
   const out: StepLocationRef[] = [];
+  const walkChildren = (
+    children: WorkflowStep[],
+    prefixCode: string,
+    parentBranchLabel: string,
+    routeId: string
+  ) => {
+    children.forEach((child, cIdx) => {
+      const code = `${prefixCode}${cIdx > 0 ? `.${cIdx + 1}` : ""}`;
+      out.push({
+        step: child,
+        displayCode: code,
+        parentBranchLabel,
+        routeId,
+      });
+      if (child.kind === "condition" && child.routes) {
+        child.routes.forEach((r, rIdx) => {
+          const suffix = String.fromCharCode(65 + rIdx);
+          walkChildren(r.steps, `${code}-${suffix}`, r.label, r.id);
+        });
+      } else if (child.kind === "parallel" && child.parallelBranches) {
+        child.parallelBranches.forEach((lane, lIdx) => {
+          const suffix = String.fromCharCode(65 + lIdx);
+          walkChildren(lane.steps, `${code}-${suffix}`, lane.label, lane.id);
+        });
+      }
+    });
+  };
+
   steps.forEach((step, idx) => {
     const num = String(idx + 1);
     out.push({ step, displayCode: num });
@@ -174,12 +224,44 @@ export function flattenStepRefs(steps: WorkflowStep[]): StepLocationRef[] {
       step.routes.forEach((route, rIdx) => {
         const suffix = String.fromCharCode(65 + rIdx);
         route.steps.forEach((child, cIdx) => {
+          const code = `${idx + 1 + cIdx}${suffix}`;
           out.push({
             step: child,
-            displayCode: `${idx + 1 + cIdx}${suffix}`,
+            displayCode: code,
             parentBranchLabel: route.label,
             routeId: route.id,
           });
+          if (child.kind === "condition" && child.routes) {
+            child.routes.forEach((subR, sIdx) => {
+              walkChildren(subR.steps, `${code}-${String.fromCharCode(65 + sIdx)}`, subR.label, subR.id);
+            });
+          } else if (child.kind === "parallel" && child.parallelBranches) {
+            child.parallelBranches.forEach((lane, lIdx) => {
+              walkChildren(lane.steps, `${code}-${String.fromCharCode(65 + lIdx)}`, lane.label, lane.id);
+            });
+          }
+        });
+      });
+    } else if (step.kind === "parallel" && step.parallelBranches) {
+      step.parallelBranches.forEach((lane, lIdx) => {
+        const suffix = String.fromCharCode(65 + lIdx);
+        lane.steps.forEach((child, cIdx) => {
+          const code = `${idx + 1 + cIdx}${suffix}`;
+          out.push({
+            step: child,
+            displayCode: code,
+            parentBranchLabel: lane.label,
+            routeId: lane.id,
+          });
+          if (child.kind === "condition" && child.routes) {
+            child.routes.forEach((subR, sIdx) => {
+              walkChildren(subR.steps, `${code}-${String.fromCharCode(65 + sIdx)}`, subR.label, subR.id);
+            });
+          } else if (child.kind === "parallel" && child.parallelBranches) {
+            child.parallelBranches.forEach((subL, sIdx) => {
+              walkChildren(subL.steps, `${code}-${String.fromCharCode(65 + sIdx)}`, subL.label, subL.id);
+            });
+          }
         });
       });
     }
@@ -197,6 +279,12 @@ export function findStepById(steps: WorkflowStep[], stepId: string | null): Work
         if (hit) return hit;
       }
     }
+    if (step.parallelBranches) {
+      for (const lane of step.parallelBranches) {
+        const hit = findStepById(lane.steps, stepId);
+        if (hit) return hit;
+      }
+    }
   }
   return null;
 }
@@ -210,40 +298,59 @@ export function updateStepById(
     if (step.id === stepId) {
       return updater(step);
     }
-    if (step.routes) {
-      return {
-        ...step,
-        routes: step.routes.map((route) => ({
+    let next = step;
+    if (next.routes) {
+      next = {
+        ...next,
+        routes: next.routes.map((route) => ({
           ...route,
           steps: updateStepById(route.steps, stepId, updater),
         })),
       };
     }
-    return step;
+    if (next.parallelBranches) {
+      next = {
+        ...next,
+        parallelBranches: next.parallelBranches.map((lane) => ({
+          ...lane,
+          steps: updateStepById(lane.steps, stepId, updater),
+        })),
+      };
+    }
+    return next;
   });
 }
 
 export function removeStepById(steps: WorkflowStep[], stepId: string): WorkflowStep[] {
   return steps
     .filter((s) => s.id !== stepId)
-    .map((s) =>
-      s.routes
-        ? {
-            ...s,
-            routes: s.routes.map((r) => ({
-              ...r,
-              steps: removeStepById(r.steps, stepId),
-            })),
-          }
-        : s
-    );
+    .map((s) => {
+      let next = s;
+      if (next.routes) {
+        next = {
+          ...next,
+          routes: next.routes.map((r) => ({
+            ...r,
+            steps: removeStepById(r.steps, stepId),
+          })),
+        };
+      }
+      if (next.parallelBranches) {
+        next = {
+          ...next,
+          parallelBranches: next.parallelBranches.map((lane) => ({
+            ...lane,
+            steps: removeStepById(lane.steps, stepId),
+          })),
+        };
+      }
+      return next;
+    });
 }
 
 export function insertStepAtTarget(
   steps: WorkflowStep[],
-  target:
-    | { scope: "trunk"; index: number }
-    | { scope: "route"; conditionStepId: string; routeId: string; index: number },
+  target: WorkflowInsertTarget,
   newStep: WorkflowStep
 ): WorkflowStep[] {
   if (target.scope === "trunk") {
@@ -253,17 +360,54 @@ export function insertStepAtTarget(
     return next;
   }
   return steps.map((step) => {
-    if (step.id !== target.conditionStepId || !step.routes) return step;
-    return {
-      ...step,
-      routes: step.routes.map((route) => {
-        if (route.id !== target.routeId) return route;
-        const nextSteps = [...route.steps];
-        const clamped = Math.max(0, Math.min(nextSteps.length, target.index));
-        nextSteps.splice(clamped, 0, newStep);
-        return { ...route, steps: nextSteps };
-      }),
-    };
+    if (target.scope === "route" && step.id === target.conditionStepId && step.routes) {
+      return {
+        ...step,
+        routes: step.routes.map((route) => {
+          if (route.id !== target.routeId) return route;
+          const nextSteps = [...route.steps];
+          const clamped = Math.max(0, Math.min(nextSteps.length, target.index));
+          nextSteps.splice(clamped, 0, newStep);
+          return { ...route, steps: nextSteps };
+        }),
+      };
+    }
+    if (
+      target.scope === "parallel_branch" &&
+      step.id === target.parallelStepId &&
+      step.parallelBranches
+    ) {
+      return {
+        ...step,
+        parallelBranches: step.parallelBranches.map((lane) => {
+          if (lane.id !== target.branchId) return lane;
+          const nextSteps = [...lane.steps];
+          const clamped = Math.max(0, Math.min(nextSteps.length, target.index));
+          nextSteps.splice(clamped, 0, newStep);
+          return { ...lane, steps: nextSteps };
+        }),
+      };
+    }
+    let next = step;
+    if (next.routes) {
+      next = {
+        ...next,
+        routes: next.routes.map((r) => ({
+          ...r,
+          steps: insertStepAtTarget(r.steps, target, newStep),
+        })),
+      };
+    }
+    if (next.parallelBranches) {
+      next = {
+        ...next,
+        parallelBranches: next.parallelBranches.map((l) => ({
+          ...l,
+          steps: insertStepAtTarget(l.steps, target, newStep),
+        })),
+      };
+    }
+    return next;
   });
 }
 
@@ -285,6 +429,286 @@ export function reorderTrunkSteps(
   const [moved] = next.splice(fromIndex, 1);
   next.splice(toIndex, 0, moved);
   return next;
+}
+
+/**
+ * Splits a trunk workflow at `afterIndex` into either a parallel fork (default when pulling sideways
+ * from a normal step) or a conditional branch fork, preserving all existing downstream steps intact.
+ */
+export function splitTrunkIntoBranch(
+  steps: WorkflowStep[],
+  afterIndex: number,
+  newStep: WorkflowStep,
+  forkKind: "parallel" | "condition" = "parallel",
+  labels?: {
+    conditionTitle?: string;
+    conditionSubtitle?: string;
+    existingRouteLabel?: string;
+    newRouteLabel?: string;
+    parallelTitle?: string;
+    parallelSubtitle?: string;
+    parallelLaneA?: string;
+    parallelLaneB?: string;
+  }
+): { steps: WorkflowStep[]; createdStepId: string } {
+  const splitPos = Math.max(0, Math.min(steps.length - 1, afterIndex)) + 1;
+  const prefix = steps.slice(0, splitPos);
+  const existingTail = steps.slice(splitPos);
+
+  if (
+    existingTail.length === 0 ||
+    (forkKind === "condition" && newStep.kind === "condition") ||
+    (forkKind === "parallel" && newStep.kind === "parallel")
+  ) {
+    return {
+      steps: [...prefix, newStep, ...existingTail],
+      createdStepId: newStep.id,
+    };
+  }
+
+  if (forkKind === "parallel") {
+    const parallelNode: WorkflowStep = {
+      id: makeId("step"),
+      kind: "parallel",
+      title: labels?.parallelTitle || "并行推进多路任务",
+      subtitle: labels?.parallelSubtitle || "同时执行 2 条路线，完成后自动汇总",
+      inputHint: "AI 自动分发并汇总多路产出",
+      parallelBranches: [
+        {
+          id: makeId("par"),
+          label: labels?.parallelLaneA || "并行路线 1",
+          steps: existingTail,
+        },
+        {
+          id: makeId("par"),
+          label: labels?.parallelLaneB || "并行路线 2",
+          steps: [newStep],
+        },
+      ],
+    };
+    return {
+      steps: [...prefix, parallelNode],
+      createdStepId: newStep.id,
+    };
+  }
+
+  const branchNode: WorkflowStep = {
+    id: makeId("step"),
+    kind: "condition",
+    title: labels?.conditionTitle || "判断分支条件",
+    subtitle: labels?.conditionSubtitle || "按内容或规则自动走向不同路线",
+    conditionMode: "ai_semantic",
+    inputHint: "根据上一步结果分流",
+    routes: [
+      {
+        id: makeId("route"),
+        label: labels?.existingRouteLabel || "原有路线（默认）",
+        conditionText: "常规情况继续原有后续步骤",
+        isDefault: true,
+        tone: "neutral",
+        steps: existingTail,
+      },
+      {
+        id: makeId("route"),
+        label: labels?.newRouteLabel || "新分支路线",
+        conditionText: "满足分支条件时执行此路线",
+        tone: "amber",
+        steps: [newStep],
+      },
+    ],
+  };
+
+  return {
+    steps: [...prefix, branchNode],
+    createdStepId: newStep.id,
+  };
+}
+
+export type WorkflowSplitTarget =
+  | { scope: "trunk"; afterIndex: number }
+  | { scope: "route"; conditionStepId: string; routeId: string; afterIndex: number }
+  | { scope: "parallel_branch"; parallelStepId: string; branchId: string; afterIndex: number };
+
+/**
+ * Splits ANY step sequence (trunk, condition route, or parallel lane) at `afterIndex`
+ * into a parallel or conditional fork while preserving all existing downstream steps.
+ */
+export function splitSequenceIntoBranch(
+  steps: WorkflowStep[],
+  target: WorkflowSplitTarget,
+  newStep: WorkflowStep,
+  forkKind: "parallel" | "condition" = "parallel",
+  labels?: Parameters<typeof splitTrunkIntoBranch>[4]
+): { steps: WorkflowStep[]; createdStepId: string } {
+  if (target.scope === "trunk") {
+    return splitTrunkIntoBranch(steps, target.afterIndex, newStep, forkKind, labels);
+  }
+  let createdStepId = newStep.id;
+  const walk = (list: WorkflowStep[]): WorkflowStep[] =>
+    list.map((step) => {
+      if (target.scope === "route" && step.id === target.conditionStepId && step.routes) {
+        return {
+          ...step,
+          routes: step.routes.map((route) => {
+            if (route.id !== target.routeId) return route;
+            const res = splitTrunkIntoBranch(
+              route.steps,
+              target.afterIndex,
+              newStep,
+              forkKind,
+              labels
+            );
+            createdStepId = res.createdStepId;
+            return { ...route, steps: res.steps };
+          }),
+        };
+      }
+      if (
+        target.scope === "parallel_branch" &&
+        step.id === target.parallelStepId &&
+        step.parallelBranches
+      ) {
+        return {
+          ...step,
+          parallelBranches: step.parallelBranches.map((lane) => {
+            if (lane.id !== target.branchId) return lane;
+            const res = splitTrunkIntoBranch(
+              lane.steps,
+              target.afterIndex,
+              newStep,
+              forkKind,
+              labels
+            );
+            createdStepId = res.createdStepId;
+            return { ...lane, steps: res.steps };
+          }),
+        };
+      }
+      let next = step;
+      if (next.routes) {
+        next = {
+          ...next,
+          routes: next.routes.map((r) => ({ ...r, steps: walk(r.steps) })),
+        };
+      }
+      if (next.parallelBranches) {
+        next = {
+          ...next,
+          parallelBranches: next.parallelBranches.map((l) => ({ ...l, steps: walk(l.steps) })),
+        };
+      }
+      return next;
+    });
+
+  return { steps: walk(steps), createdStepId };
+}
+
+/**
+ * Appends a new branch route containing `newStep` onto an existing condition node (supports nesting).
+ */
+export function appendRouteToCondition(
+  steps: WorkflowStep[],
+  conditionStepId: string,
+  newStep: WorkflowStep,
+  routeLabel?: string
+): WorkflowStep[] {
+  return updateStepById(steps, conditionStepId, (step) => {
+    if (step.kind !== "condition") return step;
+    const existingRoutes = step.routes || [];
+    const nextRoute: WorkflowBranchRoute = {
+      id: makeId("route"),
+      label: routeLabel || `分支路线 ${existingRoutes.length + 1}`,
+      conditionText: "满足新增分支条件时执行",
+      tone: existingRoutes.length % 2 === 0 ? "amber" : "neutral",
+      steps: [newStep],
+    };
+    const routes = [...existingRoutes, nextRoute];
+    return {
+      ...step,
+      subtitle: `AI 按内容自动分流 · ${routes.length} 条路线`,
+      routes,
+    };
+  });
+}
+
+/**
+ * Appends a new parallel lane containing `newStep` onto an existing parallel node (supports nesting).
+ */
+export function appendLaneToParallel(
+  steps: WorkflowStep[],
+  parallelStepId: string,
+  newStep: WorkflowStep,
+  laneLabel?: string
+): WorkflowStep[] {
+  return updateStepById(steps, parallelStepId, (step) => {
+    if (step.kind !== "parallel") return step;
+    const existing = step.parallelBranches || [];
+    const nextIdx = existing.length + 1;
+    const nextLane = {
+      id: makeId("par"),
+      label: laneLabel ? `${laneLabel} ${nextIdx}` : `并行路线 ${nextIdx}`,
+      steps: [newStep],
+    };
+    const parallelBranches = [...existing, nextLane];
+    return {
+      ...step,
+      subtitle: `同时执行 ${parallelBranches.length} 条路线，完成后自动汇总`,
+      parallelBranches,
+    };
+  });
+}
+
+/**
+ * Converts a fork node cleanly between `parallel` and `condition` while preserving 100% of child steps.
+ */
+export function convertForkStepKind(
+  steps: WorkflowStep[],
+  stepId: string,
+  targetKind: "parallel" | "condition"
+): WorkflowStep[] {
+  return updateStepById(steps, stepId, (step) => {
+    if (step.kind === targetKind) return step;
+    if (targetKind === "condition" && step.kind === "parallel") {
+      const lanes = step.parallelBranches || [];
+      const routes: WorkflowBranchRoute[] = lanes.map((lane, idx) => ({
+        id: lane.id || makeId("route"),
+        label: lane.label || (idx === 0 ? "默认路线" : `条件路线 ${idx + 1}`),
+        conditionText: idx === 0 ? "常规情况继续此路线" : "满足条件时执行此路线",
+        isDefault: idx === 0,
+        tone: idx === 0 ? "neutral" : "amber",
+        steps: lane.steps,
+      }));
+      return {
+        ...step,
+        kind: "condition",
+        title:
+          step.title === "并行推进多路任务" ? "判断分支条件" : step.title,
+        subtitle: `AI 按内容自动分流 · ${routes.length} 条路线`,
+        conditionMode: step.conditionMode || "ai_semantic",
+        routes,
+        parallelBranches: undefined,
+      };
+    }
+    if (targetKind === "parallel" && step.kind === "condition") {
+      const routes = step.routes || [];
+      const parallelBranches = routes.map((route, idx) => ({
+        id: route.id || makeId("par"),
+        label: route.label || `并行路线 ${idx + 1}`,
+        steps: route.steps,
+      }));
+      return {
+        ...step,
+        kind: "parallel",
+        title:
+          step.title === "判断分支条件" ? "并行推进多路任务" : step.title,
+        subtitle: `同时执行 ${parallelBranches.length} 条路线，完成后自动汇总`,
+        parallelBranches,
+        routes: undefined,
+        conditionMode: undefined,
+      };
+    }
+    return step;
+  });
 }
 
 export function applyNaturalWorkflowPrompt(
