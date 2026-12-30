@@ -9,7 +9,7 @@ import {
   FolderIcon,
   ListRowsIcon,
   PlusIcon,
-  TasksCircleRailIcon,
+  TasksRailIcon,
 } from "@/shared/ui/Icons";
 import { formatTimestamp } from "@/shared/utils/formatters";
 
@@ -99,7 +99,7 @@ export const TasksSideNav: React.FC<TasksSideNavProps> = ({ onItemActivated }) =
       id: "all",
       label: t("work:board.navAllBoard"),
       count: activeBoardCount,
-      lead: <TasksCircleRailIcon size={14} />,
+      lead: <TasksRailIcon size={14} />,
     },
     {
       id: "draft",

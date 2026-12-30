@@ -32,31 +32,28 @@
         justify-content: center;
         background: #ffffff;
       }
-      .boot-pre-ring {
-        position: relative;
-        width: 96px;
-        height: 96px;
-        border-radius: 50%;
-        box-sizing: border-box;
-        border: 15px solid #eceef2;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        opacity: 0.72;
+      .boot-pre-track {
+        width: 180px;
+        height: 3px;
+        border-radius: 999px;
+        background: #eceef2;
+        overflow: hidden;
       }
-      .boot-pre-core {
-        width: 24px;
-        height: 24px;
-        border-radius: 50%;
-        background: #f2f4f7;
+      .boot-pre-fill {
+        width: 100%;
+        height: 100%;
+        border-radius: inherit;
+        background: #111318;
+        transform-origin: left center;
+        transform: scaleX(0.08);
       }
     </style>
   </head>
   <body>
     <div id="root">
       <div class="boot-pre-shell" aria-hidden="true">
-        <div class="boot-pre-ring">
-          <div class="boot-pre-core"></div>
+        <div class="boot-pre-track">
+          <div class="boot-pre-fill"></div>
         </div>
       </div>
     </div>

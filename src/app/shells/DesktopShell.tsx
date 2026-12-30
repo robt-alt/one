@@ -48,7 +48,7 @@ import {
   SettingsRailIcon,
   SidebarToggleIcon,
   SquarePenIcon,
-  TasksCircleRailIcon,
+  TasksRailIcon,
 } from "@/shared/ui/Icons";
 
 /**
@@ -104,7 +104,7 @@ export const DesktopShell: React.FC = () => {
     [spaces, activeSpaceId]
   );
   const activeSpaceName = getSpaceDisplayName(activeSpace, t("common:spaces.defaultName"));
-  const activeSpaceMonogram = getSpaceMonogram(activeSpace);
+  const activeSpaceMonogram = getSpaceMonogram(activeSpace, activeSpaceName);
   const activeSpaceColor = getSpaceBadgeColor(activeSpace);
   const otherSpacesHaveActivity = useMemo(
     () =>
@@ -309,7 +309,7 @@ export const DesktopShell: React.FC = () => {
           onMouseLeave={flyout.scheduleClose}
           onClick={() => handleRailClick("work")}
         >
-          <TasksCircleRailIcon size={18} />
+          <TasksRailIcon size={18} />
           {(activeWorkBadgeCount > 0 || pendingWorkbenchInteractions > 0) && (
             <span className="rail-status-dot" aria-hidden="true" />
           )}

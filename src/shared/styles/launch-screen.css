@@ -1,5 +1,5 @@
 /* ============================================================================
- * App Startup Launch Screen (pure white canvas + gray-to-color circular orb)
+ * App Startup Launch Screen (pure white canvas + minimalist progress bar)
  * ============================================================================ */
 
 .app-launch-screen {
@@ -12,7 +12,7 @@
   padding: 24px;
   background: #ffffff;
   opacity: 1;
-  transition: opacity 0.28s ease;
+  transition: opacity 0.24s ease;
   user-select: none;
 }
 
@@ -31,39 +31,28 @@
   width: 100%;
 }
 
-.app-launch-orb {
+.app-launch-progress-track {
   position: relative;
-  width: 96px;
-  height: 96px;
-  border-radius: 50%;
+  width: 180px;
+  height: 3px;
+  border-radius: 999px;
+  background: #eceef2;
   overflow: hidden;
-  transition: transform 0.45s cubic-bezier(0.22, 1, 0.36, 1);
-  will-change: transform;
 }
 
-.app-launch-orb.is-ready {
-  transform: scale(1.04);
-}
-
-.app-launch-orb-img {
-  position: absolute;
-  inset: 0;
+.app-launch-progress-fill {
   width: 100%;
   height: 100%;
-  object-fit: cover;
-  /* Scale 1.36 cleanly crops away the outer squircle border so only the circular orb floats on pure white */
-  transform: scale(1.36);
-  pointer-events: none;
+  border-radius: inherit;
+  background: #111318;
+  transform-origin: left center;
+  transform: scaleX(0.08);
+  will-change: transform;
+  transition: background-color 0.2s ease;
 }
 
-.app-launch-orb-img.is-gray {
-  filter: grayscale(1) brightness(1.06) contrast(0.92);
-  opacity: 0.42;
-}
-
-.app-launch-orb-img.is-color {
-  opacity: 0;
-  will-change: opacity, mask-image, -webkit-mask-image;
+.app-launch-progress-track.is-error .app-launch-progress-fill {
+  background: var(--danger);
 }
 
 .app-launch-error {

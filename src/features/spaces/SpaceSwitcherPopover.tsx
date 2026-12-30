@@ -107,7 +107,7 @@ export const SpaceSwitcherPopover: React.FC<SpaceSwitcherPopoverProps> = ({
           const isActive = sp.id === activeSpaceId;
           const summary = summaryById.get(sp.id);
           const displayName = getSpaceDisplayName(sp, t("spaces.defaultName"));
-          const monogram = getSpaceMonogram(sp);
+          const monogram = getSpaceMonogram(sp, displayName);
           const color = getSpaceBadgeColor(sp);
           const projectCount = summary?.project_count ?? 0;
           const orderCount = summary?.work_order_count ?? 0;

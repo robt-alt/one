@@ -91,14 +91,6 @@ export const BellIcon: React.FC<IconProps> = ({ size = 19, className }) => (
   </svg>
 );
 
-export const WorkRailIcon: React.FC<IconProps> = ({ size = 21 }) => (
-  <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-    <polygon points="12 2 2 7 12 12 22 7 12 2" />
-    <polyline points="2 17 12 22 22 17" />
-    <polyline points="2 12 12 17 22 12" />
-  </svg>
-);
-
 export const AtIcon: React.FC<IconProps> = ({ size = 18 }) => (
   <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
     <circle cx="12" cy="12" r="4" />
@@ -244,10 +236,10 @@ export const AppsRailIcon: React.FC<IconProps> = ({ size = 18, className }) => (
   </svg>
 );
 
-export const TasksCircleRailIcon: React.FC<IconProps> = ({ size = 18, className }) => (
-  <svg viewBox="0 0 24 24" width={size} height={size} className={className} fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <circle cx="12" cy="12" r="8.5" />
-    <circle cx="12" cy="12" r="2.8" fill="currentColor" stroke="none" />
+export const TasksRailIcon: React.FC<IconProps> = ({ size = 18, className }) => (
+  <svg viewBox="0 0 24 24" width={size} height={size} className={className} fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M21 10.656V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h12.344" />
+    <path d="m9 11 3 3L22 4" />
   </svg>
 );
 

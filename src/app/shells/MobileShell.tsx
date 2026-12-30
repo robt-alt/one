@@ -39,7 +39,7 @@ import {
   PlusIcon,
   SettingsRailIcon,
   VaultRailIcon,
-  WorkRailIcon,
+  TasksRailIcon,
 } from "@/shared/ui/Icons";
 import { formatUnreadBadge } from "@/shared/utils/formatters";
 
@@ -71,7 +71,7 @@ export const MobileShell: React.FC = () => {
     [spaces, activeSpaceId]
   );
   const activeSpaceName = getSpaceDisplayName(activeSpace, t("common:spaces.defaultName"));
-  const activeSpaceMonogram = getSpaceMonogram(activeSpace);
+  const activeSpaceMonogram = getSpaceMonogram(activeSpace, activeSpaceName);
   const activeSpaceColor = getSpaceBadgeColor(activeSpace);
 
   const setTab = useAppStore((s) => s.setTab);
@@ -468,7 +468,7 @@ export const MobileShell: React.FC = () => {
             onClick={() => setTab("work")}
           >
             <span className="mobile-nav-icon-wrap">
-              <WorkRailIcon size={21} />
+              <TasksRailIcon size={20} />
               {(activeWorkBadgeCount > 0 || pendingWorkbenchInteractions > 0) && (
                 <span
                   className={`mobile-nav-badge ${pendingWorkbenchInteractions > 0 ? "is-attention" : ""}`}

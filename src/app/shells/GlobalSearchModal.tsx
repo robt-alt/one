@@ -17,7 +17,7 @@ import {
   FileTextIcon,
   SearchIcon,
   SquarePenIcon,
-  TasksCircleRailIcon,
+  TasksRailIcon,
 } from "@/shared/ui/Icons";
 import { formatTimestamp } from "@/shared/utils/formatters";
 import { buildWorkspacePathMap } from "@/shared/utils/workspaceTree";
@@ -90,7 +90,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({ onClose })
     [spaces, activeSpaceId]
   );
   const activeSpaceName = getSpaceDisplayName(activeSpace, t("common:spaces.defaultName"));
-  const activeSpaceMonogram = getSpaceMonogram(activeSpace);
+  const activeSpaceMonogram = getSpaceMonogram(activeSpace, activeSpaceName);
   const activeSpaceColor = getSpaceBadgeColor(activeSpace);
 
   const groups = useMemo<SearchResultGroup[]>(() => {
@@ -425,7 +425,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({ onClose })
       case "room":
         return <ChatRailIcon size={14} />;
       case "work":
-        return <TasksCircleRailIcon size={14} />;
+        return <TasksRailIcon size={14} />;
       case "doc":
         return <FileTextIcon size={14} />;
       case "agent":
