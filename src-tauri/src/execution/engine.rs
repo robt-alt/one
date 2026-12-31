@@ -1,4 +1,3 @@
-use futures_util::future::join_all;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -8,8 +7,8 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use crate::execution::ports::{
-    Clock, CommitReceipt, EngineCommand, ExecutorRegistry, NodeContext, NodeKind, NodeOutcome,
-    Probe, RunWaveObserver, WorkLifecycleHooks,
+    AttemptKey, Clock, CommitReceipt, EngineCommand, ExecutorRegistry, NodeContext, NodeKind,
+    NodeOutcome, Probe, RunWaveObserver, WorkLifecycleHooks,
 };
 use crate::execution::store::{
     self, DueNodeCursor, ReportApplied, RunSnapshot, DUE_SCAN_PAGE_SIZE,
@@ -430,18 +429,23 @@ impl ExecutionEngine {
         Ok(report)
     }
 
-    /// Claim and execute all currently ready nodes for `run_id` in parallel (one dispatch wave).
-    /// Returns the number of node attempts executed in this step.
-    pub async fn step_once(&self, space_id: &str, run_id: &str) -> AppResult<usize> {
+    /// Claim all currently ready nodes for `run_id` and spawn them into `join_set` without blocking
+    /// already in-flight sibling tasks.
+    fn spawn_ready_claims(
+        &self,
+        space_id: &str,
+        run_id: &str,
+        join_set: &mut tokio::task::JoinSet<(AttemptKey, AppResult<NodeOutcome>)>,
+    ) -> AppResult<(usize, Option<(String, String)>)> {
         let Some(snap) = self.snapshot(space_id, run_id)? else {
-            return Ok(0);
+            return Ok((0, None));
         };
         if store::is_terminal_run_status(snap.run.status) || !snap.run.pause_sources.is_empty() {
-            return Ok(0);
+            return Ok((0, None));
         }
         if snap.open_waits.iter().any(|w| w.node_id.is_none()) {
             // Run-level wait (e.g. manual interruption) blocks ALL new claims (D83 rule 4)!
-            return Ok(0);
+            return Ok((0, None));
         }
 
         let ready_candidates: Vec<(String, i64, i64)> = snap
@@ -452,7 +456,7 @@ impl ExecutionEngine {
             .collect();
 
         if ready_candidates.is_empty() {
-            return Ok(0);
+            return Ok((0, Some((snap.run.source_kind, snap.run.source_id))));
         }
 
         let mut claimed = Vec::new();
@@ -481,10 +485,10 @@ impl ExecutionEngine {
         }
 
         if claimed.is_empty() {
-            return Ok(0);
+            return Ok((0, Some((snap.run.source_kind, snap.run.source_id))));
         }
 
-        let mut handles = Vec::new();
+        let mut spawned = 0usize;
         for item in claimed {
             let kind = NodeKind::from_spec(&item.node.spec);
             let Some(executor) = self.registry.get(kind) else {
@@ -527,7 +531,7 @@ impl ExecutionEngine {
 
             let active_map = self.active_cancellations.clone();
             let key = item.key.clone();
-            let handle = tokio::spawn(async move {
+            join_set.spawn(async move {
                 let res = executor.execute(ctx).await;
                 active_map
                     .lock()
@@ -535,66 +539,91 @@ impl ExecutionEngine {
                     .remove(&key.attempt_id);
                 (key, res)
             });
-            handles.push(handle);
+            spawned += 1;
         }
 
-        let executed_count = handles.len();
-        let results = join_all(handles).await;
+        Ok((spawned, Some((snap.run.source_kind, snap.run.source_id))))
+    }
+
+    fn report_joined_attempt(
+        &self,
+        space_id: &str,
+        joined: Result<(AttemptKey, AppResult<NodeOutcome>), tokio::task::JoinError>,
+        registered: &BTreeSet<NodeKind>,
+    ) -> AppResult<(Option<String>, bool)> {
+        let (key, outcome_res) = joined
+            .map_err(|e| AppError::internal(format!("node executor task panicked: {e}")))?;
+        let outcome = match outcome_res {
+            Ok(o) => o,
+            Err(app_err) => NodeOutcome::Failed(crate::execution::wire::Failure {
+                v: V1,
+                code: app_err.code,
+                detail: if app_err.detail.is_empty() {
+                    None
+                } else {
+                    Some(app_err.detail)
+                },
+                evidence_ids: Vec::new(),
+            }),
+        };
+        let is_failed = matches!(outcome, NodeOutcome::Failed(_));
+        let report_now = self.clock.unix_seconds();
+        let ev_id = uid("ev");
+        let applied = self.db.write_tx(|tx| {
+            store::report_attempt_in_tx(
+                tx,
+                space_id,
+                &key,
+                &ev_id,
+                &outcome,
+                report_now,
+                &self.boot_instance,
+                registered,
+            )
+        })?;
+        if let ReportApplied::Applied { .. } = applied {
+            Ok((Some(key.node_id), is_failed))
+        } else {
+            Ok((None, is_failed))
+        }
+    }
+
+    /// Execute one wave of ready nodes for `run_id` cleanly (claiming, starting, reporting each
+    /// completion as soon as it finishes, and notifying `wave_observer`).
+    pub async fn step_once(&self, space_id: &str, run_id: &str) -> AppResult<usize> {
+        let mut join_set = tokio::task::JoinSet::new();
+        let (executed_count, source_meta) = self.spawn_ready_claims(space_id, run_id, &mut join_set)?;
+        if executed_count == 0 {
+            return Ok(0);
+        }
+
         let registered = self.registry.registered_kinds();
         let mut settled_node_ids = Vec::with_capacity(executed_count);
         let mut any_failed = false;
-        let mut any_applied = false;
 
-        for joined in results {
-            let (key, outcome_res) = joined
-                .map_err(|e| AppError::internal(format!("node executor task panicked: {e}")))?;
-            let outcome = match outcome_res {
-                Ok(o) => o,
-                Err(app_err) => NodeOutcome::Failed(crate::execution::wire::Failure {
-                    v: V1,
-                    code: app_err.code,
-                    detail: if app_err.detail.is_empty() {
-                        None
-                    } else {
-                        Some(app_err.detail)
-                    },
-                    evidence_ids: Vec::new(),
-                }),
-            };
-            if matches!(outcome, NodeOutcome::Failed(_)) {
+        while let Some(joined) = join_set.join_next().await {
+            let (nid_opt, failed) = self.report_joined_attempt(space_id, joined, &registered)?;
+            if failed {
                 any_failed = true;
             }
-            let report_now = self.clock.unix_seconds();
-            let ev_id = uid("ev");
-            let applied = self.db.write_tx(|tx| {
-                store::report_attempt_in_tx(
-                    tx,
-                    space_id,
-                    &key,
-                    &ev_id,
-                    &outcome,
-                    report_now,
-                    &self.boot_instance,
-                    &registered,
-                )
-            })?;
-            if let ReportApplied::Applied { .. } = applied {
-                settled_node_ids.push(key.node_id.clone());
-                any_applied = true;
+            if let Some(nid) = nid_opt {
+                settled_node_ids.push(nid);
             }
         }
 
-        if any_applied {
-            if let Some(obs) = self.wave_observer.get().and_then(Weak::upgrade) {
-                obs.on_wave_settled(
-                    space_id.to_string(),
-                    run_id.to_string(),
-                    snap.run.source_kind.clone(),
-                    snap.run.source_id.clone(),
-                    settled_node_ids,
-                    any_failed,
-                )
-                .await;
+        if !settled_node_ids.is_empty() {
+            if let Some((source_kind, source_id)) = source_meta {
+                if let Some(obs) = self.wave_observer.get().and_then(Weak::upgrade) {
+                    obs.on_wave_settled(
+                        space_id.to_string(),
+                        run_id.to_string(),
+                        source_kind,
+                        source_id,
+                        settled_node_ids,
+                        any_failed,
+                    )
+                    .await;
+                }
             }
             self.notify_wake(space_id, run_id, "attempt_reported");
         }
@@ -602,12 +631,33 @@ impl ExecutionEngine {
         Ok(executed_count)
     }
 
-    /// Drive a run deterministically until no ready nodes remain (for tests and direct runners).
+    /// Drive a run continuously until no ready or in-flight nodes remain — advancing fast branches
+    /// immediately as each task settles without head-of-line blocking on slower parallel siblings (`A129`).
     pub async fn run_until_idle(&self, space_id: &str, run_id: &str) -> AppResult<RunSnapshot> {
-        for _ in 0..128 {
-            let count = self.step_once(space_id, run_id).await?;
-            if count == 0 {
+        let mut join_set = tokio::task::JoinSet::new();
+        let registered = self.registry.registered_kinds();
+
+        for _ in 0..256 {
+            let (_, source_meta) = self.spawn_ready_claims(space_id, run_id, &mut join_set)?;
+            let Some(joined) = join_set.join_next().await else {
                 break;
+            };
+            let (nid_opt, failed) = self.report_joined_attempt(space_id, joined, &registered)?;
+            if let Some(nid) = nid_opt {
+                if let Some((source_kind, source_id)) = source_meta {
+                    if let Some(obs) = self.wave_observer.get().and_then(Weak::upgrade) {
+                        obs.on_wave_settled(
+                            space_id.to_string(),
+                            run_id.to_string(),
+                            source_kind,
+                            source_id,
+                            vec![nid],
+                            failed,
+                        )
+                        .await;
+                    }
+                }
+                self.notify_wake(space_id, run_id, "attempt_reported");
             }
         }
         self.snapshot(space_id, run_id)?

@@ -7,13 +7,14 @@
     "runs": "Run History",
     "discoverSection": "Discover",
     "aiDrafts": "AI Drafts",
-    "footerHint": "Saved locally, works across GPT & Claude",
+    "footerHint": "Saved locally, works across any configured harness",
     "scheduleFooterHint": "Runs quietly on-device without stealing focus"
   },
   "overview": {
     "title": "Workflows",
     "summary": "{{count}} saved · {{scheduled}} scheduled",
     "createNew": "New Workflow",
+    "importExamples": "Import Examples",
     "tabs": {
       "all": "All {{count}}",
       "active": "Active {{count}}",
@@ -37,7 +38,7 @@
     "aiBadge": "AI Distilled",
     "previewAdopt": "Adopt",
     "dismissDraft": "Ignore",
-    "footnote": "All workflows, memories, and lessons stay in One locally — switch GPT or Claude seamlessly.",
+    "footnote": "All workflows, memories, and lessons stay in One locally — switch any configured execution harness seamlessly.",
     "emptyTitle": "No matching workflows",
     "emptyDesc": "Click \"New Workflow\" to open the canvas and build or describe steps directly."
   },
@@ -55,10 +56,12 @@
     "zoomFit": "Fit to view",
     "nlPlaceholder": "Describe changes or branches in plain language, or drag cards to reorder…",
     "nlSubmit": "Apply AI Edit",
+    "nlApplying": "Applying…",
     "hoverInsertHint": "Hover connector to insert anywhere",
     "autoWireDefault": "AI Auto-Wired",
     "confirmPassHint": "Proceeds after approval",
     "addStepPill": "Step",
+    "continueTrunkAfterBranch": "Continue Trunk After Merge",
     "wire": {
       "portHint": "Drag out a wire to spawn a step, or click to insert",
       "dropAppend": "Release to add step",
@@ -90,7 +93,9 @@
       "dynamic_agent": "Dynamic Agent",
       "condition": "Branch",
       "parallel": "Parallel",
-      "human_confirm": "Approval"
+      "human_confirm": "Approval",
+      "task": "Task",
+      "workflow": "Sub-Workflow"
     },
     "insertMenu": {
       "toolTitle": "Tool Action",
@@ -102,7 +107,11 @@
       "parallelTitle": "Parallel Branch",
       "parallelDesc": "Run multiple paths simultaneously and merge",
       "confirmTitle": "Human Approval",
-      "confirmDesc": "Pause for inline edits and action sign-off"
+      "confirmDesc": "Pause for inline edits and action sign-off",
+      "taskTitle": "Delegate Task",
+      "taskDesc": "Assign a trackable task and await delivery",
+      "workflowTitle": "Sub-Workflow",
+      "workflowDesc": "Invoke another workflow in this space"
     },
     "inspector": {
       "stepMeta": "Step {{num}} · {{kind}}",
@@ -123,7 +132,21 @@
       "inputSub": "AI re-verifies wiring automatically after edits",
       "harnessLabel": "Execution Engine",
       "harnessValue": "Follow Global ({{provider}})",
-      "harnessSub": "Switch GPT / Claude freely without losing rules",
+      "harnessUnavailable": "Unavailable",
+      "harnessSub": "Switch any configured harness freely without losing rules",
+      "recoveryPolicyLabel": "Recovery Policy",
+      "recoveryPolicyInherit": "Follow Global Setting",
+      "recoveryPolicyAuto": "Smart Auto-Resume",
+      "recoveryPolicyManual": "Pause for Confirmation",
+      "recoveryPolicySub": "Frozen at run start so later global changes never alter in-flight runs",
+      "subWorkflowLabel": "Target Sub-Workflow",
+      "subWorkflowPlaceholder": "Choose a workflow in this space…",
+      "taskDelegateLabel": "Assigned Member",
+      "taskDelegateAuto": "Assign automatically",
+      "taskCreationModeLabel": "Task Creation",
+      "taskCreationModeAuto": "Create Automatically",
+      "taskCreationModeAsk": "Ask Before Creating",
+      "taskCreationModeHint": "When set to Ask Before Creating, the run pauses to show goal and assignee before creating a delegated task",
       "judgeModeLabel": "Evaluation Mode",
       "judgeAi": "AI Semantic",
       "judgeRule": "Fixed Rule",
@@ -164,18 +187,24 @@
       "replacementHint": "{{size}} · replaces upstream output",
       "safetyTitle": "Safety Isolation",
       "safetyNoWrite": "External writes & notifications after End are blocked",
-      "safetySeparate": "Test runs stay separate from production history"
+      "safetySeparate": "Test runs stay separate from production history",
+      "invalidScopeFallback": "Invalid test slice selection. Please adjust Start and End steps."
     }
   },
   "run": {
     "runTitle": "Run #{{num}}",
     "status": {
+      "queued": "Queued",
       "running": "Running",
+      "waiting": "Waiting",
+      "paused": "Paused",
       "awaiting_confirm": "Needs Approval",
       "interrupted": "Interrupted",
       "completed": "Completed",
+      "failed": "Failed",
       "cancelled": "Stopped"
     },
+    "refreshBtn": "Refresh",
     "rerunPartial": "Rerun Slice",
     "stopRun": "Stop",
     "progressTitle": "Progress",
@@ -186,11 +215,23 @@
     "returnBtn": "Revise Draft",
     "deferBtn": "Save for Later",
     "confirmContinueBtn": "Approve & Continue",
+    "confirmLoadingTitle": "Syncing confirmation materials",
+    "confirmLoadingHint": "Waiting for persisted wait checkpoint. Click Refresh to reload.",
     "interruptedTitle": "Run was interrupted",
     "interruptedHint": "Completed outputs and checkpoints are preserved without silent retries.",
     "resumeNowBtn": "Resume Run",
     "completedTitle": "Run completed",
     "completedHint": "All selected steps succeeded and receipts were saved.",
+    "failedTitle": "Run failed",
+    "failedHint": "Downstream dependent steps were blocked automatically. Check step reasons or rerun a slice.",
+    "cancelledTitle": "Run stopped",
+    "cancelledHint": "Execution was cancelled while preserving all prior history and artifacts.",
+    "pausedTitle": "Run paused",
+    "pausedHint": "Execution is paused until the active pause reason is cleared.",
+    "runningTitle": "Running on-device",
+    "runningHint": "Execution engine is advancing workflow steps locally. Refresh to fetch latest progress.",
+    "waitingTitle": "Waiting for upstream or external dependency",
+    "waitingHint": "Execution is waiting on a linked task, sub-workflow, or external receipt.",
     "backToWorkflow": "Back to Workflow"
   },
   "schedules": {
@@ -244,6 +285,7 @@
       "missCatchUpTitle": "Auto catch up once on wake",
       "missCatchUpSub": "Runs at most the single latest missed occurrence",
       "saveAndEnable": "Save & Enable",
+      "saveChanges": "Save Changes",
       "deleteRule": "Delete Schedule"
     }
   },
@@ -254,7 +296,9 @@
       "all": "All",
       "awaiting_confirm": "Needs Approval",
       "interrupted": "Interrupted",
-      "completed": "Completed"
+      "completed": "Completed",
+      "failed": "Failed",
+      "cancelled": "Stopped"
     },
     "partialBadge": "Test Slice",
     "openDetail": "View",
@@ -280,6 +324,9 @@
     "scheduleDeleted": "Deleted schedule",
     "scheduleTriggered": "Triggered \"{{name}}\" manually",
     "scheduleCaughtUp": "Ran one catch-up for \"{{name}}\"",
-    "nlParsedSchedule": "Auto-filled schedule from natural language"
+    "nlParsedSchedule": "Auto-filled schedule from natural language",
+    "versionConflict": "Workflow changed elsewhere; synced to latest version",
+    "examplesImported": "Imported {{count}} example workflows",
+    "examplesAlreadyImported": "Example workflows already imported"
   }
 }

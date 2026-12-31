@@ -93,6 +93,7 @@ impl ToolNodeExecutor {
             outputs,
             summary,
             evidence_ids: Vec::new(),
+            route_selection: None,
         })
     }
 }
@@ -147,7 +148,31 @@ impl NodeExecutor for ToolNodeExecutor {
             }
 
             // 3. Real plugin capability invocation via decoupled `PluginGateway` with per-attempt
-            //    idempotency key, request-scoped cancellation, and write `OutcomeUnknown` safety (`A04`/`A06`).
+            //    idempotency key, D32 run-scoped temporary plugin override resolution (with live
+            //    authorization re-check), request-scoped cancellation, and write `OutcomeUnknown` safety (`A04`/`A06`/`A79`–`A81`).
+            let effective_cap_id = match crate::workflows::control::resolve_authorized_temp_plugin_override(
+                self.plugins.db(),
+                &self.plugins,
+                &ctx.space_id,
+                &ctx.key.run_id,
+                &ctx.key.node_id,
+                "workflow_engine",
+            ) {
+                Ok(Some(ovr)) => ovr.replacement_capability_id,
+                Ok(None) => cap_id.to_string(),
+                Err(err) => {
+                    return Ok(NodeOutcome::Failed(Failure {
+                        v: V1,
+                        code: err.code,
+                        detail: if err.detail.is_empty() {
+                            Some("Temporary replacement plugin authorization failed".to_string())
+                        } else {
+                            Some(err.detail)
+                        },
+                        evidence_ids: Vec::new(),
+                    }));
+                }
+            };
             let args = Self::build_tool_arguments(&ctx, &spec.operation);
             let cancel_token = tokio_util::sync::CancellationToken::new();
             let bridge_token = cancel_token.clone();
@@ -173,7 +198,7 @@ impl NodeExecutor for ToolNodeExecutor {
                 .invoke_via_gateway_async(
                     Some(&ctx.space_id),
                     "workflow_engine",
-                    cap_id,
+                    &effective_cap_id,
                     args,
                     Some(&idem_key),
                     Some(Duration::from_secs(300)),
@@ -293,6 +318,7 @@ impl NodeExecutor for ToolNodeExecutor {
                                 .result_text
                                 .unwrap_or_else(|| "Verified externally completed".to_string()),
                             evidence_ids: vec![rec.operation_id.clone()],
+                            route_selection: None,
                         })),
                         proof_refs: vec![rec.operation_id],
                     })

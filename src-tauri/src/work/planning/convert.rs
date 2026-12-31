@@ -180,9 +180,10 @@ pub fn convert_draft_to_plan(
     }
 
     let plan = ExecutionPlan {
-        format_version: V1,
+        format_version: V1.into(),
         nodes,
         required_outputs,
+        completion_requirements: Vec::new(),
     };
     validate(&plan, &Capabilities::all_v1())?;
 
@@ -298,9 +299,10 @@ pub fn convert_order_to_plan(order: &WorkOrder) -> Result<PlanCandidate, Vec<Pla
     }
 
     let plan = ExecutionPlan {
-        format_version: V1,
+        format_version: V1.into(),
         nodes,
         required_outputs,
+        completion_requirements: Vec::new(),
     };
     validate(&plan, &Capabilities::all_v1())?;
 
@@ -446,9 +448,10 @@ pub fn convert_pending_order_slice_to_plan(order: &WorkOrder) -> Result<PlanCand
     }
 
     let plan = ExecutionPlan {
-        format_version: V1,
+        format_version: V1.into(),
         nodes,
         required_outputs,
+        completion_requirements: Vec::new(),
     };
     validate(&plan, &Capabilities::all_v1())?;
 

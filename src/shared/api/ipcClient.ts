@@ -1478,8 +1478,18 @@ export const ipc = {
   // P3/P4 Workflows & Local Cron Schedules
   listWorkflows: (spaceId?: string | null) =>
     call<WorkflowDefinition[]>("cmd_list_workflows", { spaceId: spaceId ?? null }),
-  saveWorkflow: (workflow: WorkflowDefinition) =>
-    call<WorkflowDefinition>("cmd_save_workflow", { workflow }),
+  saveWorkflow: (workflow: WorkflowDefinition, expectedDefinitionVersion?: number | null) =>
+    call<WorkflowDefinition>("cmd_save_workflow", {
+      workflow,
+      expectedDefinitionVersion: expectedDefinitionVersion ?? null,
+    }),
+  applyWorkflowNlPatch: (
+    input: import("../types/domain/automation").ApplyWorkflowNlPatchInput
+  ) =>
+    call<import("../types/domain/automation").ApplyWorkflowNlPatchResult>(
+      "cmd_apply_workflow_nl_patch",
+      { input }
+    ),
   publishWorkflow: (workflowId: string, spaceId?: string | null) =>
     call<WorkflowDefinition>("cmd_publish_workflow", {
       spaceId: spaceId ?? null,
@@ -1487,6 +1497,16 @@ export const ipc = {
     }),
   deleteWorkflow: (workflowId: string, spaceId?: string | null) =>
     call<boolean>("cmd_delete_workflow", { spaceId: spaceId ?? null, workflowId }),
+  previewWorkflowPlan: (input: {
+    spaceId?: string | null;
+    workflowId: string;
+    partial?: PartialRunSelection | null;
+    initialInput?: string | null;
+  }) =>
+    call<import("../types/domain/automation").WorkflowPlanPreview>(
+      "cmd_preview_workflow_plan",
+      { input }
+    ),
   startWorkflowRun: (input: {
     spaceId?: string | null;
     workflowId: string;
@@ -1504,6 +1524,11 @@ export const ipc = {
   submitWorkflowConfirm: (
     runId: string,
     payload: {
+      waitId?: string;
+      materialSetId?: string;
+      expectedRevision?: number;
+      decision?: "approve" | "reject" | "rework";
+      reworkTargetNodeIds?: string[];
       draftTitle: string;
       draftBody: string;
       actions: WorkflowRunConfirmAction[];
@@ -1515,6 +1540,36 @@ export const ipc = {
       runId,
       payload,
     }),
+  analyzeWorkflowBindings: (workflowId: string, spaceId?: string | null) =>
+    call<Record<string, unknown>>("cmd_analyze_workflow_bindings", {
+      spaceId: spaceId ?? null,
+      workflowId,
+    }),
+  inspectHybridRecovery: (runId: string, spaceId?: string | null) =>
+    call<Record<string, unknown>>("cmd_inspect_hybrid_recovery", {
+      spaceId: spaceId ?? null,
+      runId,
+    }),
+  listWorkflowRunArtifacts: (runId: string, spaceId?: string | null) =>
+    call<import("../types/domain/automation").WorkflowArtifactRecord[]>(
+      "cmd_list_workflow_run_artifacts",
+      { spaceId: spaceId ?? null, runId }
+    ),
+  getWorkflowRecoveryBudget: (rootRunId: string, spaceId?: string | null) =>
+    call<import("../types/domain/automation").WorkflowRecoveryBudgetStatus>(
+      "cmd_get_workflow_recovery_budget",
+      { spaceId: spaceId ?? null, rootRunId }
+    ),
+  grantWorkflowRecoveryRounds: (
+    rootRunId: string,
+    requestId: string,
+    extraRounds: number,
+    spaceId?: string | null
+  ) =>
+    call<import("../types/domain/automation").WorkflowRecoveryBudgetStatus>(
+      "cmd_grant_workflow_recovery_rounds",
+      { spaceId: spaceId ?? null, rootRunId, requestId, extraRounds }
+    ),
   resumeWorkflowRun: (runId: string, spaceId?: string | null) =>
     call<WorkflowRun>("cmd_resume_workflow_run", { spaceId: spaceId ?? null, runId }),
   cancelWorkflowRun: (runId: string, spaceId?: string | null) =>

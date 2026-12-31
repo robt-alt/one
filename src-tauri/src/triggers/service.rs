@@ -335,6 +335,7 @@ impl TriggerService {
                             trigger_label: Some(trigger_label),
                             partial: None,
                             initial_input: None,
+                            ..Default::default()
                         },
                         1,
                     ) {

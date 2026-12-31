@@ -107,6 +107,7 @@ impl NodeExecutor for MockToolExecutor {
                 outputs,
                 summary: format!("tool {} ok", ctx.node.node_id),
                 evidence_ids: Vec::new(),
+                route_selection: None,
             }))
         })
     }
@@ -289,7 +290,7 @@ async fn a214_block_a_parallel_join_and_human_gate_with_zero_work_tables() {
         },
     );
     let plan = ExecutionPlan {
-        format_version: V1,
+        format_version: V1.into(),
         nodes: vec![
             human_node("A", vec![]),
             tool_node("B", vec![], BTreeMap::new(), "out_b"),
@@ -315,6 +316,7 @@ async fn a214_block_a_parallel_join_and_human_gate_with_zero_work_tables() {
                 output: "out_c".to_string(),
             },
         )]),
+        completion_requirements: Vec::new(),
     };
 
     engine
@@ -453,9 +455,10 @@ async fn t_p0_01_repeated_crash_manual_recovery_reopens_fresh_wait_id() {
     // Boot 1 submits a Manual-recovery plan and "crashes" BEFORE claiming node A!
     let engine_b1 = ExecutionEngine::new(db.clone(), reg.clone(), clock.clone(), "boot_1");
     let plan = ExecutionPlan {
-        format_version: V1,
+        format_version: V1.into(),
         nodes: vec![tool_node("A", vec![], BTreeMap::new(), "out_a")],
         required_outputs: BTreeMap::new(),
+        completion_requirements: Vec::new(),
     };
     engine_b1
         .execute_command(EngineCommand {
@@ -568,7 +571,7 @@ async fn a218_missing_executor_isolates_only_missing_branch_and_failure_propagat
     // - fail_src (Tool, forced fail) -> dep_succeeded (Succeeded) fails without running;
     //                                -> dep_ended (Ended) STILL runs and completes!
     let plan = ExecutionPlan {
-        format_version: V1,
+        format_version: V1.into(),
         nodes: vec![
             tool_node("ok_tool", vec![], BTreeMap::new(), "out"),
             agent_node("missing_agent"),
@@ -591,6 +594,7 @@ async fn a218_missing_executor_isolates_only_missing_branch_and_failure_propagat
             ),
         ],
         required_outputs: BTreeMap::new(),
+        completion_requirements: Vec::new(),
     };
 
     engine
@@ -634,9 +638,10 @@ async fn t_p0_03_reopen_settles_pure_waiting_attempt_and_blocks_dual_claim() {
     let engine = ExecutionEngine::new(db.clone(), Arc::new(reg), clock.clone(), "boot_1");
 
     let plan = ExecutionPlan {
-        format_version: V1,
+        format_version: V1.into(),
         nodes: vec![human_node("H", vec![])],
         required_outputs: BTreeMap::new(),
+        completion_requirements: Vec::new(),
     };
     engine
         .execute_command(EngineCommand {

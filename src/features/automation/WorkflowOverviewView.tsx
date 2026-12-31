@@ -25,6 +25,7 @@ export const WorkflowOverviewView: React.FC = () => {
   const openWorkflowEditor = useAppStore((s) => s.openWorkflowEditor);
   const openWorkflowRun = useAppStore((s) => s.openWorkflowRun);
   const createWorkflowFromInput = useAppStore((s) => s.createWorkflowFromInput);
+  const importExampleWorkflows = useAppStore((s) => s.importExampleWorkflows);
   const startWorkflowRun = useAppStore((s) => s.startWorkflowRun);
   const resumeInterruptedRun = useAppStore((s) => s.resumeInterruptedRun);
   const deleteWorkflow = useAppStore((s) => s.deleteWorkflow);
@@ -42,7 +43,10 @@ export const WorkflowOverviewView: React.FC = () => {
     const map = new Map<string, WorkflowRun>();
     for (const run of workflowRuns) {
       if (
-        (run.status === "running" ||
+        (run.status === "queued" ||
+          run.status === "running" ||
+          run.status === "waiting" ||
+          run.status === "paused" ||
           run.status === "awaiting_confirm" ||
           run.status === "interrupted") &&
         !map.has(run.workflowId)
@@ -158,7 +162,11 @@ export const WorkflowOverviewView: React.FC = () => {
               const isDraft = !activeRun && resolveWorkflowLifecycle(wf) === "draft";
               const isConfirm = activeRun?.status === "awaiting_confirm";
               const isInterrupted = activeRun?.status === "interrupted";
-              const isRunning = activeRun?.status === "running";
+              const isRunning =
+                activeRun?.status === "queued" ||
+                activeRun?.status === "running" ||
+                activeRun?.status === "waiting" ||
+                activeRun?.status === "paused";
               const isHighlight = isConfirm || isInterrupted;
 
               const dotTone = isHighlight
@@ -255,13 +263,24 @@ export const WorkflowOverviewView: React.FC = () => {
           <div className="apps-empty-box">
             <h3>{t("automation:overview.emptyTitle")}</h3>
             <p>{t("automation:overview.emptyDesc")}</p>
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => createWorkflowFromInput({ mode: "blank" })}
-            >
-              {t("automation:overview.createNew")}
-            </button>
+            <div className="auto-empty-actions">
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => createWorkflowFromInput({ mode: "blank" })}
+              >
+                {t("automation:overview.createNew")}
+              </button>
+              {workflows.length === 0 && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => importExampleWorkflows()}
+                >
+                  {t("automation:overview.importExamples")}
+                </button>
+              )}
+            </div>
           </div>
         )}
 

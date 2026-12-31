@@ -2,7 +2,8 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::execution::plan::{
-    self, Capabilities, Eligibility, NodeFact, NodeFactStatus, RunFacts,
+    self, Capabilities, ConditionDecisionFact, Eligibility, NodeFact, NodeFactStatus,
+    RequirementStatus, RunFacts,
 };
 use crate::execution::ports::{
     AttemptKey, CommitReceipt, EngineAction, EngineCommand, NodeKind, NodeOutcome,
@@ -10,9 +11,9 @@ use crate::execution::ports::{
 use crate::execution::wire::{
     decode_strict_str, encode_strict, Answer, AttemptResult, CommandResult, Evidence,
     ExecutionNode, ExecutionPlan, ExecutionStatus, Failure, InitialValue, InputRef, Inputs,
-    Interruption, MaterialVersion, Materials, NodeReason, OperationInput, OperationReceipt,
-    OutputOrigin, PauseMode, PauseSource, PlanDecision, Progress, Report, Resources, RunConfig,
-    RunResult, RunScope, WaitScope, V1,
+    Interruption, MaterialVersion, Materials, NodeReason, NodeSpec, OperationInput,
+    OperationReceipt, OutputOrigin, PauseMode, PauseSource, PlanDecision, Progress, Report,
+    Resources, RouteSelection, RunConfig, RunResult, RunScope, WaitScope, V1,
 };
 use crate::shared::error::{AppError, AppResult};
 use crate::shared::id::uid;
@@ -447,7 +448,7 @@ pub fn load_plan_in_tx(
         params![run_id, plan_version],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
-    if format_version != 1 {
+    if format_version != 1 && format_version != 2 {
         return Err(AppError::with_detail(
             "execution.unsupported_plan_format",
             format!("unsupported plan format_version={format_version}"),
@@ -455,6 +456,15 @@ pub fn load_plan_in_tx(
     }
     let plan: ExecutionPlan = decode_strict_str(&plan_json)
         .map_err(|e| AppError::with_detail("execution.plan_decode_failed", e.to_string()))?;
+    if i64::from(u32::from(plan.format_version)) != format_version {
+        return Err(AppError::with_detail(
+            "execution.plan_format_mismatch",
+            format!(
+                "plan_json format_version={} does not match column format_version={format_version}",
+                u32::from(plan.format_version)
+            ),
+        ));
+    }
     let decision: PlanDecision = decode_strict_str(&decision_json)
         .map_err(|e| AppError::with_detail("execution.decision_decode_failed", e.to_string()))?;
     Ok((plan, decision))
@@ -808,27 +818,41 @@ pub fn load_run_snapshot_in_tx(
     }))
 }
 
-fn load_effective_outputs_by_node_in_tx(
+fn load_effective_results_by_node_in_tx(
     conn: &Connection,
     run_id: &str,
-) -> AppResult<BTreeMap<String, Materials>> {
+) -> AppResult<(BTreeMap<String, Materials>, BTreeMap<String, ConditionDecisionFact>)> {
     let mut stmt = conn.prepare(
-        "SELECT n.node_id, a.result_json
+        "SELECT n.node_id, n.effective_attempt_id, a.result_json
          FROM execution_node_runs AS n
          JOIN execution_attempts AS a
            ON a.attempt_id = n.effective_attempt_id
          WHERE n.run_id = ?1 AND n.effective_attempt_id IS NOT NULL AND a.result_json IS NOT NULL",
     )?;
     let rows = stmt.query_map(params![run_id], |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+        ))
     })?;
-    let mut out = BTreeMap::new();
+    let mut outputs_by_node = BTreeMap::new();
+    let mut route_by_node = BTreeMap::new();
     for item in rows {
-        let (node_id, raw) = item?;
+        let (node_id, attempt_id, raw) = item?;
         let res: AttemptResult = decode_strict_str(&raw)?;
-        out.insert(node_id, res.outputs);
+        if let Some(sel) = res.route_selection {
+            route_by_node.insert(
+                node_id.clone(),
+                ConditionDecisionFact {
+                    route_id: sel.route_id,
+                    attempt_id,
+                },
+            );
+        }
+        outputs_by_node.insert(node_id, res.outputs);
     }
-    Ok(out)
+    Ok((outputs_by_node, route_by_node))
 }
 
 fn build_run_facts_in_tx(
@@ -837,7 +861,8 @@ fn build_run_facts_in_tx(
     nodes: &BTreeMap<String, NodeRunRecord>,
     registered_executors: &BTreeSet<NodeKind>,
 ) -> AppResult<(RunFacts, BTreeMap<String, Materials>)> {
-    let effective_outputs = load_effective_outputs_by_node_in_tx(conn, &run.run_id)?;
+    let (effective_outputs, effective_routes) =
+        load_effective_results_by_node_in_tx(conn, &run.run_id)?;
 
     let mut initial_inputs = BTreeSet::new();
     for k in run.inputs.values.keys() {
@@ -848,25 +873,17 @@ fn build_run_facts_in_tx(
             initial_inputs.insert(k.clone());
         }
     }
+    let mut replaced_outputs_by_node: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for k in run.scope.replacements.keys() {
         initial_inputs.insert(k.clone());
-    }
-
-    let mut node_facts = BTreeMap::new();
-    for (nid, nr) in nodes {
-        let outputs_map = effective_outputs.get(nid);
-        let available_outputs: BTreeSet<String> = outputs_map
-            .map(|m| m.keys().cloned().collect())
-            .unwrap_or_default();
-        let approved_materials = available_outputs.clone();
-        node_facts.insert(
-            nid.clone(),
-            NodeFact {
-                status: Some(node_fact_status_from_str(&nr.status)),
-                available_outputs,
-                approved_materials,
-            },
-        );
+        if let Some((nid, out_name)) = k.split_once('.') {
+            if !nid.is_empty() && !out_name.is_empty() {
+                replaced_outputs_by_node
+                    .entry(nid.to_string())
+                    .or_default()
+                    .insert(out_name.to_string());
+            }
+        }
     }
 
     let allowed_nodes = if run.scope.allowed_nodes.is_empty() {
@@ -874,6 +891,37 @@ fn build_run_facts_in_tx(
     } else {
         Some(run.scope.allowed_nodes.clone())
     };
+
+    let mut node_facts = BTreeMap::new();
+    for (nid, nr) in nodes {
+        let outputs_map = effective_outputs.get(nid);
+        let mut available_outputs: BTreeSet<String> = outputs_map
+            .map(|m| m.keys().cloned().collect())
+            .unwrap_or_default();
+        let mut status = node_fact_status_from_str(&nr.status);
+
+        // D54/D55: Out-of-scope upstream nodes supplied via `scope.replacements` act as satisfied
+        // virtual outputs for the partial run without executing those upstream steps.
+        if let Some(ref allowed) = allowed_nodes {
+            if !allowed.contains(nid) {
+                if let Some(rep_outs) = replaced_outputs_by_node.get(nid) {
+                    available_outputs.extend(rep_outs.iter().cloned());
+                    status = NodeFactStatus::Completed;
+                }
+            }
+        }
+
+        let approved_materials = available_outputs.clone();
+        node_facts.insert(
+            nid.clone(),
+            NodeFact {
+                status: Some(status),
+                available_outputs,
+                approved_materials,
+                selected_route: effective_routes.get(nid).cloned(),
+            },
+        );
+    }
 
     Ok((
         RunFacts {
@@ -1016,6 +1064,44 @@ pub fn recompute_graph_in_tx(
                     entry.reason = Some(reason);
                 }
             }
+            Eligibility::SkippedByCondition {
+                condition_id,
+                condition_attempt_id,
+                selected_route_id,
+                node_route_id,
+            } => {
+                // D82 rule 2: unselected branch nodes transition to `skipped` with zero attempts,
+                // zero capacity reservations, zero external calls, and full provenance in `reason_json`.
+                let reason = NodeReason::BranchUnselected {
+                    v: V1,
+                    condition_id,
+                    condition_attempt_id,
+                    selected_route_id,
+                    node_route_id,
+                };
+                let reason_json = encode_strict(&reason)?;
+                tx.execute(
+                    "UPDATE execution_waits SET status='obsolete'
+                     WHERE run_id=?1 AND node_id=?2 AND status='open'",
+                    params![run_id, node_id],
+                )?;
+                tx.execute(
+                    "UPDATE execution_node_runs
+                     SET status='skipped', wait_id=NULL, reason_json=?1,
+                         revision=revision+1, next_check_at=NULL, updated_at=?2
+                     WHERE run_id=?3 AND node_id=?4",
+                    params![reason_json, now, run_id, node_id],
+                )?;
+                affected_nodes.push(node_id.clone());
+                if let Some(f) = facts.nodes.get_mut(node_id) {
+                    f.status = Some(NodeFactStatus::Skipped);
+                }
+                if let Some(entry) = nodes.get_mut(node_id) {
+                    entry.status = "skipped".to_string();
+                    entry.wait_id = None;
+                    entry.reason = Some(reason);
+                }
+            }
             Eligibility::MissingExecutor { kind } => {
                 if !node_missing_exec_wait.contains_key(node_id) {
                     let wait_id = uid("ew");
@@ -1024,7 +1110,7 @@ pub fn recompute_graph_in_tx(
                         v: V1,
                         node_id: node_id.clone(),
                         executor_kind: kind.as_str().to_string(),
-                        format_version: 1,
+                        format_version: u32::from(plan.format_version),
                     };
                     let scope_json = encode_strict(&scope)?;
                     tx.execute(
@@ -1116,8 +1202,14 @@ pub fn recompute_graph_in_tx(
         ExecutionStatus::Waiting
     } else {
         // No running, ready, or waiting nodes remain -> check terminal completion or failure!
-        let (all_required_ok, collected_outputs, first_failure) =
-            evaluate_run_completion(&plan, &nodes, &in_scope_nodes, &run, &effective_outputs);
+        let (all_required_ok, collected_outputs, first_failure) = evaluate_run_completion(
+            &plan,
+            &nodes,
+            &in_scope_nodes,
+            &run,
+            &facts,
+            &effective_outputs,
+        );
 
         if all_required_ok {
             let run_result = RunResult {
@@ -1204,69 +1296,179 @@ pub fn recompute_graph_in_tx(
     Ok((new_status, affected_nodes))
 }
 
+fn resolve_input_ref_for_completion(
+    out_key: &str,
+    input_ref: &InputRef,
+    nodes: &BTreeMap<String, NodeRunRecord>,
+    run: &RunRecord,
+    facts: &RunFacts,
+    effective_outputs: &BTreeMap<String, Materials>,
+) -> Result<Option<MaterialVersion>, Option<Failure>> {
+    match input_ref {
+        InputRef::Initial { input_key } => {
+            if let Some(m) = run
+                .scope
+                .replacements
+                .get(input_key)
+                .or_else(|| run.inputs.values.get(input_key))
+            {
+                Ok(Some(m.clone()))
+            } else {
+                Err(Some(Failure {
+                    v: V1,
+                    code: "run.missing_required_output".to_string(),
+                    detail: Some(format!("missing initial input {input_key}")),
+                    evidence_ids: Vec::new(),
+                }))
+            }
+        }
+        InputRef::Upstream { node_id, output } => {
+            let nr = nodes.get(node_id);
+            if nr.map(|n| n.status.as_str()) == Some("completed") {
+                if let Some(mat) = effective_outputs
+                    .get(node_id)
+                    .and_then(|m| m.get(output))
+                {
+                    Ok(Some(mat.clone()))
+                } else {
+                    Err(Some(Failure {
+                        v: V1,
+                        code: "run.missing_required_output".to_string(),
+                        detail: Some(format!("node {node_id} did not emit output {output}")),
+                        evidence_ids: Vec::new(),
+                    }))
+                }
+            } else if matches!(nr.map(|n| n.status.as_str()), Some("failed" | "cancelled")) {
+                Err(Some(Failure {
+                    v: V1,
+                    code: "run.required_node_failed".to_string(),
+                    detail: Some(format!("required upstream node {node_id} failed")),
+                    evidence_ids: Vec::new(),
+                }))
+            } else {
+                Err(None)
+            }
+        }
+        InputRef::ByRoute {
+            condition_id,
+            cases,
+        } => {
+            let cond_fact = facts.nodes.get(condition_id);
+            match cond_fact.and_then(|f| f.status) {
+                Some(NodeFactStatus::Failed | NodeFactStatus::Cancelled) => Err(Some(Failure {
+                    v: V1,
+                    code: "run.required_node_failed".to_string(),
+                    detail: Some(format!("condition node {condition_id} failed for output {out_key}")),
+                    evidence_ids: Vec::new(),
+                })),
+                Some(NodeFactStatus::Completed) => {
+                    let Some(sel) = cond_fact.and_then(|f| f.selected_route.as_ref()) else {
+                        return Err(None);
+                    };
+                    match cases.get(&sel.route_id) {
+                        Some(inner) => resolve_input_ref_for_completion(
+                            out_key,
+                            inner,
+                            nodes,
+                            run,
+                            facts,
+                            effective_outputs,
+                        ),
+                        // Empty route omitted from `cases` has no output to collect
+                        None => Ok(None),
+                    }
+                }
+                _ => Err(None),
+            }
+        }
+    }
+}
+
 fn evaluate_run_completion(
     plan: &ExecutionPlan,
     nodes: &BTreeMap<String, NodeRunRecord>,
     in_scope_nodes: &[&NodeRunRecord],
     run: &RunRecord,
+    facts: &RunFacts,
     effective_outputs: &BTreeMap<String, Materials>,
 ) -> (bool, Materials, Option<Failure>) {
     let mut outputs = BTreeMap::new();
     let mut missing_or_failed = None;
 
-    if !plan.required_outputs.is_empty() {
-        for (out_key, input_ref) in &plan.required_outputs {
-            match input_ref {
-                InputRef::Initial { input_key } => {
-                    if let Some(m) = run
-                        .scope
-                        .replacements
-                        .get(input_key)
-                        .or_else(|| run.inputs.values.get(input_key))
-                    {
-                        outputs.insert(out_key.clone(), m.clone());
-                    } else {
-                        missing_or_failed = Some(Failure {
-                            v: V1,
-                            code: "run.missing_required_output".to_string(),
-                            detail: Some(format!("missing initial input {input_key}")),
-                            evidence_ids: Vec::new(),
-                        });
+    // D54/D55: Partial/scoped runs settle strictly by their authorized `scope.end_nodes`
+    // (never waiting on or requiring out-of-scope steps beyond `end_nodes`).
+    if !run.scope.allowed_nodes.is_empty() && !run.scope.end_nodes.is_empty() {
+        for end_id in &run.scope.end_nodes {
+            match nodes.get(end_id).map(|n| n.status.as_str()) {
+                Some("completed") => {
+                    if let Some(node_outs) = effective_outputs.get(end_id) {
+                        for (k, mat) in node_outs {
+                            outputs.insert(format!("{end_id}.{k}"), mat.clone());
+                        }
                     }
                 }
-                InputRef::Upstream { node_id, output } => {
-                    let nr = nodes.get(node_id);
-                    if nr.map(|n| n.status.as_str()) == Some("completed") {
-                        if let Some(mat) = effective_outputs
-                            .get(node_id)
-                            .and_then(|m| m.get(output))
-                        {
-                            outputs.insert(out_key.clone(), mat.clone());
-                        } else {
-                            missing_or_failed = Some(Failure {
-                                v: V1,
-                                code: "run.missing_required_output".to_string(),
-                                detail: Some(format!("node {node_id} did not emit output {output}")),
-                                evidence_ids: Vec::new(),
-                            });
-                        }
-                    } else if matches!(
-                        nr.map(|n| n.status.as_str()),
-                        Some("failed" | "cancelled")
-                    ) {
-                        missing_or_failed = Some(Failure {
-                            v: V1,
-                            code: "run.required_node_failed".to_string(),
-                            detail: Some(format!("required upstream node {node_id} failed")),
-                            evidence_ids: Vec::new(),
-                        });
-                    } else {
-                        return (false, outputs, None);
-                    }
+                Some("skipped") => {}
+                Some("failed" | "cancelled") => {
+                    missing_or_failed = Some(Failure {
+                        v: V1,
+                        code: "run.required_node_failed".to_string(),
+                        detail: Some(format!("scoped end node {end_id} failed")),
+                        evidence_ids: Vec::new(),
+                    });
+                }
+                _ => {
+                    return (false, outputs, None);
                 }
             }
         }
         return (missing_or_failed.is_none(), outputs, missing_or_failed);
+    }
+
+    // D82 v2: check `completion_requirements` (route-selected exit requirements) when present.
+    for req in &plan.completion_requirements {
+        match plan::evaluate_requirement(req, facts) {
+            RequirementStatus::Satisfied => {}
+            RequirementStatus::BlockedByFailure(root) => {
+                missing_or_failed = Some(Failure {
+                    v: V1,
+                    code: "run.required_node_failed".to_string(),
+                    detail: Some(format!("completion requirement blocked by failed node {root}")),
+                    evidence_ids: Vec::new(),
+                });
+            }
+            RequirementStatus::Waiting(_) => {
+                return (false, outputs, None);
+            }
+        }
+    }
+
+    if !plan.required_outputs.is_empty() {
+        for (out_key, input_ref) in &plan.required_outputs {
+            match resolve_input_ref_for_completion(
+                out_key,
+                input_ref,
+                nodes,
+                run,
+                facts,
+                effective_outputs,
+            ) {
+                Ok(Some(mat)) => {
+                    outputs.insert(out_key.clone(), mat);
+                }
+                Ok(None) => {}
+                Err(Some(failure)) => {
+                    missing_or_failed = Some(failure);
+                }
+                Err(None) => {
+                    return (false, outputs, None);
+                }
+            }
+        }
+        return (missing_or_failed.is_none(), outputs, missing_or_failed);
+    }
+
+    if let Some(failure) = missing_or_failed {
+        return (false, outputs, Some(failure));
     }
 
     // No explicit required_outputs: succeed when all in-scope nodes completed/skipped with 0 failed
@@ -1528,8 +1730,14 @@ fn submit_plan_in_tx(
     tx.execute(
         "INSERT INTO execution_plans
             (run_id, plan_version, format_version, base_version, plan_json, decision_json, created_at)
-         VALUES (?1, 1, 1, NULL, ?2, ?3, ?4)",
-        params![cmd.run_id, plan_json, decision_json, now],
+         VALUES (?1, 1, ?2, NULL, ?3, ?4, ?5)",
+        params![
+            cmd.run_id,
+            i64::from(u32::from(plan.format_version)),
+            plan_json,
+            decision_json,
+            now
+        ],
     )?;
 
     for node_id in &graph.topo_order {
@@ -1775,10 +1983,11 @@ fn update_plan_in_tx(
     tx.execute(
         "INSERT INTO execution_plans
             (run_id, plan_version, format_version, base_version, plan_json, decision_json, created_at)
-         VALUES (?1, ?2, 1, ?3, ?4, ?5, ?6)",
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![
             run.run_id,
             next_plan_version,
+            i64::from(u32::from(candidate.format_version)),
             base_version,
             plan_json,
             decision_json,
@@ -2308,7 +2517,115 @@ fn answer_wait_in_tx(
         )?;
     } else if let Some(nid) = node_id {
         if let Some(att_id) = attempt_id {
-            if matches!(
+            // Check whether this wait should re-dispatch the node executor on the SAME generation:
+            // 1. Dependency wakeup (`answer.action == "recheck"` on `WaitScope::Dependency`)
+            // 2. Runtime start confirmation on a `NodeSpec::Task` (`Purpose::Decision` approved ->
+            //    executor creates & binds the delegated work order cleanly!)
+            let is_dependency_recheck =
+                matches!(scope, WaitScope::Dependency { .. }) && answer.action == "recheck";
+            let is_task_start_approval = matches!(
+                scope,
+                WaitScope::Approval {
+                    purpose: crate::execution::wire::Purpose::Decision,
+                    ..
+                }
+            ) && matches!(
+                answer.action.as_str(),
+                "approve" | "confirm" | "proceed" | "accept" | "continue"
+            ) && load_plan_in_tx(tx, &cmd.run_id, plan_version)
+                .ok()
+                .and_then(|(plan, _)| {
+                    plan.nodes
+                        .into_iter()
+                        .find(|n| n.node_id == nid)
+                        .map(|n| matches!(n.spec, NodeSpec::Task(_)))
+                })
+                .unwrap_or(false);
+
+            // D82 / A261: If the waiting node is a `Condition` node awaiting user branch selection
+            // and `answer.action` matches a declared `route_id`, settle the condition with that choice!
+            let condition_route_match = load_plan_in_tx(tx, &cmd.run_id, plan_version)
+                .ok()
+                .and_then(|(plan, _)| {
+                    plan.nodes
+                        .into_iter()
+                        .find(|n| n.node_id == nid)
+                        .and_then(|n| match n.spec {
+                            NodeSpec::Condition(cond) => cond
+                                .routes
+                                .into_iter()
+                                .find(|r| r.route_id == answer.action)
+                                .map(|r| (cond.mode, r)),
+                            _ => None,
+                        })
+                });
+
+            if is_dependency_recheck || is_task_start_approval {
+                tx.execute(
+                    "UPDATE execution_attempts
+                     SET phase='settled', finished_at=?1
+                     WHERE attempt_id=?2",
+                    params![now, att_id],
+                )?;
+                tx.execute(
+                    "UPDATE execution_node_runs
+                     SET status='unready', current_attempt_id=NULL, wait_id=NULL,
+                         revision=revision+1, next_check_at=?1, updated_at=?1
+                     WHERE run_id=?2 AND node_id=?3",
+                    params![now, cmd.run_id, nid],
+                )?;
+                affected.push(nid);
+            } else if let Some((cond_mode, chosen_route)) = condition_route_match {
+                let mut outputs = answer.materials.clone();
+                if outputs.is_empty() {
+                    outputs.insert(
+                        "decision".to_string(),
+                        MaterialVersion {
+                            resource_kind: "route_selection".to_string(),
+                            resource_id: chosen_route.route_id.clone(),
+                            version: format!("g{}", _generation.unwrap_or(1)),
+                            unit_id: Some(nid.clone()),
+                            origin: Some(OutputOrigin {
+                                run_id: cmd.run_id.clone(),
+                                node_id: nid.clone(),
+                                generation: _generation.unwrap_or(1),
+                                attempt_id: att_id.clone(),
+                                output: "decision".to_string(),
+                            }),
+                            verification_ids: Vec::new(),
+                        },
+                    );
+                }
+                let result = AttemptResult {
+                    v: V1,
+                    outputs,
+                    summary: format!("User selected route: {}", chosen_route.label),
+                    evidence_ids: vec![format!("wait:{wait_id}")],
+                    route_selection: Some(RouteSelection {
+                        route_id: chosen_route.route_id,
+                        label: chosen_route.label,
+                        mode: cond_mode,
+                        matched_default: chosen_route.is_default,
+                        rationale: answer.feedback.clone(),
+                        turn_id: None,
+                    }),
+                };
+                let result_json = encode_strict(&result)?;
+                tx.execute(
+                    "UPDATE execution_attempts
+                     SET phase='settled', result_json=?1, finished_at=?2
+                     WHERE attempt_id=?3",
+                    params![result_json, now, att_id],
+                )?;
+                tx.execute(
+                    "UPDATE execution_node_runs
+                     SET status='completed', effective_attempt_id=?1, wait_id=NULL,
+                         revision=revision+1, next_check_at=NULL, updated_at=?2
+                     WHERE run_id=?3 AND node_id=?4",
+                    params![att_id, now, cmd.run_id, nid],
+                )?;
+                affected.push(nid);
+            } else if matches!(
                 answer.action.as_str(),
                 "approve" | "confirm" | "proceed" | "accept" | "continue"
             ) {
@@ -2340,6 +2657,7 @@ fn answer_wait_in_tx(
                         .clone()
                         .unwrap_or_else(|| format!("approved: {}", answer.action)),
                     evidence_ids: vec![format!("wait:{wait_id}")],
+                    route_selection: None,
                 };
                 let result_json = encode_strict(&result)?;
                 tx.execute(
@@ -2553,45 +2871,127 @@ pub fn claim_ready_node_in_tx(
     }))
 }
 
+fn resolve_input_ref_into_attempt(
+    in_key: &str,
+    input_ref: &InputRef,
+    run: &RunRecord,
+    effective_outputs: &BTreeMap<String, Materials>,
+    effective_routes: &BTreeMap<String, ConditionDecisionFact>,
+    values: &mut BTreeMap<String, MaterialVersion>,
+    initial_values: &mut BTreeMap<String, InitialValue>,
+) {
+    match input_ref {
+        InputRef::Initial { input_key } => {
+            if let Some(m) = run
+                .scope
+                .replacements
+                .get(input_key)
+                .or_else(|| run.inputs.values.get(input_key))
+            {
+                values.insert(in_key.to_string(), m.clone());
+            }
+            if let Some(iv) = run
+                .inputs
+                .initial_values
+                .as_ref()
+                .and_then(|m| m.get(input_key))
+            {
+                initial_values.insert(in_key.to_string(), iv.clone());
+            }
+        }
+        InputRef::Upstream { node_id, output } => {
+            let replacement_key = format!("{node_id}.{output}");
+            if let Some(m) = run.scope.replacements.get(&replacement_key) {
+                values.insert(in_key.to_string(), m.clone());
+            } else if let Some(m) = effective_outputs
+                .get(node_id)
+                .and_then(|outs| outs.get(output))
+            {
+                values.insert(in_key.to_string(), m.clone());
+            }
+        }
+        InputRef::ByRoute {
+            condition_id,
+            cases,
+        } => {
+            if let Some(sel) = effective_routes.get(condition_id) {
+                // D82 rule 3: freeze the effective condition decision attempt alongside the chosen
+                // branch material so join provenance is 100% auditable!
+                values.insert(
+                    format!("_cond_route:{condition_id}"),
+                    MaterialVersion {
+                        resource_kind: "route_selection".to_string(),
+                        resource_id: sel.route_id.clone(),
+                        version: sel.attempt_id.clone(),
+                        unit_id: Some(condition_id.clone()),
+                        origin: Some(OutputOrigin {
+                            run_id: run.run_id.clone(),
+                            node_id: condition_id.clone(),
+                            generation: 1,
+                            attempt_id: sel.attempt_id.clone(),
+                            output: "decision".to_string(),
+                        }),
+                        verification_ids: Vec::new(),
+                    },
+                );
+                if let Some(inner) = cases.get(&sel.route_id) {
+                    resolve_input_ref_into_attempt(
+                        in_key,
+                        inner,
+                        run,
+                        effective_outputs,
+                        effective_routes,
+                        values,
+                        initial_values,
+                    );
+                }
+            }
+        }
+    }
+}
+
 fn resolve_node_inputs_in_tx(
     conn: &Connection,
     run: &RunRecord,
     node: &ExecutionNode,
 ) -> AppResult<Inputs> {
-    let effective_outputs = load_effective_outputs_by_node_in_tx(conn, &run.run_id)?;
+    let (effective_outputs, effective_routes) =
+        load_effective_results_by_node_in_tx(conn, &run.run_id)?;
     let mut values = BTreeMap::new();
     let mut initial_values: BTreeMap<String, InitialValue> = BTreeMap::new();
 
     for (in_key, input_ref) in &node.inputs {
-        match input_ref {
-            InputRef::Initial { input_key } => {
-                if let Some(m) = run
-                    .scope
-                    .replacements
-                    .get(input_key)
-                    .or_else(|| run.inputs.values.get(input_key))
-                {
-                    values.insert(in_key.clone(), m.clone());
-                }
-                if let Some(iv) = run
-                    .inputs
-                    .initial_values
-                    .as_ref()
-                    .and_then(|m| m.get(input_key))
-                {
-                    initial_values.insert(in_key.clone(), iv.clone());
-                }
-            }
-            InputRef::Upstream { node_id, output } => {
-                let replacement_key = format!("{node_id}.{output}");
-                if let Some(m) = run.scope.replacements.get(&replacement_key) {
-                    values.insert(in_key.clone(), m.clone());
-                } else if let Some(m) = effective_outputs
-                    .get(node_id)
-                    .and_then(|outs| outs.get(output))
-                {
-                    values.insert(in_key.clone(), m.clone());
-                }
+        resolve_input_ref_into_attempt(
+            in_key,
+            input_ref,
+            run,
+            &effective_outputs,
+            &effective_routes,
+            &mut values,
+            &mut initial_values,
+        );
+    }
+
+    // Also freeze active `ConditionRoute` decisions governing this node for auditability (D82 rule 3)
+    for req in &node.prerequisites {
+        if let crate::execution::wire::Requirement::ConditionRoute { condition_id, .. } = req {
+            if let Some(sel) = effective_routes.get(condition_id) {
+                values
+                    .entry(format!("_cond_route:{condition_id}"))
+                    .or_insert_with(|| MaterialVersion {
+                        resource_kind: "route_selection".to_string(),
+                        resource_id: sel.route_id.clone(),
+                        version: sel.attempt_id.clone(),
+                        unit_id: Some(condition_id.clone()),
+                        origin: Some(OutputOrigin {
+                            run_id: run.run_id.clone(),
+                            node_id: condition_id.clone(),
+                            generation: 1,
+                            attempt_id: sel.attempt_id.clone(),
+                            output: "decision".to_string(),
+                        }),
+                        verification_ids: Vec::new(),
+                    });
             }
         }
     }
@@ -2731,6 +3131,31 @@ pub fn report_attempt_in_tx(
     let (_, _, wait_seq) = node_row.unwrap();
     match outcome {
         NodeOutcome::Completed(outputs) => {
+            // D82 / A261 in-tx guardrail: Condition nodes MUST report a declared `route_id`!
+            if let Ok((plan, _)) = load_plan_in_tx(tx, &key.run_id, run.plan_version) {
+                if let Some(NodeSpec::Condition(cond_spec)) = plan
+                    .nodes
+                    .iter()
+                    .find(|n| n.node_id == key.node_id)
+                    .map(|n| &n.spec)
+                {
+                    let valid_route = outputs.route_selection.as_ref().is_some_and(|sel| {
+                        cond_spec
+                            .routes
+                            .iter()
+                            .any(|r| r.route_id == sel.route_id)
+                    });
+                    if !valid_route {
+                        return Err(AppError::with_detail(
+                            "condition.invalid_route_selection",
+                            format!(
+                                "Condition node `{}` completed without a declared route_id",
+                                key.node_id
+                            ),
+                        ));
+                    }
+                }
+            }
             let result_json = encode_strict(outputs)?;
             tx.execute(
                 "UPDATE execution_attempts
@@ -3256,6 +3681,120 @@ pub fn scan_stale_ready_nodes_in_tx(
             plan_version,
             recovery_mode: config.recovery.mode,
         });
+    }
+    Ok(out)
+}
+
+/// Bind `parent_run_id` onto an existing `execution_runs` row inside `space_id` (`D11` / `A258`)
+/// and optionally inherit active `PauseSource`s from the parent run atomically.
+pub fn set_parent_run_in_tx(
+    tx: &Transaction<'_>,
+    space_id: &str,
+    child_run_id: &str,
+    parent_run_id: &str,
+    now: f64,
+) -> AppResult<()> {
+    let parent_pauses_raw: Option<String> = tx
+        .query_row(
+            "SELECT pause_sources_json FROM execution_runs
+             WHERE space_id = ?1 AND run_id = ?2",
+            params![space_id, parent_run_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let parent_pauses: Vec<PauseSource> = match parent_pauses_raw {
+        Some(raw) => decode_strict_str(&raw)?,
+        None => Vec::new(),
+    };
+    if parent_pauses.is_empty() {
+        tx.execute(
+            "UPDATE execution_runs SET parent_run_id = ?1, updated_at = ?2
+             WHERE space_id = ?3 AND run_id = ?4",
+            params![parent_run_id, now, space_id, child_run_id],
+        )?;
+    } else {
+        let encoded = encode_strict(&parent_pauses)?;
+        tx.execute(
+            "UPDATE execution_runs
+             SET parent_run_id = ?1, status = 'paused', pause_sources_json = ?2,
+                 revision = revision + 1, updated_at = ?3
+             WHERE space_id = ?4 AND run_id = ?5",
+            params![parent_run_id, encoded, now, space_id, child_run_id],
+        )?;
+    }
+    Ok(())
+}
+
+/// Idempotent lookup of an existing run created by `(space_id, source_kind, source_id, request_id)` (`A147`).
+pub fn find_run_by_request_in_tx(
+    conn: &Connection,
+    space_id: &str,
+    source_kind: &str,
+    source_id: &str,
+    request_id: &str,
+) -> AppResult<Option<String>> {
+    conn.query_row(
+        "SELECT run_id FROM execution_runs
+         WHERE space_id = ?1 AND source_kind = ?2 AND source_id = ?3 AND request_id = ?4",
+        params![space_id, source_kind, source_id, request_id],
+        |r| r.get(0),
+    )
+    .optional()
+    .map_err(AppError::from)
+}
+
+/// List direct child run IDs whose `parent_run_id == parent_run_id` inside `space_id`.
+pub fn list_child_runs_in_tx(
+    conn: &Connection,
+    space_id: &str,
+    parent_run_id: &str,
+) -> AppResult<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT run_id FROM execution_runs
+         WHERE space_id = ?1 AND parent_run_id = ?2",
+    )?;
+    let rows = stmt.query_map(params![space_id, parent_run_id], |r| r.get::<_, String>(0))?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r?);
+    }
+    Ok(out)
+}
+
+/// Find all open `WaitScope::Dependency` waits in `space_id` waiting on `source_id`
+/// (e.g. a child workflow `run_id` or delegated `work_order_id`).
+pub fn find_open_dependency_waits_for_source_in_tx(
+    conn: &Connection,
+    space_id: &str,
+    source_id: &str,
+) -> AppResult<Vec<(String, String, i64)>> {
+    let mut stmt = conn.prepare(
+        "SELECT w.run_id, w.wait_id, r.revision, w.scope_json
+         FROM execution_waits AS w
+         JOIN execution_open_runs AS r ON r.run_id = w.run_id
+         WHERE r.space_id = ?1
+           AND w.reason = 'dependency'
+           AND w.status = 'open'
+           AND r.status IN ('queued','running','waiting')",
+    )?;
+    let rows = stmt.query_map(params![space_id], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, i64>(2)?,
+            r.get::<_, String>(3)?,
+        ))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (run_id, wait_id, rev, scope_json) = row?;
+        if let Ok(WaitScope::Dependency { source_ids, .. }) =
+            decode_strict_str::<WaitScope>(&scope_json)
+        {
+            if source_ids.iter().any(|s| s == source_id) {
+                out.push((run_id, wait_id, rev));
+            }
+        }
     }
     Ok(out)
 }

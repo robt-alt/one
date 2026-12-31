@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::domain::settings::{
     normalize_auto_distill_experience_mode, normalize_interruption_recovery_mode, AcpAgentConfig,
-    AppSettings, ProviderUserConfig, UpdateSettingsInput,
+    AppSettings, ProviderUserConfig, UpdateSettingsInput, WorkflowExecutionDefaults,
 };
 use crate::domain::work::ApprovalPolicy;
 use crate::infra::sqlite::db::Database;
@@ -179,6 +179,15 @@ impl SettingsRepo {
                             normalize_interruption_recovery_mode(s).to_string();
                     }
                 }
+                "workflow_execution_defaults" => {
+                    if let Ok(cfg) = serde_json::from_value::<WorkflowExecutionDefaults>(val) {
+                        settings.workflow_execution_defaults = WorkflowExecutionDefaults {
+                            harness: cfg.harness.trim().to_string(),
+                            model: cfg.model.trim().to_string(),
+                            reasoning_effort: cfg.reasoning_effort.trim().to_string(),
+                        };
+                    }
+                }
                 _ => {}
             }
         }
@@ -297,6 +306,16 @@ impl SettingsRepo {
             if let Some(ref mode) = patch.interruption_recovery_mode {
                 let normalized = normalize_interruption_recovery_mode(mode).to_string();
                 upsert("interruption_recovery_mode", Value::String(normalized))?;
+            }
+            if let Some(ref wf_defaults) = patch.workflow_execution_defaults {
+                let cleaned = WorkflowExecutionDefaults {
+                    harness: wf_defaults.harness.trim().to_string(),
+                    model: wf_defaults.model.trim().to_string(),
+                    reasoning_effort: wf_defaults.reasoning_effort.trim().to_string(),
+                };
+                if let Ok(val) = serde_json::to_value(&cleaned) {
+                    upsert("workflow_execution_defaults", val)?;
+                }
             }
         }
         self.get(default_workspace)

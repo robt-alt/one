@@ -14,6 +14,7 @@
     "title": "工作流",
     "summary": "已保存 {{count}} 条 · {{scheduled}} 条定时中",
     "createNew": "新建工作流",
+    "importExamples": "导入示例工作流",
     "tabs": {
       "all": "全部 {{count}}",
       "active": "进行中 {{count}}",
@@ -37,7 +38,7 @@
     "aiBadge": "AI 提炼",
     "previewAdopt": "预览采纳",
     "dismissDraft": "忽略",
-    "footnote": "所有流程、记忆与经验均存放在 One 本机，切换 GPT 或 Claude 底座可无缝继续。",
+    "footnote": "所有流程、记忆与经验均存放在 One 本机，切换任意已配置执行底座均可无缝继续。",
     "emptyTitle": "还没有匹配的工作流",
     "emptyDesc": "点击「新建工作流」进入画布，直接在底部用自然语言描述或增删步骤。"
   },
@@ -55,10 +56,12 @@
     "zoomFit": "适配全览",
     "nlPlaceholder": "直接说你想怎么改步骤或加分支条件，或拖动卡片调整顺序…",
     "nlSubmit": "AI 调整",
+    "nlApplying": "正在调整…",
     "hoverInsertHint": "悬停连线可随处插入",
     "autoWireDefault": "AI 自动衔接",
     "confirmPassHint": "确认后放行",
     "addStepPill": "步骤",
+    "continueTrunkAfterBranch": "汇合后继续主干步骤",
     "wire": {
       "portHint": "按住拉出连线添加节点，或点击插入",
       "dropAppend": "松手添加节点",
@@ -90,7 +93,9 @@
       "dynamic_agent": "动态 Agent",
       "condition": "条件分支",
       "parallel": "并行分支",
-      "human_confirm": "人工确认"
+      "human_confirm": "人工确认",
+      "task": "委派任务",
+      "workflow": "子工作流"
     },
     "insertMenu": {
       "toolTitle": "工具操作",
@@ -102,7 +107,11 @@
       "parallelTitle": "并行分支",
       "parallelDesc": "同时推进多条路线，完成后自动汇总",
       "confirmTitle": "我来确认",
-      "confirmDesc": "暂停等你直接编辑审阅后再放行"
+      "confirmDesc": "暂停等你直接编辑审阅后再放行",
+      "taskTitle": "委派协同任务",
+      "taskDesc": "下发给指定成员并等待验收交付",
+      "workflowTitle": "调用子工作流",
+      "workflowDesc": "复用当前空间已有的子工作流"
     },
     "inspector": {
       "stepMeta": "步骤 {{num}} · {{kind}}",
@@ -123,7 +132,21 @@
       "inputSub": "拖放顺序或插步骤后，AI 自动重核衔接",
       "harnessLabel": "执行底座",
       "harnessValue": "跟随全局（{{provider}}）",
-      "harnessSub": "切换 GPT 后记忆、技能与步骤照常复用",
+      "harnessUnavailable": "未就绪",
+      "harnessSub": "自由切换已配置执行底座，流程与记忆照常复用",
+      "recoveryPolicyLabel": "中断恢复策略",
+      "recoveryPolicyInherit": "跟随全局设置",
+      "recoveryPolicyAuto": "智能自动续跑",
+      "recoveryPolicyManual": "中断后等我确认",
+      "recoveryPolicySub": "在单次运行启动时冻结，不因全局设置后续修改而改变历史运行",
+      "subWorkflowLabel": "目标子工作流",
+      "subWorkflowPlaceholder": "选择当前空间内的子工作流…",
+      "taskDelegateLabel": "指派执行成员",
+      "taskDelegateAuto": "自动分配成员",
+      "taskCreationModeLabel": "任务创建方式",
+      "taskCreationModeAuto": "自动创建",
+      "taskCreationModeAsk": "运行时先问我",
+      "taskCreationModeHint": "选择「运行时先问我」会在创建委派任务前暂停，展示目标与负责人等你确认",
       "judgeModeLabel": "判断方式",
       "judgeAi": "AI 语义判断",
       "judgeRule": "固定规则",
@@ -164,18 +187,24 @@
       "replacementHint": "{{size}} · 替代上游产出",
       "safetyTitle": "安全隔离",
       "safetyNoWrite": "不触发终点后的项目写入与外部飞书发送",
-      "safetySeparate": "试跑记录独立标记，不污染正式运行历史"
+      "safetySeparate": "试跑记录独立标记，不污染正式运行历史",
+      "invalidScopeFallback": "试跑范围无效，请重新选择起止步骤"
     }
   },
   "run": {
     "runTitle": "运行 #{{num}}",
     "status": {
+      "queued": "排队中",
       "running": "执行中",
+      "waiting": "等待依赖",
+      "paused": "已暂停",
       "awaiting_confirm": "待你确认",
       "interrupted": "已中断",
       "completed": "已完成",
+      "failed": "执行失败",
       "cancelled": "已停止"
     },
+    "refreshBtn": "刷新状态",
     "rerunPartial": "从某步重跑",
     "stopRun": "停止运行",
     "progressTitle": "执行进度",
@@ -186,11 +215,23 @@
     "returnBtn": "退回重写",
     "deferBtn": "稍后处理",
     "confirmContinueBtn": "确认并继续",
+    "confirmLoadingTitle": "正在同步确认材料",
+    "confirmLoadingHint": "等待后端检查点快照返回，点击下方按钮立即刷新。",
     "interruptedTitle": "本次运行意外中断",
     "interruptedHint": "已完成步骤的产物与检查点均已保留，不静默自动重派，也不会重复执行已完成步骤。",
     "resumeNowBtn": "一键恢复本次运行",
     "completedTitle": "本次运行已完成",
     "completedHint": "所有选定步骤已执行并留痕，可随时从右侧返回工作流或再次运行。",
+    "failedTitle": "本次运行执行失败",
+    "failedHint": "下游依赖步骤已自动阻断，已完成步骤的检查点均已保留，可查看失败原因或从断点重跑。",
+    "cancelledTitle": "本次运行已停止",
+    "cancelledHint": "已停止后续节点调度，此前已留存的历史进度与产物记录均保持完整可查。",
+    "pausedTitle": "本次运行已暂停",
+    "pausedHint": "当前运行处于暂停状态，解除暂停原因后可继续推进。",
+    "runningTitle": "正在本机执行中",
+    "runningHint": "执行引擎正在顺序或并行推进当前工作流步骤，可点击刷新查看最新进度。",
+    "waitingTitle": "正在等待前置或外部依赖",
+    "waitingHint": "当前运行正在等待关联任务、子工作流或外部回执返回。",
     "backToWorkflow": "返回工作流"
   },
   "schedules": {
@@ -244,6 +285,7 @@
       "missCatchUpTitle": "开机后自动补跑最近 1 次",
       "missCatchUpSub": "多次错过也最多只补最近一次，避免连环爆跑",
       "saveAndEnable": "保存并启用",
+      "saveChanges": "保存修改",
       "deleteRule": "删除规则"
     }
   },
@@ -254,7 +296,9 @@
       "all": "全部",
       "awaiting_confirm": "待你确认",
       "interrupted": "已中断",
-      "completed": "已完成"
+      "completed": "已完成",
+      "failed": "执行失败",
+      "cancelled": "已停止"
     },
     "partialBadge": "局部试跑",
     "openDetail": "查看详情",
@@ -280,6 +324,9 @@
     "scheduleDeleted": "已删除定时规则",
     "scheduleTriggered": "已手动触发「{{name}}」执行一次",
     "scheduleCaughtUp": "已补跑一次「{{name}}」",
-    "nlParsedSchedule": "已按自然语言自动填充时间与动作"
+    "nlParsedSchedule": "已按自然语言自动填充时间与动作",
+    "versionConflict": "工作流已在其他入口更新，已为你同步最新版本",
+    "examplesImported": "已导入 {{count}} 条示例工作流",
+    "examplesAlreadyImported": "示例工作流已存在"
   }
 }

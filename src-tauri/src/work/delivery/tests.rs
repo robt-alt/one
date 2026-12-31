@@ -408,7 +408,7 @@ async fn agent_human_task_executors_and_restore_checkpoint_approval_fence_work_t
 
     // Plan: Dynamic Agent node (zero writes to `agents` table!) -> Human approval gate
     let plan = ExecutionPlan {
-        format_version: V1,
+        format_version: V1.into(),
         nodes: vec![
             ExecutionNode {
                 node_id: "dyn_step".to_string(),
@@ -454,6 +454,7 @@ async fn agent_human_task_executors_and_restore_checkpoint_approval_fence_work_t
             },
         ],
         required_outputs: BTreeMap::new(),
+        completion_requirements: Vec::new(),
     };
 
     engine

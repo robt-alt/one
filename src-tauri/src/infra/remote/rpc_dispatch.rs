@@ -1582,8 +1582,20 @@ pub async fn dispatch(
         }
         "cmd_save_workflow" => {
             let workflow: WorkflowDefinition = req_typed(&args, "workflow", "workflow")?;
+            let expected_ver: Option<i64> = args
+                .get("expectedDefinitionVersion")
+                .or_else(|| args.get("expected_definition_version"))
+                .and_then(|v| v.as_i64());
             let svc = services.workflows.clone();
-            to_val(run_blocking(move || svc.save_workflow(workflow)).await?)
+            to_val(
+                run_blocking(move || svc.save_workflow_checked(workflow, expected_ver)).await?,
+            )
+        }
+        "cmd_apply_workflow_nl_patch" => {
+            let input: crate::workflows::ApplyWorkflowNlPatchInput =
+                req_typed(&args, "input", "input")?;
+            let svc = services.workflows.clone();
+            to_val(svc.apply_nl_patch(input).await?)
         }
         "cmd_publish_workflow" => {
             let space_id = opt_str(&args, "spaceId", "space_id");
@@ -1601,6 +1613,22 @@ pub async fn dispatch(
             to_val(
                 run_blocking(move || svc.delete_workflow(space_id.as_deref(), &workflow_id))
                     .await?,
+            )
+        }
+        "cmd_preview_workflow_plan" => {
+            let input: crate::workflows::PreviewWorkflowPlanInput =
+                req_typed(&args, "input", "input")?;
+            let svc = services.workflows.clone();
+            to_val(
+                run_blocking(move || {
+                    svc.preview_workflow_plan(
+                        input.space_id.as_deref(),
+                        &input.workflow_id,
+                        input.partial.as_ref(),
+                        input.initial_input.as_deref(),
+                    )
+                })
+                .await?,
             )
         }
         "cmd_start_workflow_run" => {
@@ -1648,6 +1676,61 @@ pub async fn dispatch(
             let svc = services.workflows.clone();
             to_val(
                 run_blocking(move || svc.cancel_workflow_run(space_id.as_deref(), &run_id)).await?,
+            )
+        }
+        "cmd_analyze_workflow_bindings" => {
+            let space_id = opt_str(&args, "spaceId", "space_id");
+            let workflow_id = req_str(&args, "workflowId", "workflow_id")?;
+            let svc = services.workflows.clone();
+            to_val(
+                run_blocking(move || svc.analyze_workflow_bindings(space_id.as_deref(), &workflow_id))
+                    .await?,
+            )
+        }
+        "cmd_inspect_hybrid_recovery" => {
+            let space_id = opt_str(&args, "spaceId", "space_id");
+            let run_id = req_str(&args, "runId", "run_id")?;
+            let svc = services.workflows.clone();
+            to_val(
+                run_blocking(move || svc.inspect_hybrid_recovery(space_id.as_deref(), &run_id))
+                    .await?,
+            )
+        }
+        "cmd_list_workflow_run_artifacts" => {
+            let space_id = opt_str(&args, "spaceId", "space_id");
+            let run_id = req_str(&args, "runId", "run_id")?;
+            let svc = services.workflows.clone();
+            to_val(
+                run_blocking(move || svc.list_run_artifacts(space_id.as_deref(), &run_id)).await?,
+            )
+        }
+        "cmd_get_workflow_recovery_budget" => {
+            let space_id = opt_str(&args, "spaceId", "space_id");
+            let root_run_id = req_str(&args, "rootRunId", "root_run_id")?;
+            let svc = services.workflows.clone();
+            to_val(
+                run_blocking(move || {
+                    svc.get_recovery_budget_status(space_id.as_deref(), &root_run_id)
+                })
+                .await?,
+            )
+        }
+        "cmd_grant_workflow_recovery_rounds" => {
+            let space_id = opt_str(&args, "spaceId", "space_id");
+            let root_run_id = req_str(&args, "rootRunId", "root_run_id")?;
+            let request_id = req_str(&args, "requestId", "request_id")?;
+            let extra_rounds: u32 = req_typed(&args, "extraRounds", "extra_rounds")?;
+            let svc = services.workflows.clone();
+            to_val(
+                run_blocking(move || {
+                    svc.grant_extra_recovery_rounds(
+                        space_id.as_deref(),
+                        &root_run_id,
+                        &request_id,
+                        extra_rounds,
+                    )
+                })
+                .await?,
             )
         }
         "cmd_discard_workflow_run" => {

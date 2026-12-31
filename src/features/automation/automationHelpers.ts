@@ -1,5 +1,8 @@
 import type {
   AiWorkflowDraft,
+  AppSettings,
+  PartialRunSelection,
+  ProviderInfo,
   ScheduleActionKind,
   ScheduleCycle,
   ScheduleRule,
@@ -25,6 +28,21 @@ export interface StepLocationRef {
   displayCode: string;
   parentBranchLabel?: string;
   routeId?: string;
+  containerKind: "trunk" | "route" | "parallel";
+  parentStepId?: string;
+  /** Map of ancestor conditionStepId -> routeId guarding this step. */
+  conditionGuards: Record<string, string>;
+}
+
+export interface PartialValidationResult {
+  valid: boolean;
+  startIndex: number;
+  endIndex: number;
+  startRef: StepLocationRef | null;
+  endRef: StepLocationRef | null;
+  inScopeIds: Set<string>;
+  errorCode?: "empty" | "missing_start" | "missing_end" | "reversed" | "mutually_exclusive" | "missing_material";
+  errorMessage?: string;
 }
 
 export function makeId(prefix: string): string {
@@ -32,19 +50,93 @@ export function makeId(prefix: string): string {
 }
 
 /**
- * Resolves a workflow's lifecycle state with backward compatibility for legacy stored items
- * that predate the explicit `lifecycle` field.
+ * Resolves a workflow's lifecycle state (`Canvas #1`):
+ * legacy stored definitions without an explicit `lifecycle` field default to `"draft"`.
  */
 export function resolveWorkflowLifecycle(wf: WorkflowDefinition): WorkflowLifecycleState {
   if (wf.lifecycle === "draft" || wf.lifecycle === "ready") {
     return wf.lifecycle;
   }
-  const cleanName = wf.name.trim();
-  const isUnnamed = cleanName === "未命名工作流" || cleanName === "Untitled Workflow";
-  if (isUnnamed && wf.lastRunTone === "muted") {
-    return "draft";
+  return "draft";
+}
+
+/**
+ * Returns routes in stable display/evaluation order: all explicit conditions first,
+ * `isDefault` fallback route last, without mutating stable route IDs (`Canvas #4`).
+ */
+export function sortConditionRoutesForDisplay(
+  routes: WorkflowBranchRoute[] | undefined
+): WorkflowBranchRoute[] {
+  if (!routes || routes.length <= 1) return routes || [];
+  const nonDefault = routes.filter((r) => !r.isDefault);
+  const defaults = routes.filter((r) => r.isDefault);
+  return [...nonDefault, ...defaults];
+}
+
+/**
+ * True iff deleting `stepId` leaves the workflow with at least one remaining trunk step (`Canvas #5`).
+ * Allows deleting nested steps inside condition routes or parallel lanes even when trunk has 1 step!
+ */
+export function canDeleteWorkflowStep(steps: WorkflowStep[], stepId: string | null): boolean {
+  if (!stepId || steps.length === 0) return false;
+  const isSoleTrunk = steps.length === 1 && steps[0].id === stepId;
+  if (isSoleTrunk) return false;
+  return Boolean(findStepById(steps, stepId));
+}
+
+/**
+ * Content-equality helper ignoring volatile metadata (`version`, `updatedAt`, `lastRunSummary`, `lastRunTone`)
+ * so `version` bumps strictly ONCE per real definition change (`Audit #5`).
+ */
+export function areWorkflowContentsEqual(
+  a: WorkflowDefinition,
+  b: WorkflowDefinition
+): boolean {
+  const project = (wf: WorkflowDefinition) => ({
+    name: wf.name,
+    description: wf.description,
+    icon: wf.icon,
+    tag: wf.tag,
+    lifecycle: wf.lifecycle ?? null,
+    scheduleEnabled: wf.scheduleEnabled,
+    scheduleSummary: wf.scheduleSummary ?? null,
+    chatCallable: wf.chatCallable,
+    harnessPolicy: wf.harnessPolicy,
+    harnessConfig: wf.harnessConfig ?? null,
+    recoveryPolicy: wf.recoveryPolicy ?? null,
+    steps: wf.steps,
+  });
+  return JSON.stringify(project(a)) === JSON.stringify(project(b));
+}
+
+/**
+ * Resolves the live execution harness display label from workflow override + global settings + live providers
+ * (`Audit #8`: zero hardcoded `"Claude Code"` assumptions).
+ */
+export function resolveWorkflowHarnessLabel(
+  wf: WorkflowDefinition | null | undefined,
+  settings: AppSettings,
+  providers: ProviderInfo[]
+): string {
+  const lookupLabel = (id: string) => {
+    const clean = id.trim();
+    if (!clean) return "";
+    const hit = providers.find((p) => p.id === clean);
+    return hit?.label || clean;
+  };
+  if (wf?.harnessConfig?.mode === "fixed" && wf.harnessConfig.harness?.trim()) {
+    return lookupLabel(wf.harnessConfig.harness);
   }
-  return "ready";
+  const legacy = wf?.harnessPolicy?.trim() || "";
+  if (legacy && legacy !== "follow_global" && legacy !== "inherit") {
+    return lookupLabel(legacy);
+  }
+  const globalHarness =
+    settings.workflow_execution_defaults?.harness?.trim() ||
+    settings.default_admin_provider?.trim() ||
+    providers.find((p) => p.available)?.id ||
+    "";
+  return globalHarness ? lookupLabel(globalHarness) : "One Core";
 }
 
 export function createDefaultStep(kind: WorkflowStepKind): WorkflowStep {
@@ -158,6 +250,26 @@ export function createDefaultStep(kind: WorkflowStepKind): WorkflowStep {
       ],
     };
   }
+  if (kind === "task") {
+    return {
+      id: makeId("step"),
+      kind: "task",
+      title: "委派协同任务",
+      subtitle: "创建可执行任务并等待验收交付",
+      prompt: "将上游整理好的目标下发为正式任务，完成后把交付物传回工作流。",
+      inputHint: "AI 自动衔接上游目标与材料",
+    };
+  }
+  if (kind === "workflow") {
+    return {
+      id: makeId("step"),
+      kind: "workflow",
+      title: "调用子工作流",
+      subtitle: "复用同空间工作流并等待产出",
+      prompt: "触发同空间内已有子工作流，等待完成后汇总结果。",
+      inputHint: "AI 自动传入上游上下文",
+    };
+  }
   return {
     id: makeId("step"),
     kind: "human_confirm",
@@ -193,7 +305,10 @@ export function flattenStepRefs(steps: WorkflowStep[]): StepLocationRef[] {
     children: WorkflowStep[],
     prefixCode: string,
     parentBranchLabel: string,
-    routeId: string
+    routeId: string,
+    containerKind: "route" | "parallel",
+    parentStepId: string,
+    guards: Record<string, string>
   ) => {
     children.forEach((child, cIdx) => {
       const code = `${prefixCode}${cIdx > 0 ? `.${cIdx + 1}` : ""}`;
@@ -202,16 +317,35 @@ export function flattenStepRefs(steps: WorkflowStep[]): StepLocationRef[] {
         displayCode: code,
         parentBranchLabel,
         routeId,
+        containerKind,
+        parentStepId,
+        conditionGuards: { ...guards },
       });
       if (child.kind === "condition" && child.routes) {
-        child.routes.forEach((r, rIdx) => {
+        sortConditionRoutesForDisplay(child.routes).forEach((r, rIdx) => {
           const suffix = String.fromCharCode(65 + rIdx);
-          walkChildren(r.steps, `${code}-${suffix}`, r.label, r.id);
+          walkChildren(
+            r.steps,
+            `${code}-${suffix}`,
+            r.label,
+            r.id,
+            "route",
+            child.id,
+            { ...guards, [child.id]: r.id }
+          );
         });
       } else if (child.kind === "parallel" && child.parallelBranches) {
         child.parallelBranches.forEach((lane, lIdx) => {
           const suffix = String.fromCharCode(65 + lIdx);
-          walkChildren(lane.steps, `${code}-${suffix}`, lane.label, lane.id);
+          walkChildren(
+            lane.steps,
+            `${code}-${suffix}`,
+            lane.label,
+            lane.id,
+            "parallel",
+            child.id,
+            guards
+          );
         });
       }
     });
@@ -219,10 +353,16 @@ export function flattenStepRefs(steps: WorkflowStep[]): StepLocationRef[] {
 
   steps.forEach((step, idx) => {
     const num = String(idx + 1);
-    out.push({ step, displayCode: num });
+    out.push({
+      step,
+      displayCode: num,
+      containerKind: "trunk",
+      conditionGuards: {},
+    });
     if (step.kind === "condition" && step.routes) {
-      step.routes.forEach((route, rIdx) => {
+      sortConditionRoutesForDisplay(step.routes).forEach((route, rIdx) => {
         const suffix = String.fromCharCode(65 + rIdx);
+        const routeGuards = { [step.id]: route.id };
         route.steps.forEach((child, cIdx) => {
           const code = `${idx + 1 + cIdx}${suffix}`;
           out.push({
@@ -230,14 +370,33 @@ export function flattenStepRefs(steps: WorkflowStep[]): StepLocationRef[] {
             displayCode: code,
             parentBranchLabel: route.label,
             routeId: route.id,
+            containerKind: "route",
+            parentStepId: step.id,
+            conditionGuards: routeGuards,
           });
           if (child.kind === "condition" && child.routes) {
-            child.routes.forEach((subR, sIdx) => {
-              walkChildren(subR.steps, `${code}-${String.fromCharCode(65 + sIdx)}`, subR.label, subR.id);
+            sortConditionRoutesForDisplay(child.routes).forEach((subR, sIdx) => {
+              walkChildren(
+                subR.steps,
+                `${code}-${String.fromCharCode(65 + sIdx)}`,
+                subR.label,
+                subR.id,
+                "route",
+                child.id,
+                { ...routeGuards, [child.id]: subR.id }
+              );
             });
           } else if (child.kind === "parallel" && child.parallelBranches) {
             child.parallelBranches.forEach((lane, lIdx) => {
-              walkChildren(lane.steps, `${code}-${String.fromCharCode(65 + lIdx)}`, lane.label, lane.id);
+              walkChildren(
+                lane.steps,
+                `${code}-${String.fromCharCode(65 + lIdx)}`,
+                lane.label,
+                lane.id,
+                "parallel",
+                child.id,
+                routeGuards
+              );
             });
           }
         });
@@ -252,14 +411,33 @@ export function flattenStepRefs(steps: WorkflowStep[]): StepLocationRef[] {
             displayCode: code,
             parentBranchLabel: lane.label,
             routeId: lane.id,
+            containerKind: "parallel",
+            parentStepId: step.id,
+            conditionGuards: {},
           });
           if (child.kind === "condition" && child.routes) {
-            child.routes.forEach((subR, sIdx) => {
-              walkChildren(subR.steps, `${code}-${String.fromCharCode(65 + sIdx)}`, subR.label, subR.id);
+            sortConditionRoutesForDisplay(child.routes).forEach((subR, sIdx) => {
+              walkChildren(
+                subR.steps,
+                `${code}-${String.fromCharCode(65 + sIdx)}`,
+                subR.label,
+                subR.id,
+                "route",
+                child.id,
+                { [child.id]: subR.id }
+              );
             });
           } else if (child.kind === "parallel" && child.parallelBranches) {
             child.parallelBranches.forEach((subL, sIdx) => {
-              walkChildren(subL.steps, `${code}-${String.fromCharCode(65 + sIdx)}`, subL.label, subL.id);
+              walkChildren(
+                subL.steps,
+                `${code}-${String.fromCharCode(65 + sIdx)}`,
+                subL.label,
+                subL.id,
+                "parallel",
+                child.id,
+                {}
+              );
             });
           }
         });
@@ -267,6 +445,140 @@ export function flattenStepRefs(steps: WorkflowStep[]): StepLocationRef[] {
     }
   });
   return out;
+}
+
+/**
+ * Validates partial test-run start/end range against DAG rules (`Audit #1`, `Canvas #2`):
+ * - Rejects missing IDs, reversed ranges, mutually exclusive condition branches, and missing replacement input.
+ */
+export function validatePartialSelection(
+  steps: WorkflowStep[],
+  selection: PartialRunSelection
+): PartialValidationResult {
+  const flat = flattenStepRefs(steps);
+  const emptyIds = new Set<string>();
+  if (flat.length === 0) {
+    return {
+      valid: false,
+      startIndex: 0,
+      endIndex: -1,
+      startRef: null,
+      endRef: null,
+      inScopeIds: emptyIds,
+      errorCode: "empty",
+      errorMessage: "工作流暂无可执行步骤",
+    };
+  }
+
+  const startIndex = selection.startStepId
+    ? flat.findIndex((r) => r.step.id === selection.startStepId)
+    : 0;
+  if (selection.startStepId && startIndex < 0) {
+    return {
+      valid: false,
+      startIndex: 0,
+      endIndex: flat.length - 1,
+      startRef: null,
+      endRef: null,
+      inScopeIds: emptyIds,
+      errorCode: "missing_start",
+      errorMessage: "所选起点步骤已不存在，请重新点选起点",
+    };
+  }
+
+  const endIndex = selection.endStepId
+    ? flat.findIndex((r) => r.step.id === selection.endStepId)
+    : flat.length - 1;
+  if (selection.endStepId && endIndex < 0) {
+    return {
+      valid: false,
+      startIndex,
+      endIndex: flat.length - 1,
+      startRef: flat[startIndex] || null,
+      endRef: null,
+      inScopeIds: emptyIds,
+      errorCode: "missing_end",
+      errorMessage: "所选终点步骤已不存在，请重新点选终点",
+    };
+  }
+
+  const startRef = flat[startIndex] || null;
+  const endRef = flat[endIndex] || null;
+
+  if (endIndex < startIndex) {
+    return {
+      valid: false,
+      startIndex,
+      endIndex,
+      startRef,
+      endRef,
+      inScopeIds: emptyIds,
+      errorCode: "reversed",
+      errorMessage: "终点步骤不能早于起点步骤，请调整起止范围",
+    };
+  }
+
+  // Check mutually exclusive condition routes between startRef and endRef
+  if (startRef && endRef) {
+    for (const [condId, startRouteId] of Object.entries(startRef.conditionGuards)) {
+      const endRouteId = endRef.conditionGuards[condId];
+      if (endRouteId && endRouteId !== startRouteId) {
+        return {
+          valid: false,
+          startIndex,
+          endIndex,
+          startRef,
+          endRef,
+          inScopeIds: emptyIds,
+          errorCode: "mutually_exclusive",
+          errorMessage: "起点与终点位于互斥条件分支中，单次试跑无法同时经过两条互斥路线",
+        };
+      }
+    }
+  }
+
+  // Build exact in-scope step ID set excluding incompatible sibling condition routes
+  const requiredGuards: Record<string, string> = {
+    ...(startRef?.conditionGuards || {}),
+    ...(endRef?.conditionGuards || {}),
+  };
+  const inScopeIds = new Set<string>();
+  for (let i = startIndex; i <= endIndex; i++) {
+    const candidate = flat[i];
+    let compatible = true;
+    for (const [cid, rid] of Object.entries(requiredGuards)) {
+      const candRoute = candidate.conditionGuards[cid];
+      if (candRoute && candRoute !== rid) {
+        compatible = false;
+        break;
+      }
+    }
+    if (compatible) {
+      inScopeIds.add(candidate.step.id);
+    }
+  }
+
+  if (startIndex > 0 && !selection.replacementFileName.trim()) {
+    return {
+      valid: false,
+      startIndex,
+      endIndex,
+      startRef,
+      endRef,
+      inScopeIds,
+      errorCode: "missing_material",
+      errorMessage: "从非首步开始试跑时，请先提供一份起点替代材料",
+    };
+  }
+
+  return {
+    valid: true,
+    startIndex,
+    endIndex,
+    startRef,
+    endRef,
+    inScopeIds,
+  };
 }
 
 export function findStepById(steps: WorkflowStep[], stepId: string | null): WorkflowStep | null {
@@ -502,18 +814,18 @@ export function splitTrunkIntoBranch(
     routes: [
       {
         id: makeId("route"),
+        label: labels?.newRouteLabel || "新分支路线",
+        conditionText: "满足分支条件时执行此路线",
+        tone: "amber",
+        steps: [newStep],
+      },
+      {
+        id: makeId("route"),
         label: labels?.existingRouteLabel || "原有路线（默认）",
         conditionText: "常规情况继续原有后续步骤",
         isDefault: true,
         tone: "neutral",
         steps: existingTail,
-      },
-      {
-        id: makeId("route"),
-        label: labels?.newRouteLabel || "新分支路线",
-        conditionText: "满足分支条件时执行此路线",
-        tone: "amber",
-        steps: [newStep],
       },
     ],
   };
@@ -622,7 +934,9 @@ export function appendRouteToCondition(
       tone: existingRoutes.length % 2 === 0 ? "amber" : "neutral",
       steps: [newStep],
     };
-    const routes = [...existingRoutes, nextRoute];
+    const nonDefault = existingRoutes.filter((r) => !r.isDefault);
+    const defaults = existingRoutes.filter((r) => r.isDefault);
+    const routes = [...nonDefault, nextRoute, ...defaults];
     return {
       ...step,
       subtitle: `AI 按内容自动分流 · ${routes.length} 条路线`,
@@ -670,14 +984,18 @@ export function convertForkStepKind(
     if (step.kind === targetKind) return step;
     if (targetKind === "condition" && step.kind === "parallel") {
       const lanes = step.parallelBranches || [];
-      const routes: WorkflowBranchRoute[] = lanes.map((lane, idx) => ({
-        id: lane.id || makeId("route"),
-        label: lane.label || (idx === 0 ? "默认路线" : `条件路线 ${idx + 1}`),
-        conditionText: idx === 0 ? "常规情况继续此路线" : "满足条件时执行此路线",
-        isDefault: idx === 0,
-        tone: idx === 0 ? "neutral" : "amber",
-        steps: lane.steps,
-      }));
+      const lastIdx = Math.max(0, lanes.length - 1);
+      const routes: WorkflowBranchRoute[] = lanes.map((lane, idx) => {
+        const isDefault = idx === lastIdx;
+        return {
+          id: lane.id || makeId("route"),
+          label: lane.label || (isDefault ? "默认路线" : `条件路线 ${idx + 1}`),
+          conditionText: isDefault ? "常规情况继续此路线" : "满足条件时执行此路线",
+          isDefault,
+          tone: isDefault ? "neutral" : "amber",
+          steps: lane.steps,
+        };
+      });
       return {
         ...step,
         kind: "condition",

@@ -52,6 +52,7 @@ impl NodeExecutor for PassToolExecutor {
                 outputs,
                 summary: "ok".to_string(),
                 evidence_ids: vec![],
+                route_selection: None,
             }))
         })
     }
@@ -115,9 +116,10 @@ async fn replan_enforces_max_auto_edits_cap_and_retains_completed_upstream_attem
         },
     );
     let plan = ExecutionPlan {
-        format_version: V1,
+        format_version: V1.into(),
         nodes: vec![tool_node("a", None), tool_node("b", Some("a"))],
         required_outputs: req_out,
+        completion_requirements: Vec::new(),
     };
 
     engine

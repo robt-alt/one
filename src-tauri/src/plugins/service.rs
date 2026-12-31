@@ -231,6 +231,10 @@ impl PluginService {
         self
     }
 
+    pub fn db(&self) -> &Database {
+        &self.db
+    }
+
     /// Start the managed MCP idle reaper and restore ONLY space-enabled `Persistent` listeners
     /// (`D09` / `A20` / `A22`). All `IdleTimeout` and `OnDemand` ordinary tools stay dormant!
     pub fn start_runtime_loops_tracked(&self, shutdown: CancellationToken, tracker: &TaskTracker) {

@@ -20,6 +20,17 @@ pub struct ProviderUserConfig {
     pub env: HashMap<String, String>,
 }
 
+/// Global default execution harness / model / reasoning effort for workflows (`D36`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorkflowExecutionDefaults {
+    #[serde(default)]
+    pub harness: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub reasoning_effort: String,
+}
+
 fn default_doc_citation_ttl_minutes() -> i32 {
     30
 }
@@ -131,6 +142,9 @@ pub struct AppSettings {
     /// Default recovery behavior after abnormal restart/interruption: `"smart_auto"` or `"manual"`.
     #[serde(default = "default_interruption_recovery_mode")]
     pub interruption_recovery_mode: String,
+    /// Global default Harness / model / reasoning effort for workflow execution (`D36`).
+    #[serde(default)]
+    pub workflow_execution_defaults: WorkflowExecutionDefaults,
 }
 
 impl AppSettings {
@@ -162,6 +176,7 @@ impl AppSettings {
             max_active_sessions: default_max_active_sessions(),
             default_agent_task_limit: default_agent_task_limit(),
             interruption_recovery_mode: default_interruption_recovery_mode(),
+            workflow_execution_defaults: WorkflowExecutionDefaults::default(),
         }
     }
 }
@@ -194,6 +209,7 @@ pub struct UpdateSettingsInput {
     pub max_active_sessions: Option<i32>,
     pub default_agent_task_limit: Option<i32>,
     pub interruption_recovery_mode: Option<String>,
+    pub workflow_execution_defaults: Option<WorkflowExecutionDefaults>,
 }
 
 /// Outcome returned after updating the global default user nickname and syncing eligible rooms.

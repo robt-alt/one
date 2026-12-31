@@ -9,9 +9,28 @@ export type WorkflowStepKind =
   | "dynamic_agent"
   | "condition"
   | "parallel"
-  | "human_confirm";
+  | "human_confirm"
+  | "task"
+  | "workflow";
 
 export type WorkflowConditionMode = "ai_semantic" | "fixed_rule";
+
+export type WorkflowRecoveryPolicy = "inherit" | "smart_auto" | "manual";
+
+export type WorkflowDelegateCreationMode = "auto" | "ask_at_runtime";
+
+export interface WorkflowInvocationRestriction {
+  allowedParentWorkflowId: string;
+  allowedParentNodeId: string;
+  requirePrecedingHumanConfirm?: boolean;
+}
+
+export interface WorkflowHarnessConfig {
+  mode: "inherit" | "fixed";
+  harness?: string;
+  model?: string;
+  reasoningEffort?: string;
+}
 
 export type WorkflowIconKind = "report" | "3d" | "git" | "spark" | "flow";
 
@@ -56,6 +75,14 @@ export interface WorkflowStep {
     defaultChecked: boolean;
     external?: boolean;
   }>;
+  /** Target sub-workflow ID when kind === "workflow". */
+  targetWorkflowId?: string;
+  /** Delegated agent ID when kind === "task". */
+  delegateAgentId?: string;
+  /** Target project/workspace ID when kind === "task". */
+  delegateProjectId?: string;
+  /** D14 / A35 delegation creation mode: "auto" (default) | "ask_at_runtime". */
+  delegateCreationMode?: WorkflowDelegateCreationMode;
 }
 
 export interface WorkflowDefinition {
@@ -73,6 +100,12 @@ export interface WorkflowDefinition {
   chatCallable: boolean;
   /** Decoupled execution harness preference (e.g. "follow_global"). */
   harnessPolicy: "follow_global" | string;
+  /** Structured execution harness override (D36). */
+  harnessConfig?: WorkflowHarnessConfig;
+  /** D83 interruption recovery policy override. */
+  recoveryPolicy?: WorkflowRecoveryPolicy;
+  /** A41 restricted sub-workflow invocation binding. */
+  invocationRestriction?: WorkflowInvocationRestriction;
   steps: WorkflowStep[];
   lastRunSummary?: string;
   lastRunTone?: "ok" | "warn" | "muted";
@@ -80,18 +113,24 @@ export interface WorkflowDefinition {
 }
 
 export type WorkflowRunStatus =
+  | "queued"
   | "running"
+  | "waiting"
+  | "paused"
   | "awaiting_confirm"
   | "interrupted"
   | "completed"
+  | "failed"
   | "cancelled";
 
 export type WorkflowRunNodeStatus =
   | "done"
+  | "running"
   | "branch_matched"
   | "awaiting_confirm"
   | "pending"
   | "interrupted"
+  | "failed"
   | "skipped";
 
 export interface WorkflowRunStepProgress {
@@ -99,6 +138,21 @@ export interface WorkflowRunStepProgress {
   title: string;
   status: WorkflowRunNodeStatus;
   meta?: string;
+  nodeKind?: string;
+  generation?: number;
+  selectedRouteLabel?: string;
+  failureReason?: string;
+}
+
+export interface WorkflowRunWaitView {
+  waitId: string;
+  nodeId?: string;
+  generation?: number;
+  reason: string;
+  purpose?: string;
+  materialSetId?: string;
+  actions: string[];
+  confirmPayload?: WorkflowRunConfirmPayload;
 }
 
 export interface WorkflowRunConfirmAction {
@@ -124,6 +178,12 @@ export interface WorkflowRun {
   workflowId: string;
   workflowName: string;
   status: WorkflowRunStatus;
+  definitionVersion?: number;
+  planVersion?: number;
+  revision?: number;
+  snapshotRevision?: number;
+  pauseSources?: string[];
+  waits?: WorkflowRunWaitView[];
   triggerLabel: string;
   harnessLabel: string;
   isPartialTest?: boolean;
@@ -135,6 +195,30 @@ export interface WorkflowRun {
   skippedBranchNote?: string;
   steps: WorkflowRunStepProgress[];
   confirmPayload?: WorkflowRunConfirmPayload;
+}
+
+export interface WorkflowPatch {
+  baseVersion: number;
+  observedIntentFacts: string[];
+  summary: string;
+  ops: Array<Record<string, unknown>>;
+}
+
+export interface ApplyWorkflowNlPatchInput {
+  spaceId?: string | null;
+  workflowId: string;
+  prompt: string;
+  expectedDefinitionVersion?: number | null;
+  previewOnly?: boolean;
+}
+
+export interface ApplyWorkflowNlPatchResult {
+  workflow: WorkflowDefinition;
+  patch: WorkflowPatch;
+  appliedOpCount: number;
+  previewOnly: boolean;
+  selectedStepId?: string | null;
+  usedLlm: boolean;
 }
 
 export interface AiWorkflowDraft {
@@ -183,4 +267,63 @@ export interface PartialRunSelection {
   endStepId: string | null;
   replacementFileName: string;
   replacementFileSize: string;
+}
+
+export interface PreviewConditionRoute {
+  routeId: string;
+  label: string;
+  isDefault: boolean;
+  ruleSummary?: string;
+}
+
+export interface PreviewPlanNode {
+  nodeId: string;
+  title: string;
+  kind: string;
+  inScope: boolean;
+  prerequisites: string[];
+  inputSources: Record<string, string>;
+  routeGuards: string[];
+  conditionMode?: string;
+  routes?: PreviewConditionRoute[];
+}
+
+export interface WorkflowPlanPreview {
+  workflowId: string;
+  workflowName: string;
+  definitionVersion: number;
+  formatVersion: number;
+  nodeCount: number;
+  conditionNodeCount: number;
+  inScopeNodeIds: string[];
+  partialRangeLabel?: string;
+  requiredOutputKeys: string[];
+  nodes: PreviewPlanNode[];
+}
+
+export interface WorkflowArtifactRecord {
+  artifactId: string;
+  spaceId: string;
+  runId: string;
+  nodeId: string;
+  generation: number;
+  kind: "final_deliverable" | "intermediate" | "shared_temp" | "execution_record";
+  label: string;
+  contentText?: string;
+  storagePath?: string;
+  status: "active" | "promoted_final" | "purged";
+  expiresAt?: number;
+  createdAt: number;
+  updatedAt: number;
+  purgedAt?: number;
+  activeRefCount: number;
+}
+
+export interface WorkflowRecoveryBudgetStatus {
+  rootRunId: string;
+  baseLimit: number;
+  extraGranted: number;
+  effectiveLimit: number;
+  usedRounds: number;
+  remainingRounds: number;
 }

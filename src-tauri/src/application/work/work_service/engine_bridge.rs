@@ -250,15 +250,18 @@ impl WorkService {
         if let Some(engine) = self.execution_engine.get() {
             return engine.clone();
         }
+        let wf_exec = Arc::new(crate::workflows::WorkflowNodeExecutor::new(self.db.clone()));
         let mut reg = ExecutorRegistry::new();
         reg.register(Arc::new(HumanNodeExecutor));
         reg.register(Arc::new(TaskNodeExecutor::new(self.db.clone())));
+        reg.register(wf_exec.clone());
         let fallback = Arc::new(ExecutionEngine::new(
             self.db.clone(),
             Arc::new(reg),
             Arc::new(SystemClock::new()),
             uid("test_core"),
         ));
+        wf_exec.set_engine(Arc::downgrade(&fallback));
         let _ = self.execution_engine.set(fallback.clone());
         self.execution_engine
             .get()

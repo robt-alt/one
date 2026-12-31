@@ -6,6 +6,8 @@ import {
   findStepById,
   flattenStepRefs,
   resolveWorkflowLifecycle,
+  sortConditionRoutesForDisplay,
+  validatePartialSelection,
 } from "@/features/automation/automationHelpers";
 import { useWorkflowCanvasZoom } from "@/features/automation/useWorkflowCanvasZoom";
 import { useWorkflowStepDrag } from "@/features/automation/useWorkflowStepDrag";
@@ -74,6 +76,7 @@ export const WorkflowEditorView: React.FC<WorkflowEditorViewProps> = ({ workflow
     return cond?.id || workflow.steps[1]?.id || workflow.steps[0]?.id || null;
   });
   const [nlInput, setNlInput] = useState("");
+  const [nlBusy, setNlBusy] = useState(false);
   const [titleDraft, setTitleDraft] = useState(workflow.name);
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const [insertTarget, setInsertTarget] = useState<InsertTarget | null>(null);
@@ -188,29 +191,30 @@ export const WorkflowEditorView: React.FC<WorkflowEditorViewProps> = ({ workflow
     [flatRefs, selectedStepId]
   );
 
-  // Partial-run index range calculation
-  const partialIndices = useMemo(() => {
-    const sIdx = flatRefs.findIndex((r) => r.step.id === partialSelection.startStepId);
-    const eIdx = flatRefs.findIndex((r) => r.step.id === partialSelection.endStepId);
-    const start = sIdx >= 0 ? sIdx : 0;
-    const end = eIdx >= start ? eIdx : flatRefs.length - 1;
-    return { start, end };
-  }, [flatRefs, partialSelection]);
+  // Partial-run validation & range calculation (`Audit #1`, `Canvas #2`)
+  const partialCheck = useMemo(
+    () => validatePartialSelection(workflow.steps, partialSelection),
+    [workflow.steps, partialSelection]
+  );
+  const partialIndices = useMemo(
+    () => ({
+      start: partialCheck.startIndex,
+      end: partialCheck.endIndex,
+    }),
+    [partialCheck]
+  );
 
   const getPartialState = (
     stepId: string,
-    routeId?: string
+    _routeId?: string
   ): "start" | "end" | "mid" | "skip_before" | "skip_after" => {
     const idx = flatRefs.findIndex((r) => r.step.id === stepId);
     if (idx < 0) return "skip_after";
-    const endRef = flatRefs[partialIndices.end];
-    if (routeId && endRef?.routeId && endRef.routeId !== routeId) {
-      return "skip_after";
-    }
     if (idx === partialIndices.start) return "start";
     if (idx === partialIndices.end) return "end";
     if (idx < partialIndices.start) return "skip_before";
     if (idx > partialIndices.end) return "skip_after";
+    if (!partialCheck.inScopeIds.has(stepId)) return "skip_after";
     return "mid";
   };
 
@@ -233,12 +237,17 @@ export const WorkflowEditorView: React.FC<WorkflowEditorViewProps> = ({ workflow
     });
   };
 
-  const handleNlSubmit = (e: React.FormEvent) => {
+  const handleNlSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!nlInput.trim()) return;
-    const nextSel = applyNaturalEditToWorkflow(workflow.id, nlInput);
-    if (nextSel) setSelectedStepId(nextSel);
-    setNlInput("");
+    if (!nlInput.trim() || nlBusy) return;
+    setNlBusy(true);
+    try {
+      const nextSel = await applyNaturalEditToWorkflow(workflow.id, nlInput);
+      if (nextSel) setSelectedStepId(nextSel);
+      setNlInput("");
+    } finally {
+      setNlBusy(false);
+    }
   };
 
   const handleInsertKind = (kind: WorkflowStepKind) => {
@@ -412,6 +421,20 @@ export const WorkflowEditorView: React.FC<WorkflowEditorViewProps> = ({ workflow
       tone: "amber",
       icon: <span className="auto-menu-amber-dot" aria-hidden="true" />,
     },
+    {
+      kind: "task",
+      title: t("automation:editor.insertMenu.taskTitle"),
+      desc: t("automation:editor.insertMenu.taskDesc"),
+      tone: "indigo",
+      icon: <PlugToolIcon size={13.5} />,
+    },
+    {
+      kind: "workflow",
+      title: t("automation:editor.insertMenu.workflowTitle"),
+      desc: t("automation:editor.insertMenu.workflowDesc"),
+      tone: "blue",
+      icon: <SplitForkIcon size={13.5} />,
+    },
   ];
 
   const renderInsertPopover = () => (
@@ -456,17 +479,21 @@ export const WorkflowEditorView: React.FC<WorkflowEditorViewProps> = ({ workflow
       );
     }
 
-    const label = t(`automation:editor.stepTags.${step.kind}` as never);
+    const label = t(`automation:editor.stepTags.${step.kind}` as never, {
+      defaultValue: step.kind,
+    });
     const toneClass =
       isSelected && step.kind === "condition"
         ? "is-dark"
-        : step.kind === "dynamic_agent" || step.kind === "condition"
+        : step.kind === "dynamic_agent" || step.kind === "condition" || step.kind === "task"
           ? "is-indigo"
           : step.kind === "human_confirm"
             ? "is-amber"
             : step.kind === "parallel"
               ? "is-green"
-              : "is-neutral";
+              : step.kind === "workflow"
+                ? "is-indigo"
+                : "is-neutral";
     return <span className={`auto-step-pill ${toneClass}`}>{label}</span>;
   };
 
@@ -881,7 +908,9 @@ export const WorkflowEditorView: React.FC<WorkflowEditorViewProps> = ({ workflow
             aria-hidden="true"
           />
           <div className="auto-branch-columns">
-            {step.routes.map((route, rIdx) => renderBranchRouteColumn(step, route, rIdx, baseIdx))}
+            {sortConditionRoutesForDisplay(step.routes).map((route, rIdx) =>
+              renderBranchRouteColumn(step, route, rIdx, baseIdx)
+            )}
           </div>
         </div>
       );
@@ -966,6 +995,8 @@ export const WorkflowEditorView: React.FC<WorkflowEditorViewProps> = ({ workflow
               <button
                 type="button"
                 className="btn btn-primary btn-sm auto-play-btn"
+                disabled={!partialCheck.valid}
+                title={partialCheck.errorMessage}
                 onClick={() => startWorkflowRun(workflow.id, partialSelection)}
               >
                 <PlayTriangleIcon size={10} />
@@ -1076,12 +1107,13 @@ export const WorkflowEditorView: React.FC<WorkflowEditorViewProps> = ({ workflow
                 <input
                   type="text"
                   value={nlInput}
+                  disabled={nlBusy}
                   onChange={(e) => setNlInput(e.target.value)}
                   placeholder={t("automation:editor.nlPlaceholder")}
                 />
                 {nlInput.trim().length > 0 && (
-                  <button type="submit" className="btn btn-primary btn-sm">
-                    {t("automation:editor.nlSubmit")}
+                  <button type="submit" className="btn btn-primary btn-sm" disabled={nlBusy}>
+                    {nlBusy ? t("automation:editor.nlApplying") : t("automation:editor.nlSubmit")}
                   </button>
                 )}
               </form>
@@ -1303,6 +1335,36 @@ export const WorkflowEditorView: React.FC<WorkflowEditorViewProps> = ({ workflow
                   </div>
                 );
               })}
+
+              {editorMode === "edit" &&
+                workflow.steps.length > 0 &&
+                (workflow.steps[workflow.steps.length - 1].kind === "condition" ||
+                  workflow.steps[workflow.steps.length - 1].kind === "parallel") && (
+                  <div className="auto-trunk-add-wrap auto-trunk-continue-wrap">
+                    <span className="auto-branch-drop-line is-short" aria-hidden="true" />
+                    <button
+                      type="button"
+                      className={`auto-add-step-pill ${
+                        insertTarget?.key === "trunk:continue_end" ? "is-open" : ""
+                      }`}
+                      onClick={() =>
+                        setInsertTarget((cur) =>
+                          cur?.key === "trunk:continue_end"
+                            ? null
+                            : {
+                                scope: "trunk",
+                                index: workflow.steps.length,
+                                key: "trunk:continue_end",
+                              }
+                        )
+                      }
+                    >
+                      <PlusIcon size={11} />
+                      <span>{t("automation:editor.continueTrunkAfterBranch")}</span>
+                    </button>
+                    {insertTarget?.key === "trunk:continue_end" && renderInsertPopover()}
+                  </div>
+                )}
 
               {editorMode === "edit" && workflow.steps.length === 0 && (
                 <div className="auto-trunk-add-wrap">

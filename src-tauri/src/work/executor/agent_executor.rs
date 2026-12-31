@@ -271,6 +271,7 @@ impl NodeExecutor for AgentNodeExecutor {
                             out.summary
                         },
                         evidence_ids: vec![format!("turn:{turn_id}")],
+                        route_selection: None,
                     }))
                 }
                 Err(err) => {

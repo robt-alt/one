@@ -360,7 +360,9 @@ export const ScheduleDrawer: React.FC<ScheduleDrawerProps> = ({ existing, onClos
           disabled={!canSave}
           onClick={handleSave}
         >
-          {t("automation:schedules.drawer.saveAndEnable")}
+          {existing
+            ? t("automation:schedules.drawer.saveChanges")
+            : t("automation:schedules.drawer.saveAndEnable")}
         </button>
       </footer>
     </aside>

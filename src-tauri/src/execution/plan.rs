@@ -1,9 +1,11 @@
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::execution::ports::{NodeKind, PlanIssue};
 use crate::execution::wire::{
-    Assignment, ExecutionNode, ExecutionPlan, InputRef, Materials, NodeSpec, Requirement, V1,
+    Assignment, ConditionMode, ConditionRuleExpr, ConditionSpec, ExecutionNode, ExecutionPlan,
+    InputRef, Materials, NodeSpec, PlanFormatVersion, Requirement, RuleOp, RuleValue,
 };
 
 /// Capabilities declared by the host runtime when validating a candidate plan.
@@ -28,9 +30,15 @@ impl Capabilities {
             initial_input_keys: None,
         }
     }
+
+    pub fn all_v2() -> Self {
+        let mut caps = Self::all_v1();
+        caps.registered_kinds.insert(NodeKind::Condition);
+        caps
+    }
 }
 
-/// Validated in-memory DAG representation of an `ExecutionPlan`.
+/// Validated in-memory DAG representation of an `ExecutionPlan` (v1 or v2).
 #[derive(Debug, Clone)]
 pub struct Graph {
     pub nodes: BTreeMap<String, ExecutionNode>,
@@ -38,6 +46,7 @@ pub struct Graph {
     pub downstream: BTreeMap<String, BTreeSet<String>>,
     pub topo_order: Vec<String>,
     pub required_outputs: BTreeMap<String, InputRef>,
+    pub completion_requirements: Vec<Requirement>,
 }
 
 /// Node runtime fact snapshot used by pure eligibility evaluation (`before_node` / `evaluate`).
@@ -53,11 +62,19 @@ pub enum NodeFactStatus {
     Skipped,
 }
 
+/// Effective route decision recorded on a completed `NodeSpec::Condition` node (D82).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConditionDecisionFact {
+    pub route_id: String,
+    pub attempt_id: String,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct NodeFact {
     pub status: Option<NodeFactStatus>,
     pub available_outputs: BTreeSet<String>,
     pub approved_materials: BTreeSet<String>,
+    pub selected_route: Option<ConditionDecisionFact>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -72,10 +89,31 @@ pub struct RunFacts {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Eligibility {
     Ready,
-    Waiting { missing: Vec<String> },
-    BlockedByFailure { root_node_id: String },
-    MissingExecutor { kind: NodeKind },
+    Waiting {
+        missing: Vec<String>,
+    },
+    BlockedByFailure {
+        root_node_id: String,
+    },
+    SkippedByCondition {
+        condition_id: String,
+        condition_attempt_id: String,
+        selected_route_id: String,
+        node_route_id: String,
+    },
+    MissingExecutor {
+        kind: NodeKind,
+    },
     OutOfScope,
+}
+
+/// Pure evaluation outcome for a single `Requirement` or `InputRef` (shared by `before_node` and
+/// `evaluate_run_completion`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RequirementStatus {
+    Satisfied,
+    Waiting(Vec<String>),
+    BlockedByFailure(String),
 }
 
 /// Incremental patch against a specific `base_version` of an `ExecutionPlan` (D88 / N-P2-03).
@@ -118,17 +156,28 @@ pub struct PatchOutcome {
     pub is_noop: bool,
 }
 
-/// Validate an `ExecutionPlan` (format v1) into a cycle-free, topologically sorted `Graph`.
+/// Validate an `ExecutionPlan` (format v1 or v2) into a cycle-free, topologically sorted `Graph`.
 pub fn validate(plan: &ExecutionPlan, caps: &Capabilities) -> Result<Graph, Vec<PlanIssue>> {
+    let is_v2 = plan.format_version == PlanFormatVersion::V2;
     let mut issues = Vec::new();
     let mut nodes: BTreeMap<String, ExecutionNode> = BTreeMap::new();
     let mut outputs_by_node: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut condition_routes_by_node: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
 
     if plan.nodes.is_empty() {
         issues.push(PlanIssue {
             node_id: None,
             code: "plan.empty_nodes".to_string(),
             path: "nodes".to_string(),
+            related_ids: Vec::new(),
+        });
+    }
+
+    if !is_v2 && !plan.completion_requirements.is_empty() {
+        issues.push(PlanIssue {
+            node_id: None,
+            code: "plan.v2_feature_in_v1_plan".to_string(),
+            path: "completion_requirements".to_string(),
             related_ids: Vec::new(),
         });
     }
@@ -175,9 +224,47 @@ pub fn validate(plan: &ExecutionPlan, caps: &Capabilities) -> Result<Graph, Vec<
         outputs_by_node.insert(node.node_id.clone(), out_set);
 
         // Spec-specific structural checks
-        validate_node_spec(node, idx, caps, &mut issues);
+        validate_node_spec(
+            node,
+            idx,
+            is_v2,
+            caps,
+            &mut condition_routes_by_node,
+            &mut issues,
+        );
 
         nodes.insert(node.node_id.clone(), node.clone());
+    }
+
+    // Collect each node's effective `ConditionRoute` guard path (`condition_id -> route_id`)
+    let mut node_condition_paths: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    for node in nodes.values() {
+        let mut path_map: BTreeMap<String, String> = BTreeMap::new();
+        for (p_idx, req) in node.prerequisites.iter().enumerate() {
+            if let Requirement::ConditionRoute {
+                condition_id,
+                route_id,
+            } = req
+            {
+                if let Some(existing) = path_map.get(condition_id) {
+                    if existing != route_id {
+                        issues.push(PlanIssue {
+                            node_id: Some(node.node_id.clone()),
+                            code: "plan.conflicting_condition_routes".to_string(),
+                            path: format!("nodes[{}].prerequisites[{p_idx}]", node.node_id),
+                            related_ids: vec![
+                                condition_id.clone(),
+                                existing.clone(),
+                                route_id.clone(),
+                            ],
+                        });
+                    }
+                } else {
+                    path_map.insert(condition_id.clone(), route_id.clone());
+                }
+            }
+        }
+        node_condition_paths.insert(node.node_id.clone(), path_map);
     }
 
     let mut upstream: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -187,62 +274,94 @@ pub fn validate(plan: &ExecutionPlan, caps: &Capabilities) -> Result<Graph, Vec<
         downstream.insert(id.clone(), BTreeSet::new());
     }
 
+    let ctx = ValidationContext {
+        is_v2,
+        nodes: &nodes,
+        outputs_by_node: &outputs_by_node,
+        condition_routes_by_node: &condition_routes_by_node,
+        node_condition_paths: &node_condition_paths,
+        caps,
+    };
+
     // Validate edges from prerequisites + inputs
     for node in nodes.values() {
+        let base_route_ctx = node_condition_paths
+            .get(&node.node_id)
+            .cloned()
+            .unwrap_or_default();
+
         for (p_idx, req) in node.prerequisites.iter().enumerate() {
-            let target_id = match req {
-                Requirement::Succeeded { node_id }
-                | Requirement::Ended { node_id }
-                | Requirement::Approved { node_id, .. } => node_id,
-            };
-            if target_id == &node.node_id {
-                issues.push(PlanIssue {
-                    node_id: Some(node.node_id.clone()),
-                    code: "plan.self_dependency".to_string(),
-                    path: format!("nodes[{}].prerequisites[{p_idx}]", node.node_id),
-                    related_ids: vec![target_id.clone()],
-                });
-            } else if !nodes.contains_key(target_id) {
-                issues.push(PlanIssue {
-                    node_id: Some(node.node_id.clone()),
-                    code: "plan.missing_prerequisite".to_string(),
-                    path: format!("nodes[{}].prerequisites[{p_idx}]", node.node_id),
-                    related_ids: vec![target_id.clone()],
-                });
-            } else {
-                upstream.get_mut(&node.node_id).unwrap().insert(target_id.clone());
-                downstream.get_mut(target_id).unwrap().insert(node.node_id.clone());
+            let mut dep_ids = BTreeSet::new();
+            validate_requirement_recursive(
+                Some(&node.node_id),
+                &format!("nodes[{}].prerequisites[{p_idx}]", node.node_id),
+                req,
+                &base_route_ctx,
+                &ctx,
+                &mut dep_ids,
+                &mut issues,
+            );
+            for src in dep_ids {
+                if src != node.node_id && nodes.contains_key(&src) {
+                    if let Some(u) = upstream.get_mut(&node.node_id) {
+                        u.insert(src.clone());
+                    }
+                    if let Some(d) = downstream.get_mut(&src) {
+                        d.insert(node.node_id.clone());
+                    }
+                }
             }
         }
 
         for (in_key, input_ref) in &node.inputs {
-            validate_input_ref(
+            let mut dep_ids = BTreeSet::new();
+            validate_input_ref_recursive(
                 Some(&node.node_id),
                 &format!("nodes[{}].inputs.{in_key}", node.node_id),
                 input_ref,
-                &nodes,
-                &outputs_by_node,
-                caps,
+                &base_route_ctx,
+                &ctx,
+                &mut dep_ids,
                 &mut issues,
             );
-            if let InputRef::Upstream { node_id: src, .. } = input_ref {
-                if src != &node.node_id && nodes.contains_key(src) {
-                    upstream.get_mut(&node.node_id).unwrap().insert(src.clone());
-                    downstream.get_mut(src).unwrap().insert(node.node_id.clone());
+            for src in dep_ids {
+                if src != node.node_id && nodes.contains_key(&src) {
+                    if let Some(u) = upstream.get_mut(&node.node_id) {
+                        u.insert(src.clone());
+                    }
+                    if let Some(d) = downstream.get_mut(&src) {
+                        d.insert(node.node_id.clone());
+                    }
                 }
             }
         }
     }
 
-    // Validate required_outputs references
+    // Validate required_outputs references (unconditional top-level route context)
+    let empty_route_ctx = BTreeMap::new();
     for (out_key, input_ref) in &plan.required_outputs {
-        validate_input_ref(
+        let mut dep_ids = BTreeSet::new();
+        validate_input_ref_recursive(
             None,
             &format!("required_outputs.{out_key}"),
             input_ref,
-            &nodes,
-            &outputs_by_node,
-            caps,
+            &empty_route_ctx,
+            &ctx,
+            &mut dep_ids,
+            &mut issues,
+        );
+    }
+
+    // Validate v2 completion_requirements
+    for (c_idx, req) in plan.completion_requirements.iter().enumerate() {
+        let mut dep_ids = BTreeSet::new();
+        validate_requirement_recursive(
+            None,
+            &format!("completion_requirements[{c_idx}]"),
+            req,
+            &empty_route_ctx,
+            &ctx,
+            &mut dep_ids,
             &mut issues,
         );
     }
@@ -295,13 +414,25 @@ pub fn validate(plan: &ExecutionPlan, caps: &Capabilities) -> Result<Graph, Vec<
         downstream,
         topo_order,
         required_outputs: plan.required_outputs.clone(),
+        completion_requirements: plan.completion_requirements.clone(),
     })
+}
+
+struct ValidationContext<'a> {
+    is_v2: bool,
+    nodes: &'a BTreeMap<String, ExecutionNode>,
+    outputs_by_node: &'a BTreeMap<String, BTreeSet<String>>,
+    condition_routes_by_node: &'a BTreeMap<String, BTreeSet<String>>,
+    node_condition_paths: &'a BTreeMap<String, BTreeMap<String, String>>,
+    caps: &'a Capabilities,
 }
 
 fn validate_node_spec(
     node: &ExecutionNode,
     idx: usize,
+    is_v2: bool,
     caps: &Capabilities,
+    condition_routes_by_node: &mut BTreeMap<String, BTreeSet<String>>,
     issues: &mut Vec<PlanIssue>,
 ) {
     let kind = NodeKind::from_spec(&node.spec);
@@ -385,16 +516,416 @@ fn validate_node_spec(
                 });
             }
         }
+        NodeSpec::Condition(spec) => {
+            if !is_v2 {
+                issues.push(PlanIssue {
+                    node_id: Some(node.node_id.clone()),
+                    code: "plan.v2_feature_in_v1_plan".to_string(),
+                    path: format!("nodes[{idx}].spec"),
+                    related_ids: vec!["condition".to_string()],
+                });
+            }
+            let route_ids = validate_condition_spec(node, idx, spec, issues);
+            condition_routes_by_node.insert(node.node_id.clone(), route_ids);
+        }
     }
 }
 
-fn validate_input_ref(
+fn validate_condition_spec(
+    node: &ExecutionNode,
+    idx: usize,
+    spec: &ConditionSpec,
+    issues: &mut Vec<PlanIssue>,
+) -> BTreeSet<String> {
+    let mut route_ids = BTreeSet::new();
+    if spec.routes.is_empty() {
+        issues.push(PlanIssue {
+            node_id: Some(node.node_id.clone()),
+            code: "plan.condition_routes_empty".to_string(),
+            path: format!("nodes[{idx}].spec.routes"),
+            related_ids: Vec::new(),
+        });
+        return route_ids;
+    }
+
+    let mut default_count = 0usize;
+    for (r_idx, route) in spec.routes.iter().enumerate() {
+        let rid = route.route_id.trim();
+        if rid.is_empty() {
+            issues.push(PlanIssue {
+                node_id: Some(node.node_id.clone()),
+                code: "plan.empty_route_id".to_string(),
+                path: format!("nodes[{idx}].spec.routes[{r_idx}].route_id"),
+                related_ids: Vec::new(),
+            });
+            continue;
+        }
+        if !route_ids.insert(rid.to_string()) {
+            issues.push(PlanIssue {
+                node_id: Some(node.node_id.clone()),
+                code: "plan.duplicate_route_id".to_string(),
+                path: format!("nodes[{idx}].spec.routes[{r_idx}].route_id"),
+                related_ids: vec![rid.to_string()],
+            });
+        }
+        if route.is_default {
+            default_count += 1;
+            continue;
+        }
+        match spec.mode {
+            ConditionMode::FixedRule => match &route.rule {
+                Some(expr) => {
+                    validate_rule_expr(
+                        &node.node_id,
+                        &format!("nodes[{idx}].spec.routes[{r_idx}].rule"),
+                        expr,
+                        0,
+                        issues,
+                    );
+                }
+                None => {
+                    issues.push(PlanIssue {
+                        node_id: Some(node.node_id.clone()),
+                        code: "plan.condition_missing_fixed_rule".to_string(),
+                        path: format!("nodes[{idx}].spec.routes[{r_idx}].rule"),
+                        related_ids: vec![rid.to_string()],
+                    });
+                }
+            },
+            ConditionMode::AiSemantic => {
+                let has_criterion = route
+                    .criterion
+                    .as_deref()
+                    .map(str::trim)
+                    .is_some_and(|s| !s.is_empty())
+                    || !route.label.trim().is_empty();
+                if !has_criterion {
+                    issues.push(PlanIssue {
+                        node_id: Some(node.node_id.clone()),
+                        code: "plan.condition_missing_semantic_criterion".to_string(),
+                        path: format!("nodes[{idx}].spec.routes[{r_idx}].criterion"),
+                        related_ids: vec![rid.to_string()],
+                    });
+                }
+            }
+        }
+    }
+
+    if default_count > 1 {
+        issues.push(PlanIssue {
+            node_id: Some(node.node_id.clone()),
+            code: "plan.multiple_default_routes".to_string(),
+            path: format!("nodes[{idx}].spec.routes"),
+            related_ids: Vec::new(),
+        });
+    }
+
+    route_ids
+}
+
+/// Validate a restricted deterministic `ConditionRuleExpr` AST at save/compile time (max depth 8).
+pub fn validate_rule_expr(
+    node_id: &str,
+    path: &str,
+    expr: &ConditionRuleExpr,
+    depth: usize,
+    issues: &mut Vec<PlanIssue>,
+) {
+    const MAX_RULE_DEPTH: usize = 8;
+    const MAX_REGEX_LEN: usize = 256;
+
+    if depth > MAX_RULE_DEPTH {
+        issues.push(PlanIssue {
+            node_id: Some(node_id.to_string()),
+            code: "plan.condition_rule_too_deep".to_string(),
+            path: path.to_string(),
+            related_ids: Vec::new(),
+        });
+        return;
+    }
+
+    match expr {
+        ConditionRuleExpr::Predicate { input, op, value } => {
+            if input.trim().is_empty() {
+                issues.push(PlanIssue {
+                    node_id: Some(node_id.to_string()),
+                    code: "plan.condition_rule_empty_input".to_string(),
+                    path: format!("{path}.input"),
+                    related_ids: Vec::new(),
+                });
+            }
+            match op {
+                RuleOp::Exists | RuleOp::NotExists => {}
+                RuleOp::MatchesRegex => match value {
+                    Some(RuleValue::Text(pat)) if !pat.trim().is_empty() => {
+                        if pat.len() > MAX_REGEX_LEN || Regex::new(pat).is_err() {
+                            issues.push(PlanIssue {
+                                node_id: Some(node_id.to_string()),
+                                code: "plan.condition_rule_invalid_regex".to_string(),
+                                path: format!("{path}.value"),
+                                related_ids: vec![pat.clone()],
+                            });
+                        }
+                    }
+                    _ => {
+                        issues.push(PlanIssue {
+                            node_id: Some(node_id.to_string()),
+                            code: "plan.condition_rule_missing_value".to_string(),
+                            path: format!("{path}.value"),
+                            related_ids: Vec::new(),
+                        });
+                    }
+                },
+                RuleOp::Gt | RuleOp::Gte | RuleOp::Lt | RuleOp::Lte => match value {
+                    Some(RuleValue::Integer(_)) => {}
+                    Some(RuleValue::Decimal(s))
+                        if s.trim().parse::<f64>().is_ok_and(|n| n.is_finite()) => {}
+                    _ => {
+                        issues.push(PlanIssue {
+                            node_id: Some(node_id.to_string()),
+                            code: "plan.condition_rule_numeric_value_required".to_string(),
+                            path: format!("{path}.value"),
+                            related_ids: Vec::new(),
+                        });
+                    }
+                },
+                _ => match value {
+                    None => {
+                        issues.push(PlanIssue {
+                            node_id: Some(node_id.to_string()),
+                            code: "plan.condition_rule_missing_value".to_string(),
+                            path: format!("{path}.value"),
+                            related_ids: Vec::new(),
+                        });
+                    }
+                    Some(RuleValue::Decimal(s))
+                        if !s.trim().parse::<f64>().is_ok_and(|n| n.is_finite()) =>
+                    {
+                        issues.push(PlanIssue {
+                            node_id: Some(node_id.to_string()),
+                            code: "plan.condition_rule_invalid_decimal".to_string(),
+                            path: format!("{path}.value"),
+                            related_ids: vec![s.clone()],
+                        });
+                    }
+                    Some(_) => {}
+                },
+            }
+        }
+        ConditionRuleExpr::All { rules } | ConditionRuleExpr::Any { rules } => {
+            if rules.is_empty() {
+                issues.push(PlanIssue {
+                    node_id: Some(node_id.to_string()),
+                    code: "plan.condition_rule_empty_group".to_string(),
+                    path: format!("{path}.rules"),
+                    related_ids: Vec::new(),
+                });
+            }
+            for (i, sub) in rules.iter().enumerate() {
+                validate_rule_expr(node_id, &format!("{path}.rules[{i}]"), sub, depth + 1, issues);
+            }
+        }
+        ConditionRuleExpr::Not { rule } => {
+            validate_rule_expr(node_id, &format!("{path}.rule"), rule, depth + 1, issues);
+        }
+    }
+}
+
+fn check_route_reachability(
+    owner_node: Option<&str>,
+    path: &str,
+    src_node_id: &str,
+    route_context: &BTreeMap<String, String>,
+    ctx: &ValidationContext<'_>,
+    issues: &mut Vec<PlanIssue>,
+) {
+    let Some(src_guards) = ctx.node_condition_paths.get(src_node_id) else {
+        return;
+    };
+    for (cond_id, required_route) in src_guards {
+        if route_context.get(cond_id) != Some(required_route) {
+            issues.push(PlanIssue {
+                node_id: owner_node.map(str::to_string),
+                code: "plan.mutually_exclusive_route_dependency".to_string(),
+                path: path.to_string(),
+                related_ids: vec![
+                    src_node_id.to_string(),
+                    cond_id.clone(),
+                    required_route.clone(),
+                ],
+            });
+        }
+    }
+}
+
+fn validate_requirement_recursive(
+    owner_node: Option<&str>,
+    path: &str,
+    req: &Requirement,
+    route_context: &BTreeMap<String, String>,
+    ctx: &ValidationContext<'_>,
+    dep_ids: &mut BTreeSet<String>,
+    issues: &mut Vec<PlanIssue>,
+) {
+    match req {
+        Requirement::Succeeded { node_id } | Requirement::Approved { node_id, .. } => {
+            if owner_node == Some(node_id.as_str()) {
+                issues.push(PlanIssue {
+                    node_id: owner_node.map(str::to_string),
+                    code: "plan.self_dependency".to_string(),
+                    path: path.to_string(),
+                    related_ids: vec![node_id.clone()],
+                });
+            } else if !ctx.nodes.contains_key(node_id) {
+                issues.push(PlanIssue {
+                    node_id: owner_node.map(str::to_string),
+                    code: "plan.missing_prerequisite".to_string(),
+                    path: path.to_string(),
+                    related_ids: vec![node_id.clone()],
+                });
+            } else {
+                check_route_reachability(owner_node, path, node_id, route_context, ctx, issues);
+                dep_ids.insert(node_id.clone());
+            }
+        }
+        Requirement::Ended { node_id } => {
+            if owner_node == Some(node_id.as_str()) {
+                issues.push(PlanIssue {
+                    node_id: owner_node.map(str::to_string),
+                    code: "plan.self_dependency".to_string(),
+                    path: path.to_string(),
+                    related_ids: vec![node_id.clone()],
+                });
+            } else if !ctx.nodes.contains_key(node_id) {
+                issues.push(PlanIssue {
+                    node_id: owner_node.map(str::to_string),
+                    code: "plan.missing_prerequisite".to_string(),
+                    path: path.to_string(),
+                    related_ids: vec![node_id.clone()],
+                });
+            } else {
+                dep_ids.insert(node_id.clone());
+            }
+        }
+        Requirement::ConditionRoute {
+            condition_id,
+            route_id,
+        } => {
+            if !ctx.is_v2 {
+                issues.push(PlanIssue {
+                    node_id: owner_node.map(str::to_string),
+                    code: "plan.v2_feature_in_v1_plan".to_string(),
+                    path: path.to_string(),
+                    related_ids: vec![condition_id.clone()],
+                });
+            }
+            if owner_node == Some(condition_id.as_str()) {
+                issues.push(PlanIssue {
+                    node_id: owner_node.map(str::to_string),
+                    code: "plan.self_dependency".to_string(),
+                    path: path.to_string(),
+                    related_ids: vec![condition_id.clone()],
+                });
+                return;
+            }
+            let Some(declared_routes) = ctx.condition_routes_by_node.get(condition_id) else {
+                issues.push(PlanIssue {
+                    node_id: owner_node.map(str::to_string),
+                    code: "plan.unknown_condition_node".to_string(),
+                    path: path.to_string(),
+                    related_ids: vec![condition_id.clone()],
+                });
+                return;
+            };
+            if !declared_routes.contains(route_id) {
+                issues.push(PlanIssue {
+                    node_id: owner_node.map(str::to_string),
+                    code: "plan.unknown_condition_route".to_string(),
+                    path: path.to_string(),
+                    related_ids: vec![condition_id.clone(), route_id.clone()],
+                });
+                return;
+            }
+            dep_ids.insert(condition_id.clone());
+        }
+        Requirement::SelectedRequirements {
+            condition_id,
+            cases,
+        } => {
+            if !ctx.is_v2 {
+                issues.push(PlanIssue {
+                    node_id: owner_node.map(str::to_string),
+                    code: "plan.v2_feature_in_v1_plan".to_string(),
+                    path: path.to_string(),
+                    related_ids: vec![condition_id.clone()],
+                });
+            }
+            if owner_node == Some(condition_id.as_str()) {
+                issues.push(PlanIssue {
+                    node_id: owner_node.map(str::to_string),
+                    code: "plan.self_dependency".to_string(),
+                    path: path.to_string(),
+                    related_ids: vec![condition_id.clone()],
+                });
+                return;
+            }
+            let Some(declared_routes) = ctx.condition_routes_by_node.get(condition_id) else {
+                issues.push(PlanIssue {
+                    node_id: owner_node.map(str::to_string),
+                    code: "plan.unknown_condition_node".to_string(),
+                    path: path.to_string(),
+                    related_ids: vec![condition_id.clone()],
+                });
+                return;
+            };
+            check_route_reachability(owner_node, path, condition_id, route_context, ctx, issues);
+            dep_ids.insert(condition_id.clone());
+
+            for route_id in declared_routes {
+                if !cases.contains_key(route_id) {
+                    issues.push(PlanIssue {
+                        node_id: owner_node.map(str::to_string),
+                        code: "plan.selected_requirements_missing_route".to_string(),
+                        path: format!("{path}.cases"),
+                        related_ids: vec![condition_id.clone(), route_id.clone()],
+                    });
+                }
+            }
+            for (case_route, sub_reqs) in cases {
+                if !declared_routes.contains(case_route) {
+                    issues.push(PlanIssue {
+                        node_id: owner_node.map(str::to_string),
+                        code: "plan.unknown_condition_route".to_string(),
+                        path: format!("{path}.cases.{case_route}"),
+                        related_ids: vec![condition_id.clone(), case_route.clone()],
+                    });
+                    continue;
+                }
+                let mut nested_ctx = route_context.clone();
+                nested_ctx.insert(condition_id.clone(), case_route.clone());
+                for (i, sub) in sub_reqs.iter().enumerate() {
+                    validate_requirement_recursive(
+                        owner_node,
+                        &format!("{path}.cases.{case_route}[{i}]"),
+                        sub,
+                        &nested_ctx,
+                        ctx,
+                        dep_ids,
+                        issues,
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn validate_input_ref_recursive(
     owner_node: Option<&str>,
     path: &str,
     input_ref: &InputRef,
-    nodes: &BTreeMap<String, ExecutionNode>,
-    outputs_by_node: &BTreeMap<String, BTreeSet<String>>,
-    caps: &Capabilities,
+    route_context: &BTreeMap<String, String>,
+    ctx: &ValidationContext<'_>,
+    dep_ids: &mut BTreeSet<String>,
     issues: &mut Vec<PlanIssue>,
 ) {
     match input_ref {
@@ -406,7 +937,7 @@ fn validate_input_ref(
                     path: path.to_string(),
                     related_ids: Vec::new(),
                 });
-            } else if let Some(keys) = &caps.initial_input_keys {
+            } else if let Some(keys) = &ctx.caps.initial_input_keys {
                 if !keys.contains(input_key) {
                     issues.push(PlanIssue {
                         node_id: owner_node.map(str::to_string),
@@ -425,36 +956,321 @@ fn validate_input_ref(
                     path: path.to_string(),
                     related_ids: vec![node_id.clone()],
                 });
-            } else if !nodes.contains_key(node_id) {
+            } else if !ctx.nodes.contains_key(node_id) {
                 issues.push(PlanIssue {
                     node_id: owner_node.map(str::to_string),
                     code: "plan.missing_upstream_node".to_string(),
                     path: path.to_string(),
                     related_ids: vec![node_id.clone()],
                 });
-            } else if !outputs_by_node
-                .get(node_id)
-                .map(|set| set.contains(output))
-                .unwrap_or(false)
-            {
+            } else {
+                if !ctx
+                    .outputs_by_node
+                    .get(node_id)
+                    .map(|set| set.contains(output))
+                    .unwrap_or(false)
+                {
+                    issues.push(PlanIssue {
+                        node_id: owner_node.map(str::to_string),
+                        code: "plan.missing_upstream_output".to_string(),
+                        path: path.to_string(),
+                        related_ids: vec![node_id.clone(), output.clone()],
+                    });
+                }
+                check_route_reachability(owner_node, path, node_id, route_context, ctx, issues);
+                dep_ids.insert(node_id.clone());
+            }
+        }
+        InputRef::ByRoute {
+            condition_id,
+            cases,
+        } => {
+            if !ctx.is_v2 {
                 issues.push(PlanIssue {
                     node_id: owner_node.map(str::to_string),
-                    code: "plan.missing_upstream_output".to_string(),
+                    code: "plan.v2_feature_in_v1_plan".to_string(),
                     path: path.to_string(),
-                    related_ids: vec![node_id.clone(), output.clone()],
+                    related_ids: vec![condition_id.clone()],
                 });
+            }
+            if owner_node == Some(condition_id.as_str()) {
+                issues.push(PlanIssue {
+                    node_id: owner_node.map(str::to_string),
+                    code: "plan.self_dependency".to_string(),
+                    path: path.to_string(),
+                    related_ids: vec![condition_id.clone()],
+                });
+                return;
+            }
+            let Some(declared_routes) = ctx.condition_routes_by_node.get(condition_id) else {
+                issues.push(PlanIssue {
+                    node_id: owner_node.map(str::to_string),
+                    code: "plan.unknown_condition_node".to_string(),
+                    path: path.to_string(),
+                    related_ids: vec![condition_id.clone()],
+                });
+                return;
+            };
+            check_route_reachability(owner_node, path, condition_id, route_context, ctx, issues);
+            dep_ids.insert(condition_id.clone());
+
+            if cases.is_empty() {
+                issues.push(PlanIssue {
+                    node_id: owner_node.map(str::to_string),
+                    code: "plan.by_route_cases_empty".to_string(),
+                    path: format!("{path}.cases"),
+                    related_ids: vec![condition_id.clone()],
+                });
+            }
+            for (case_route, inner_ref) in cases {
+                if !declared_routes.contains(case_route) {
+                    issues.push(PlanIssue {
+                        node_id: owner_node.map(str::to_string),
+                        code: "plan.unknown_condition_route".to_string(),
+                        path: format!("{path}.cases.{case_route}"),
+                        related_ids: vec![condition_id.clone(), case_route.clone()],
+                    });
+                    continue;
+                }
+                let mut nested_ctx = route_context.clone();
+                nested_ctx.insert(condition_id.clone(), case_route.clone());
+                validate_input_ref_recursive(
+                    owner_node,
+                    &format!("{path}.cases.{case_route}"),
+                    inner_ref,
+                    &nested_ctx,
+                    ctx,
+                    dep_ids,
+                    issues,
+                );
             }
         }
     }
 }
 
-/// Evaluate whether a single node is eligible to be claimed given current `RunFacts`.
+/// Evaluate a single `Requirement` recursively against current `RunFacts` (D82).
+pub fn evaluate_requirement(req: &Requirement, facts: &RunFacts) -> RequirementStatus {
+    match req {
+        Requirement::Succeeded { node_id } => match facts.nodes.get(node_id).and_then(|f| f.status) {
+            Some(NodeFactStatus::Completed) => RequirementStatus::Satisfied,
+            Some(NodeFactStatus::Failed | NodeFactStatus::Cancelled) => {
+                RequirementStatus::BlockedByFailure(node_id.clone())
+            }
+            _ => RequirementStatus::Waiting(vec![format!("succeeded:{node_id}")]),
+        },
+        Requirement::Ended { node_id } => match facts.nodes.get(node_id).and_then(|f| f.status) {
+            Some(
+                NodeFactStatus::Completed
+                | NodeFactStatus::Failed
+                | NodeFactStatus::Cancelled
+                | NodeFactStatus::Skipped,
+            ) => RequirementStatus::Satisfied,
+            _ => RequirementStatus::Waiting(vec![format!("ended:{node_id}")]),
+        },
+        Requirement::Approved {
+            node_id,
+            material_scope,
+        } => {
+            let fact = facts.nodes.get(node_id);
+            match fact.and_then(|f| f.status) {
+                Some(NodeFactStatus::Failed | NodeFactStatus::Cancelled) => {
+                    RequirementStatus::BlockedByFailure(node_id.clone())
+                }
+                Some(NodeFactStatus::Completed) => {
+                    let approved = &fact.map(|f| &f.approved_materials);
+                    let mut missing = Vec::new();
+                    for mat in material_scope {
+                        if !approved.is_some_and(|set| set.contains(mat)) {
+                            missing.push(format!("approved:{node_id}:{mat}"));
+                        }
+                    }
+                    if missing.is_empty() {
+                        RequirementStatus::Satisfied
+                    } else {
+                        RequirementStatus::Waiting(missing)
+                    }
+                }
+                _ => RequirementStatus::Waiting(vec![format!("approved:{node_id}")]),
+            }
+        }
+        Requirement::ConditionRoute {
+            condition_id,
+            route_id,
+        } => {
+            let fact = facts.nodes.get(condition_id);
+            match fact.and_then(|f| f.status) {
+                Some(NodeFactStatus::Completed) => {
+                    if fact
+                        .and_then(|f| f.selected_route.as_ref())
+                        .is_some_and(|sel| sel.route_id == *route_id)
+                    {
+                        RequirementStatus::Satisfied
+                    } else {
+                        RequirementStatus::Waiting(vec![format!(
+                            "condition_route:{condition_id}:{route_id}"
+                        )])
+                    }
+                }
+                Some(NodeFactStatus::Failed | NodeFactStatus::Cancelled) => {
+                    RequirementStatus::BlockedByFailure(condition_id.clone())
+                }
+                _ => RequirementStatus::Waiting(vec![format!(
+                    "condition_route:{condition_id}:{route_id}"
+                )]),
+            }
+        }
+        Requirement::SelectedRequirements {
+            condition_id,
+            cases,
+        } => {
+            let fact = facts.nodes.get(condition_id);
+            match fact.and_then(|f| f.status) {
+                Some(NodeFactStatus::Completed) => {
+                    let Some(sel) = fact.and_then(|f| f.selected_route.as_ref()) else {
+                        return RequirementStatus::Waiting(vec![format!(
+                            "condition_selection:{condition_id}"
+                        )]);
+                    };
+                    let Some(active_reqs) = cases.get(&sel.route_id) else {
+                        return RequirementStatus::BlockedByFailure(condition_id.clone());
+                    };
+                    let mut missing = Vec::new();
+                    for sub in active_reqs {
+                        match evaluate_requirement(sub, facts) {
+                            RequirementStatus::Satisfied => {}
+                            RequirementStatus::BlockedByFailure(root) => {
+                                return RequirementStatus::BlockedByFailure(root);
+                            }
+                            RequirementStatus::Waiting(m) => missing.extend(m),
+                        }
+                    }
+                    if missing.is_empty() {
+                        RequirementStatus::Satisfied
+                    } else {
+                        RequirementStatus::Waiting(missing)
+                    }
+                }
+                Some(NodeFactStatus::Failed | NodeFactStatus::Cancelled) => {
+                    RequirementStatus::BlockedByFailure(condition_id.clone())
+                }
+                _ => RequirementStatus::Waiting(vec![format!("condition:{condition_id}")]),
+            }
+        }
+    }
+}
+
+/// Evaluate a single `InputRef` (including recursive D82 `ByRoute`) against current `RunFacts`.
+pub fn evaluate_input_ref(
+    in_key: &str,
+    input_ref: &InputRef,
+    facts: &RunFacts,
+) -> RequirementStatus {
+    match input_ref {
+        InputRef::Initial { input_key } => {
+            if facts.initial_inputs.contains(input_key) {
+                RequirementStatus::Satisfied
+            } else {
+                RequirementStatus::Waiting(vec![format!("initial:{input_key}")])
+            }
+        }
+        InputRef::Upstream { node_id, output } => {
+            let fact = facts.nodes.get(node_id);
+            match fact.and_then(|f| f.status) {
+                Some(NodeFactStatus::Failed | NodeFactStatus::Cancelled) => {
+                    RequirementStatus::BlockedByFailure(node_id.clone())
+                }
+                Some(NodeFactStatus::Completed) => {
+                    if fact.is_some_and(|f| f.available_outputs.contains(output)) {
+                        RequirementStatus::Satisfied
+                    } else {
+                        RequirementStatus::Waiting(vec![format!(
+                            "input:{in_key}:{node_id}.{output}"
+                        )])
+                    }
+                }
+                _ => RequirementStatus::Waiting(vec![format!(
+                    "input:{in_key}:{node_id}.{output}"
+                )]),
+            }
+        }
+        InputRef::ByRoute {
+            condition_id,
+            cases,
+        } => {
+            let fact = facts.nodes.get(condition_id);
+            match fact.and_then(|f| f.status) {
+                Some(NodeFactStatus::Failed | NodeFactStatus::Cancelled) => {
+                    RequirementStatus::BlockedByFailure(condition_id.clone())
+                }
+                Some(NodeFactStatus::Completed) => {
+                    let Some(sel) = fact.and_then(|f| f.selected_route.as_ref()) else {
+                        return RequirementStatus::Waiting(vec![format!(
+                            "condition_selection:{condition_id}"
+                        )]);
+                    };
+                    match cases.get(&sel.route_id) {
+                        Some(inner) => evaluate_input_ref(in_key, inner, facts),
+                        // Route explicitly omitted from `cases` (e.g. empty route produces no material):
+                        // does not block downstream join.
+                        None => RequirementStatus::Satisfied,
+                    }
+                }
+                _ => RequirementStatus::Waiting(vec![format!(
+                    "input:{in_key}:condition:{condition_id}"
+                )]),
+            }
+        }
+    }
+}
+
+/// Evaluate whether a single node is eligible to be claimed given current `RunFacts` (v1 + D82 v2).
 pub fn before_node(node: &ExecutionNode, facts: &RunFacts) -> Eligibility {
     if let Some(allowed) = &facts.allowed_nodes {
         if !allowed.contains(&node.node_id) {
             return Eligibility::OutOfScope;
         }
     }
+
+    // D82 Step 1: Evaluate outer-to-inner `ConditionRoute` guards FIRST!
+    // Unselected conditional branches skip IMMEDIATELY with zero executor/input checks.
+    for req in &node.prerequisites {
+        if let Requirement::ConditionRoute {
+            condition_id,
+            route_id,
+        } = req
+        {
+            let fact = facts.nodes.get(condition_id);
+            match fact.and_then(|f| f.status) {
+                Some(NodeFactStatus::Skipped) => {
+                    return Eligibility::SkippedByCondition {
+                        condition_id: condition_id.clone(),
+                        condition_attempt_id: String::new(),
+                        selected_route_id: String::new(),
+                        node_route_id: route_id.clone(),
+                    };
+                }
+                Some(NodeFactStatus::Failed | NodeFactStatus::Cancelled) => {
+                    return Eligibility::BlockedByFailure {
+                        root_node_id: condition_id.clone(),
+                    };
+                }
+                Some(NodeFactStatus::Completed) => {
+                    if let Some(sel) = fact.and_then(|f| f.selected_route.as_ref()) {
+                        if sel.route_id != *route_id {
+                            return Eligibility::SkippedByCondition {
+                                condition_id: condition_id.clone(),
+                                condition_attempt_id: sel.attempt_id.clone(),
+                                selected_route_id: sel.route_id.clone(),
+                                node_route_id: route_id.clone(),
+                            };
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     let kind = NodeKind::from_spec(&node.spec);
     if !facts.registered_executors.is_empty() && !facts.registered_executors.contains(&kind) {
         return Eligibility::MissingExecutor { kind };
@@ -462,73 +1278,22 @@ pub fn before_node(node: &ExecutionNode, facts: &RunFacts) -> Eligibility {
 
     let mut missing = Vec::new();
     for req in &node.prerequisites {
-        match req {
-            Requirement::Succeeded { node_id } => match facts.nodes.get(node_id).and_then(|f| f.status) {
-                Some(NodeFactStatus::Completed) => {}
-                Some(NodeFactStatus::Failed | NodeFactStatus::Cancelled) => {
-                    return Eligibility::BlockedByFailure {
-                        root_node_id: node_id.clone(),
-                    };
-                }
-                _ => missing.push(format!("succeeded:{node_id}")),
-            },
-            Requirement::Ended { node_id } => match facts.nodes.get(node_id).and_then(|f| f.status) {
-                Some(
-                    NodeFactStatus::Completed
-                    | NodeFactStatus::Failed
-                    | NodeFactStatus::Cancelled
-                    | NodeFactStatus::Skipped,
-                ) => {}
-                _ => missing.push(format!("ended:{node_id}")),
-            },
-            Requirement::Approved {
-                node_id,
-                material_scope,
-            } => {
-                let fact = facts.nodes.get(node_id);
-                match fact.and_then(|f| f.status) {
-                    Some(NodeFactStatus::Failed | NodeFactStatus::Cancelled) => {
-                        return Eligibility::BlockedByFailure {
-                            root_node_id: node_id.clone(),
-                        };
-                    }
-                    Some(NodeFactStatus::Completed) => {
-                        let approved = &fact.unwrap().approved_materials;
-                        for mat in material_scope {
-                            if !approved.contains(mat) {
-                                missing.push(format!("approved:{node_id}:{mat}"));
-                            }
-                        }
-                    }
-                    _ => missing.push(format!("approved:{node_id}")),
-                }
+        match evaluate_requirement(req, facts) {
+            RequirementStatus::Satisfied => {}
+            RequirementStatus::BlockedByFailure(root) => {
+                return Eligibility::BlockedByFailure { root_node_id: root };
             }
+            RequirementStatus::Waiting(m) => missing.extend(m),
         }
     }
 
     for (in_key, input_ref) in &node.inputs {
-        match input_ref {
-            InputRef::Initial { input_key } => {
-                if !facts.initial_inputs.contains(input_key) {
-                    missing.push(format!("initial:{input_key}"));
-                }
+        match evaluate_input_ref(in_key, input_ref, facts) {
+            RequirementStatus::Satisfied => {}
+            RequirementStatus::BlockedByFailure(root) => {
+                return Eligibility::BlockedByFailure { root_node_id: root };
             }
-            InputRef::Upstream { node_id, output } => {
-                let fact = facts.nodes.get(node_id);
-                match fact.and_then(|f| f.status) {
-                    Some(NodeFactStatus::Failed | NodeFactStatus::Cancelled) => {
-                        return Eligibility::BlockedByFailure {
-                            root_node_id: node_id.clone(),
-                        };
-                    }
-                    Some(NodeFactStatus::Completed) => {
-                        if !fact.unwrap().available_outputs.contains(output) {
-                            missing.push(format!("input:{in_key}:{node_id}.{output}"));
-                        }
-                    }
-                    _ => missing.push(format!("input:{in_key}:{node_id}.{output}")),
-                }
-            }
+            RequirementStatus::Waiting(m) => missing.extend(m),
         }
     }
 
@@ -672,9 +1437,10 @@ pub fn apply_patch(
     }
 
     let candidate = ExecutionPlan {
-        format_version: V1,
+        format_version: current_plan.format_version,
         nodes: node_map.into_values().collect(),
         required_outputs: required_outputs.clone(),
+        completion_requirements: current_plan.completion_requirements.clone(),
     };
 
     // Validate the resulting full graph (catches dangling refs, removed required outputs, cycles)

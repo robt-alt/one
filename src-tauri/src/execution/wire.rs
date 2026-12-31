@@ -88,6 +88,42 @@ impl From<V1> for u32 {
     }
 }
 
+/// ExecutionPlan wire format version (`1` for P0 v1 plans, `2` for P3 D82 conditional/nested plans).
+/// V2 readers maintain 100% backwards compatibility with all persisted V1 plans (`A259`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "u32", into = "u32")]
+pub enum PlanFormatVersion {
+    #[default]
+    V1 = 1,
+    V2 = 2,
+}
+
+impl TryFrom<u32> for PlanFormatVersion {
+    type Error = &'static str;
+    fn try_from(version: u32) -> Result<Self, Self::Error> {
+        match version {
+            1 => Ok(Self::V1),
+            2 => Ok(Self::V2),
+            _ => Err("unsupported plan format version"),
+        }
+    }
+}
+
+impl From<PlanFormatVersion> for u32 {
+    fn from(v: PlanFormatVersion) -> Self {
+        match v {
+            PlanFormatVersion::V1 => 1,
+            PlanFormatVersion::V2 => 2,
+        }
+    }
+}
+
+impl From<V1> for PlanFormatVersion {
+    fn from(_: V1) -> Self {
+        Self::V1
+    }
+}
+
 // ============================================================================
 // 2. Plan & Materials
 // ============================================================================
@@ -95,9 +131,13 @@ impl From<V1> for u32 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExecutionPlan {
-    pub format_version: V1,
+    pub format_version: PlanFormatVersion,
     pub nodes: Vec<ExecutionNode>,
     pub required_outputs: BTreeMap<String, InputRef>,
+    /// Optional v2 terminal completion requirements (D82: used when a conditional/parallel group
+    /// has no trailing join node so run completion still verifies the selected route's exits).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub completion_requirements: Vec<Requirement>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -114,8 +154,18 @@ pub struct ExecutionNode {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum InputRef {
-    Initial { input_key: String },
-    Upstream { node_id: String, output: String },
+    Initial {
+        input_key: String,
+    },
+    Upstream {
+        node_id: String,
+        output: String,
+    },
+    /// D82 v2 route-selected join input: resolves only the active branch selected by `condition_id`.
+    ByRoute {
+        condition_id: String,
+        cases: BTreeMap<String, Box<InputRef>>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,9 +178,28 @@ pub struct OutputSpec {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Requirement {
-    Succeeded { node_id: String },
-    Ended { node_id: String },
-    Approved { node_id: String, material_scope: Vec<String> },
+    Succeeded {
+        node_id: String,
+    },
+    Ended {
+        node_id: String,
+    },
+    Approved {
+        node_id: String,
+        material_scope: Vec<String>,
+    },
+    /// D82 v2 conditional branch guard: node runs ONLY if `condition_id` selects `route_id`;
+    /// otherwise the engine marks this node (and nested descendants) `skipped`.
+    ConditionRoute {
+        condition_id: String,
+        route_id: String,
+    },
+    /// D82 v2 conditional join requirement: once `condition_id` selects `route_id`, ONLY
+    /// `cases[route_id]` must be satisfied; unselected branches are excluded from the join.
+    SelectedRequirements {
+        condition_id: String,
+        cases: BTreeMap<String, Vec<Requirement>>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,6 +210,7 @@ pub enum NodeSpec {
     Human(HumanSpec),
     Task(TaskSpec),
     Workflow(WorkflowSpec),
+    Condition(ConditionSpec),
 }
 
 impl NodeSpec {
@@ -151,8 +221,106 @@ impl NodeSpec {
             Self::Human(_) => "human",
             Self::Task(_) => "task",
             Self::Workflow(_) => "workflow",
+            Self::Condition(_) => "condition",
         }
     }
+}
+
+/// Evaluation mode for a standalone `NodeSpec::Condition` node (D82 / A261).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConditionMode {
+    FixedRule,
+    AiSemantic,
+}
+
+/// Restricted deterministic comparison operators for `ConditionMode::FixedRule`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleOp {
+    Eq,
+    Ne,
+    Contains,
+    NotContains,
+    StartsWith,
+    EndsWith,
+    Gt,
+    Gte,
+    Lt,
+    Lte,
+    Exists,
+    NotExists,
+    MatchesRegex,
+}
+
+/// Typed literal value used inside validated deterministic condition rules (strict `Eq` + round-trip).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "value", rename_all = "snake_case", deny_unknown_fields)]
+pub enum RuleValue {
+    Text(String),
+    Integer(i64),
+    Decimal(String),
+    Bool(bool),
+}
+
+/// Restricted deterministic rule AST validated at save/compile time (zero arbitrary code eval).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ConditionRuleExpr {
+    Predicate {
+        input: String,
+        op: RuleOp,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<RuleValue>,
+    },
+    All {
+        rules: Vec<ConditionRuleExpr>,
+    },
+    Any {
+        rules: Vec<ConditionRuleExpr>,
+    },
+    Not {
+        rule: Box<ConditionRuleExpr>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConditionRouteSpec {
+    pub route_id: String,
+    pub label: String,
+    #[serde(default)]
+    pub is_default: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<ConditionRuleExpr>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub criterion: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConditionSpec {
+    pub mode: ConditionMode,
+    pub routes: Vec<ConditionRouteSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evaluator_prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evaluator_harness: Option<String>,
+}
+
+/// Persisted route decision recorded on a `Condition` attempt's `AttemptResult` (D82 / A260 / A261).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RouteSelection {
+    pub route_id: String,
+    pub label: String,
+    pub mode: ConditionMode,
+    #[serde(default)]
+    pub matched_default: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rationale: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -443,6 +611,14 @@ pub enum NodeReason {
         v: V1,
         decision_id: String,
     },
+    /// D82 v2 automatic branch skip recorded on every unselected downstream node (`02#routing-runtime`).
+    BranchUnselected {
+        v: V1,
+        condition_id: String,
+        condition_attempt_id: String,
+        selected_route_id: String,
+        node_route_id: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -540,6 +716,9 @@ pub struct AttemptResult {
     pub outputs: Materials,
     pub summary: String,
     pub evidence_ids: Vec<String>,
+    /// Populated exclusively by `NodeSpec::Condition` attempts upon valid route selection (D82).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route_selection: Option<RouteSelection>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

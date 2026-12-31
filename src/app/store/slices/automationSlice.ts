@@ -4,6 +4,8 @@ import {
   appendLaneToParallel,
   appendRouteToCondition,
   applyNaturalWorkflowPrompt,
+  areWorkflowContentsEqual,
+  canDeleteWorkflowStep,
   convertForkStepKind,
   createDefaultStep,
   flattenStepRefs,
@@ -13,10 +15,13 @@ import {
   makeId,
   removeStepById,
   reorderTrunkSteps,
+  resolveWorkflowHarnessLabel,
   splitSequenceIntoBranch,
   updateStepById,
+  validatePartialSelection,
 } from "@/features/automation/automationHelpers";
 import {
+  buildExplicitDemoSeed,
   loadSpaceAutomationState,
   saveSpaceAutomationState,
 } from "@/features/automation/automationStorage";
@@ -45,10 +50,23 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
     });
   };
 
-  const syncWorkflowToBackend = (workflowId: string) => {
+  const syncWorkflowToBackend = (workflowId: string, expectedVersion?: number) => {
     const wf = get().workflows.find((item) => item.id === workflowId);
     if (!wf) return;
-    void ipc.saveWorkflow(wf).catch(() => undefined);
+    void ipc.saveWorkflow(wf, expectedVersion ?? null).catch((err) => {
+      const msg = err instanceof Error ? err.message : String(err || "");
+      if (msg.includes("version_conflict")) {
+        get().toast(i18n.t("automation:toasts.versionConflict"));
+        const spaceId = get().activeSpaceId || DEFAULT_SPACE_ID;
+        void ipc
+          .listWorkflows(spaceId)
+          .then((fresh) => {
+            set({ workflows: fresh });
+            persistCurrent();
+          })
+          .catch(() => undefined);
+      }
+    });
   };
 
   const mergeBackendRun = (run: WorkflowRun, optimisticRunId?: string) => {
@@ -107,31 +125,17 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
       ])
         .then(([remoteWorkflows, remoteRuns, remoteSchedules]) => {
           if ((get().activeSpaceId || DEFAULT_SPACE_ID) !== targetSpace) return;
-          if (
-            remoteWorkflows.length === 0 &&
-            remoteRuns.length === 0 &&
-            remoteSchedules.length === 0
-          ) {
-            // First-run seed sync: persist initial workflows/schedules into SQLite so backend runs work immediately
-            for (const wf of loaded.workflows) {
-              void ipc.saveWorkflow({ ...wf, spaceId: targetSpace }).catch(() => undefined);
-            }
-            for (const sc of loaded.schedules) {
-              void ipc.saveSchedule({ ...sc, spaceId: targetSpace }).catch(() => undefined);
-            }
-            return;
-          }
-          set((s) => ({
-            workflows: remoteWorkflows.length > 0 ? remoteWorkflows : s.workflows,
+          set({
+            workflows: remoteWorkflows,
             workflowRuns: remoteRuns,
             scheduleRules: remoteSchedules,
             automationRunSeq:
               remoteRuns.reduce((m, r) => Math.max(m, r.runNumber), 0) + 1,
-          }));
+          });
           persistCurrent();
         })
         .catch(() => {
-          // Graceful fallback to localStorage in standalone web preview
+          // Graceful fallback to localStorage cache in standalone web preview
         });
     },
 
@@ -231,13 +235,28 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
     },
 
     updateWorkflow: (workflowId, updater) => {
+      let prevVersion: number | undefined;
+      let changed = false;
       set((s) => ({
-        workflows: s.workflows.map((wf) =>
-          wf.id === workflowId ? { ...updater(wf), updatedAt: Date.now() } : wf
-        ),
+        workflows: s.workflows.map((wf) => {
+          if (wf.id !== workflowId) return wf;
+          const next = updater(wf);
+          if (areWorkflowContentsEqual(wf, next)) {
+            return next;
+          }
+          changed = true;
+          prevVersion = wf.version;
+          return {
+            ...next,
+            version: next.version > wf.version ? next.version : wf.version + 1,
+            updatedAt: Date.now(),
+          };
+        }),
       }));
       persistCurrent();
-      syncWorkflowToBackend(workflowId);
+      if (changed) {
+        syncWorkflowToBackend(workflowId, prevVersion);
+      }
     },
 
     publishWorkflow: (workflowId) => {
@@ -288,19 +307,29 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
     },
 
     updateWorkflowStep: (workflowId, stepId, updater) => {
+      let prevVersion: number | undefined;
+      let changed = false;
       set((s) => ({
-        workflows: s.workflows.map((wf) =>
-          wf.id === workflowId
-            ? {
-                ...wf,
-                steps: updateStepById(wf.steps, stepId, updater),
-                updatedAt: Date.now(),
-              }
-            : wf
-        ),
+        workflows: s.workflows.map((wf) => {
+          if (wf.id !== workflowId) return wf;
+          const nextSteps = updateStepById(wf.steps, stepId, updater);
+          const candidate = { ...wf, steps: nextSteps };
+          if (areWorkflowContentsEqual(wf, candidate)) {
+            return wf;
+          }
+          changed = true;
+          prevVersion = wf.version;
+          return {
+            ...candidate,
+            version: wf.version + 1,
+            updatedAt: Date.now(),
+          };
+        }),
       }));
       persistCurrent();
-      syncWorkflowToBackend(workflowId);
+      if (changed) {
+        syncWorkflowToBackend(workflowId, prevVersion);
+      }
     },
 
     insertWorkflowStep: (workflowId, target, kind: WorkflowStepKind) => {
@@ -425,6 +454,11 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
     },
 
     removeWorkflowStep: (workflowId, stepId) => {
+      const targetWf = get().workflows.find((w) => w.id === workflowId);
+      if (!targetWf || !canDeleteWorkflowStep(targetWf.steps, stepId)) {
+        return;
+      }
+      const prevVersion = targetWf.version;
       set((s) => ({
         workflows: s.workflows.map((wf) =>
           wf.id === workflowId
@@ -438,10 +472,13 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
         ),
       }));
       persistCurrent();
-      syncWorkflowToBackend(workflowId);
+      syncWorkflowToBackend(workflowId, prevVersion);
     },
 
     reorderWorkflowTrunk: (workflowId, fromIndex, toIndex) => {
+      if (fromIndex === toIndex) return;
+      const targetWf = get().workflows.find((w) => w.id === workflowId);
+      const prevVersion = targetWf?.version;
       set((s) => ({
         workflows: s.workflows.map((wf) =>
           wf.id === workflowId
@@ -455,23 +492,94 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
         ),
       }));
       persistCurrent();
-      syncWorkflowToBackend(workflowId);
+      syncWorkflowToBackend(workflowId, prevVersion);
     },
 
-    applyNaturalEditToWorkflow: (workflowId, prompt) => {
-      let nextSelected: string | null = null;
+    applyNaturalEditToWorkflow: async (workflowId, prompt) => {
+      const cleanPrompt = prompt.trim();
+      if (!cleanPrompt) return null;
+      const wf = get().workflows.find((item) => item.id === workflowId);
+      if (!wf) return null;
+      const spaceId = get().activeSpaceId || DEFAULT_SPACE_ID;
+
+      try {
+        // Ensure latest workflow exists in SQLite before asking backend patch engine
+        await ipc.saveWorkflow({ ...wf, spaceId });
+        const result = await ipc.applyWorkflowNlPatch({
+          spaceId,
+          workflowId,
+          prompt: cleanPrompt,
+          expectedDefinitionVersion: wf.version,
+          previewOnly: false,
+        });
+        set((s) => ({
+          workflows: s.workflows.map((item) =>
+            item.id === workflowId ? result.workflow : item
+          ),
+        }));
+        persistCurrent();
+        get().toast(result.patch.summary || i18n.t("automation:toasts.aiAdjusted"));
+        return result.selectedStepId ?? null;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err || "");
+        // Real backend validation/conflict errors MUST NOT silently mutate local state!
+        if (
+          msg.includes("workflow.") ||
+          msg.includes("version_conflict") ||
+          msg.includes("patch_")
+        ) {
+          get().toast(msg);
+          return null;
+        }
+        // Fallback only when IPC is unreachable (standalone browser preview)
+        let nextSelected: string | null = null;
+        set((s) => ({
+          workflows: s.workflows.map((item) => {
+            if (item.id !== workflowId) return item;
+            const res = applyNaturalWorkflowPrompt(item, cleanPrompt);
+            nextSelected = res.selectedStepId;
+            return res.workflow;
+          }),
+        }));
+        persistCurrent();
+        get().toast(i18n.t("automation:toasts.aiAdjusted"));
+        return nextSelected;
+      }
+    },
+
+    importExampleWorkflows: () => {
+      const spaceId = get().activeSpaceId || DEFAULT_SPACE_ID;
+      const seed = buildExplicitDemoSeed(spaceId);
+      const existingIds = new Set(get().workflows.map((w) => w.id));
+      const freshWorkflows = seed.workflows.filter((w) => !existingIds.has(w.id));
+      if (freshWorkflows.length === 0) {
+        get().toast(i18n.t("automation:toasts.examplesAlreadyImported"));
+        return;
+      }
       set((s) => ({
-        workflows: s.workflows.map((wf) => {
-          if (wf.id !== workflowId) return wf;
-          const res = applyNaturalWorkflowPrompt(wf, prompt);
-          nextSelected = res.selectedStepId;
-          return res.workflow;
-        }),
+        workflows: [...freshWorkflows, ...s.workflows],
+        aiWorkflowDrafts:
+          s.aiWorkflowDrafts.length > 0 ? s.aiWorkflowDrafts : seed.aiDrafts,
       }));
       persistCurrent();
-      syncWorkflowToBackend(workflowId);
-      get().toast(i18n.t("automation:toasts.aiAdjusted"));
-      return nextSelected;
+      for (const wf of freshWorkflows) {
+        void ipc.saveWorkflow({ ...wf, spaceId }).catch(() => undefined);
+      }
+      get().toast(
+        i18n.t("automation:toasts.examplesImported", { count: freshWorkflows.length })
+      );
+    },
+
+    refreshWorkflowRun: async (runId) => {
+      const spaceId = get().activeSpaceId || DEFAULT_SPACE_ID;
+      try {
+        const fetched = await ipc.getWorkflowRun(runId, spaceId);
+        if (fetched) {
+          mergeBackendRun(fetched);
+        }
+      } catch {
+        // Ignore in offline preview
+      }
     },
 
     adoptAiWorkflowDraft: (draftId) => {
@@ -516,30 +624,39 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
     startWorkflowRun: (workflowId, partial?: PartialRunSelection) => {
       const wf = get().workflows.find((w) => w.id === workflowId);
       if (!wf) return null;
-      const runNumber = get().automationRunSeq;
-      const flat = flattenStepRefs(wf.steps);
 
-      let slice = flat;
+      // Audit #1 & Canvas #2: validate partial selection BEFORE creating any run!
       let partialRangeLabel: string | undefined;
-      if (partial && partial.startStepId) {
-        const sIdx = flat.findIndex((r) => r.step.id === partial.startStepId);
-        const eIdx = partial.endStepId
-          ? flat.findIndex((r) => r.step.id === partial.endStepId)
-          : flat.length - 1;
-        if (sIdx >= 0) {
-          const endClamped = eIdx >= sIdx ? eIdx : flat.length - 1;
-          slice = flat.slice(sIdx, endClamped + 1);
-          partialRangeLabel = `${flat[sIdx].displayCode} → ${flat[endClamped].displayCode}`;
+      const flat = flattenStepRefs(wf.steps);
+      let slice = flat;
+      if (partial) {
+        const validation = validatePartialSelection(wf.steps, partial);
+        if (!validation.valid) {
+          get().toast(
+            validation.errorMessage || i18n.t("automation:editor.partial.invalidScopeFallback")
+          );
+          return null;
+        }
+        slice = flat.filter((r) => validation.inScopeIds.has(r.step.id));
+        if (validation.startRef && validation.endRef) {
+          partialRangeLabel = `${validation.startRef.displayCode} → ${validation.endRef.displayCode}`;
         }
       }
 
+      const runNumber = get().automationRunSeq;
+      const harnessLabel = resolveWorkflowHarnessLabel(wf, get().settings, get().providers);
       const confirmIdx = slice.findIndex((r) => r.step.kind === "human_confirm");
       const hasConfirm = confirmIdx >= 0;
       const confirmStep: WorkflowStep | null = hasConfirm ? slice[confirmIdx].step : null;
 
       const stepsProgress = slice.map((ref, idx) => {
         if (hasConfirm && idx > confirmIdx) {
-          return { stepId: ref.step.id, title: ref.step.title, status: "pending" as const };
+          return {
+            stepId: ref.step.id,
+            title: ref.step.title,
+            status: "pending" as const,
+            nodeKind: ref.step.kind,
+          };
         }
         if (hasConfirm && idx === confirmIdx) {
           return {
@@ -547,6 +664,7 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
             title: ref.step.title,
             status: "awaiting_confirm" as const,
             meta: "等待中",
+            nodeKind: ref.step.kind,
           };
         }
         if (ref.step.kind === "condition") {
@@ -556,6 +674,8 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
             title: ref.step.title,
             status: "branch_matched" as const,
             meta: firstRoute.slice(0, 4),
+            nodeKind: ref.step.kind,
+            selectedRouteLabel: firstRoute,
           };
         }
         return {
@@ -563,6 +683,7 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
           title: ref.step.title,
           status: "done" as const,
           meta: ref.step.kind === "dynamic_agent" ? "12s" : "0.4s",
+          nodeKind: ref.step.kind,
         };
       });
 
@@ -572,9 +693,10 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
         spaceId: get().activeSpaceId || DEFAULT_SPACE_ID,
         workflowId: wf.id,
         workflowName: wf.name,
-        status: hasConfirm ? "awaiting_confirm" : "completed",
+        status: hasConfirm ? "awaiting_confirm" : "running",
+        definitionVersion: wf.version,
         triggerLabel: partial ? "局部范围试跑" : "手动运行",
-        harnessLabel: "Claude Code",
+        harnessLabel,
         isPartialTest: Boolean(partial),
         partialRangeLabel,
         startedAt: Date.now(),
@@ -617,7 +739,7 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
                 tag: w.tag === "草稿" || w.tag === "Draft" ? "手动 / 对话" : w.tag,
                 lastRunSummary: hasConfirm
                   ? `运行 #${runNumber} 待你确认`
-                  : `刚刚 已完成`,
+                  : `运行 #${runNumber} 执行中`,
                 lastRunTone: hasConfirm ? "warn" : "ok",
               }
             : w
@@ -641,7 +763,18 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
         .then((backendRun) => {
           mergeBackendRun(backendRun, run.id);
         })
-        .catch(() => undefined);
+        .catch((err) => {
+          const msg = err instanceof Error ? err.message : String(err || "");
+          if (msg.includes("workflow.")) {
+            set((s) => ({
+              workflowRuns: s.workflowRuns.filter((r) => r.id !== run.id),
+              activeWorkflowRunId:
+                s.activeWorkflowRunId === run.id ? null : s.activeWorkflowRunId,
+            }));
+            persistCurrent();
+            get().toast(msg);
+          }
+        });
 
       get().toast(
         partial
@@ -655,49 +788,21 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
       const target = get().workflowRuns.find((r) => r.id === runId);
       if (!target) return;
       const spaceId = get().activeSpaceId || DEFAULT_SPACE_ID;
+      // Audit #3: NEVER infer step types or state transitions from step titles!
       set((s) => ({
         workflowRuns: s.workflowRuns.map((r) => {
           if (r.id !== runId) return r;
-          const nextSteps = r.steps.map((st) => {
-            if (st.status === "interrupted") {
-              return { ...st, status: "done" as const, meta: "11s" };
-            }
-            if (st.title.includes("确认")) {
-              return { ...st, status: "awaiting_confirm" as const, meta: "等待中" };
-            }
-            if (st.title.includes("判断")) {
-              return { ...st, status: "branch_matched" as const, meta: "有风险" };
-            }
-            return st;
-          });
           return {
             ...r,
-            status: "awaiting_confirm",
+            status: "running",
             updatedAt: Date.now(),
             interruptedAtStepTitle: undefined,
             interruptedSummary: undefined,
-            steps: nextSteps,
-            confirmPayload: r.confirmPayload || {
-              eyebrow: `断点恢复 · 运行 #${r.runNumber}`,
-              sourceNote: "已保留原步骤 1 检查点，从断点续接生成本稿",
-              draftTitle: `${r.workflowName} · 断点恢复草稿`,
-              draftBody:
-                "一、恢复状态说明\n已跳过中断前已完成的步骤，直接续接中断点并生成最新草稿。\n\n二、请核对正文后勾选后续动作放行。",
-              actions: [
-                {
-                  id: "act_resume_save",
-                  label: "保存为项目文档草稿",
-                  hint: "写入项目文档",
-                  checked: true,
-                },
-                {
-                  id: "act_resume_chat",
-                  label: "回传摘要到原对话",
-                  hint: "原会话入口",
-                  checked: true,
-                },
-              ],
-            },
+            steps: r.steps.map((st) =>
+              st.status === "interrupted"
+                ? { ...st, status: "running" as const, meta: "恢复中" }
+                : st
+            ),
           };
         }),
         activeWorkflowRunId: runId,
@@ -715,12 +820,28 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
       const target = get().workflowRuns.find((r) => r.id === runId);
       if (!target) return;
       const spaceId = get().activeSpaceId || DEFAULT_SPACE_ID;
+      // Audit #4: Preserve cancelled run history & artifacts (NEVER delete the run record!)
       set((s) => ({
-        workflowRuns: s.workflowRuns.filter((r) => r.id !== runId),
+        workflowRuns: s.workflowRuns.map((r) =>
+          r.id === runId
+            ? {
+                ...r,
+                status: "cancelled",
+                updatedAt: Date.now(),
+                interruptedSummary: undefined,
+              }
+            : r
+        ),
         activeWorkflowRunId: s.activeWorkflowRunId === runId ? null : s.activeWorkflowRunId,
       }));
       persistCurrent();
-      void ipc.discardWorkflowRun(runId, spaceId).catch(() => undefined);
+      void ipc
+        .discardWorkflowRun(runId, spaceId)
+        .then(() => ipc.getWorkflowRun(runId, spaceId))
+        .then((fresh) => {
+          if (fresh) mergeBackendRun(fresh);
+        })
+        .catch(() => undefined);
       get().toast(i18n.t("automation:toasts.runDiscarded", { num: target.runNumber }));
     },
 
@@ -729,59 +850,114 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
       if (!target) return;
       const spaceId = get().activeSpaceId || DEFAULT_SPACE_ID;
       const selectedCount = payload.actions.filter((a) => a.checked).length;
+      const openApprovalWaits = (target.waits || []).filter((w) => Boolean(w.confirmPayload));
+      const hasOtherOpenWaits =
+        payload.waitId &&
+        openApprovalWaits.some((w) => w.waitId !== payload.waitId);
+
       set((s) => ({
-        workflowRuns: s.workflowRuns.map((r) =>
-          r.id !== runId
-            ? r
-            : {
-                ...r,
-                status: "completed",
-                updatedAt: Date.now(),
-                steps: r.steps.map((st) =>
-                  st.status === "awaiting_confirm" || st.status === "pending"
-                    ? { ...st, status: "done", meta: "已完成" }
-                    : st
-                ),
-                confirmPayload: r.confirmPayload
-                  ? {
-                      ...r.confirmPayload,
-                      draftTitle: payload.draftTitle,
-                      draftBody: payload.draftBody,
-                      actions: payload.actions,
-                    }
-                  : undefined,
-              }
-        ),
-        workflows: s.workflows.map((w) =>
-          w.id === target.workflowId && !target.isPartialTest
-            ? { ...w, lastRunSummary: "刚刚 已完成", lastRunTone: "ok" }
-            : w
-        ),
+        workflowRuns: s.workflowRuns.map((r) => {
+          if (r.id !== runId) return r;
+          const remainingWaits = payload.waitId
+            ? (r.waits || []).filter((w) => w.waitId !== payload.waitId)
+            : [];
+          return {
+            ...r,
+            status: hasOtherOpenWaits ? "awaiting_confirm" : "running",
+            updatedAt: Date.now(),
+            waits: remainingWaits,
+            confirmPayload: hasOtherOpenWaits
+              ? remainingWaits.find((w) => w.confirmPayload)?.confirmPayload
+              : r.confirmPayload
+                ? {
+                    ...r.confirmPayload,
+                    draftTitle: payload.draftTitle,
+                    draftBody: payload.draftBody,
+                    actions: payload.actions,
+                  }
+                : undefined,
+          };
+        }),
       }));
       persistCurrent();
       void ipc
-        .submitWorkflowConfirm(runId, payload, spaceId)
-        .then((backendRun) => mergeBackendRun(backendRun))
-        .catch(() => undefined);
+        .submitWorkflowConfirm(
+          runId,
+          {
+            waitId: payload.waitId,
+            materialSetId: payload.materialSetId,
+            expectedRevision: payload.expectedRevision ?? target.revision,
+            decision: payload.decision ?? "approve",
+            reworkTargetNodeIds: payload.reworkTargetNodeIds,
+            draftTitle: payload.draftTitle,
+            draftBody: payload.draftBody,
+            actions: payload.actions,
+          },
+          spaceId
+        )
+        .then((backendRun) => {
+          mergeBackendRun(backendRun);
+          if (backendRun.status === "completed" && !target.isPartialTest) {
+            set((s) => ({
+              workflows: s.workflows.map((w) =>
+                w.id === target.workflowId
+                  ? { ...w, lastRunSummary: "刚刚 已完成", lastRunTone: "ok" }
+                  : w
+              ),
+            }));
+            persistCurrent();
+          }
+        })
+        .catch((err) => {
+          const msg = err instanceof Error ? err.message : String(err || "");
+          if (msg) get().toast(msg);
+          void get().refreshWorkflowRun(runId);
+        });
       get().toast(i18n.t("automation:toasts.confirmSubmitted", { count: selectedCount }));
     },
 
-    returnRunForRevision: (runId) => {
-      set((s) => ({
-        workflowRuns: s.workflowRuns.map((r) =>
-          r.id !== runId || !r.confirmPayload
-            ? r
-            : {
-                ...r,
-                updatedAt: Date.now(),
-                confirmPayload: {
-                  ...r.confirmPayload,
-                  sourceNote: "已按你的要求重新整理草稿（v2）· 点击文字可直接微调",
-                },
-              }
-        ),
-      }));
-      persistCurrent();
+    returnRunForRevision: (runId, opts) => {
+      const target = get().workflowRuns.find((r) => r.id === runId);
+      if (!target) return;
+      const spaceId = get().activeSpaceId || DEFAULT_SPACE_ID;
+      const openWait =
+        (opts?.waitId
+          ? (target.waits || []).find((w) => w.waitId === opts.waitId)
+          : (target.waits || []).find((w) => Boolean(w.confirmPayload))) || null;
+
+      void ipc
+        .submitWorkflowConfirm(
+          runId,
+          {
+            waitId: opts?.waitId ?? openWait?.waitId,
+            materialSetId: opts?.materialSetId ?? openWait?.materialSetId,
+            expectedRevision: opts?.expectedRevision ?? target.revision,
+            decision: "rework",
+            reworkTargetNodeIds: opts?.reworkTargetNodeIds,
+            draftTitle: openWait?.confirmPayload?.draftTitle || target.confirmPayload?.draftTitle || "退回重写",
+            draftBody: opts?.feedback || "请重新整理草稿内容",
+            actions: [],
+          },
+          spaceId
+        )
+        .then((backendRun) => mergeBackendRun(backendRun))
+        .catch(() => {
+          set((s) => ({
+            workflowRuns: s.workflowRuns.map((r) =>
+              r.id !== runId || !r.confirmPayload
+                ? r
+                : {
+                    ...r,
+                    updatedAt: Date.now(),
+                    confirmPayload: {
+                      ...r.confirmPayload,
+                      sourceNote: "已按你的要求重新整理草稿（v2）· 点击文字可直接微调",
+                    },
+                  }
+            ),
+          }));
+          persistCurrent();
+        });
       get().toast(i18n.t("automation:toasts.returnedForRevision"));
     },
 
@@ -811,10 +987,11 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
         ? get().scheduleRules.find((r) => r.id === input.id)
         : undefined;
 
+      // Audit #6: preserve `existing.enabled` & `existing.lastRunStatus` (NEVER silently re-enable or wipe `missed_sleep`)
       const rule: ScheduleRule = {
         id: existing?.id || makeId("sched"),
         spaceId,
-        enabled: true,
+        enabled: existing ? existing.enabled : true,
         cycle: input.cycle,
         weekdays: input.weekdays.length ? input.weekdays : [5],
         dayOfMonth: input.dayOfMonth || 1,
@@ -832,8 +1009,13 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
             : undefined,
         deliveryNote: input.deliveryNote || "回传原对话与通知中心",
         missPolicy: input.missPolicy,
-        lastRunStatus: existing?.lastRunStatus === "missed_sleep" ? "ok" : existing?.lastRunStatus || "never",
-        lastRunLabel: `下次：${formatScheduleTimeLabel(input)}`,
+        lastRunStatus: existing ? existing.lastRunStatus : "never",
+        lastRunLabel:
+          existing?.lastRunStatus === "missed_sleep"
+            ? existing.lastRunLabel
+            : existing && !existing.enabled
+              ? `已暂停 · 下次：${formatScheduleTimeLabel(input)}`
+              : `下次：${formatScheduleTimeLabel(input)}`,
         createdBy: existing?.createdBy || "manual",
         updatedAt: Date.now(),
       };

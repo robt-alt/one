@@ -51,8 +51,19 @@ fn empty_struct_internally_tagged_variants_reject_unknown_fields() {
 
 #[test]
 fn rejects_unsupported_format_version_and_mixed_input_ref() {
+    let v1_plan = r#"{"format_version":1,"nodes":[],"required_outputs":{}}"#;
+    let decoded_v1: ExecutionPlan = decode_strict_str(v1_plan).expect("v1 plan must decode");
+    assert_eq!(decoded_v1.format_version, PlanFormatVersion::V1);
+
     let v2_plan = r#"{"format_version":2,"nodes":[],"required_outputs":{}}"#;
-    assert!(decode_strict_str::<ExecutionPlan>(v2_plan).is_err());
+    let decoded_v2: ExecutionPlan = decode_strict_str(v2_plan).expect("v2 plan must decode");
+    assert_eq!(decoded_v2.format_version, PlanFormatVersion::V2);
+
+    let v0_plan = r#"{"format_version":0,"nodes":[],"required_outputs":{}}"#;
+    assert!(decode_strict_str::<ExecutionPlan>(v0_plan).is_err());
+
+    let v3_plan = r#"{"format_version":3,"nodes":[],"required_outputs":{}}"#;
+    assert!(decode_strict_str::<ExecutionPlan>(v3_plan).is_err());
 
     let mixed_ref = r#"{"input_key":"k","node_id":"n1","output":"doc"}"#;
     assert!(decode_strict_str::<InputRef>(mixed_ref).is_err());

@@ -33,6 +33,7 @@ pub struct OnePlatformMcpServer {
     turns: Arc<StdMutex<HashMap<String, Arc<StdMutex<RegisteredTurn>>>>>,
     accept_thread: StdMutex<Option<std::thread::JoinHandle<()>>>,
     next_lease_id: AtomicU64,
+    tools_list_revision: Arc<AtomicU64>,
 }
 
 /// RAII lease for one active agent turn.
@@ -173,11 +174,13 @@ impl OnePlatformMcpServer {
         let groups = Arc::new(StdRwLock::new(groups));
         let turns: Arc<StdMutex<HashMap<String, Arc<StdMutex<RegisteredTurn>>>>> =
             Arc::new(StdMutex::new(HashMap::new()));
+        let tools_list_revision = Arc::new(AtomicU64::new(1));
 
         let flag_clone = shutdown_flag.clone();
         let token_clone = token.clone();
         let groups_clone = groups.clone();
         let turns_clone = turns.clone();
+        let rev_clone = tools_list_revision.clone();
         let _ = listener.set_nonblocking(true);
         let accept_handle = std::thread::Builder::new()
             .name("one-platform-mcp".to_string())
@@ -198,8 +201,9 @@ impl OnePlatformMcpServer {
                                 .map(|g| g.clone())
                                 .unwrap_or_default();
                             let trns = turns_clone.clone();
+                            let rev = rev_clone.load(Ordering::Acquire);
                             std::thread::spawn(move || {
-                                handle_http_connection(stream, &tok, &grps, &trns);
+                                handle_http_connection(stream, &tok, &grps, &trns, rev);
                             });
                         }
                         Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -225,11 +229,64 @@ impl OnePlatformMcpServer {
             turns,
             accept_thread: StdMutex::new(accept_handle),
             next_lease_id: AtomicU64::new(1),
+            tools_list_revision,
         })
     }
 
     pub fn addr(&self) -> SocketAddr {
         self.addr
+    }
+
+    /// Current monotonic tool-list revision bumped whenever dynamic tools (e.g. published
+    /// chat-callable workflows) are added, updated, or removed (`D11` / `listChanged`).
+    pub fn tools_list_revision(&self) -> u64 {
+        self.tools_list_revision.load(Ordering::Acquire)
+    }
+
+    /// Notify connected / polling MCP clients that the dynamic tools list has changed (`D11`).
+    pub fn notify_tools_list_changed(&self) -> u64 {
+        let next = self.tools_list_revision.fetch_add(1, Ordering::AcqRel) + 1;
+        tracing::debug!("[mcp:platform] tools/list_changed revision={}", next);
+        next
+    }
+
+    /// Standard MCP JSON-RPC 2.0 `notifications/tools/list_changed` payload.
+    pub fn tools_list_changed_notification() -> Value {
+        json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/tools/list_changed"
+        })
+    }
+
+    #[cfg(test)]
+    pub fn new_in_memory(groups: Vec<Arc<dyn PlatformToolGroup>>) -> Self {
+        Self {
+            addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+            token: "test_token".to_string(),
+            shutdown_flag: Arc::new(AtomicBool::new(false)),
+            groups: Arc::new(StdRwLock::new(groups)),
+            turns: Arc::new(StdMutex::new(HashMap::new())),
+            accept_thread: StdMutex::new(None),
+            next_lease_id: AtomicU64::new(1),
+            tools_list_revision: Arc::new(AtomicU64::new(1)),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn dispatch_rpc_for_test(
+        &self,
+        payload: &Value,
+        scope: &McpTurnScope,
+    ) -> (u64, Option<Value>, McpTurnEffects) {
+        let groups = self
+            .groups
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let rev = self.tools_list_revision();
+        let mut effects = McpTurnEffects::default();
+        let resp = handle_mcp_rpc_request(payload, scope, &groups, &mut effects);
+        (rev, resp, effects)
     }
 
     /// Dynamically mount an additional `PlatformToolGroup` (e.g. `WorkflowPlatformToolGroup`)
@@ -238,6 +295,7 @@ impl OnePlatformMcpServer {
         if let Ok(mut guard) = self.groups.write() {
             guard.push(group);
         }
+        self.notify_tools_list_changed();
     }
 
     /// Register a single turn's server-side capability scope and return an RAII lease
@@ -482,6 +540,7 @@ fn handle_http_connection(
     expected_token: &str,
     groups: &[Arc<dyn PlatformToolGroup>],
     turns: &StdMutex<HashMap<String, Arc<StdMutex<RegisteredTurn>>>>,
+    tools_revision: u64,
 ) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
@@ -490,7 +549,14 @@ fn handle_http_connection(
         Ok(s) => s,
         Err(_) => return,
     });
-    handle_http_exchange(&mut reader, &mut stream, expected_token, groups, turns);
+    handle_http_exchange(
+        &mut reader,
+        &mut stream,
+        expected_token,
+        groups,
+        turns,
+        tools_revision,
+    );
 }
 
 fn handle_http_exchange<R: BufRead, W: Write>(
@@ -499,6 +565,7 @@ fn handle_http_exchange<R: BufRead, W: Write>(
     expected_token: &str,
     groups: &[Arc<dyn PlatformToolGroup>],
     turns: &StdMutex<HashMap<String, Arc<StdMutex<RegisteredTurn>>>>,
+    tools_revision: u64,
 ) {
     let mut request_line = String::new();
     if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
@@ -655,12 +722,16 @@ fn handle_http_exchange<R: BufRead, W: Write>(
         handle_mcp_rpc_request_with_active(&payload, scope, groups, effects, *active)
     };
 
+    let rev_header = tools_revision.to_string();
     match resp_opt {
         None => {
             write_http_response(
                 writer,
                 "202 Accepted",
-                &[("Mcp-Session-Id", turn_key)],
+                &[
+                    ("Mcp-Session-Id", turn_key),
+                    ("X-One-Tools-Revision", rev_header.as_str()),
+                ],
                 b"",
             );
         }
@@ -672,6 +743,7 @@ fn handle_http_exchange<R: BufRead, W: Write>(
                 &[
                     ("Content-Type", "application/json"),
                     ("Mcp-Session-Id", turn_key),
+                    ("X-One-Tools-Revision", rev_header.as_str()),
                 ],
                 body.as_bytes(),
             );
@@ -712,7 +784,7 @@ fn handle_mcp_rpc_request_with_active(
             "id": req_id,
             "result": {
                 "protocolVersion": MCP_PROTOCOL_VERSION,
-                "capabilities": { "tools": { "listChanged": false } },
+                "capabilities": { "tools": { "listChanged": true } },
                 "serverInfo": { "name": "one-platform", "version": "0.2.0" }
             }
         })),

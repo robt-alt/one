@@ -15,6 +15,12 @@ import type { ProjectDoc, ProjectDocProposal, Workspace } from "@/shared/types/d
 export type AutoDistillExperienceMode = "off" | "review" | "auto_save";
 export type InterruptionRecoveryMode = "smart_auto" | "manual";
 
+export interface WorkflowExecutionDefaults {
+  harness: string;
+  model: string;
+  reasoning_effort: string;
+}
+
 export interface AppSettings {
   locale: string;
   default_workspace: string;
@@ -40,6 +46,7 @@ export interface AppSettings {
   max_active_sessions: number;
   default_agent_task_limit: number;
   interruption_recovery_mode: InterruptionRecoveryMode | string;
+  workflow_execution_defaults?: WorkflowExecutionDefaults;
   acp_agents: AcpAgentConfig[];
   provider_configs: Record<string, ProviderUserConfig>;
 }

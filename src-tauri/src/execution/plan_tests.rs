@@ -1,5 +1,5 @@
 use super::*;
-use crate::execution::wire::{AgentSpec, OutputSpec};
+use crate::execution::wire::{AgentSpec, OutputSpec, V1};
 
 fn agent_node(
     id: &str,
@@ -93,9 +93,10 @@ fn weekly_report_plan() -> ExecutionPlan {
         },
     );
     ExecutionPlan {
-        format_version: V1,
+        format_version: V1.into(),
         nodes: vec![n_a, n_b, n_c],
         required_outputs,
+        completion_requirements: Vec::new(),
     }
 }
 
@@ -123,6 +124,7 @@ fn validates_parallel_join_dag_and_evaluates_eligibility() {
             status: Some(NodeFactStatus::Completed),
             available_outputs: a_outs,
             approved_materials: BTreeSet::new(),
+            selected_route: None,
         },
     );
     assert!(matches!(
@@ -139,6 +141,7 @@ fn validates_parallel_join_dag_and_evaluates_eligibility() {
             status: Some(NodeFactStatus::Completed),
             available_outputs: b_outs,
             approved_materials: BTreeSet::new(),
+            selected_route: None,
         },
     );
     assert_eq!(
@@ -170,9 +173,10 @@ fn rejects_cycles_and_dangling_outputs() {
         vec!["out"],
     );
     let cyclic = ExecutionPlan {
-        format_version: V1,
+        format_version: V1.into(),
         nodes: vec![n1, n2],
         required_outputs: BTreeMap::new(),
+        completion_requirements: Vec::new(),
     };
     let issues = validate(&cyclic, &Capabilities::all_v1()).expect_err("must reject cycle");
     assert!(issues.iter().any(|i| i.code == "plan.cycle_detected"));

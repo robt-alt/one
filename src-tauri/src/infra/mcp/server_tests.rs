@@ -130,7 +130,7 @@ fn post_mcp_in_memory(
     );
     let mut reader = std::io::Cursor::new(req.into_bytes());
     let mut out = Vec::new();
-    handle_http_exchange(&mut reader, &mut out, token, groups, turns);
+    handle_http_exchange(&mut reader, &mut out, token, groups, turns, 1);
     let raw = String::from_utf8(out).expect("utf8 http response");
     let (head, resp_body) = raw.split_once("\r\n\r\n").expect("http separator");
     let status = head

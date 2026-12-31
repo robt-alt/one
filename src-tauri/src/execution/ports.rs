@@ -81,6 +81,7 @@ pub enum NodeKind {
     Human,
     Task,
     Workflow,
+    Condition,
 }
 
 impl NodeKind {
@@ -91,6 +92,7 @@ impl NodeKind {
             Self::Human => "human",
             Self::Task => "task",
             Self::Workflow => "workflow",
+            Self::Condition => "condition",
         }
     }
 
@@ -101,6 +103,7 @@ impl NodeKind {
             crate::execution::wire::NodeSpec::Human(_) => Self::Human,
             crate::execution::wire::NodeSpec::Task(_) => Self::Task,
             crate::execution::wire::NodeSpec::Workflow(_) => Self::Workflow,
+            crate::execution::wire::NodeSpec::Condition(_) => Self::Condition,
         }
     }
 }
@@ -258,6 +261,19 @@ impl ExecutorRegistry {
 
     pub fn register(&mut self, executor: Arc<dyn NodeExecutor>) {
         self.executors.insert(executor.kind(), executor);
+    }
+
+    /// Strict registration rejecting duplicate `NodeKind` conflicts (`A113`–`A114`).
+    pub fn try_register(&mut self, executor: Arc<dyn NodeExecutor>) -> AppResult<()> {
+        let kind = executor.kind();
+        if self.executors.contains_key(&kind) {
+            return Err(crate::shared::error::AppError::conflict(format!(
+                "execution.executor_duplicate_kind:{}",
+                kind.as_str()
+            )));
+        }
+        self.executors.insert(kind, executor);
+        Ok(())
     }
 
     pub fn get(&self, kind: NodeKind) -> Option<Arc<dyn NodeExecutor>> {

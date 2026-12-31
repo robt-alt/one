@@ -47,7 +47,7 @@ fn a278_query_projects_strictly_from_execution_tables_immune_to_legacy_work_unit
 
     // Submit a P0 execution plan with NEW title/brief/agent and bind to this order & unit
     let plan = ExecutionPlan {
-        format_version: V1,
+        format_version: V1.into(),
         nodes: vec![ExecutionNode {
             node_id: node_id.clone(),
             title: "Authoritative Plan Title".to_string(),
@@ -68,6 +68,7 @@ fn a278_query_projects_strictly_from_execution_tables_immune_to_legacy_work_unit
             }),
         }],
         required_outputs: BTreeMap::new(),
+        completion_requirements: Vec::new(),
     };
 
     let registered = BTreeSet::from([NodeKind::Agent]);
@@ -149,6 +150,7 @@ fn a278_query_projects_strictly_from_execution_tables_immune_to_legacy_work_unit
                 outputs: BTreeMap::new(),
                 summary: "Authoritative Attempt Summary".to_string(),
                 evidence_ids: Vec::new(),
+                route_selection: None,
             }),
             1003.0,
             "boot_1",

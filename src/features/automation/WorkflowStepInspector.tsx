@@ -2,14 +2,18 @@ import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
 import {
-  flattenStepRefs,
+  canDeleteWorkflowStep,
   makeId,
+  resolveWorkflowHarnessLabel,
+  sortConditionRoutesForDisplay,
+  validatePartialSelection,
 } from "@/features/automation/automationHelpers";
 import type {
   PartialRunSelection,
   WorkflowBranchRoute,
   WorkflowDefinition,
   WorkflowEditorMode,
+  WorkflowRecoveryPolicy,
   WorkflowStep,
 } from "@/shared/types/domain";
 import { CheckIcon, CloseXIcon, FileTextIcon } from "@/shared/ui/Icons";
@@ -47,20 +51,31 @@ export const WorkflowStepInspector: React.FC<WorkflowStepInspectorProps> = ({
   const removeWorkflowStep = useAppStore((s) => s.removeWorkflowStep);
   const convertWorkflowForkKind = useAppStore((s) => s.convertWorkflowForkKind);
   const settings = useAppStore((s) => s.settings);
+  const providers = useAppStore((s) => s.providers);
+  const agents = useAppStore((s) => s.agents);
+  const allWorkflows = useAppStore((s) => s.workflows);
 
-  const activeProviderLabel =
-    settings.default_admin_provider === "codex"
-      ? "Codex / GPT"
-      : settings.default_admin_provider === "claude"
-        ? "Claude Code"
-        : "Claude";
+  const activeProviderLabel = resolveWorkflowHarnessLabel(workflow, settings, providers);
+  const globalProviderLabel = resolveWorkflowHarnessLabel(null, settings, providers);
+  const effectiveHarnessSelectValue =
+    workflow.harnessConfig?.mode === "fixed" && workflow.harnessConfig.harness
+      ? workflow.harnessConfig.harness
+      : workflow.harnessPolicy &&
+          workflow.harnessPolicy !== "follow_global" &&
+          workflow.harnessPolicy !== "inherit"
+        ? workflow.harnessPolicy
+        : "follow_global";
+  const effectiveRecoveryPolicy: WorkflowRecoveryPolicy =
+    workflow.recoveryPolicy || "inherit";
+  const sameSpaceSubWorkflows = allWorkflows.filter(
+    (w) => w.id !== workflow.id && w.spaceId === workflow.spaceId
+  );
 
   if (editorMode === "partial_run") {
-    const flat = flattenStepRefs(workflow.steps);
-    const startRef = flat.find((r) => r.step.id === partialSelection.startStepId) || flat[0];
-    const endRef =
-      flat.find((r) => r.step.id === partialSelection.endStepId) || flat[flat.length - 1];
-    const startIdx = startRef ? flat.indexOf(startRef) : 0;
+    const partialCheck = validatePartialSelection(workflow.steps, partialSelection);
+    const startRef = partialCheck.startRef;
+    const endRef = partialCheck.endRef;
+    const startIdx = partialCheck.startIndex;
 
     return (
       <aside className="auto-inspector">
@@ -81,6 +96,12 @@ export const WorkflowStepInspector: React.FC<WorkflowStepInspectorProps> = ({
           </div>
           <p>{t("automation:editor.partial.panelSub")}</p>
         </div>
+
+        {!partialCheck.valid && partialCheck.errorMessage && (
+          <div className="auto-partial-error-banner" role="alert">
+            {partialCheck.errorMessage}
+          </div>
+        )}
 
         <div className="auto-kv-list">
           <div className="auto-kv-row">
@@ -185,7 +206,33 @@ export const WorkflowStepInspector: React.FC<WorkflowStepInspectorProps> = ({
     );
   }
 
-  const kindLabel = t(`automation:editor.stepTags.${selectedStep.kind}` as never);
+  const kindLabel = t(`automation:editor.stepTags.${selectedStep.kind}` as never, {
+    defaultValue: selectedStep.kind,
+  });
+  const canDeleteSelected = canDeleteWorkflowStep(workflow.steps, selectedStep.id);
+
+  const handleHarnessChange = (value: string) => {
+    updateWorkflow(workflow.id, (wf) =>
+      value === "follow_global"
+        ? {
+            ...wf,
+            harnessPolicy: "follow_global",
+            harnessConfig: { mode: "inherit" },
+          }
+        : {
+            ...wf,
+            harnessPolicy: value,
+            harnessConfig: { mode: "fixed", harness: value },
+          }
+    );
+  };
+
+  const handleRecoveryPolicyChange = (value: WorkflowRecoveryPolicy) => {
+    updateWorkflow(workflow.id, (wf) => ({
+      ...wf,
+      recoveryPolicy: value,
+    }));
+  };
 
   const handleAddConditionRoute = () => {
     if (selectedStep.kind !== "condition") return;
@@ -356,7 +403,7 @@ export const WorkflowStepInspector: React.FC<WorkflowStepInspectorProps> = ({
             </div>
 
             <div className="auto-routes-editor">
-              {(selectedStep.routes || []).map((route, idx) => (
+              {sortConditionRoutesForDisplay(selectedStep.routes).map((route, idx) => (
                 <div
                   key={route.id}
                   className={`auto-route-block ${idx > 0 ? "has-divider" : ""}`}
@@ -493,6 +540,110 @@ export const WorkflowStepInspector: React.FC<WorkflowStepInspectorProps> = ({
                 }
               />
             </div>
+          ) : selectedStep.kind === "workflow" ? (
+            <div className="auto-inspector-section">
+              <span className="auto-field-label">
+                {t("automation:editor.inspector.subWorkflowLabel")}
+              </span>
+              <select
+                className="auto-inspector-select"
+                value={selectedStep.targetWorkflowId || ""}
+                onChange={(e) => {
+                  const chosen = sameSpaceSubWorkflows.find((w) => w.id === e.target.value);
+                  updateWorkflowStep(workflow.id, selectedStep.id, (st) => ({
+                    ...st,
+                    targetWorkflowId: e.target.value || undefined,
+                    subtitle: chosen ? chosen.name : st.subtitle,
+                  }));
+                }}
+              >
+                <option value="">{t("automation:editor.inspector.subWorkflowPlaceholder")}</option>
+                {sameSpaceSubWorkflows.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : selectedStep.kind === "task" ? (
+            <>
+              <div className="auto-inspector-section">
+                <span className="auto-field-label">
+                  {t("automation:editor.inspector.taskDelegateLabel")}
+                </span>
+                <select
+                  className="auto-inspector-select"
+                  value={selectedStep.delegateAgentId || ""}
+                  onChange={(e) =>
+                    updateWorkflowStep(workflow.id, selectedStep.id, (st) => ({
+                      ...st,
+                      delegateAgentId: e.target.value || undefined,
+                    }))
+                  }
+                >
+                  <option value="">{t("automation:editor.inspector.taskDelegateAuto")}</option>
+                  {agents.map((ag) => (
+                    <option key={ag.id} value={ag.id}>
+                      {ag.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="auto-inspector-section">
+                <span className="auto-field-label">
+                  {t("automation:editor.inspector.taskCreationModeLabel")}
+                </span>
+                <div className="auto-segmented">
+                  <button
+                    type="button"
+                    className={`auto-seg-btn ${
+                      (selectedStep.delegateCreationMode || "auto") === "auto" ? "active" : ""
+                    }`}
+                    onClick={() =>
+                      updateWorkflowStep(workflow.id, selectedStep.id, (st) => ({
+                        ...st,
+                        delegateCreationMode: "auto",
+                      }))
+                    }
+                  >
+                    {t("automation:editor.inspector.taskCreationModeAuto")}
+                  </button>
+                  <button
+                    type="button"
+                    className={`auto-seg-btn ${
+                      selectedStep.delegateCreationMode === "ask_at_runtime" ? "active" : ""
+                    }`}
+                    onClick={() =>
+                      updateWorkflowStep(workflow.id, selectedStep.id, (st) => ({
+                        ...st,
+                        delegateCreationMode: "ask_at_runtime",
+                      }))
+                    }
+                  >
+                    {t("automation:editor.inspector.taskCreationModeAsk")}
+                  </button>
+                </div>
+                <p className="auto-inspector-hint">
+                  {t("automation:editor.inspector.taskCreationModeHint")}
+                </p>
+              </div>
+              <div className="auto-inspector-section">
+                <span className="auto-field-label">
+                  {t("automation:editor.inspector.promptLabel")}
+                </span>
+                <textarea
+                  className="auto-soft-textarea"
+                  rows={3}
+                  value={selectedStep.prompt || selectedStep.subtitle || ""}
+                  onChange={(e) =>
+                    updateWorkflowStep(workflow.id, selectedStep.id, (st) => ({
+                      ...st,
+                      prompt: e.target.value,
+                    }))
+                  }
+                />
+              </div>
+            </>
           ) : (
             <div className="auto-inspector-section">
               <span className="auto-field-label">
@@ -539,21 +690,59 @@ export const WorkflowStepInspector: React.FC<WorkflowStepInspectorProps> = ({
               </div>
             </div>
 
-            {selectedStep.kind === "dynamic_agent" && (
-              <div className="auto-kv-row">
-                <span className="auto-kv-label">
-                  {t("automation:editor.inspector.harnessLabel")}
-                </span>
-                <div className="auto-kv-val">
-                  <strong>
+            <div className="auto-kv-row">
+              <span className="auto-kv-label">
+                {t("automation:editor.inspector.harnessLabel")}
+              </span>
+              <div className="auto-kv-val">
+                <select
+                  className="auto-inspector-select"
+                  value={effectiveHarnessSelectValue}
+                  aria-label={t("automation:editor.inspector.harnessLabel")}
+                  onChange={(e) => handleHarnessChange(e.target.value)}
+                >
+                  <option value="follow_global">
                     {t("automation:editor.inspector.harnessValue", {
-                      provider: activeProviderLabel,
+                      provider: globalProviderLabel,
                     })}
-                  </strong>
-                  <span>{t("automation:editor.inspector.harnessSub")}</span>
-                </div>
+                  </option>
+                  {providers.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                      {p.available ? "" : ` (${t("automation:editor.inspector.harnessUnavailable")})`}
+                    </option>
+                  ))}
+                </select>
+                <span>{t("automation:editor.inspector.harnessSub")}</span>
               </div>
-            )}
+            </div>
+
+            <div className="auto-kv-row">
+              <span className="auto-kv-label">
+                {t("automation:editor.inspector.recoveryPolicyLabel")}
+              </span>
+              <div className="auto-kv-val">
+                <select
+                  className="auto-inspector-select"
+                  value={effectiveRecoveryPolicy}
+                  aria-label={t("automation:editor.inspector.recoveryPolicyLabel")}
+                  onChange={(e) =>
+                    handleRecoveryPolicyChange(e.target.value as WorkflowRecoveryPolicy)
+                  }
+                >
+                  <option value="inherit">
+                    {t("automation:editor.inspector.recoveryPolicyInherit")}
+                  </option>
+                  <option value="smart_auto">
+                    {t("automation:editor.inspector.recoveryPolicyAuto")}
+                  </option>
+                  <option value="manual">
+                    {t("automation:editor.inspector.recoveryPolicyManual")}
+                  </option>
+                </select>
+                <span>{t("automation:editor.inspector.recoveryPolicySub")}</span>
+              </div>
+            </div>
           </div>
 
           <div className="auto-inspector-divider" />
@@ -600,7 +789,7 @@ export const WorkflowStepInspector: React.FC<WorkflowStepInspectorProps> = ({
         </>
       )}
 
-      {workflow.steps.length > 1 && (
+      {canDeleteSelected && (
         <div className="auto-inspector-danger-foot">
           <button
             type="button"

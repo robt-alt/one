@@ -538,7 +538,9 @@ export interface AutomationSlice {
   ) => void;
   removeWorkflowStep: (workflowId: string, stepId: string) => void;
   reorderWorkflowTrunk: (workflowId: string, fromIndex: number, toIndex: number) => void;
-  applyNaturalEditToWorkflow: (workflowId: string, prompt: string) => string | null;
+  applyNaturalEditToWorkflow: (workflowId: string, prompt: string) => Promise<string | null>;
+  importExampleWorkflows: () => void;
+  refreshWorkflowRun: (runId: string) => Promise<void>;
   adoptAiWorkflowDraft: (draftId: string) => void;
   dismissAiWorkflowDraft: (draftId: string) => void;
   startWorkflowRun: (workflowId: string, partial?: PartialRunSelection) => string | null;
@@ -547,12 +549,26 @@ export interface AutomationSlice {
   submitRunConfirmation: (
     runId: string,
     payload: {
+      waitId?: string;
+      materialSetId?: string;
+      expectedRevision?: number;
+      decision?: "approve" | "reject" | "rework";
+      reworkTargetNodeIds?: string[];
       draftTitle: string;
       draftBody: string;
       actions: WorkflowRunConfirmAction[];
     }
   ) => void;
-  returnRunForRevision: (runId: string) => void;
+  returnRunForRevision: (
+    runId: string,
+    opts?: {
+      waitId?: string;
+      materialSetId?: string;
+      expectedRevision?: number;
+      reworkTargetNodeIds?: string[];
+      feedback?: string;
+    }
+  ) => void;
   cancelWorkflowRun: (runId: string) => void;
   saveScheduleRule: (input: SaveScheduleRuleInput) => void;
   toggleScheduleRule: (ruleId: string, enabled: boolean) => void;
@@ -597,6 +613,11 @@ export const INITIAL_SETTINGS: AppSettings = {
   max_active_sessions: 10,
   default_agent_task_limit: 3,
   interruption_recovery_mode: "smart_auto",
+  workflow_execution_defaults: {
+    harness: "",
+    model: "",
+    reasoning_effort: "",
+  },
   acp_agents: [],
   provider_configs: {},
 };

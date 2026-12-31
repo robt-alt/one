@@ -18,10 +18,10 @@ use crate::work::executor::{
     AgentNodeExecutor, AgentTurnDriver, AgentTurnOutput, AgentTurnParams, HumanNodeExecutor,
 };
 use crate::workflows::{
-    PartialRunSelection, StartWorkflowRunInput, SubmitWorkflowConfirmInput, ToolNodeExecutor,
-    WorkflowBranchRoute, WorkflowConfirmAction, WorkflowDefinition, WorkflowParallelBranch,
-    WorkflowPlatformToolGroup, WorkflowRunConfirmAction, WorkflowService, WorkflowStep,
-    MAX_EVENT_HOPS,
+    ConditionNodeExecutor, PartialRunSelection, StartWorkflowRunInput, SubmitWorkflowConfirmInput,
+    ToolNodeExecutor, WorkflowBranchRoute, WorkflowConfirmAction, WorkflowDefinition,
+    WorkflowParallelBranch, WorkflowPlatformToolGroup, WorkflowRunConfirmAction, WorkflowService,
+    WorkflowStep, MAX_EVENT_HOPS,
 };
 
 struct StubAgentDriver {
@@ -96,6 +96,7 @@ fn setup_stack(
     registry.register(Arc::new(AgentNodeExecutor::new(sessions, agent_driver)));
     registry.register(Arc::new(HumanNodeExecutor));
     registry.register(Arc::new(ToolNodeExecutor::new(plugins.clone())));
+    registry.register(Arc::new(ConditionNodeExecutor::new(db.clone(), None, None)));
     let engine = Arc::new(ExecutionEngine::new(
         db.clone(),
         Arc::new(registry),
@@ -172,6 +173,9 @@ for line in sys.stdin:
         schedule_summary: None,
         chat_callable: true,
         harness_policy: "follow_global".to_string(),
+        harness_config: None,
+        recovery_policy: None,
+        invocation_restriction: None,
         steps: vec![
             WorkflowStep {
                 id: "step_mcp".to_string(),
@@ -187,6 +191,10 @@ for line in sys.stdin:
                 routes: None,
                 parallel_branches: None,
                 confirm_actions: None,
+                target_workflow_id: None,
+                delegate_agent_id: None,
+                delegate_project_id: None,
+                delegate_creation_mode: None,
             },
             WorkflowStep {
                 id: "step_parallel".to_string(),
@@ -218,6 +226,10 @@ for line in sys.stdin:
                             routes: None,
                             parallel_branches: None,
                             confirm_actions: None,
+                            target_workflow_id: None,
+                            delegate_agent_id: None,
+                            delegate_project_id: None,
+                            delegate_creation_mode: None,
                         }],
                     },
                     WorkflowParallelBranch {
@@ -237,10 +249,18 @@ for line in sys.stdin:
                             routes: None,
                             parallel_branches: None,
                             confirm_actions: None,
+                            target_workflow_id: None,
+                            delegate_agent_id: None,
+                            delegate_project_id: None,
+                            delegate_creation_mode: None,
                         }],
                     },
                 ]),
                 confirm_actions: None,
+                target_workflow_id: None,
+                delegate_agent_id: None,
+                delegate_project_id: None,
+                delegate_creation_mode: None,
             },
             WorkflowStep {
                 id: "step_cond".to_string(),
@@ -257,7 +277,7 @@ for line in sys.stdin:
                     WorkflowBranchRoute {
                         id: "route_risk".to_string(),
                         label: "有风险 · 交我确认".to_string(),
-                        condition_text: "包含阻塞项".to_string(),
+                        condition_text: "exists(upstream_0)".to_string(),
                         is_default: Some(false),
                         tone: Some("amber".to_string()),
                         steps: vec![WorkflowStep {
@@ -280,6 +300,10 @@ for line in sys.stdin:
                                 default_checked: true,
                                 external: Some(false),
                             }]),
+                            target_workflow_id: None,
+                            delegate_agent_id: None,
+                            delegate_project_id: None,
+                            delegate_creation_mode: None,
                         }],
                     },
                     WorkflowBranchRoute {
@@ -293,6 +317,10 @@ for line in sys.stdin:
                 ]),
                 parallel_branches: None,
                 confirm_actions: None,
+                target_workflow_id: None,
+                delegate_agent_id: None,
+                delegate_project_id: None,
+                delegate_creation_mode: None,
             },
             WorkflowStep {
                 id: "step_archive".to_string(),
@@ -308,6 +336,10 @@ for line in sys.stdin:
                 routes: None,
                 parallel_branches: None,
                 confirm_actions: None,
+                target_workflow_id: None,
+                delegate_agent_id: None,
+                delegate_project_id: None,
+                delegate_creation_mode: None,
             },
         ],
         last_run_summary: None,
@@ -330,6 +362,7 @@ for line in sys.stdin:
                 trigger_label: None,
                 partial: None,
                 initial_input: None,
+                ..Default::default()
             },
             0,
         )
@@ -379,6 +412,7 @@ for line in sys.stdin:
                     checked: true,
                     external: Some(false),
                 }],
+                ..Default::default()
             },
         )
         .expect("submit confirm");
@@ -403,6 +437,7 @@ for line in sys.stdin:
             trigger_label: None,
             partial: None,
             initial_input: None,
+            ..Default::default()
         },
         MAX_EVENT_HOPS + 1,
     );
@@ -448,6 +483,9 @@ async fn interrupted_workflow_recovers_with_one_click_without_rerunning_complete
         schedule_summary: None,
         chat_callable: true,
         harness_policy: "follow_global".to_string(),
+        harness_config: None,
+        recovery_policy: None,
+        invocation_restriction: None,
         steps: vec![
             WorkflowStep {
                 id: "s1".to_string(),
@@ -463,6 +501,10 @@ async fn interrupted_workflow_recovers_with_one_click_without_rerunning_complete
                 routes: None,
                 parallel_branches: None,
                 confirm_actions: None,
+                target_workflow_id: None,
+                delegate_agent_id: None,
+                delegate_project_id: None,
+                delegate_creation_mode: None,
             },
             WorkflowStep {
                 id: "s2".to_string(),
@@ -478,6 +520,10 @@ async fn interrupted_workflow_recovers_with_one_click_without_rerunning_complete
                 routes: None,
                 parallel_branches: None,
                 confirm_actions: None,
+                target_workflow_id: None,
+                delegate_agent_id: None,
+                delegate_project_id: None,
+                delegate_creation_mode: None,
             },
         ],
         last_run_summary: None,

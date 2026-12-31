@@ -68,7 +68,9 @@ use crate::work::executor::{
 };
 use crate::work::intake::WorkIntakeService;
 use crate::work::query::WorkQueryService;
-use crate::workflows::{ToolNodeExecutor, WorkflowPlatformToolGroup, WorkflowService};
+use crate::workflows::{
+    ToolNodeExecutor, WorkflowNodeExecutor, WorkflowPlatformToolGroup, WorkflowService,
+};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
@@ -259,6 +261,10 @@ impl AppServices {
             boot_instance.clone(),
             initial_limits,
         );
+        let cond_sidecar = sidecar.clone();
+        let cond_runtime_dir = paths.runtime_dir.clone();
+        let wf_sidecar = sidecar.clone();
+        let wf_runtime_dir = paths.runtime_dir.clone();
         let agent_driver = Arc::new(ProductionAgentTurnDriver::new(
             paths.clone(),
             db.clone(),
@@ -266,6 +272,7 @@ impl AppServices {
             runtime_pool.clone(),
             platform_mcp.as_ref().map(Arc::downgrade),
         ));
+        let workflow_executor = Arc::new(WorkflowNodeExecutor::new(db.clone()));
         let mut registry = ExecutorRegistry::new();
         registry.register(Arc::new(AgentNodeExecutor::new(
             sessions.clone(),
@@ -274,12 +281,21 @@ impl AppServices {
         registry.register(Arc::new(HumanNodeExecutor));
         registry.register(Arc::new(TaskNodeExecutor::new(db.clone())));
         registry.register(Arc::new(ToolNodeExecutor::new(plugins.clone())));
+        registry.register(workflow_executor.clone());
+        registry.register(Arc::new(
+            crate::workflows::ConditionNodeExecutor::new(
+                db.clone(),
+                Some(cond_sidecar),
+                Some(cond_runtime_dir),
+            ),
+        ));
         let execution = Arc::new(ExecutionEngine::new(
             db.clone(),
             Arc::new(registry),
             clock,
             boot_instance.clone(),
         ));
+        workflow_executor.set_engine(Arc::downgrade(&execution));
         let work_query = WorkQueryService::new(db.clone());
         let work_intake = WorkIntakeService::new(db.clone(), execution.clone());
         work.set_execution_engine(execution.clone());
@@ -290,7 +306,11 @@ impl AppServices {
         let wave_observer_owner: Arc<dyn crate::execution::ports::RunWaveObserver> =
             work_bridge_owner.clone();
         execution.set_wave_observer(Arc::downgrade(&wave_observer_owner));
-        let workflows = WorkflowService::new(db.clone(), execution.clone());
+        let mut workflows = WorkflowService::new(db.clone(), execution.clone())
+            .with_sidecar(wf_sidecar, wf_runtime_dir);
+        if let Some(ref mcp) = platform_mcp {
+            workflows = workflows.with_mcp_server(Arc::downgrade(mcp));
+        }
         let triggers = TriggerService::new(db.clone(), workflows.clone());
         if let Some(ref mcp) = platform_mcp {
             mcp.register_group(Arc::new(WorkflowPlatformToolGroup::new(

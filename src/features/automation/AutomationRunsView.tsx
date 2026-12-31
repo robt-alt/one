@@ -5,7 +5,7 @@ import { useAppStore } from "@/app/store";
 import type { WorkflowRunStatus } from "@/shared/types/domain";
 import { ChevronRightIcon } from "@/shared/ui/Icons";
 
-type RunFilter = "all" | "awaiting_confirm" | "interrupted" | "completed";
+type RunFilter = "all" | "awaiting_confirm" | "interrupted" | "completed" | "failed" | "cancelled";
 
 export const AutomationRunsView: React.FC = () => {
   const { t } = useTranslation(["automation", "common"]);
@@ -36,7 +36,15 @@ export const AutomationRunsView: React.FC = () => {
 
   const dotToneFor = (status: WorkflowRunStatus) => {
     if (status === "completed") return "is-ok";
-    if (status === "awaiting_confirm" || status === "interrupted") return "is-warn";
+    if (
+      status === "awaiting_confirm" ||
+      status === "interrupted" ||
+      status === "waiting" ||
+      status === "paused" ||
+      status === "failed"
+    ) {
+      return "is-warn";
+    }
     return "is-muted";
   };
 
@@ -53,7 +61,16 @@ export const AutomationRunsView: React.FC = () => {
         </header>
 
         <nav className="apps-underline-tabs" aria-label={t("automation:runs.title")}>
-          {(["all", "awaiting_confirm", "interrupted", "completed"] as RunFilter[]).map((key) => (
+          {(
+            [
+              "all",
+              "awaiting_confirm",
+              "interrupted",
+              "completed",
+              "failed",
+              "cancelled",
+            ] as RunFilter[]
+          ).map((key) => (
             <button
               key={key}
               type="button"
