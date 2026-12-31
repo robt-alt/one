@@ -176,6 +176,8 @@ for line in sys.stdin:
         harness_config: None,
         recovery_policy: None,
         invocation_restriction: None,
+        account_bindings: Default::default(),
+        source_template_id: None,
         steps: vec![
             WorkflowStep {
                 id: "step_mcp".to_string(),
@@ -486,6 +488,8 @@ async fn interrupted_workflow_recovers_with_one_click_without_rerunning_complete
         harness_config: None,
         recovery_policy: None,
         invocation_restriction: None,
+        account_bindings: Default::default(),
+        source_template_id: None,
         steps: vec![
             WorkflowStep {
                 id: "s1".to_string(),

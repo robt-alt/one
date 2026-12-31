@@ -10,6 +10,10 @@ use tokio_util::task::TaskTracker;
 use crate::infra::local_runtime::sidecar::BuiltinSidecarManager;
 use crate::infra::providers::registry::adapter_capabilities;
 use crate::infra::sqlite::{settings_repo::SettingsRepo, vault_repo::VaultRepo, Database};
+use crate::plugins::dependencies::{
+    self, DependencyResolutionPlan, InstallWithDepsResult, PackageCatalogEntry,
+    PluginUpgradeImpactReport, UninstallPluginResult, UpgradeExecutionResult,
+};
 use crate::plugins::discovery::{
     discover_candidates_for_intent, AuthorizedCapabilityEntry, BuiltinLocalCategoryPredictor,
     IntentDiscoveryOptions, IntentDiscoveryResult, LocalCategoryPredictor,
@@ -21,8 +25,10 @@ use crate::plugins::gateway::{
 use crate::plugins::manifest::{
     effective_categories, normalize_categories, validate_manifest, LocalMcpRuntimeSpec,
     McpConcurrencyMode, McpLifecyclePolicy, McpProcessOwnership, PluginCapability,
-    PluginCapabilityKind, PluginContributes, PluginGrantPolicy, PluginManifest, PluginSkillEntry,
+    PluginCapabilityKind, PluginContributes, PluginDependencySpec, PluginGrantPolicy,
+    PluginManifest, PluginSkillEntry,
 };
+use crate::plugins::marketplace::{self, MarketplaceCatalogView};
 use crate::plugins::mcp_stdio::probe_local_mcp_tools;
 use crate::plugins::runtime::{
     apply_space_config_to_runtime, McpInstanceKey, PluginRuntimePool, PluginRuntimeStatus,
@@ -57,6 +63,12 @@ pub struct InstalledPluginView {
     pub skills: Vec<PluginSkillEntry>,
     #[serde(default)]
     pub workflows: Vec<String>,
+    /// External dependencies declared by workflow-only or composite plugins (`A15`).
+    #[serde(default)]
+    pub dependencies: Vec<PluginDependencySpec>,
+    /// Package shape: `"composite"` | `"workflow_only"` | `"mcp_only"` | `"skill_only"` | `"basic"` (`A15`).
+    #[serde(default)]
+    pub plugin_kind: String,
     pub skill_count: usize,
     pub grant_count: usize,
     #[serde(default)]
@@ -341,6 +353,34 @@ impl PluginService {
         sync_wait_override: Option<Duration>,
         cancel: Option<CancellationToken>,
     ) -> AppResult<GatewayInvocationResponse> {
+        self.invoke_via_gateway_with_context(
+            space_id,
+            agent_id,
+            capability_id,
+            arguments,
+            idempotency_key,
+            sync_wait_override,
+            cancel,
+            false,
+        )
+        .await
+    }
+
+    /// Context-aware gateway invocation enforcing `PluginGrantPolicy::WorkflowOnly` (`A43`, `A56`, `A108`):
+    /// direct chat calls and dynamic Task plans (`workflow_context = false`) are rejected cleanly,
+    /// while authorized workflow nodes (`workflow_context = true`) pass subject to live space/grant checks.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn invoke_via_gateway_with_context(
+        &self,
+        space_id: Option<&str>,
+        agent_id: &str,
+        capability_id: &str,
+        arguments: Value,
+        idempotency_key: Option<&str>,
+        sync_wait_override: Option<Duration>,
+        cancel: Option<CancellationToken>,
+        workflow_context: bool,
+    ) -> AppResult<GatewayInvocationResponse> {
         let resolved_space = self.resolve_space_id(space_id)?;
         let cap_ref = capability_id.trim();
         if cap_ref.is_empty() {
@@ -348,7 +388,12 @@ impl PluginService {
         }
 
         if cap_ref.starts_with("vault_skill:") || cap_ref.contains(":skill:") {
-            let text = self.load_skill_instructions(&resolved_space, agent_id, cap_ref)?;
+            let text = self.load_skill_instructions_with_context(
+                &resolved_space,
+                agent_id,
+                cap_ref,
+                workflow_context,
+            )?;
             return Ok(GatewayInvocationResponse::Completed {
                 operation_id: format!("skill:{}", cap_ref),
                 capability_id: cap_ref.to_string(),
@@ -358,11 +403,20 @@ impl PluginService {
             });
         }
 
-        let (rec, cap, config_json) =
-            self.resolve_authorized_invocation(&resolved_space, agent_id, cap_ref)?;
+        let (rec, cap, config_json) = self.resolve_authorized_invocation_with_context(
+            &resolved_space,
+            agent_id,
+            cap_ref,
+            workflow_context,
+        )?;
         match cap.kind {
             PluginCapabilityKind::Skill => {
-                let text = self.load_skill_instructions(&resolved_space, agent_id, &cap.name)?;
+                let text = self.load_skill_instructions_with_context(
+                    &resolved_space,
+                    agent_id,
+                    &cap.name,
+                    workflow_context,
+                )?;
                 Ok(GatewayInvocationResponse::Completed {
                     operation_id: format!("skill:{}", cap.id),
                     capability_id: cap.id,
@@ -391,6 +445,136 @@ impl PluginService {
                     .await
             }
         }
+    }
+
+    /// A101 / A275: Verify that a workflow's per-plugin account binding points to an active,
+    /// valid account profile in `space_id`'s plugin config (zero cross-account / cross-space leakage!).
+    pub fn verify_account_binding_for_capability(
+        &self,
+        space_id: &str,
+        cap_ref: &str,
+        bound_account_id: Option<&str>,
+    ) -> AppResult<Option<Value>> {
+        self.db.read_snapshot(|conn| {
+            let plugins = store::list_plugins_in_tx(conn)?;
+            let space_rows = store::list_space_plugins_in_tx(conn, space_id)?;
+            let space_map: HashMap<String, SpacePluginRow> = space_rows
+                .into_iter()
+                .map(|r| (r.plugin_id.clone(), r))
+                .collect();
+
+            let Some(rec) = plugins.into_iter().find(|p| {
+                p.manifest
+                    .capabilities
+                    .iter()
+                    .any(|c| c.id == cap_ref || format!("{}:{}", p.plugin_id, c.name) == cap_ref)
+            }) else {
+                return Ok(None);
+            };
+            let Some(sp) = space_map.get(&rec.plugin_id) else {
+                return Ok(None);
+            };
+            let cfg: Value = serde_json::from_str(&sp.config_json).unwrap_or(Value::Null);
+            let requires_binding = cfg
+                .get("requiresAccountBinding")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let accounts_obj = cfg.get("accounts").and_then(|v| v.as_object());
+            let has_accounts = accounts_obj.is_some_and(|m| !m.is_empty());
+
+            if !requires_binding && !has_accounts {
+                return Ok(None);
+            }
+            let Some(acct_id) = bound_account_id.map(str::trim).filter(|s| !s.is_empty()) else {
+                return Err(AppError::forbidden(format!(
+                    "workflow.account_binding_required:Plugin `{}` requires an explicit account binding in space `{space_id}`",
+                    rec.plugin_id
+                )));
+            };
+            let Some(acct_map) = accounts_obj else {
+                return Err(AppError::forbidden(format!(
+                    "workflow.account_binding_required:Space `{space_id}` has no configured accounts for plugin `{}`",
+                    rec.plugin_id
+                )));
+            };
+            let Some(profile) = acct_map.get(acct_id) else {
+                return Err(AppError::forbidden(format!(
+                    "plugin.account_not_found:Account `{acct_id}` not configured for plugin `{}` in space `{space_id}`",
+                    rec.plugin_id
+                )));
+            };
+            let status = profile
+                .get("status")
+                .and_then(|v| v.as_str())
+                .unwrap_or("active");
+            if !status.eq_ignore_ascii_case("active") {
+                return Err(AppError::forbidden(format!(
+                    "plugin.account_auth_expired:Account `{acct_id}` on plugin `{}` is `{status}` and needs re-authorization",
+                    rec.plugin_id
+                )));
+            }
+            let mut meta = profile.clone();
+            if let Some(obj) = meta.as_object_mut() {
+                obj.insert("accountId".to_string(), Value::String(acct_id.to_string()));
+                obj.insert("pluginId".to_string(), Value::String(rec.plugin_id.clone()));
+            }
+            Ok(Some(meta))
+        })
+    }
+
+    /// A43: Enforce composite plugin `workflow_only` policy for plugin-contributed sub-workflows too!
+    pub fn check_plugin_workflow_access(
+        &self,
+        space_id: &str,
+        agent_id: &str,
+        workflow_id: &str,
+        workflow_context: bool,
+    ) -> AppResult<()> {
+        self.db.read_snapshot(|conn| {
+            let plugins = store::list_plugins_in_tx(conn)?;
+            let space_rows = store::list_space_plugins_in_tx(conn, space_id)?;
+            let grants = store::list_agent_plugin_grants_in_tx(conn, space_id, None)?;
+
+            let enabled_map: HashMap<String, bool> = space_rows
+                .into_iter()
+                .map(|r| (r.plugin_id, r.enabled))
+                .collect();
+
+            for rec in plugins {
+                if !rec.manifest.contributes.workflows.iter().any(|w| w == workflow_id) {
+                    continue;
+                }
+                if !enabled_map.get(&rec.plugin_id).copied().unwrap_or(false) {
+                    return Err(AppError::forbidden(format!(
+                        "plugin.disabled_in_space:Plugin `{}` owning workflow `{workflow_id}` is disabled in space `{space_id}`",
+                        rec.plugin_id
+                    )));
+                }
+                let policy = grants
+                    .iter()
+                    .find(|g| g.plugin_id == rec.plugin_id && g.agent_id == agent_id)
+                    .or_else(|| {
+                        grants
+                            .iter()
+                            .find(|g| g.plugin_id == rec.plugin_id && g.agent_id == "*")
+                    })
+                    .map(|g| g.policy)
+                    .unwrap_or(PluginGrantPolicy::Smart);
+                if !policy.allows_agent_discovery() {
+                    return Err(AppError::forbidden(format!(
+                        "plugin.agent_unauthorized:Agent `{agent_id}` is not authorized for workflow `{workflow_id}` (plugin `{}`)",
+                        rec.plugin_id
+                    )));
+                }
+                if policy == PluginGrantPolicy::WorkflowOnly && !workflow_context {
+                    return Err(AppError::forbidden(format!(
+                        "plugin.workflow_only:Workflow `{workflow_id}` from plugin `{}` may only be invoked from an approved workflow node",
+                        rec.plugin_id
+                    )));
+                }
+            }
+            Ok(())
+        })
     }
 
     pub fn invoke_via_gateway_blocking(
@@ -656,6 +840,7 @@ impl PluginService {
                 workflows: Vec::new(),
             },
             capabilities,
+            dependencies: Vec::new(),
         };
         validate_manifest(&manifest)?;
 
@@ -950,6 +1135,201 @@ impl PluginService {
         })
     }
 
+    /// D26 read-only recursive dependency resolution preview (`A12`, `A16`, `A60`–`A62`, `A65`).
+    pub fn resolve_plugin_install_plan(
+        &self,
+        root: &PackageCatalogEntry,
+        catalog: &[PackageCatalogEntry],
+        extra_local_packages: &[PackageCatalogEntry],
+    ) -> AppResult<DependencyResolutionPlan> {
+        self.db.read_snapshot(|conn| {
+            dependencies::resolve_install_plan_in_tx(conn, root, catalog, extra_local_packages)
+        })
+    }
+
+    /// D26 atomic one-click package + missing-dependency installation with zero external execution (`A58`, `A60`–`A63`).
+    pub fn install_plugin_with_dependencies(
+        &self,
+        space_id: Option<&str>,
+        root: &PackageCatalogEntry,
+        catalog: &[PackageCatalogEntry],
+        extra_local_packages: &[PackageCatalogEntry],
+        enable_in_space: bool,
+    ) -> AppResult<InstallWithDepsResult> {
+        let resolved_space = self.resolve_space_id(space_id)?;
+        dependencies::install_package_with_dependencies(
+            &self.db,
+            &resolved_space,
+            root,
+            catalog,
+            extra_local_packages,
+            enable_in_space,
+            None,
+        )
+    }
+
+    /// D26 safe global uninstall preserving user-owned & shared dependencies (`A16`, `A63`).
+    pub fn uninstall_plugin_safe(
+        &self,
+        plugin_id: &str,
+        remove_unused_auto_deps: bool,
+    ) -> AppResult<UninstallPluginResult> {
+        let res = dependencies::uninstall_plugin_safe(&self.db, plugin_id, remove_unused_auto_deps)?;
+        if res.uninstalled {
+            let _ = self.gateway.cancel_matching_operations(
+                None,
+                None,
+                plugin_id,
+                "Plugin uninstalled",
+            );
+            self.runtime_pool
+                .stop_plugin_instances_blocking(None, plugin_id);
+            for orphan in &res.removed_orphan_dependencies {
+                self.runtime_pool
+                    .stop_plugin_instances_blocking(None, orphan);
+            }
+        }
+        Ok(res)
+    }
+
+    /// D27 read-only upgrade impact & breaking-output-field inspection (`A64`, `A66`).
+    pub fn inspect_plugin_upgrade(
+        &self,
+        candidate: &PackageCatalogEntry,
+    ) -> AppResult<PluginUpgradeImpactReport> {
+        self.db
+            .read_snapshot(|conn| dependencies::inspect_plugin_upgrade_in_tx(conn, candidate))
+    }
+
+    /// D27 single or coordinated multi-plugin upgrade with in-flight deferral & atomic rollback (`A64`–`A66`).
+    pub fn apply_coordinated_plugin_upgrade(
+        &self,
+        space_id: Option<&str>,
+        candidates: &[PackageCatalogEntry],
+        allow_breaking_override: bool,
+    ) -> AppResult<UpgradeExecutionResult> {
+        let resolved_space = self.resolve_space_id(space_id)?;
+        let res = dependencies::apply_coordinated_plugin_upgrade(
+            &self.db,
+            &resolved_space,
+            candidates,
+            allow_breaking_override,
+            false,
+        )?;
+        if res.status == "switched" {
+            for pid in res.switched_versions.keys() {
+                self.runtime_pool
+                    .stop_plugin_instances_blocking(None, pid);
+            }
+        }
+        Ok(res)
+    }
+
+    /// D27 finalize any staged plugin upgrades whose in-flight workflow runs have completed (`A66`).
+    pub fn finalize_staged_plugin_upgrades(&self) -> AppResult<Vec<UpgradeExecutionResult>> {
+        let results = dependencies::finalize_staged_plugin_upgrades(&self.db)?;
+        for res in &results {
+            if res.status == "switched" {
+                for pid in res.switched_versions.keys() {
+                    self.runtime_pool
+                        .stop_plugin_instances_blocking(None, pid);
+                }
+            }
+        }
+        Ok(results)
+    }
+
+    /// D27 atomic rollback of an upgraded plugin to its saved previous snapshot (`A66`).
+    pub fn rollback_plugin_upgrade(&self, plugin_id: &str) -> AppResult<PluginRecord> {
+        let restored = dependencies::rollback_plugin_upgrade(&self.db, plugin_id)?;
+        self.runtime_pool
+            .stop_plugin_instances_blocking(None, plugin_id);
+        Ok(restored)
+    }
+
+    /// Slice 2D-4: Offline-first read of the official marketplace catalog (cache -> built-in seed).
+    pub fn list_marketplace_catalog(
+        &self,
+        space_id: Option<&str>,
+        index_url_override: Option<&str>,
+    ) -> AppResult<MarketplaceCatalogView> {
+        let resolved_space = self.resolve_space_id(space_id)?;
+        marketplace::list_marketplace_catalog(&self.db, &resolved_space, index_url_override)
+    }
+
+    /// Slice 2D-4: Sync official GitHub static `index.json` with verified offline cache fallback.
+    pub async fn sync_marketplace_index(
+        &self,
+        space_id: Option<&str>,
+        index_url_override: Option<&str>,
+    ) -> AppResult<MarketplaceCatalogView> {
+        let resolved_space = self.resolve_space_id(space_id)?;
+        marketplace::sync_marketplace_index(&self.db, &resolved_space, index_url_override).await
+    }
+
+    /// Slice 2D-4: Preview D26 recursive dependencies for a marketplace entry before install.
+    pub fn preview_marketplace_install(
+        &self,
+        plugin_id: &str,
+        version: Option<&str>,
+        index_url_override: Option<&str>,
+    ) -> AppResult<DependencyResolutionPlan> {
+        marketplace::preview_marketplace_install(&self.db, plugin_id, version, index_url_override)
+    }
+
+    /// Slice 2D-4: One-click install a marketplace entry + missing dependencies into `space_id`.
+    pub fn install_from_marketplace(
+        &self,
+        space_id: Option<&str>,
+        plugin_id: &str,
+        version: Option<&str>,
+        index_url_override: Option<&str>,
+    ) -> AppResult<InstallWithDepsResult> {
+        let resolved_space = self.resolve_space_id(space_id)?;
+        marketplace::install_from_marketplace(
+            &self.db,
+            &resolved_space,
+            plugin_id,
+            version,
+            index_url_override,
+        )
+    }
+
+    /// Slice 2D-4: Inspect upgrade impact against the cached official marketplace index.
+    pub fn inspect_marketplace_upgrade(
+        &self,
+        plugin_id: &str,
+        version: Option<&str>,
+        index_url_override: Option<&str>,
+    ) -> AppResult<PluginUpgradeImpactReport> {
+        marketplace::inspect_marketplace_upgrade(&self.db, plugin_id, version, index_url_override)
+    }
+
+    /// Slice 2D-4: Upgrade an installed plugin from marketplace with automatic rollback on failure.
+    pub fn upgrade_from_marketplace(
+        &self,
+        space_id: Option<&str>,
+        plugin_id: &str,
+        version: Option<&str>,
+        index_url_override: Option<&str>,
+        allow_breaking_override: bool,
+    ) -> AppResult<UpgradeExecutionResult> {
+        let resolved_space = self.resolve_space_id(space_id)?;
+        let res = marketplace::upgrade_from_marketplace(
+            &self.db,
+            &resolved_space,
+            plugin_id,
+            version,
+            index_url_override,
+            allow_breaking_override,
+        )?;
+        if res.status == "switched" || res.status == "rolled_back" {
+            self.runtime_pool
+                .stop_plugin_instances_blocking(None, plugin_id);
+        }
+        Ok(res)
+    }
+
     /// Read `(space_id, agent_id)` discovery scope (`D08` / `A17`).
     /// Newly created personal Agents default to `auto_discover`.
     pub fn get_agent_discovery_scope(
@@ -1012,15 +1392,11 @@ impl PluginService {
             let scope = store::get_agent_discovery_scope_in_tx(conn, space_id, agent_id)?;
             let plugins = store::list_plugins_in_tx(conn)?;
             let space_rows = store::list_space_plugins_in_tx(conn, space_id)?;
-            let grants = store::list_agent_plugin_grants_in_tx(conn, space_id, Some(agent_id))?;
+            let grants = store::list_agent_plugin_grants_in_tx(conn, space_id, None)?;
 
             let enabled_set: HashMap<String, bool> = space_rows
                 .into_iter()
                 .map(|r| (r.plugin_id, r.enabled))
-                .collect();
-            let grant_map: HashMap<String, PluginGrantPolicy> = grants
-                .into_iter()
-                .map(|g| (g.plugin_id, g.policy))
                 .collect();
 
             let mut list = Vec::new();
@@ -1028,11 +1404,8 @@ impl PluginService {
                 if !enabled_set.get(&rec.plugin_id).copied().unwrap_or(false) {
                     continue;
                 }
-                let policy = grant_map
-                    .get(&rec.plugin_id)
-                    .copied()
-                    .unwrap_or(PluginGrantPolicy::Smart);
-                if !policy.allows_agent_discovery() {
+                let policy = resolve_effective_policy(&grants, &rec.plugin_id, agent_id);
+                if !policy.allows_agent_discovery() || policy == PluginGrantPolicy::WorkflowOnly {
                     continue;
                 }
 
@@ -1171,15 +1544,11 @@ impl PluginService {
             let scope = store::get_agent_discovery_scope_in_tx(conn, space_id, agent_id)?;
             let plugins = store::list_plugins_in_tx(conn)?;
             let space_rows = store::list_space_plugins_in_tx(conn, space_id)?;
-            let grants = store::list_agent_plugin_grants_in_tx(conn, space_id, Some(agent_id))?;
+            let grants = store::list_agent_plugin_grants_in_tx(conn, space_id, None)?;
 
             let enabled_set: HashMap<String, bool> = space_rows
                 .into_iter()
                 .map(|r| (r.plugin_id, r.enabled))
-                .collect();
-            let grant_map: HashMap<String, PluginGrantPolicy> = grants
-                .into_iter()
-                .map(|g| (g.plugin_id, g.policy))
                 .collect();
 
             let mut list = Vec::new();
@@ -1187,11 +1556,8 @@ impl PluginService {
                 if !enabled_set.get(&rec.plugin_id).copied().unwrap_or(false) {
                     continue;
                 }
-                let policy = grant_map
-                    .get(&rec.plugin_id)
-                    .copied()
-                    .unwrap_or(PluginGrantPolicy::Smart);
-                if !policy.allows_agent_discovery() {
+                let policy = resolve_effective_policy(&grants, &rec.plugin_id, agent_id);
+                if !policy.allows_agent_discovery() || policy == PluginGrantPolicy::WorkflowOnly {
                     continue;
                 }
 
@@ -1291,6 +1657,16 @@ impl PluginService {
         agent_id: &str,
         skill_ref: &str,
     ) -> AppResult<String> {
+        self.load_skill_instructions_with_context(space_id, agent_id, skill_ref, false)
+    }
+
+    pub fn load_skill_instructions_with_context(
+        &self,
+        space_id: &str,
+        agent_id: &str,
+        skill_ref: &str,
+        workflow_context: bool,
+    ) -> AppResult<String> {
         let wanted = skill_ref.trim();
         if wanted.is_empty() {
             return Err(AppError::validation("skill_ref cannot be empty"));
@@ -1301,15 +1677,11 @@ impl PluginService {
             let scope = store::get_agent_discovery_scope_in_tx(conn, space_id, agent_id)?;
             let plugins = store::list_plugins_in_tx(conn)?;
             let space_rows = store::list_space_plugins_in_tx(conn, space_id)?;
-            let grants = store::list_agent_plugin_grants_in_tx(conn, space_id, Some(agent_id))?;
+            let grants = store::list_agent_plugin_grants_in_tx(conn, space_id, None)?;
 
             let enabled_set: HashMap<String, bool> = space_rows
                 .into_iter()
                 .map(|r| (r.plugin_id, r.enabled))
-                .collect();
-            let grant_map: HashMap<String, PluginGrantPolicy> = grants
-                .into_iter()
-                .map(|g| (g.plugin_id, g.policy))
                 .collect();
 
             for rec in plugins {
@@ -1328,15 +1700,21 @@ impl PluginService {
                                 ),
                             ));
                         }
-                        let policy = grant_map
-                            .get(&rec.plugin_id)
-                            .copied()
-                            .unwrap_or(PluginGrantPolicy::Smart);
+                        let policy = resolve_effective_policy(&grants, &rec.plugin_id, agent_id);
                         if !policy.allows_agent_discovery() {
                             return Err(AppError::with_detail(
                                 "plugin.agent_unauthorized",
                                 format!(
                                     "Agent `{agent_id}` is not authorized to load skill `{full_id}` from plugin `{}` in space `{space_id}`",
+                                    rec.plugin_id
+                                ),
+                            ));
+                        }
+                        if policy == PluginGrantPolicy::WorkflowOnly && !workflow_context {
+                            return Err(AppError::with_detail(
+                                "plugin.workflow_only",
+                                format!(
+                                    "Skill `{full_id}` (plugin `{}`) is workflow-only and cannot be loaded outside an approved workflow",
                                     rec.plugin_id
                                 ),
                             ));
@@ -1408,6 +1786,25 @@ impl PluginService {
         user_intent: &str,
         explicit_skill_refs: &[String],
     ) -> AppResult<TurnSkillContext> {
+        self.resolve_turn_skill_context_with_workflow(
+            space_id,
+            agent_id,
+            user_intent,
+            explicit_skill_refs,
+            false,
+        )
+    }
+
+    /// Context-aware variant supporting `workflow_context = true` so `WorkflowOnly` composite plugins
+    /// activate their Skill ONLY inside approved workflow nodes (`A43`).
+    pub fn resolve_turn_skill_context_with_workflow(
+        &self,
+        space_id: &str,
+        agent_id: &str,
+        user_intent: &str,
+        explicit_skill_refs: &[String],
+        workflow_context: bool,
+    ) -> AppResult<TurnSkillContext> {
         let mut mention_tokens: Vec<String> = Vec::new();
         let mut seen_mentions: HashSet<String> = HashSet::new();
         for raw in explicit_skill_refs {
@@ -1428,15 +1825,11 @@ impl PluginService {
                 let grant_rev = store::get_space_grant_revision_in_tx(conn, space_id)?;
                 let plugins = store::list_plugins_in_tx(conn)?;
                 let space_rows = store::list_space_plugins_in_tx(conn, space_id)?;
-                let grants = store::list_agent_plugin_grants_in_tx(conn, space_id, Some(agent_id))?;
+                let grants = store::list_agent_plugin_grants_in_tx(conn, space_id, None)?;
 
                 let enabled_set: HashMap<String, bool> = space_rows
                     .into_iter()
                     .map(|r| (r.plugin_id, r.enabled))
-                    .collect();
-                let grant_map: HashMap<String, PluginGrantPolicy> = grants
-                    .into_iter()
-                    .map(|g| (g.plugin_id, g.policy))
                     .collect();
 
                 let mut always = Vec::new();
@@ -1448,10 +1841,7 @@ impl PluginService {
 
                 for rec in plugins {
                     let is_enabled = enabled_set.get(&rec.plugin_id).copied().unwrap_or(false);
-                    let policy = grant_map
-                        .get(&rec.plugin_id)
-                        .copied()
-                        .unwrap_or(PluginGrantPolicy::Smart);
+                    let policy = resolve_effective_policy(&grants, &rec.plugin_id, agent_id);
 
                     for sk in &rec.manifest.contributes.skills {
                         let full_id = format!("{}:skill:{}", rec.plugin_id, sk.id);
@@ -1486,7 +1876,7 @@ impl PluginService {
                                 });
                                 continue;
                             }
-                            if policy == PluginGrantPolicy::WorkflowOnly {
+                            if policy == PluginGrantPolicy::WorkflowOnly && !workflow_context {
                                 unavail.push(UnavailableSkillNotice {
                                     skill_ref: hit.clone(),
                                     reason_code: "plugin.workflow_only".to_string(),
@@ -1568,7 +1958,20 @@ impl PluginService {
                                     });
                                 }
                             }
-                            PluginGrantPolicy::WorkflowOnly | PluginGrantPolicy::Disabled => {}
+                            PluginGrantPolicy::WorkflowOnly => {
+                                if workflow_context && injected_cap_ids.insert(full_id.clone()) {
+                                    always.push(ResolvedSkillBody {
+                                        capability_id: full_id,
+                                        plugin_id: rec.plugin_id.clone(),
+                                        plugin_name: rec.name.clone(),
+                                        name: sk.name.clone(),
+                                        policy,
+                                        instructions: sk.instructions.clone(),
+                                        source: "plugin".to_string(),
+                                    });
+                                }
+                            }
+                            PluginGrantPolicy::Disabled => {}
                         }
                     }
                 }
@@ -1744,13 +2147,14 @@ impl PluginService {
                 });
             }
 
-            let grants = store::list_agent_plugin_grants_in_tx(conn, space_id, Some(agent_id))?;
-            let policy = grants
-                .into_iter()
-                .find(|g| g.plugin_id == plugin_id)
-                .map(|g| g.policy)
-                .unwrap_or(PluginGrantPolicy::Smart);
-            if !policy.allows_agent_discovery() {
+            let grants = store::list_agent_plugin_grants_in_tx(conn, space_id, None)?;
+            let policy = resolve_effective_policy(&grants, plugin_id, agent_id);
+            if !policy.allows_agent_discovery() || policy == PluginGrantPolicy::WorkflowOnly {
+                let reason = if policy == PluginGrantPolicy::WorkflowOnly {
+                    "plugin.workflow_only"
+                } else {
+                    "plugin.agent_unauthorized"
+                };
                 return Ok(HarnessCapabilityAccess {
                     allowed: false,
                     space_id: space_id.to_string(),
@@ -1760,9 +2164,9 @@ impl PluginService {
                     supports_platform_mcp: true,
                     grant_revision,
                     missing_condition: Some("agent_plugin_grant".to_string()),
-                    reason_code: Some("plugin.agent_unauthorized".to_string()),
+                    reason_code: Some(reason.to_string()),
                     detail: format!(
-                        "Agent `{agent_id}` does not have active authorization for plugin `{}` in space `{space_id}`",
+                        "Agent `{agent_id}` does not have active direct authorization for plugin `{}` in space `{space_id}`",
                         rec.name
                     ),
                 });
@@ -1815,19 +2219,25 @@ impl PluginService {
         agent_id: &str,
         cap_ref: &str,
     ) -> AppResult<(PluginRecord, PluginCapability, String)> {
+        self.resolve_authorized_invocation_with_context(space_id, agent_id, cap_ref, false)
+    }
+
+    fn resolve_authorized_invocation_with_context(
+        &self,
+        space_id: &str,
+        agent_id: &str,
+        cap_ref: &str,
+        workflow_context: bool,
+    ) -> AppResult<(PluginRecord, PluginCapability, String)> {
         let resolved = self.db.read_snapshot(|conn| {
             let scope = store::get_agent_discovery_scope_in_tx(conn, space_id, agent_id)?;
             let plugins = store::list_plugins_in_tx(conn)?;
             let space_rows = store::list_space_plugins_in_tx(conn, space_id)?;
-            let grants = store::list_agent_plugin_grants_in_tx(conn, space_id, Some(agent_id))?;
+            let all_grants = store::list_agent_plugin_grants_in_tx(conn, space_id, None)?;
 
             let space_map: HashMap<String, SpacePluginRow> = space_rows
                 .into_iter()
                 .map(|r| (r.plugin_id.clone(), r))
-                .collect();
-            let grant_map: HashMap<String, PluginGrantPolicy> = grants
-                .into_iter()
-                .map(|g| (g.plugin_id, g.policy))
                 .collect();
 
             for rec in plugins {
@@ -1850,15 +2260,30 @@ impl PluginService {
                         ),
                     ));
                 }
-                let policy = grant_map
-                    .get(&rec.plugin_id)
-                    .copied()
+                let policy = all_grants
+                    .iter()
+                    .find(|g| g.plugin_id == rec.plugin_id && g.agent_id == agent_id)
+                    .or_else(|| {
+                        all_grants
+                            .iter()
+                            .find(|g| g.plugin_id == rec.plugin_id && g.agent_id == "*")
+                    })
+                    .map(|g| g.policy)
                     .unwrap_or(PluginGrantPolicy::Smart);
                 if !policy.allows_agent_discovery() {
                     return Err(AppError::with_detail(
                         "plugin.agent_unauthorized",
                         format!(
                             "Agent `{agent_id}` is not authorized to invoke plugin `{}` in space `{space_id}`",
+                            rec.plugin_id
+                        ),
+                    ));
+                }
+                if policy == PluginGrantPolicy::WorkflowOnly && !workflow_context {
+                    return Err(AppError::with_detail(
+                        "plugin.workflow_only",
+                        format!(
+                            "Capability `{cap_ref}` (plugin `{}`) is workflow-only and cannot be invoked outside an authorized workflow node",
                             rec.plugin_id
                         ),
                     ));
@@ -2045,9 +2470,27 @@ fn build_view(
                 format!("{} {}", rt.command, rt.args.join(" "))
             }
         });
+    let has_mcp = rec.manifest.contributes.mcp_runtime.is_some()
+        || !rec.manifest.capabilities.is_empty();
     let skills = rec.manifest.contributes.skills;
     let workflows = rec.manifest.contributes.workflows;
+    let dependencies = rec.manifest.dependencies;
     let skill_count = skills.len();
+    let kind_count = usize::from(!skills.is_empty())
+        + usize::from(has_mcp)
+        + usize::from(!workflows.is_empty());
+    let plugin_kind = if kind_count >= 2 {
+        "composite"
+    } else if !workflows.is_empty() {
+        "workflow_only"
+    } else if has_mcp {
+        "mcp_only"
+    } else if !skills.is_empty() {
+        "skill_only"
+    } else {
+        "basic"
+    }
+    .to_string();
     InstalledPluginView {
         plugin_id: rec.plugin_id,
         version: rec.version,
@@ -2066,10 +2509,31 @@ fn build_view(
         capabilities: rec.manifest.capabilities,
         skills,
         workflows,
+        dependencies,
+        plugin_kind,
         skill_count,
         grant_count,
         grant_revision,
         installed_at: rec.installed_at,
         updated_at: space_row.map(|s| s.updated_at).unwrap_or(rec.updated_at),
     }
+}
+
+/// Resolve the effective `PluginGrantPolicy` for `(plugin_id, agent_id)`:
+/// exact `agent_id` grant takes precedence over wildcard `"*"` grant, falling back to `Smart`.
+fn resolve_effective_policy(
+    grants: &[AgentPluginGrantRow],
+    plugin_id: &str,
+    agent_id: &str,
+) -> PluginGrantPolicy {
+    grants
+        .iter()
+        .find(|g| g.plugin_id == plugin_id && g.agent_id == agent_id)
+        .or_else(|| {
+            grants
+                .iter()
+                .find(|g| g.plugin_id == plugin_id && g.agent_id == "*")
+        })
+        .map(|g| g.policy)
+        .unwrap_or(PluginGrantPolicy::Smart)
 }

@@ -189,6 +189,18 @@ fn default_input_schema() -> Value {
     })
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginDependencySpec {
+    pub plugin_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version_req: Option<String>,
+    #[serde(default)]
+    pub optional: bool,
+    /// Specific capability IDs (or tool names) consumed from this dependency (`D26` / `A61`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uses: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PluginManifest {
     #[serde(default = "default_manifest_version")]
@@ -204,6 +216,9 @@ pub struct PluginManifest {
     pub contributes: PluginContributes,
     #[serde(default)]
     pub capabilities: Vec<PluginCapability>,
+    /// Optional external plugin dependencies declared by workflow-only or composite packages (`A15`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dependencies: Vec<PluginDependencySpec>,
 }
 
 /// Normalize category identifiers (`trim`, lowercase, deduplicate, drop empties).
@@ -319,6 +334,10 @@ pub fn validate_manifest(manifest: &PluginManifest) -> AppResult<()> {
                 sk.id, manifest.id
             )));
         }
+    }
+
+    for dep in &manifest.dependencies {
+        validate_safe_id("dependency plugin_id", &dep.plugin_id)?;
     }
 
     Ok(())

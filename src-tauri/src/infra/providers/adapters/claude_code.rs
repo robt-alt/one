@@ -175,6 +175,7 @@ impl ProviderAdapter for ClaudeCodeAdapter {
             cache_model_catalog: false,
             uses_managed_models: false,
             supports_platform_mcp: true,
+            supports_strict_toolless: false,
         }
     }
 

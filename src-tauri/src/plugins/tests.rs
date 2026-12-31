@@ -21,6 +21,7 @@ fn manifest_validation_rejects_path_traversal_and_duplicate_capabilities() {
         categories: vec![],
         contributes: PluginContributes::default(),
         capabilities: vec![],
+        dependencies: vec![],
     };
     assert!(validate_manifest(&bad_id).is_err());
 
@@ -54,6 +55,7 @@ fn manifest_validation_rejects_path_traversal_and_duplicate_capabilities() {
                 verify_tool: None,
             },
         ],
+        dependencies: vec![],
     };
     assert!(validate_manifest(&dup_caps).is_err());
 }
@@ -82,6 +84,7 @@ fn d84_global_install_space_scoped_enablement_and_agent_grant_isolation() {
             workflows: vec![],
         },
         capabilities: vec![],
+        dependencies: vec![],
     };
 
     // Global install + enable in space_a only

@@ -38,6 +38,7 @@ impl ProviderAdapter for BuiltinAdapter {
             cache_model_catalog: false,
             uses_managed_models: true,
             supports_platform_mcp: false,
+            supports_strict_toolless: true,
         }
     }
 

@@ -13,15 +13,22 @@ use crate::execution::wire::{
 use crate::infra::local_runtime::sidecar::BuiltinSidecarManager;
 use crate::infra::mcp::OnePlatformMcpServer;
 use crate::infra::sqlite::{settings_repo::SettingsRepo, Database};
+use crate::plugins::PluginService;
 use crate::shared::error::{AppError, AppResult};
 use crate::shared::id::uid;
 use crate::shared::paths::default_workspace_dir;
 use crate::shared::time::now_epoch;
 use crate::workflows::binding::{self, WorkflowBindingReport};
+use crate::workflows::clone::{self, CloneWorkflowInput, CloneWorkflowResult};
 use crate::workflows::compiler::{compile_workflow, preview_workflow_plan};
 use crate::workflows::control::{
     self, ArtifactSweepSummary, HybridRecoveryReport, RecoveryBudgetStatus,
     TempPluginOverrideRecord,
+};
+use crate::workflows::evolution::{
+    self, AdoptWorkflowDraftInput, AdoptWorkflowDraftResult, ExtractWorkflowFromTasksInput,
+    ProposeWorkflowUpgradeInput, UpdateWorkflowDraftStepsInput, UpdateWorkflowDraftStepsResult,
+    WorkflowEvolutionDraft,
 };
 use crate::workflows::followup::{
     self, WorkflowFollowUpInput, WorkflowFollowUpResult,
@@ -40,6 +47,10 @@ use crate::workflows::store::{self, WorkflowRunMetaRow};
 use crate::workflows::subworkflow_executor::{
     validate_workflow_invocation_restriction, wake_parent_for_child_source,
 };
+use crate::workflows::template_bundle::{
+    self, ExportWorkflowTemplateInput, ImportTemplateBundleInput, ImportTemplateBundleResult,
+    PreviewTemplateImportInput, TemplateImportPreview, WorkflowTemplateBundle,
+};
 
 /// Maximum cross-event / workflow-to-workflow recursion depth (finalized P0/P3 engineering default).
 pub const MAX_EVENT_HOPS: u32 = 8;
@@ -50,6 +61,7 @@ pub struct WorkflowService {
     engine: Arc<ExecutionEngine>,
     patch_generator: Arc<dyn WorkflowPatchGenerator>,
     mcp_server: Weak<OnePlatformMcpServer>,
+    plugins: Option<Arc<PluginService>>,
 }
 
 impl WorkflowService {
@@ -60,6 +72,7 @@ impl WorkflowService {
             engine,
             patch_generator,
             mcp_server: Weak::new(),
+            plugins: None,
         }
     }
 
@@ -68,10 +81,112 @@ impl WorkflowService {
         self
     }
 
+    pub fn with_plugins(mut self, plugins: PluginService) -> Self {
+        self.plugins = Some(Arc::new(plugins));
+        self
+    }
+
+    pub(crate) fn notify_tools_changed(&self) {
+        self.notify_mcp_tools_changed();
+    }
+
     fn notify_mcp_tools_changed(&self) {
         if let Some(mcp) = self.mcp_server.upgrade() {
             mcp.notify_tools_list_changed();
         }
+    }
+
+    /// Clone a workflow within the same space (`A100`, `A102`) or across spaces (`A275`).
+    pub fn clone_workflow(&self, input: CloneWorkflowInput) -> AppResult<CloneWorkflowResult> {
+        clone::clone_workflow_definition(self, &self.db, input)
+    }
+
+    /// D25 export a sanitized `.one-workflow.json` template bundle (`A59`).
+    pub fn export_template_bundle(
+        &self,
+        input: ExportWorkflowTemplateInput,
+    ) -> AppResult<WorkflowTemplateBundle> {
+        template_bundle::export_workflow_template_bundle(self, &self.db, input)
+    }
+
+    /// D25/D26 read-only preview of importing a `.one-workflow.json` bundle (`A12`, `A60`–`A62`, `A65`).
+    pub fn preview_template_bundle_import(
+        &self,
+        input: PreviewTemplateImportInput,
+    ) -> AppResult<TemplateImportPreview> {
+        template_bundle::preview_template_bundle_import(&self.db, input)
+    }
+
+    /// D25/D26 import a `.one-workflow.json` bundle with dependency resolution & 0 external executions (`A12`, `A58`, `A60`–`A63`).
+    pub fn import_template_bundle(
+        &self,
+        input: ImportTemplateBundleInput,
+    ) -> AppResult<ImportTemplateBundleResult> {
+        template_bundle::import_template_bundle(self, &self.db, input)
+    }
+
+    /// Extract a reusable workflow draft from delivered/verified work orders (`A180`, `A184`).
+    pub fn extract_workflow_draft_from_orders(
+        &self,
+        input: ExtractWorkflowFromTasksInput,
+    ) -> AppResult<WorkflowEvolutionDraft> {
+        evolution::extract_workflow_draft_from_orders(self, &self.db, input)
+    }
+
+    /// Propose an upgrade draft for an existing workflow (`A185`, `A188`–`A190`).
+    pub fn propose_workflow_upgrade(
+        &self,
+        input: ProposeWorkflowUpgradeInput,
+    ) -> AppResult<WorkflowEvolutionDraft> {
+        evolution::propose_workflow_upgrade(self, &self.db, input)
+    }
+
+    /// Update steps inside a pending draft with `expected_draft_revision` CAS (`A184`).
+    pub fn update_workflow_draft_steps(
+        &self,
+        input: UpdateWorkflowDraftStepsInput,
+    ) -> AppResult<UpdateWorkflowDraftStepsResult> {
+        evolution::update_workflow_draft_steps(self, &self.db, input)
+    }
+
+    /// Adopt a pending workflow draft (create new or atomically upgrade existing; `A180`–`A190`).
+    pub fn adopt_workflow_draft(
+        &self,
+        input: AdoptWorkflowDraftInput,
+    ) -> AppResult<AdoptWorkflowDraftResult> {
+        evolution::adopt_workflow_draft(self, &self.db, input)
+    }
+
+    /// Dismiss a pending workflow draft without mutating any active workflow (`A188`).
+    pub fn dismiss_workflow_draft(
+        &self,
+        space_id: Option<&str>,
+        draft_id: &str,
+    ) -> AppResult<WorkflowEvolutionDraft> {
+        evolution::dismiss_workflow_draft(self, &self.db, space_id, draft_id)
+    }
+
+    pub fn list_workflow_drafts(
+        &self,
+        space_id: Option<&str>,
+        status_filter: Option<&str>,
+    ) -> AppResult<Vec<WorkflowEvolutionDraft>> {
+        evolution::list_workflow_drafts(self, &self.db, space_id, status_filter)
+    }
+
+    /// Returns `true` when `workflow_id` is NOT restricted by a `workflow_only` / disabled plugin grant (`A43`).
+    pub fn is_workflow_directly_callable(
+        &self,
+        space_id: &str,
+        agent_id: &str,
+        workflow_id: &str,
+    ) -> bool {
+        let Some(ref plugins) = self.plugins else {
+            return true;
+        };
+        plugins
+            .check_plugin_workflow_access(space_id, agent_id, workflow_id, false)
+            .is_ok()
     }
 
     /// Execute a D53 post-delivery on-demand follow-up action (`A145`–`A148`, `A156`).
@@ -412,6 +527,21 @@ impl WorkflowService {
             &wf,
             input.parent_context.as_ref(),
         )?;
+
+        // A43 composite plugin `workflow_only` enforcement for plugin-contributed sub-workflows!
+        if let Some(ref plugins) = self.plugins {
+            let caller_agent = if input.parent_context.is_some() {
+                "workflow_engine"
+            } else {
+                "chat"
+            };
+            plugins.check_plugin_workflow_access(
+                &space,
+                caller_agent,
+                &wf.id,
+                input.parent_context.is_some(),
+            )?;
+        }
 
         // D84 / A274: Verify every referenced sub-workflow and project belongs strictly to `space`!
         self.validate_space_references(&space, &wf.steps)?;

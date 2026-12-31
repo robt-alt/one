@@ -31,9 +31,22 @@ interface ScheduleDrawerProps {
 export const ScheduleDrawer: React.FC<ScheduleDrawerProps> = ({ existing, onClose }) => {
   const { t } = useTranslation(["automation", "common"]);
   const workflows = useAppStore((s) => s.workflows);
+  const agents = useAppStore((s) => s.agents);
+  const workspaces = useAppStore((s) => s.workspaces);
   const saveScheduleRule = useAppStore((s) => s.saveScheduleRule);
   const deleteScheduleRule = useAppStore((s) => s.deleteScheduleRule);
   const toast = useAppStore((s) => s.toast);
+
+  const normalizeKind = (kind?: ScheduleActionKind): ScheduleActionKind =>
+    kind === "chief_instruction" ? "agent_instruction" : kind || "workflow";
+
+  const localTimezone = useMemo(() => {
+    try {
+      return Intl.DateTimeFormat().resolvedOptions().timeZone || "local";
+    } catch {
+      return "local";
+    }
+  }, []);
 
   const [nlText, setNlText] = useState("");
   const [cycle, setCycle] = useState<ScheduleCycle>(existing?.cycle || "weekly");
@@ -41,17 +54,18 @@ export const ScheduleDrawer: React.FC<ScheduleDrawerProps> = ({ existing, onClos
   const [dayOfMonth, setDayOfMonth] = useState<number>(existing?.dayOfMonth || 1);
   const [time, setTime] = useState<string>(existing?.time || "17:00");
   const [actionKind, setActionKind] = useState<ScheduleActionKind>(
-    existing?.actionKind || "workflow"
+    normalizeKind(existing?.actionKind)
   );
   const [workflowId, setWorkflowId] = useState<string>(
     existing?.workflowId || workflows[0]?.id || ""
   );
+  const [agentId, setAgentId] = useState<string>(existing?.agentId || agents[0]?.id || "");
   const [instructionText, setInstructionText] = useState<string>(
     existing?.instructionText || ""
   );
   const [taskTitle, setTaskTitle] = useState<string>(existing?.taskTitle || "");
-  const [taskProjectName, setTaskProjectName] = useState<string>(
-    existing?.taskProjectName || "agent-chat-desktop"
+  const [taskProjectId, setTaskProjectId] = useState<string>(
+    existing?.taskProjectId || workspaces[0]?.id || ""
   );
   const [missPolicy, setMissPolicy] = useState<ScheduleMissPolicy>(
     existing?.missPolicy || "skip_and_notify"
@@ -63,13 +77,19 @@ export const ScheduleDrawer: React.FC<ScheduleDrawerProps> = ({ existing, onClos
     setWeekdays(existing?.weekdays?.length ? existing.weekdays : [5]);
     setDayOfMonth(existing?.dayOfMonth || 1);
     setTime(existing?.time || "17:00");
-    setActionKind(existing?.actionKind || "workflow");
+    setActionKind(normalizeKind(existing?.actionKind));
     setWorkflowId(existing?.workflowId || workflows[0]?.id || "");
+    setAgentId(existing?.agentId || agents[0]?.id || "");
     setInstructionText(existing?.instructionText || "");
     setTaskTitle(existing?.taskTitle || "");
-    setTaskProjectName(existing?.taskProjectName || "agent-chat-desktop");
+    const matchedWs =
+      existing?.taskProjectId ||
+      workspaces.find((w) => w.name === existing?.taskProjectName)?.id ||
+      workspaces[0]?.id ||
+      "";
+    setTaskProjectId(matchedWs);
     setMissPolicy(existing?.missPolicy || "skip_and_notify");
-  }, [existing, workflows]);
+  }, [existing, workflows, agents, workspaces]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -105,7 +125,7 @@ export const ScheduleDrawer: React.FC<ScheduleDrawerProps> = ({ existing, onClos
     if (parsed.weekdays) setWeekdays(parsed.weekdays);
     if (parsed.dayOfMonth) setDayOfMonth(parsed.dayOfMonth);
     if (parsed.time) setTime(parsed.time);
-    if (parsed.actionKind) setActionKind(parsed.actionKind);
+    if (parsed.actionKind) setActionKind(normalizeKind(parsed.actionKind));
     if (parsed.workflowId) setWorkflowId(parsed.workflowId);
     if (parsed.instructionText) setInstructionText(parsed.instructionText);
     if (parsed.taskTitle) setTaskTitle(parsed.taskTitle);
@@ -113,28 +133,39 @@ export const ScheduleDrawer: React.FC<ScheduleDrawerProps> = ({ existing, onClos
     toast(t("automation:toasts.nlParsedSchedule"));
   };
 
+  const isAgentKind =
+    actionKind === "agent_instruction" || actionKind === "chief_instruction";
   const canSave =
     actionKind === "workflow"
       ? Boolean(workflowId)
-      : actionKind === "chief_instruction"
-        ? instructionText.trim().length > 0
+      : isAgentKind
+        ? instructionText.trim().length > 0 && (agents.length === 0 || Boolean(agentId))
         : taskTitle.trim().length > 0;
 
   const handleSave = () => {
     if (!canSave) return;
     const wf = workflows.find((w) => w.id === workflowId);
+    const chosenAgent = agents.find((a) => a.id === agentId);
+    const chosenWorkspace = workspaces.find((w) => w.id === taskProjectId);
     saveScheduleRule({
       id: existing?.id,
       cycle,
       weekdays,
       dayOfMonth,
       time,
-      actionKind,
+      timezone: existing?.timezone || localTimezone,
+      actionKind: isAgentKind ? "agent_instruction" : actionKind,
       workflowId: actionKind === "workflow" ? workflowId : undefined,
       workflowName: actionKind === "workflow" ? wf?.name : undefined,
-      instructionText: actionKind === "chief_instruction" ? instructionText : undefined,
+      agentId: isAgentKind ? agentId || undefined : undefined,
+      agentName: isAgentKind ? chosenAgent?.name || existing?.agentName : undefined,
+      instructionText: isAgentKind ? instructionText : undefined,
       taskTitle: actionKind === "create_task" ? taskTitle : undefined,
-      taskProjectName: actionKind === "create_task" ? taskProjectName : undefined,
+      taskProjectId: actionKind === "create_task" ? chosenWorkspace?.id || undefined : undefined,
+      taskProjectName:
+        actionKind === "create_task"
+          ? chosenWorkspace?.name || existing?.taskProjectName || undefined
+          : undefined,
       missPolicy,
     });
   };
@@ -242,12 +273,14 @@ export const ScheduleDrawer: React.FC<ScheduleDrawerProps> = ({ existing, onClos
         <section className="auto-drawer-section">
           <span className="auto-field-label">{t("automation:schedules.drawer.whatLabel")}</span>
           <div className="auto-segmented">
-            {(["workflow", "chief_instruction", "create_task"] as ScheduleActionKind[]).map(
+            {(["workflow", "agent_instruction", "create_task"] as ScheduleActionKind[]).map(
               (kind) => (
                 <button
                   key={kind}
                   type="button"
-                  className={`auto-seg-btn ${actionKind === kind ? "active" : ""}`}
+                  className={`auto-seg-btn ${
+                    normalizeKind(actionKind) === kind ? "active" : ""
+                  }`}
                   onClick={() => setActionKind(kind)}
                 >
                   {t(`automation:schedules.drawer.actionTabs.${kind}` as never)}
@@ -271,14 +304,33 @@ export const ScheduleDrawer: React.FC<ScheduleDrawerProps> = ({ existing, onClos
                 ))}
               </select>
             </div>
-          ) : actionKind === "chief_instruction" ? (
-            <textarea
-              className="auto-soft-textarea"
-              rows={3}
-              value={instructionText}
-              onChange={(e) => setInstructionText(e.target.value)}
-              placeholder={t("automation:schedules.drawer.instructionPlaceholder")}
-            />
+          ) : isAgentKind ? (
+            <div className="auto-drawer-task-fields">
+              <select
+                className="auto-inspector-select"
+                value={agentId}
+                onChange={(e) => setAgentId(e.target.value)}
+              >
+                <option value="">{t("automation:schedules.drawer.agentSelectPlaceholder")}</option>
+                {agents.map((ag) => (
+                  <option key={ag.id} value={ag.id}>
+                    {ag.name}
+                  </option>
+                ))}
+              </select>
+              {existing?.needsTargetRebind && (
+                <p className="auto-inspector-hint">
+                  {t("automation:schedules.drawer.agentRebindHint")}
+                </p>
+              )}
+              <textarea
+                className="auto-soft-textarea"
+                rows={3}
+                value={instructionText}
+                onChange={(e) => setInstructionText(e.target.value)}
+                placeholder={t("automation:schedules.drawer.instructionPlaceholder")}
+              />
+            </div>
           ) : (
             <div className="auto-drawer-task-fields">
               <input
@@ -288,13 +340,20 @@ export const ScheduleDrawer: React.FC<ScheduleDrawerProps> = ({ existing, onClos
                 onChange={(e) => setTaskTitle(e.target.value)}
                 placeholder={t("automation:schedules.drawer.taskTitlePlaceholder")}
               />
-              <input
-                type="text"
-                className="auto-soft-input"
-                value={taskProjectName}
-                onChange={(e) => setTaskProjectName(e.target.value)}
-                placeholder={t("automation:schedules.drawer.taskProjectPlaceholder")}
-              />
+              <select
+                className="auto-inspector-select"
+                value={taskProjectId}
+                onChange={(e) => setTaskProjectId(e.target.value)}
+              >
+                <option value="">
+                  {t("automation:schedules.drawer.projectSelectPlaceholder")}
+                </option>
+                {workspaces.map((ws) => (
+                  <option key={ws.id} value={ws.id}>
+                    {ws.name}
+                  </option>
+                ))}
+              </select>
             </div>
           )}
         </section>

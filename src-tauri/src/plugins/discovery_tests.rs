@@ -87,6 +87,7 @@ fn install_demo_ecosystem(svc: &PluginService, space_id: &str) {
                 input_schema: json!({"type": "object", "properties": {"path": {"type": "string"}}}),
                 verify_tool: None,
             }],
+            dependencies: vec![],
         },
         PluginManifest {
             manifest_version: 1,
@@ -106,6 +107,7 @@ fn install_demo_ecosystem(svc: &PluginService, space_id: &str) {
                 input_schema: json!({"type": "object", "properties": {"title": {"type": "string"}}}),
                 verify_tool: None,
             }],
+            dependencies: vec![],
         },
         PluginManifest {
             manifest_version: 1,
@@ -125,6 +127,7 @@ fn install_demo_ecosystem(svc: &PluginService, space_id: &str) {
                 input_schema: json!({"type": "object", "properties": {"chat_id": {"type": "string"}}}),
                 verify_tool: None,
             }],
+            dependencies: vec![],
         },
         PluginManifest {
             manifest_version: 1,
@@ -144,6 +147,7 @@ fn install_demo_ecosystem(svc: &PluginService, space_id: &str) {
                 input_schema: json!({"type": "object", "properties": {"rev": {"type": "string"}}}),
                 verify_tool: None,
             }],
+            dependencies: vec![],
         },
         PluginManifest {
             manifest_version: 1,
@@ -163,6 +167,7 @@ fn install_demo_ecosystem(svc: &PluginService, space_id: &str) {
                 input_schema: json!({"type": "object", "properties": {"file_key": {"type": "string"}}}),
                 verify_tool: None,
             }],
+            dependencies: vec![],
         },
     ];
 
@@ -516,6 +521,7 @@ fn a55_platform_mcp_tool_surface_stays_constant_and_lazy_when_adding_plugins() {
                 }),
                 verify_tool: None,
             }],
+            dependencies: vec![],
         };
         svc.install_manifest_plugin(Some("space_a"), m, "local_mcp", &format!("local://docs/{i}"), true)
             .expect("install docs plugin");

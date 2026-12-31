@@ -347,6 +347,8 @@ fn make_wf(id: &str, name: &str, lifecycle: &str, steps: Vec<WorkflowStep>) -> W
         harness_config: None,
         recovery_policy: Some("manual".to_string()),
         invocation_restriction: None,
+        account_bindings: Default::default(),
+        source_template_id: None,
         steps,
         last_run_summary: None,
         last_run_tone: None,
@@ -625,7 +627,7 @@ async fn a26_a29_a90_a119_a204_three_entry_unified_execution_and_zero_pollution(
         .save_schedule(SaveScheduleRuleInput {
             id: None,
             space_id: Some("space_default".to_string()),
-            enabled: true,
+            enabled: Some(true),
             cycle: "daily".to_string(),
             weekdays: vec![],
             day_of_month: 1,
@@ -633,12 +635,10 @@ async fn a26_a29_a90_a119_a204_three_entry_unified_execution_and_zero_pollution(
             action_kind: "workflow".to_string(),
             workflow_id: Some("wf_multi_entry".to_string()),
             workflow_name: Some("统一复核流程".to_string()),
-            instruction_text: None,
-            task_title: None,
-            task_project_name: None,
             delivery_note: String::new(),
             miss_policy: "skip_and_notify".to_string(),
             created_by: Some("manual".to_string()),
+            ..Default::default()
         })
         .expect("save schedule");
     let sched_res = stack

@@ -1332,8 +1332,8 @@ export function parseNaturalSchedule(
   } else if (/新建任务|创建任务|建一个任务|建任务/.test(s)) {
     patch.actionKind = "create_task";
     patch.taskTitle = s.replace(/.*(新建任务|创建任务|建一个任务|建任务)[：:\s]*/, "").trim() || s;
-  } else if (/主管|总结|汇总|检查|汇报/.test(s)) {
-    patch.actionKind = "chief_instruction";
+  } else if (/主管|秘书|总结|汇总|检查|汇报/.test(s)) {
+    patch.actionKind = "agent_instruction";
     patch.instructionText = s;
   }
 
@@ -1675,8 +1675,9 @@ export function buildSeedAutomationData(spaceId: string): SpaceAutomationState {
       weekdays: [1, 2, 3, 4, 5],
       dayOfMonth: 1,
       time: "09:30",
-      actionKind: "chief_instruction",
-      instructionText: "让「我的主管」汇总昨日代码变更与待办",
+      actionKind: "agent_instruction",
+      agentName: "我的主管",
+      instructionText: "汇总昨日代码变更与待办",
       deliveryNote: "回传主管对话与通知中心",
       missPolicy: "skip_and_notify",
       lastRunStatus: "missed_sleep",

@@ -1783,6 +1783,343 @@ pub async fn dispatch(
                 .await?,
             )
         }
+        "cmd_list_schedule_triggers" => {
+            let space_id = opt_str(&args, "spaceId", "space_id");
+            let schedule_id = req_str(&args, "scheduleId", "schedule_id")?;
+            let svc = services.triggers.clone();
+            to_val(
+                run_blocking(move || svc.list_schedule_triggers(space_id.as_deref(), &schedule_id))
+                    .await?,
+            )
+        }
+        "cmd_list_schedule_notifications" => {
+            let space_id = opt_str(&args, "spaceId", "space_id");
+            let schedule_id = opt_str(&args, "scheduleId", "schedule_id");
+            let svc = services.triggers.clone();
+            to_val(
+                run_blocking(move || {
+                    svc.list_schedule_notifications(space_id.as_deref(), schedule_id.as_deref())
+                })
+                .await?,
+            )
+        }
+        "cmd_clone_workflow" => {
+            let input: crate::workflows::CloneWorkflowInput = req_typed(&args, "input", "input")?;
+            let svc = services.workflows.clone();
+            to_val(run_blocking(move || svc.clone_workflow(input)).await?)
+        }
+        "cmd_list_workflow_drafts" => {
+            let space_id = opt_str(&args, "spaceId", "space_id");
+            let status = opt_str(&args, "status", "status");
+            let svc = services.workflows.clone();
+            to_val(
+                run_blocking(move || svc.list_workflow_drafts(space_id.as_deref(), status.as_deref()))
+                    .await?,
+            )
+        }
+        "cmd_extract_workflow_from_orders" => {
+            let input: crate::workflows::ExtractWorkflowFromTasksInput =
+                req_typed(&args, "input", "input")?;
+            let svc = services.workflows.clone();
+            to_val(run_blocking(move || svc.extract_workflow_draft_from_orders(input)).await?)
+        }
+        "cmd_adopt_workflow_draft" => {
+            let input: crate::workflows::AdoptWorkflowDraftInput =
+                req_typed(&args, "input", "input")?;
+            let svc = services.workflows.clone();
+            to_val(run_blocking(move || svc.adopt_workflow_draft(input)).await?)
+        }
+        "cmd_dismiss_workflow_draft" => {
+            let space_id = opt_str(&args, "spaceId", "space_id");
+            let draft_id = req_str(&args, "draftId", "draft_id")?;
+            let svc = services.workflows.clone();
+            to_val(
+                run_blocking(move || svc.dismiss_workflow_draft(space_id.as_deref(), &draft_id))
+                    .await?,
+            )
+        }
+        "cmd_list_event_sources" => {
+            let space_id = opt_str(&args, "spaceId", "space_id");
+            let svc = services.events.clone();
+            to_val(run_blocking(move || svc.list_event_sources(space_id.as_deref())).await?)
+        }
+        "cmd_save_event_source" => {
+            let input: crate::triggers::SaveEventSourceInput = req_typed(&args, "input", "input")?;
+            let svc = services.events.clone();
+            to_val(run_blocking(move || svc.save_event_source(input)).await?)
+        }
+        "cmd_delete_event_source" => {
+            let space_id = opt_str(&args, "spaceId", "space_id");
+            let source_id = req_str(&args, "sourceId", "source_id")?;
+            let svc = services.events.clone();
+            to_val(
+                run_blocking(move || svc.delete_event_source(space_id.as_deref(), &source_id))
+                    .await?,
+            )
+        }
+        "cmd_list_event_rules" => {
+            let space_id = opt_str(&args, "spaceId", "space_id");
+            let source_id = opt_str(&args, "sourceId", "source_id");
+            let svc = services.events.clone();
+            to_val(
+                run_blocking(move || {
+                    svc.list_event_rules(space_id.as_deref(), source_id.as_deref())
+                })
+                .await?,
+            )
+        }
+        "cmd_save_event_rule" => {
+            let input: crate::triggers::SaveEventRuleInput = req_typed(&args, "input", "input")?;
+            let svc = services.events.clone();
+            to_val(run_blocking(move || svc.save_event_rule(input)).await?)
+        }
+        "cmd_toggle_event_rule" => {
+            let space_id = opt_str(&args, "spaceId", "space_id");
+            let rule_id = req_str(&args, "ruleId", "rule_id")?;
+            let enabled = opt_bool(&args, "enabled", "enabled").unwrap_or(true);
+            let svc = services.events.clone();
+            to_val(
+                run_blocking(move || svc.toggle_event_rule(space_id.as_deref(), &rule_id, enabled))
+                    .await?,
+            )
+        }
+        "cmd_delete_event_rule" => {
+            let space_id = opt_str(&args, "spaceId", "space_id");
+            let rule_id = req_str(&args, "ruleId", "rule_id")?;
+            let svc = services.events.clone();
+            to_val(
+                run_blocking(move || svc.delete_event_rule(space_id.as_deref(), &rule_id)).await?,
+            )
+        }
+        "cmd_list_event_receipts" => {
+            let space_id = opt_str(&args, "spaceId", "space_id");
+            let source_id = opt_str(&args, "sourceId", "source_id");
+            let limit = args
+                .get("limit")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as usize);
+            let svc = services.events.clone();
+            to_val(
+                run_blocking(move || {
+                    svc.list_event_receipts(space_id.as_deref(), source_id.as_deref(), limit)
+                })
+                .await?,
+            )
+        }
+        "cmd_prepare_event_writeback" => {
+            let input: crate::triggers::PrepareEventWritebackInput =
+                req_typed(&args, "input", "input")?;
+            let svc = services.events.clone();
+            to_val(run_blocking(move || svc.prepare_event_writeback(input)).await?)
+        }
+        "cmd_revise_event_writeback" => {
+            let input: crate::triggers::ReviseEventWritebackInput =
+                req_typed(&args, "input", "input")?;
+            let svc = services.events.clone();
+            to_val(run_blocking(move || svc.revise_event_writeback(input)).await?)
+        }
+        "cmd_confirm_event_writeback" => {
+            let input: crate::triggers::ConfirmEventWritebackInput =
+                req_typed(&args, "input", "input")?;
+            to_val(services.events.confirm_and_send_event_writeback(input).await?)
+        }
+        "cmd_list_event_writebacks" => {
+            let space_id = opt_str(&args, "spaceId", "space_id");
+            let receipt_id = opt_str(&args, "receiptId", "receipt_id");
+            let svc = services.events.clone();
+            to_val(
+                run_blocking(move || {
+                    svc.list_event_writebacks(space_id.as_deref(), receipt_id.as_deref())
+                })
+                .await?,
+            )
+        }
+        "cmd_export_workflow_template_bundle" => {
+            let input: crate::workflows::ExportWorkflowTemplateInput =
+                req_typed(&args, "input", "input")?;
+            let svc = services.workflows.clone();
+            to_val(run_blocking(move || svc.export_template_bundle(input)).await?)
+        }
+        "cmd_preview_template_bundle_import" => {
+            let input: crate::workflows::PreviewTemplateImportInput =
+                req_typed(&args, "input", "input")?;
+            let svc = services.workflows.clone();
+            to_val(run_blocking(move || svc.preview_template_bundle_import(input)).await?)
+        }
+        "cmd_import_template_bundle" => {
+            let input: crate::workflows::ImportTemplateBundleInput =
+                req_typed(&args, "input", "input")?;
+            let svc = services.workflows.clone();
+            to_val(run_blocking(move || svc.import_template_bundle(input)).await?)
+        }
+        "cmd_resolve_plugin_install_plan" => {
+            let root: crate::plugins::PackageCatalogEntry = req_typed(&args, "root", "root")?;
+            let catalog: Vec<crate::plugins::PackageCatalogEntry> =
+                opt_typed(&args, "catalog", "catalog")?.unwrap_or_default();
+            let extras: Vec<crate::plugins::PackageCatalogEntry> =
+                opt_typed(&args, "extraLocalPackages", "extra_local_packages")?.unwrap_or_default();
+            let svc = services.plugins.clone();
+            to_val(
+                run_blocking(move || svc.resolve_plugin_install_plan(&root, &catalog, &extras))
+                    .await?,
+            )
+        }
+        "cmd_install_plugin_with_dependencies" => {
+            let space_id = opt_str(&args, "spaceId", "space_id")
+                .or_else(|| requested_space.map(str::to_string));
+            let root: crate::plugins::PackageCatalogEntry = req_typed(&args, "root", "root")?;
+            let catalog: Vec<crate::plugins::PackageCatalogEntry> =
+                opt_typed(&args, "catalog", "catalog")?.unwrap_or_default();
+            let extras: Vec<crate::plugins::PackageCatalogEntry> =
+                opt_typed(&args, "extraLocalPackages", "extra_local_packages")?.unwrap_or_default();
+            let enable = opt_bool(&args, "enableInSpace", "enable_in_space").unwrap_or(true);
+            let svc = services.plugins.clone();
+            to_val(
+                run_blocking(move || {
+                    svc.install_plugin_with_dependencies(
+                        space_id.as_deref(),
+                        &root,
+                        &catalog,
+                        &extras,
+                        enable,
+                    )
+                })
+                .await?,
+            )
+        }
+        "cmd_uninstall_plugin_safe" => {
+            let plugin_id = req_str(&args, "pluginId", "plugin_id")?;
+            let clean =
+                opt_bool(&args, "removeUnusedAutoDeps", "remove_unused_auto_deps").unwrap_or(false);
+            let svc = services.plugins.clone();
+            to_val(run_blocking(move || svc.uninstall_plugin_safe(&plugin_id, clean)).await?)
+        }
+        "cmd_inspect_plugin_upgrade" => {
+            let candidate: crate::plugins::PackageCatalogEntry =
+                req_typed(&args, "candidate", "candidate")?;
+            let svc = services.plugins.clone();
+            to_val(run_blocking(move || svc.inspect_plugin_upgrade(&candidate)).await?)
+        }
+        "cmd_apply_coordinated_plugin_upgrade" => {
+            let space_id = opt_str(&args, "spaceId", "space_id")
+                .or_else(|| requested_space.map(str::to_string));
+            let candidates: Vec<crate::plugins::PackageCatalogEntry> =
+                req_typed(&args, "candidates", "candidates")?;
+            let ovr =
+                opt_bool(&args, "allowBreakingOverride", "allow_breaking_override").unwrap_or(false);
+            let svc = services.plugins.clone();
+            to_val(
+                run_blocking(move || {
+                    svc.apply_coordinated_plugin_upgrade(space_id.as_deref(), &candidates, ovr)
+                })
+                .await?,
+            )
+        }
+        "cmd_finalize_staged_plugin_upgrades" => {
+            let svc = services.plugins.clone();
+            to_val(run_blocking(move || svc.finalize_staged_plugin_upgrades()).await?)
+        }
+        "cmd_rollback_plugin_upgrade" => {
+            let plugin_id = req_str(&args, "pluginId", "plugin_id")?;
+            let svc = services.plugins.clone();
+            to_val(run_blocking(move || svc.rollback_plugin_upgrade(&plugin_id)).await?)
+        }
+        "cmd_list_marketplace_catalog" => {
+            let space_id = opt_str(&args, "spaceId", "space_id")
+                .or_else(|| requested_space.map(str::to_string));
+            let index_url = opt_str(&args, "indexUrl", "index_url");
+            let svc = services.plugins.clone();
+            to_val(
+                run_blocking(move || {
+                    svc.list_marketplace_catalog(space_id.as_deref(), index_url.as_deref())
+                })
+                .await?,
+            )
+        }
+        "cmd_sync_marketplace_index" => {
+            let space_id = opt_str(&args, "spaceId", "space_id")
+                .or_else(|| requested_space.map(str::to_string));
+            let index_url = opt_str(&args, "indexUrl", "index_url");
+            to_val(
+                services
+                    .plugins
+                    .sync_marketplace_index(space_id.as_deref(), index_url.as_deref())
+                    .await?,
+            )
+        }
+        "cmd_preview_marketplace_install" => {
+            let plugin_id = req_str(&args, "pluginId", "plugin_id")?;
+            let version = opt_str(&args, "version", "version");
+            let index_url = opt_str(&args, "indexUrl", "index_url");
+            let svc = services.plugins.clone();
+            to_val(
+                run_blocking(move || {
+                    svc.preview_marketplace_install(
+                        &plugin_id,
+                        version.as_deref(),
+                        index_url.as_deref(),
+                    )
+                })
+                .await?,
+            )
+        }
+        "cmd_install_from_marketplace" => {
+            let space_id = opt_str(&args, "spaceId", "space_id")
+                .or_else(|| requested_space.map(str::to_string));
+            let plugin_id = req_str(&args, "pluginId", "plugin_id")?;
+            let version = opt_str(&args, "version", "version");
+            let index_url = opt_str(&args, "indexUrl", "index_url");
+            let svc = services.plugins.clone();
+            to_val(
+                run_blocking(move || {
+                    svc.install_from_marketplace(
+                        space_id.as_deref(),
+                        &plugin_id,
+                        version.as_deref(),
+                        index_url.as_deref(),
+                    )
+                })
+                .await?,
+            )
+        }
+        "cmd_inspect_marketplace_upgrade" => {
+            let plugin_id = req_str(&args, "pluginId", "plugin_id")?;
+            let version = opt_str(&args, "version", "version");
+            let index_url = opt_str(&args, "indexUrl", "index_url");
+            let svc = services.plugins.clone();
+            to_val(
+                run_blocking(move || {
+                    svc.inspect_marketplace_upgrade(
+                        &plugin_id,
+                        version.as_deref(),
+                        index_url.as_deref(),
+                    )
+                })
+                .await?,
+            )
+        }
+        "cmd_upgrade_from_marketplace" => {
+            let space_id = opt_str(&args, "spaceId", "space_id")
+                .or_else(|| requested_space.map(str::to_string));
+            let plugin_id = req_str(&args, "pluginId", "plugin_id")?;
+            let version = opt_str(&args, "version", "version");
+            let index_url = opt_str(&args, "indexUrl", "index_url");
+            let ovr = opt_bool(&args, "allowBreakingOverride", "allow_breaking_override")
+                .unwrap_or(false);
+            let svc = services.plugins.clone();
+            to_val(
+                run_blocking(move || {
+                    svc.upgrade_from_marketplace(
+                        space_id.as_deref(),
+                        &plugin_id,
+                        version.as_deref(),
+                        index_url.as_deref(),
+                        ovr,
+                    )
+                })
+                .await?,
+            )
+        }
 
         other => Err(AppError::with_detail(
             "remote.unknown_command",

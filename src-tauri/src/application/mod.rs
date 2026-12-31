@@ -62,7 +62,9 @@ use crate::shared::events::EventBus;
 use crate::shared::id::uid;
 use crate::shared::paths::AppPaths;
 use crate::shared::runtime::spawn_bg;
-use crate::triggers::TriggerService;
+use crate::triggers::{
+    BuiltinLocalEventTriageEvaluator, EventGatewayService, TriggerService,
+};
 use crate::work::executor::{
     AgentNodeExecutor, HumanNodeExecutor, ProductionAgentTurnDriver, TaskNodeExecutor,
 };
@@ -155,6 +157,7 @@ pub struct AppServices {
     pub plugins: PluginService,
     pub workflows: WorkflowService,
     pub triggers: TriggerService,
+    pub events: Arc<EventGatewayService>,
     pub core_shutdown: CancellationToken,
     handoff_sink_owner: Arc<dyn crate::application::work::handoff::ChatHandoffSink>,
     work_bridge_owner: Arc<WorkEngineBridge>,
@@ -265,6 +268,7 @@ impl AppServices {
         let cond_runtime_dir = paths.runtime_dir.clone();
         let wf_sidecar = sidecar.clone();
         let wf_runtime_dir = paths.runtime_dir.clone();
+        let event_sidecar = sidecar.clone();
         let agent_driver = Arc::new(ProductionAgentTurnDriver::new(
             paths.clone(),
             db.clone(),
@@ -307,11 +311,19 @@ impl AppServices {
             work_bridge_owner.clone();
         execution.set_wave_observer(Arc::downgrade(&wave_observer_owner));
         let mut workflows = WorkflowService::new(db.clone(), execution.clone())
-            .with_sidecar(wf_sidecar, wf_runtime_dir);
+            .with_sidecar(wf_sidecar, wf_runtime_dir)
+            .with_plugins(plugins.clone());
         if let Some(ref mcp) = platform_mcp {
             workflows = workflows.with_mcp_server(Arc::downgrade(mcp));
         }
         let triggers = TriggerService::new(db.clone(), workflows.clone());
+        let events_gateway = Arc::new(
+            EventGatewayService::new(db.clone(), workflows.clone(), plugins.clone())
+                .with_semantic_evaluator(Arc::new(BuiltinLocalEventTriageEvaluator::new(
+                    event_sidecar,
+                    "",
+                ))),
+        );
         if let Some(ref mcp) = platform_mcp {
             mcp.register_group(Arc::new(WorkflowPlatformToolGroup::new(
                 workflows.clone(),
@@ -343,6 +355,7 @@ impl AppServices {
             plugins,
             workflows,
             triggers,
+            events: events_gateway,
             core_shutdown,
             handoff_sink_owner,
             work_bridge_owner,

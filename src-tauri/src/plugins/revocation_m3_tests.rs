@@ -83,6 +83,7 @@ fn make_hybrid_manifest(plugin_id: &str, skill_id: &str, skill_name: &str) -> Pl
         name: format!("Hybrid Bundle {plugin_id}"),
         description: "Combines Skill guidance and local stdio MCP tool".to_string(),
         categories: vec!["engineering".to_string()],
+        dependencies: vec![],
         contributes: PluginContributes {
             skills: vec![PluginSkillEntry {
                 id: skill_id.to_string(),
@@ -461,6 +462,7 @@ fn m3_a36_a37_skill_policy_always_smart_manual_and_disabled_mention_notice() {
         name: pid.to_string(),
         description: "Skill kit".to_string(),
         categories: vec!["writing".to_string()],
+        dependencies: vec![],
         contributes: PluginContributes {
             skills: vec![PluginSkillEntry {
                 id: sid.to_string(),

@@ -80,6 +80,12 @@ pub fn provider_supports_platform_mcp(provider_id: &str) -> bool {
     adapter_capabilities(provider_id).is_some_and(|c| c.supports_platform_mcp)
 }
 
+/// D37: Returns `true` ONLY when `provider_id` is registered and provably supports strict
+/// zero-tool plain-text / JSON completion (unknown or CLI/ACP harnesses fail closed to `false`).
+pub fn provider_supports_strict_toolless(provider_id: &str) -> bool {
+    adapter_capabilities(provider_id).is_some_and(|c| c.supports_strict_toolless)
+}
+
 pub fn probe_provider_info(adapter: &'static dyn ProviderAdapter, ctx: &ProbeContext<'_>) -> ProviderInfo {
     let meta = adapter.meta();
     let probe = adapter.probe(ctx);

@@ -116,6 +116,7 @@ impl ProviderAdapter for QoderAdapter {
             cache_model_catalog: true,
             uses_managed_models: false,
             supports_platform_mcp: true,
+            supports_strict_toolless: false,
         }
     }
 

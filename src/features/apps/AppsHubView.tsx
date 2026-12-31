@@ -120,10 +120,22 @@ export const AppsHubView: React.FC = () => {
       confirmLabel: t("common:actions.delete"),
       onConfirm: async () => {
         try {
-          await ipc.uninstallPlugin(plugin.plugin_id);
+          const res = await ipc.uninstallPluginSafe(plugin.plugin_id, false);
+          if (!res.uninstalled) {
+            const blockers = [
+              ...res.blockedByDependents,
+              ...res.blockedByWorkflows,
+              ...res.activeRunIds.map((r) => `运行 ${r}`),
+            ];
+            toast(`无法卸载：仍被 ${blockers.join("、")} 引用，可先在本空间停用`);
+            return;
+          }
           setInstalledPlugins((prev) =>
             prev.filter((item) => item.plugin_id !== plugin.plugin_id)
           );
+          if (res.preservedSharedDependencies.length > 0) {
+            toast(`已卸载 ${plugin.name}（已保留共享依赖：${res.preservedSharedDependencies.join("、")}）`);
+          }
         } catch (e) {
           toast((e as Error).message);
         }
@@ -281,6 +293,7 @@ export const AppsHubView: React.FC = () => {
         <AppsMarketplaceView
           installedCount={totalInstalled}
           onBackToInstalled={() => setMode("installed")}
+          onPluginsChanged={refreshPlugins}
         />
       ) : (
         <div className="apps-hub-stage one-view-enter">

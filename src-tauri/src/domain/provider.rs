@@ -19,6 +19,11 @@ pub struct ProviderCapabilities {
     pub uses_managed_models: bool,
     #[serde(default)]
     pub supports_platform_mcp: bool,
+    /// D37: True ONLY when the adapter provably executes pure text/JSON completion with ZERO
+    /// built-in or external tools (e.g. `builtin` llama-server / `ollama` HTTP). CLI `ReadOnly`
+    /// sandboxes still expose local/external tools and MUST declare `false` (fail-closed).
+    #[serde(default)]
+    pub supports_strict_toolless: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

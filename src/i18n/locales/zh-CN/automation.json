@@ -245,7 +245,8 @@
     },
     "kind": {
       "workflow": "工作流",
-      "chief_instruction": "主管指令",
+      "agent_instruction": "Agent 指令",
+      "chief_instruction": "Agent 指令",
       "create_task": "新建任务"
     },
     "testRun": "试跑一次",
@@ -270,10 +271,14 @@
       "whatLabel": "做什么",
       "actionTabs": {
         "workflow": "运行工作流",
-        "chief_instruction": "发主管指令",
+        "agent_instruction": "发 Agent 指令",
+        "chief_instruction": "发 Agent 指令",
         "create_task": "新建任务"
       },
-      "instructionPlaceholder": "写一句给主管的定时交代，例如：汇总昨日代码变更与阻塞风险…",
+      "agentSelectPlaceholder": "选择当前空间执行成员…",
+      "agentRebindHint": "原目标成员已不可用或待确认，请重新选择执行 Agent",
+      "projectSelectPlaceholder": "选择当前空间项目…",
+      "instructionPlaceholder": "写一句给该成员的定时交代，例如：汇总昨日代码变更与阻塞风险…",
       "taskTitlePlaceholder": "输入自动创建的任务标题…",
       "taskProjectPlaceholder": "归属项目（如 agent-chat-desktop）",
       "deliveryLabel": "结果去向",

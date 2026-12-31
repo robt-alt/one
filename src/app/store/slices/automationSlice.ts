@@ -122,13 +122,15 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
         ipc.listWorkflows(targetSpace),
         ipc.listWorkflowRuns(targetSpace),
         ipc.listSchedules(targetSpace),
+        ipc.listWorkflowDrafts(targetSpace, "pending").catch(() => []),
       ])
-        .then(([remoteWorkflows, remoteRuns, remoteSchedules]) => {
+        .then(([remoteWorkflows, remoteRuns, remoteSchedules, remoteDrafts]) => {
           if ((get().activeSpaceId || DEFAULT_SPACE_ID) !== targetSpace) return;
           set({
             workflows: remoteWorkflows,
             workflowRuns: remoteRuns,
             scheduleRules: remoteSchedules,
+            aiWorkflowDrafts: remoteDrafts.length > 0 ? remoteDrafts : get().aiWorkflowDrafts,
             automationRunSeq:
               remoteRuns.reduce((m, r) => Math.max(m, r.runNumber), 0) + 1,
           });
@@ -585,13 +587,15 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
     adoptAiWorkflowDraft: (draftId) => {
       const draft = get().aiWorkflowDrafts.find((d) => d.id === draftId);
       if (!draft) return;
+      const spaceId = get().activeSpaceId || DEFAULT_SPACE_ID;
       const wf: WorkflowDefinition = {
         id: makeId("wf"),
-        spaceId: get().activeSpaceId || DEFAULT_SPACE_ID,
+        spaceId,
         name: draft.name,
         description: draft.description,
         icon: "spark",
         tag: "AI 提炼",
+        lifecycle: "ready",
         version: 1,
         scheduleEnabled: false,
         chatCallable: true,
@@ -609,15 +613,35 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
         workflowEditorMode: "edit",
       }));
       persistCurrent();
-      void ipc.saveWorkflow(wf).catch(() => undefined);
+      void ipc
+        .adoptWorkflowDraft({
+          spaceId,
+          draftId,
+          adoptionRequestId: `adopt:${draftId}`,
+        })
+        .then((res) => {
+          set((s) => ({
+            workflows: [
+              res.workflow,
+              ...s.workflows.filter((w) => w.id !== wf.id && w.id !== res.workflow.id),
+            ],
+            activeWorkflowId: res.workflow.id,
+          }));
+          persistCurrent();
+        })
+        .catch(() => {
+          void ipc.saveWorkflow(wf).catch(() => undefined);
+        });
       get().toast(i18n.t("automation:toasts.draftAdopted", { name: wf.name }));
     },
 
     dismissAiWorkflowDraft: (draftId) => {
+      const spaceId = get().activeSpaceId || DEFAULT_SPACE_ID;
       set((s) => ({
         aiWorkflowDrafts: s.aiWorkflowDrafts.filter((d) => d.id !== draftId),
       }));
       persistCurrent();
+      void ipc.dismissWorkflowDraft(draftId, spaceId).catch(() => undefined);
       get().toast(i18n.t("automation:toasts.draftDismissed"));
     },
 
@@ -987,7 +1011,10 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
         ? get().scheduleRules.find((r) => r.id === input.id)
         : undefined;
 
-      // Audit #6: preserve `existing.enabled` & `existing.lastRunStatus` (NEVER silently re-enable or wipe `missed_sleep`)
+      // Audit #6 & 04#schedule: preserve `existing.enabled` & `existing.lastRunStatus`
+      // (NEVER silently re-enable or wipe `missed_sleep`)
+      const canonicalKind =
+        input.actionKind === "chief_instruction" ? "agent_instruction" : input.actionKind;
       const rule: ScheduleRule = {
         id: existing?.id || makeId("sched"),
         spaceId,
@@ -996,17 +1023,24 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
         weekdays: input.weekdays.length ? input.weekdays : [5],
         dayOfMonth: input.dayOfMonth || 1,
         time: input.time || "17:00",
-        actionKind: input.actionKind,
-        workflowId: input.actionKind === "workflow" ? wf?.id || input.workflowId : undefined,
+        timezone: input.timezone || existing?.timezone || "local",
+        actionKind: canonicalKind,
+        workflowId: canonicalKind === "workflow" ? wf?.id || input.workflowId : undefined,
         workflowName:
-          input.actionKind === "workflow" ? wf?.name || input.workflowName || "未选工作流" : undefined,
+          canonicalKind === "workflow" ? wf?.name || input.workflowName || "未选工作流" : undefined,
+        agentId: canonicalKind === "agent_instruction" ? input.agentId : undefined,
+        agentName: canonicalKind === "agent_instruction" ? input.agentName : undefined,
+        needsTargetRebind: false,
         instructionText:
-          input.actionKind === "chief_instruction" ? input.instructionText?.trim() : undefined,
-        taskTitle: input.actionKind === "create_task" ? input.taskTitle?.trim() : undefined,
+          canonicalKind === "agent_instruction" ? input.instructionText?.trim() : undefined,
+        taskTitle: canonicalKind === "create_task" ? input.taskTitle?.trim() : undefined,
+        taskProjectId: canonicalKind === "create_task" ? input.taskProjectId : undefined,
         taskProjectName:
-          input.actionKind === "create_task"
+          canonicalKind === "create_task"
             ? input.taskProjectName?.trim() || "默认项目"
             : undefined,
+        taskAssigneeId: canonicalKind === "create_task" ? input.taskAssigneeId : undefined,
+        initialInputTemplate: input.initialInputTemplate,
         deliveryNote: input.deliveryNote || "回传原对话与通知中心",
         missPolicy: input.missPolicy,
         lastRunStatus: existing ? existing.lastRunStatus : "never",
@@ -1016,6 +1050,7 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
             : existing && !existing.enabled
               ? `已暂停 · 下次：${formatScheduleTimeLabel(input)}`
               : `下次：${formatScheduleTimeLabel(input)}`,
+        missedCount: existing?.missedCount,
         createdBy: existing?.createdBy || "manual",
         updatedAt: Date.now(),
       };
@@ -1032,17 +1067,23 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
         .saveSchedule({
           id: existing?.id || rule.id,
           spaceId,
-          enabled: rule.enabled,
+          enabled: existing ? null : rule.enabled,
           cycle: rule.cycle,
           weekdays: rule.weekdays,
           dayOfMonth: rule.dayOfMonth,
           time: rule.time,
+          timezone: rule.timezone ?? null,
           actionKind: rule.actionKind,
           workflowId: rule.workflowId ?? null,
           workflowName: rule.workflowName ?? null,
+          agentId: rule.agentId ?? null,
+          agentName: rule.agentName ?? null,
           instructionText: rule.instructionText ?? null,
           taskTitle: rule.taskTitle ?? null,
+          taskProjectId: rule.taskProjectId ?? null,
           taskProjectName: rule.taskProjectName ?? null,
+          taskAssigneeId: rule.taskAssigneeId ?? null,
+          initialInputTemplate: rule.initialInputTemplate ?? null,
           deliveryNote: rule.deliveryNote,
           missPolicy: rule.missPolicy,
           createdBy: rule.createdBy,

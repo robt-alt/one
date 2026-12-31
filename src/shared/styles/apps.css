@@ -824,6 +824,97 @@
   color: var(--text-muted);
 }
 
+.apps-mkt-sync-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  margin-left: 6px;
+}
+
+.apps-mkt-sync-pill.is-ok {
+  background: rgba(16, 185, 129, 0.12);
+  color: #047857;
+}
+
+.apps-mkt-sync-pill.is-warn {
+  background: rgba(217, 119, 6, 0.12);
+  color: #b45309;
+}
+
+.apps-mkt-sync-pill.is-muted {
+  background: rgba(100, 116, 139, 0.1);
+  color: var(--text-muted);
+}
+
+.apps-soft-capsule.is-upgrade {
+  background: rgba(217, 119, 6, 0.12);
+  color: #b45309;
+  border-color: rgba(217, 119, 6, 0.28);
+}
+
+.apps-mkt-preview-modal {
+  max-width: 540px;
+  width: 92%;
+}
+
+.apps-mkt-modal-sub {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.apps-mkt-modal-muted {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-muted);
+  line-height: 1.5;
+}
+
+.apps-mkt-preview-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 20px;
+  max-height: 55vh;
+  overflow-y: auto;
+}
+
+.apps-mkt-preview-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.apps-mkt-preview-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.apps-mkt-preview-list {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12.5px;
+  color: var(--text-secondary, var(--text-muted));
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.apps-mkt-preview-alert {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(220, 38, 38, 0.08);
+  border: 1px solid rgba(220, 38, 38, 0.2);
+  color: #b91c1c;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
 /* Plugin Bundle Detail, Diagnostics & Agent Grant Matrix Modal (Slice 2B-4) */
 .apps-pill-warn {
   display: inline-flex;

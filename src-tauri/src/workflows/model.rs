@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,6 +150,12 @@ pub struct WorkflowDefinition {
     /// (with required preceding confirmation intact) may start this workflow!
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub invocation_restriction: Option<WorkflowInvocationRestriction>,
+    /// A101 / A275 per-workflow plugin account bindings (`plugin_id -> account_profile_id`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub account_bindings: BTreeMap<String, String>,
+    /// Optional source template/workflow ID when cloned (`A100` / `A275`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_template_id: Option<String>,
     #[serde(default)]
     pub steps: Vec<WorkflowStep>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

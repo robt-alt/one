@@ -37,6 +37,7 @@ import type {
   CreateSpaceInput,
   CreateWorkOrderInput,
   DeliverWorkOrderInput,
+  DependencyResolutionPlan,
   DissolveRoomResult,
   DocRevisionSummary,
   DocStructuredDiff,
@@ -49,6 +50,7 @@ import type {
   HarnessPreview,
   HarnessSourceMeta,
   ImportLocalMcpInput,
+  InstallWithDepsResult,
   InstalledPluginView,
   IntentDiscoveryResult,
   JoinCloudTeamInput,
@@ -56,6 +58,7 @@ import type {
   LocalFilePreview,
   LocalRuntimeStatus,
   MaintenanceRunState,
+  MarketplaceCatalogView,
   Memory,
   MemoryReviewAction,
   Message,
@@ -65,6 +68,7 @@ import type {
   PluginConnectionDiagnostic,
   PluginOperationRecord,
   PluginRuntimeStatus,
+  PluginUpgradeImpactReport,
   ProjectDoc,
   ProjectDocProposal,
   PromoteRoomDocResult,
@@ -119,6 +123,8 @@ import type {
   WorkflowRun,
   WorkflowRunConfirmAction,
   Workspace,
+  UninstallPluginResult,
+  UpgradeExecutionResult,
 } from "@/shared/types/domain";
 
 export interface StructuredAppError {
@@ -1474,6 +1480,68 @@ export const ipc = {
     call<number>("cmd_get_space_grant_revision", {
       spaceId: spaceId ?? null,
     }),
+  uninstallPluginSafe: (pluginId: string, removeUnusedAutoDeps = false) =>
+    call<UninstallPluginResult>("cmd_uninstall_plugin_safe", {
+      pluginId,
+      removeUnusedAutoDeps,
+    }),
+  rollbackPluginUpgrade: (pluginId: string) =>
+    call<unknown>("cmd_rollback_plugin_upgrade", { pluginId }),
+  // P5 Marketplace Static Index, Dependency Preview, One-Click Install & Upgrade
+  listMarketplaceCatalog: (spaceId?: string | null, indexUrl?: string | null) =>
+    call<MarketplaceCatalogView>("cmd_list_marketplace_catalog", {
+      spaceId: spaceId ?? null,
+      indexUrl: indexUrl ?? null,
+    }),
+  syncMarketplaceIndex: (spaceId?: string | null, indexUrl?: string | null) =>
+    call<MarketplaceCatalogView>("cmd_sync_marketplace_index", {
+      spaceId: spaceId ?? null,
+      indexUrl: indexUrl ?? null,
+    }),
+  previewMarketplaceInstall: (
+    pluginId: string,
+    opts?: { version?: string | null; indexUrl?: string | null }
+  ) =>
+    call<DependencyResolutionPlan>("cmd_preview_marketplace_install", {
+      pluginId,
+      version: opts?.version ?? null,
+      indexUrl: opts?.indexUrl ?? null,
+    }),
+  installFromMarketplace: (
+    pluginId: string,
+    opts?: { spaceId?: string | null; version?: string | null; indexUrl?: string | null }
+  ) =>
+    call<InstallWithDepsResult>("cmd_install_from_marketplace", {
+      spaceId: opts?.spaceId ?? null,
+      pluginId,
+      version: opts?.version ?? null,
+      indexUrl: opts?.indexUrl ?? null,
+    }),
+  inspectMarketplaceUpgrade: (
+    pluginId: string,
+    opts?: { version?: string | null; indexUrl?: string | null }
+  ) =>
+    call<PluginUpgradeImpactReport>("cmd_inspect_marketplace_upgrade", {
+      pluginId,
+      version: opts?.version ?? null,
+      indexUrl: opts?.indexUrl ?? null,
+    }),
+  upgradeFromMarketplace: (
+    pluginId: string,
+    opts?: {
+      spaceId?: string | null;
+      version?: string | null;
+      indexUrl?: string | null;
+      allowBreakingOverride?: boolean;
+    }
+  ) =>
+    call<UpgradeExecutionResult>("cmd_upgrade_from_marketplace", {
+      spaceId: opts?.spaceId ?? null,
+      pluginId,
+      version: opts?.version ?? null,
+      indexUrl: opts?.indexUrl ?? null,
+      allowBreakingOverride: opts?.allowBreakingOverride ?? false,
+    }),
 
   // P3/P4 Workflows & Local Cron Schedules
   listWorkflows: (spaceId?: string | null) =>
@@ -1592,7 +1660,14 @@ export const ipc = {
     scheduleId: string,
     opts?: { spaceId?: string | null; isCatchUp?: boolean }
   ) =>
-    call<{ schedule: ScheduleRule; workflowRunId?: string | null; message: string }>(
+    call<{
+      schedule: ScheduleRule;
+      workflowRunId?: string | null;
+      targetOrderId?: string | null;
+      targetTurnId?: string | null;
+      replySummary?: string | null;
+      message: string;
+    }>(
       "cmd_trigger_schedule_once",
       {
         spaceId: opts?.spaceId ?? null,
@@ -1600,4 +1675,24 @@ export const ipc = {
         isCatchUp: opts?.isCatchUp ?? false,
       }
     ),
+  cloneWorkflow: (input: Record<string, unknown>) =>
+    call<{ workflow: WorkflowDefinition; isCrossSpace: boolean; unboundAccountPlugins: string[] }>(
+      "cmd_clone_workflow",
+      { input }
+    ),
+  listWorkflowDrafts: (spaceId?: string | null, status?: string | null) =>
+    call<import("../types/domain/automation").AiWorkflowDraft[]>("cmd_list_workflow_drafts", {
+      spaceId: spaceId ?? null,
+      status: status ?? "pending",
+    }),
+  adoptWorkflowDraft: (input: {
+    spaceId?: string | null;
+    draftId: string;
+    adoptionRequestId?: string;
+  }) =>
+    call<{ workflow: WorkflowDefinition; newlyAdopted: boolean }>("cmd_adopt_workflow_draft", {
+      input,
+    }),
+  dismissWorkflowDraft: (draftId: string, spaceId?: string | null) =>
+    call<unknown>("cmd_dismiss_workflow_draft", { spaceId: spaceId ?? null, draftId }),
 };

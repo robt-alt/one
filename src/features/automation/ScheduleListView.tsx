@@ -204,8 +204,11 @@ function describeRuleAction(rule: ScheduleRule): string {
   if (rule.actionKind === "workflow") {
     return `运行「${rule.workflowName || "未选工作流"}」`;
   }
-  if (rule.actionKind === "chief_instruction") {
-    return rule.instructionText || "向主管发送定时指令";
+  if (rule.actionKind === "agent_instruction" || rule.actionKind === "chief_instruction") {
+    const who = rule.agentName ? `「${rule.agentName}」` : "指定成员";
+    return rule.instructionText
+      ? `${who}：${rule.instructionText}`
+      : `向${who}发送定时指令`;
   }
   return `在「${rule.taskProjectName || "默认项目"}」${rule.taskTitle || "创建定时任务"}`;
 }

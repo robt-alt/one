@@ -452,12 +452,18 @@ export interface SaveScheduleRuleInput {
   weekdays: number[];
   dayOfMonth: number;
   time: string;
+  timezone?: string;
   actionKind: ScheduleActionKind;
   workflowId?: string;
   workflowName?: string;
+  agentId?: string;
+  agentName?: string;
   instructionText?: string;
   taskTitle?: string;
+  taskProjectId?: string;
   taskProjectName?: string;
+  taskAssigneeId?: string;
+  initialInputTemplate?: string;
   deliveryNote?: string;
   missPolicy: ScheduleMissPolicy;
 }

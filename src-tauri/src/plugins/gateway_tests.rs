@@ -109,6 +109,7 @@ async fn n_p1_06_slow_external_call_returns_async_operation_id_keeps_platform_mc
         name: "Slow External Tool".to_string(),
         description: "Simulates slow external MCP operations".to_string(),
         categories: vec!["external".to_string()],
+        dependencies: vec![],
         contributes: PluginContributes {
             skills: vec![],
             mcp_runtime: Some(LocalMcpRuntimeSpec {
@@ -250,6 +251,7 @@ async fn a06_write_timeout_marks_outcome_unknown_blocks_blind_retry_and_reconcil
         name: "ERP Billing MCP".to_string(),
         description: "Write-class billing tool with read-only verify_tool".to_string(),
         categories: vec!["finance".to_string()],
+        dependencies: vec![],
         contributes: PluginContributes {
             skills: vec![],
             mcp_runtime: Some(LocalMcpRuntimeSpec {
@@ -459,6 +461,7 @@ async fn a04_offline_plugin_returns_structured_diagnostic_marks_space_offline_an
         name: "Flaky Service MCP".to_string(),
         description: "Simulates offline -> one-click reconnect recovery".to_string(),
         categories: vec!["utilities".to_string()],
+        dependencies: vec![],
         contributes: PluginContributes {
             skills: vec![],
             mcp_runtime: Some(LocalMcpRuntimeSpec {

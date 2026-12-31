@@ -170,6 +170,7 @@ fn synthetic_custom_provider_adapter_dispatches_usage_and_capabilities_without_h
                 cache_model_catalog: false,
                 uses_managed_models: false,
                 supports_platform_mcp: true,
+                supports_strict_toolless: false,
             }
         }
 

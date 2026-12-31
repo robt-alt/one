@@ -106,6 +106,10 @@ export interface WorkflowDefinition {
   recoveryPolicy?: WorkflowRecoveryPolicy;
   /** A41 restricted sub-workflow invocation binding. */
   invocationRestriction?: WorkflowInvocationRestriction;
+  /** A101 / A275 per-workflow plugin account bindings (`pluginId -> accountProfileId`). */
+  accountBindings?: Record<string, string>;
+  /** Source template ID when cloned (`A100` / `A275`). */
+  sourceTemplateId?: string;
   steps: WorkflowStep[];
   lastRunSummary?: string;
   lastRunTone?: "ok" | "warn" | "muted";
@@ -233,7 +237,11 @@ export interface AiWorkflowDraft {
 
 export type ScheduleCycle = "daily" | "weekdays" | "weekly" | "monthly";
 
-export type ScheduleActionKind = "workflow" | "chief_instruction" | "create_task";
+export type ScheduleActionKind =
+  | "workflow"
+  | "agent_instruction"
+  | "chief_instruction"
+  | "create_task";
 
 export type ScheduleMissPolicy = "skip_and_notify" | "catch_up_once";
 
@@ -248,16 +256,28 @@ export interface ScheduleRule {
   dayOfMonth: number;
   /** "HH:mm" 24-hour local time. */
   time: string;
+  /** Persisted IANA timezone (e.g. "Asia/Shanghai") or "local". */
+  timezone?: string;
   actionKind: ScheduleActionKind;
   workflowId?: string;
   workflowName?: string;
+  /** Stable target Agent ID when actionKind === "agent_instruction" (`A46`). */
+  agentId?: string;
+  agentName?: string;
+  /** True when migrated legacy chief_instruction or deleted agent needs re-selection. */
+  needsTargetRebind?: boolean;
   instructionText?: string;
   taskTitle?: string;
+  /** Real workspace/project ID in current space when actionKind === "create_task" (`A48`). */
+  taskProjectId?: string;
   taskProjectName?: string;
+  taskAssigneeId?: string;
+  initialInputTemplate?: string;
   deliveryNote: string;
   missPolicy: ScheduleMissPolicy;
-  lastRunStatus: "ok" | "missed_sleep" | "paused" | "never";
+  lastRunStatus: "ok" | "missed_sleep" | "paused" | "never" | "failed";
   lastRunLabel: string;
+  missedCount?: number;
   createdBy: "manual" | "chat";
   updatedAt: number;
 }

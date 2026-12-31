@@ -386,6 +386,58 @@ async fn route_http_request(
         };
     }
 
+    // 2b. External event inbound webhook ingress (`P5` / `Slice 2D-1`):
+    //     Authenticated strictly by per-source HMAC-SHA256 / platform signature BEFORE payload parse!
+    if req.method == "POST" && path.starts_with("/api/events/inbound/") {
+        const MAX_EVENT_BODY_BYTES: usize = 1024 * 1024;
+        if req.body.len() > MAX_EVENT_BODY_BYTES {
+            return app_error_resp(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                &AppError::with_detail(
+                    "event.payload_too_large",
+                    "Inbound event payload exceeded 1 MiB safety limit",
+                ),
+            );
+        }
+        let source_id = percent_decode(path.trim_start_matches("/api/events/inbound/"));
+        if source_id.trim().is_empty() || source_id.contains('/') {
+            return app_error_resp(
+                StatusCode::BAD_REQUEST,
+                &AppError::validation("event.invalid_source_id"),
+            );
+        }
+        let gw = state.services.events.clone();
+        let headers = req.headers.clone();
+        let body = req.body.clone();
+        return match gw
+            .ingest_raw_http_event_async(&source_id, &headers, &body, None)
+            .await
+        {
+            Ok(outcome) => {
+                if let Some(challenge) = outcome.challenge {
+                    json_resp(StatusCode::OK, &json!({ "challenge": challenge }))
+                } else if outcome.rate_limited {
+                    json_resp(StatusCode::TOO_MANY_REQUESTS, &outcome)
+                } else {
+                    json_resp(StatusCode::OK, &outcome)
+                }
+            }
+            Err(err) => {
+                let status = match err.code.as_str() {
+                    "event.invalid_signature" | "event.signature_expired" => {
+                        StatusCode::UNAUTHORIZED
+                    }
+                    "event.source_disabled"
+                    | "event.space_deleted"
+                    | "event.source_secret_unconfigured" => StatusCode::FORBIDDEN,
+                    "event.source_not_found" | "not_found" => StatusCode::NOT_FOUND,
+                    _ => StatusCode::BAD_REQUEST,
+                };
+                app_error_resp(status, &err)
+            }
+        };
+    }
+
     // 3. Authenticated short-lived WebSocket ticket (paired remote device OR local desktop session)
     if req.method == "POST" && path == "/api/auth/ws-ticket" {
         let (device, _is_local_admin) = match state

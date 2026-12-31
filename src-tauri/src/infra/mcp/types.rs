@@ -142,6 +142,10 @@ pub struct McpTurnScope {
     pub allow_learnings: bool,
     pub allow_project_docs: bool,
     pub allow_room_docs: bool,
+    /// Optional explicit permission gate for mutating schedule rules via MCP (`A51`).
+    /// When `Some(false)` (or during read-only doc turns without room/workbench), schedule
+    /// creation/mutation tools are hidden from `tools/list` and rejected on direct call.
+    pub allow_schedule_mutations: Option<bool>,
     /// True inside an active Role Huddle: enables pass-by-reference huddle-local working docs
     /// (`write_room_doc` strictly scoped to the huddle's own `room_id`, while parent main-group
     /// docs remain strictly read-only and gated by `huddle_allowed_room_doc_ids`).

@@ -258,6 +258,8 @@ fn sample_follow_or_archive_workflow(mode: &str, follow_rule: &str) -> WorkflowD
         harness_config: None,
         recovery_policy: None,
         invocation_restriction: None,
+        account_bindings: Default::default(),
+        source_template_id: None,
         steps: vec![
             tool_step("intake", "读取工单材料"),
             WorkflowStep {
@@ -1281,6 +1283,8 @@ async fn a07_a08_a23_a24_a25_nested_failure_preview_isolation_and_missing_output
         harness_config: None,
         recovery_policy: None,
         invocation_restriction: None,
+        account_bindings: Default::default(),
+        source_template_id: None,
         steps: vec![
             tool_step("start_step", "初始化"),
             WorkflowStep {
@@ -1487,6 +1491,8 @@ async fn a07_a08_a23_a24_a25_nested_failure_preview_isolation_and_missing_output
         harness_config: None,
         recovery_policy: None,
         invocation_restriction: None,
+        account_bindings: Default::default(),
+        source_template_id: None,
         steps: vec![
             WorkflowStep {
                 id: "par_gate".to_string(),
@@ -1705,6 +1711,8 @@ async fn a103_a104_a105_human_gate_cannot_be_bypassed_claim_once_and_reopen_inva
         harness_config: None,
         recovery_policy: None,
         invocation_restriction: None,
+        account_bindings: Default::default(),
+        source_template_id: None,
         steps: vec![
             tool_step("draft_step", "生成对外文案"),
             confirm_step("human_gate", "我来确认发送"),

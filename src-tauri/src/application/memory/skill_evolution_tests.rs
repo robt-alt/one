@@ -616,6 +616,8 @@ fn a187_upgrade_draft_diff_preview_consumers_and_optimistic_version_conflict_gua
         harness_config: None,
         recovery_policy: None,
         invocation_restriction: None,
+        account_bindings: Default::default(),
+        source_template_id: None,
         steps: vec![WorkflowStep {
             id: "s1".to_string(),
             kind: "agent".to_string(),

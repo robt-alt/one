@@ -245,7 +245,8 @@
     },
     "kind": {
       "workflow": "Workflow",
-      "chief_instruction": "Chief Directive",
+      "agent_instruction": "Agent Directive",
+      "chief_instruction": "Agent Directive",
       "create_task": "Create Task"
     },
     "testRun": "Run Now",
@@ -270,10 +271,14 @@
       "whatLabel": "Action",
       "actionTabs": {
         "workflow": "Run Workflow",
-        "chief_instruction": "Chief Directive",
+        "agent_instruction": "Agent Directive",
+        "chief_instruction": "Agent Directive",
         "create_task": "Create Task"
       },
-      "instructionPlaceholder": "Describe what the Chief should do on schedule…",
+      "agentSelectPlaceholder": "Select a member in this space…",
+      "agentRebindHint": "Previous target member is unavailable — please re-select an Agent",
+      "projectSelectPlaceholder": "Select a project in this space…",
+      "instructionPlaceholder": "Describe what this member should do on schedule…",
       "taskTitlePlaceholder": "Task title to create…",
       "taskProjectPlaceholder": "Target project",
       "deliveryLabel": "Delivery",

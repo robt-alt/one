@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
+use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Map, Value};
 
 use crate::execution::ports::{
@@ -147,16 +148,40 @@ impl NodeExecutor for ToolNodeExecutor {
                 ));
             }
 
-            // 3. Real plugin capability invocation via decoupled `PluginGateway` with per-attempt
-            //    idempotency key, D32 run-scoped temporary plugin override resolution (with live
-            //    authorization re-check), request-scoped cancellation, and write `OutcomeUnknown` safety (`A04`/`A06`/`A79`–`A81`).
+            // 3. Determine execution context (`source_kind == "workflow"` vs `"work"`) for A43 / A108
+            //    `workflow_only` enforcement and A101 / A275 per-workflow account binding verification!
+            let (source_kind, source_id): (String, String) = self
+                .plugins
+                .db()
+                .read_snapshot({
+                    let sp = ctx.space_id.clone();
+                    let rid = ctx.key.run_id.clone();
+                    move |conn| {
+                        conn.query_row(
+                            "SELECT source_kind, source_id FROM execution_runs
+                             WHERE space_id = ?1 AND run_id = ?2",
+                            params![sp, rid],
+                            |r| Ok((r.get(0)?, r.get(1)?)),
+                        )
+                        .optional()
+                        .map(|opt| opt.unwrap_or_else(|| ("workflow".to_string(), String::new())))
+                        .map_err(AppError::from)
+                    }
+                })?;
+            let workflow_context = source_kind == "workflow";
+            let caller_agent_id = if workflow_context {
+                "workflow_engine"
+            } else {
+                "work_plan_agent"
+            };
+
             let effective_cap_id = match crate::workflows::control::resolve_authorized_temp_plugin_override(
                 self.plugins.db(),
                 &self.plugins,
                 &ctx.space_id,
                 &ctx.key.run_id,
                 &ctx.key.node_id,
-                "workflow_engine",
+                caller_agent_id,
             ) {
                 Ok(Some(ovr)) => ovr.replacement_capability_id,
                 Ok(None) => cap_id.to_string(),
@@ -173,7 +198,58 @@ impl NodeExecutor for ToolNodeExecutor {
                     }));
                 }
             };
-            let args = Self::build_tool_arguments(&ctx, &spec.operation);
+
+            // A101 / A275: Verify per-workflow account binding when the target plugin requires one!
+            let bound_account_profile: Option<String> = if workflow_context && !source_id.is_empty() {
+                let plugin_prefix = effective_cap_id
+                    .split_once(':')
+                    .map(|(p, _)| p.to_string())
+                    .unwrap_or_default();
+                self.plugins
+                    .db()
+                    .read_snapshot({
+                        let sp = ctx.space_id.clone();
+                        let wf_id = source_id.clone();
+                        move |conn| {
+                            Ok(crate::workflows::store::get_workflow_in_tx(conn, &sp, &wf_id)?
+                                .and_then(|wf| wf.account_bindings.get(&plugin_prefix).cloned()))
+                        }
+                    })?
+            } else {
+                None
+            };
+            let resolved_account_meta = match self.plugins.verify_account_binding_for_capability(
+                &ctx.space_id,
+                &effective_cap_id,
+                bound_account_profile.as_deref(),
+            ) {
+                Ok(meta) => meta,
+                Err(err) => {
+                    let code = if err.code.contains(':') {
+                        err.code.split(':').next().unwrap_or(&err.code).to_string()
+                    } else {
+                        err.code.clone()
+                    };
+                    let detail = if err.detail.is_empty() {
+                        err.code
+                    } else {
+                        err.detail
+                    };
+                    return Ok(NodeOutcome::Failed(Failure {
+                        v: V1,
+                        code,
+                        detail: Some(detail),
+                        evidence_ids: Vec::new(),
+                    }));
+                }
+            };
+
+            let mut args = Self::build_tool_arguments(&ctx, &spec.operation);
+            if let Some(acct_meta) = resolved_account_meta {
+                if let Some(obj) = args.as_object_mut() {
+                    obj.insert("_account_binding".to_string(), acct_meta);
+                }
+            }
             let cancel_token = tokio_util::sync::CancellationToken::new();
             let bridge_token = cancel_token.clone();
             let mut watch_rx = ctx.cancelled.clone();
@@ -195,14 +271,15 @@ impl NodeExecutor for ToolNodeExecutor {
             );
             let invoke_res = self
                 .plugins
-                .invoke_via_gateway_async(
+                .invoke_via_gateway_with_context(
                     Some(&ctx.space_id),
-                    "workflow_engine",
+                    caller_agent_id,
                     &effective_cap_id,
                     args,
                     Some(&idem_key),
                     Some(Duration::from_secs(300)),
                     Some(cancel_token),
+                    workflow_context,
                 )
                 .await;
             cancel_bridge.abort();

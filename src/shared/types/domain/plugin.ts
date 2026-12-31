@@ -260,3 +260,163 @@ export type GatewayInvocationResponse =
       operation_id: string;
       capability_id: string;
     };
+
+// Wave 2D — Slice 2D-3 & 2D-4: D26 Dependency Resolution, D27 Safe Upgrade & Marketplace Index
+export interface ResolvedDependencyNode {
+  pluginId: string;
+  version: string;
+  sourceKind: string;
+  sourceRef: string;
+  action: "reuse_installed" | "install_new" | "install_root" | string;
+  requiredBy: string[];
+  tracePaths: string[][];
+  versionReqs: string[];
+  requiredCapabilities: string[];
+}
+
+export interface MissingDependencyDetail {
+  pluginId: string;
+  versionReqs: string[];
+  requiredCapabilities: string[];
+  requiredBy: string[];
+  tracePaths: string[][];
+  hint: string;
+}
+
+export interface ExistingDependentConstraint {
+  parentPluginId: string;
+  parentVersion: string;
+  versionReq: string;
+}
+
+export interface ConflictResolutionOption {
+  strategy: "use_compatible_incoming_version" | "coordinated_upgrade" | string;
+  summary: string;
+  targetVersions: Record<string, string>;
+}
+
+export interface VersionConflictDetail {
+  depPluginId: string;
+  installedVersion: string;
+  existingDependents: ExistingDependentConstraint[];
+  incomingVersionReqs: string[];
+  incomingRequiredBy: string[];
+  missingCapabilities: string[];
+  compatibleOptions: ConflictResolutionOption[];
+  reason: string;
+}
+
+export interface DependencyResolutionPlan {
+  rootPluginId: string;
+  rootVersion: string;
+  rootSourceKind: string;
+  bundledSkills: string[];
+  bundledWorkflows: string[];
+  reusedInstalled: ResolvedDependencyNode[];
+  toInstall: ResolvedDependencyNode[];
+  missing: MissingDependencyDetail[];
+  cycles: string[][];
+  conflicts: VersionConflictDetail[];
+  canInstall: boolean;
+}
+
+export interface InstallWithDepsResult {
+  rootPluginId: string;
+  rootVersion: string;
+  rootSourceKind: string;
+  installedPlugins: string[];
+  reusedPlugins: string[];
+  dependencyRefsWritten: number;
+  externalExecutionsTriggered: number;
+}
+
+export interface UninstallPluginResult {
+  pluginId: string;
+  uninstalled: boolean;
+  blockedByDependents: string[];
+  blockedByWorkflows: string[];
+  activeRunIds: string[];
+  preservedSharedDependencies: string[];
+  cleanableOrphanDependencies: string[];
+  removedOrphanDependencies: string[];
+}
+
+export interface AffectedWorkflowNode {
+  spaceId: string;
+  workflowId: string;
+  workflowName: string;
+  stepIds: string[];
+}
+
+export interface BreakingFieldImpact {
+  spaceId: string;
+  workflowId: string;
+  workflowName: string;
+  producerStepId: string;
+  consumerStepId: string;
+  removedField: string;
+  detail: string;
+}
+
+export interface PluginUpgradeImpactReport {
+  pluginId: string;
+  currentVersion: string;
+  candidateVersion: string;
+  changelog?: string | null;
+  addedCapabilities: string[];
+  removedCapabilities: string[];
+  newHighRiskPermissions: string[];
+  removedOutputFields: string[];
+  affectedWorkflows: AffectedWorkflowNode[];
+  breakingFieldImpacts: BreakingFieldImpact[];
+  activeRunIds: string[];
+  dependentPluginsIncompatible: ExistingDependentConstraint[];
+  canSwitchImmediately: boolean;
+}
+
+export interface UpgradeExecutionResult {
+  status:
+    | "switched"
+    | "staged_pending_active_runs"
+    | "blocked_breaking_impact"
+    | "rolled_back"
+    | string;
+  switchedVersions: Record<string, string>;
+  activeRunIds: string[];
+  breakingFieldImpacts: BreakingFieldImpact[];
+  detail: string;
+}
+
+export interface MarketplaceCatalogItemView {
+  pluginId: string;
+  latestVersion: string;
+  name: string;
+  description: string;
+  kind: "plugin" | "skill" | "workflow" | "composite" | string;
+  scene: string;
+  glyph: string;
+  tagKey: string;
+  tagGreen: boolean;
+  metaSummary: string;
+  publisher: string;
+  categories: string[];
+  changelog?: string | null;
+  dependencyIds: string[];
+  capabilityCount: number;
+  skillCount: number;
+  workflowCount: number;
+  installed: boolean;
+  enabledInSpace: boolean;
+  installedVersion?: string | null;
+  hasUpdate: boolean;
+  hasRollbackSnapshot: boolean;
+}
+
+export interface MarketplaceCatalogView {
+  sourceUrl: string;
+  syncStatus: "synced" | "offline_cache" | "builtin_seed" | string;
+  fetchedAt: number;
+  offlineNotice?: string | null;
+  items: MarketplaceCatalogItemView[];
+  availableUpdateCount: number;
+}

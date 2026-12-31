@@ -233,6 +233,8 @@ fn base_wf(id: &str, steps: Vec<WorkflowStep>) -> WorkflowDefinition {
         harness_config: None,
         recovery_policy: None,
         invocation_restriction: None,
+        account_bindings: Default::default(),
+        source_template_id: None,
         steps,
         last_run_summary: None,
         last_run_tone: None,

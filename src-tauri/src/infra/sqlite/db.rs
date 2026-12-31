@@ -278,9 +278,13 @@ impl Database {
             migration_p0::apply_p0_schema(&guard)?;
             crate::plugins::apply_p1_plugin_schema(&guard)?;
             crate::plugins::apply_p2_plugin_gateway_schema(&guard)?;
+            crate::plugins::apply_p5_plugin_dependencies_schema(&guard)?;
+            crate::plugins::apply_p5_marketplace_schema(&guard)?;
             crate::application::memory::apply_p1_skill_evolution_schema(&guard)?;
             crate::workflows::apply_p3_workflow_schema(&guard)?;
+            crate::workflows::apply_p4_workflow_evolution_schema(&guard)?;
             crate::triggers::apply_p4_trigger_schema(&guard)?;
+            crate::triggers::apply_p5_external_events_schema(&guard)?;
         }
         Ok(db)
     }
@@ -1874,9 +1878,13 @@ impl Database {
         migration_p0::apply_p0_schema(&conn)?;
         crate::plugins::apply_p1_plugin_schema(&conn)?;
         crate::plugins::apply_p2_plugin_gateway_schema(&conn)?;
+        crate::plugins::apply_p5_plugin_dependencies_schema(&conn)?;
+        crate::plugins::apply_p5_marketplace_schema(&conn)?;
         crate::application::memory::apply_p1_skill_evolution_schema(&conn)?;
         crate::workflows::apply_p3_workflow_schema(&conn)?;
+        crate::workflows::apply_p4_workflow_evolution_schema(&conn)?;
         crate::triggers::apply_p4_trigger_schema(&conn)?;
+        crate::triggers::apply_p5_external_events_schema(&conn)?;
 
         Ok(())
     }

@@ -57,6 +57,20 @@ impl WorkflowPlatformToolGroup {
             trimmed
         }
     }
+
+    /// A51: Schedule mutations are forbidden when explicitly denied (`allow_schedule_mutations == Some(false)`)
+    /// OR during read-only doc-query turns (scheduled agent with `allow_project_docs` only, no room/workbench).
+    fn allows_schedule_mutations(scope: &McpTurnScope) -> bool {
+        match scope.allow_schedule_mutations {
+            Some(explicit) => explicit,
+            None => {
+                let is_readonly_doc_turn = scope.allow_project_docs
+                    && scope.room_id.trim().is_empty()
+                    && !scope.allow_workbench;
+                !is_readonly_doc_turn
+            }
+        }
+    }
 }
 
 impl PlatformToolGroup for WorkflowPlatformToolGroup {
@@ -176,9 +190,24 @@ impl PlatformToolGroup for WorkflowPlatformToolGroup {
                 annotations: McpToolAnnotations::PLATFORM_ACTION,
             },
             McpToolSpec {
+                name: Cow::Borrowed("one_list_schedules"),
+                description: Cow::Borrowed(
+                    "List local recurring schedules in the current One space with timezone, target, and recent status.",
+                ),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": false
+                }),
+                annotations: McpToolAnnotations::READ_ONLY,
+            },
+        ];
+
+        if Self::allows_schedule_mutations(scope) {
+            tools.push(McpToolSpec {
                 name: Cow::Borrowed("one_create_schedule"),
                 description: Cow::Borrowed(
-                    "Create a local recurring cron schedule in One (daily, weekdays, weekly, monthly) bound to a workflow or instruction.",
+                    "Create a local recurring schedule in One (daily, weekdays, weekly, monthly) for workflow, agent_instruction, or create_task with D22 confirmation/clarification guardrails and request_id idempotency.",
                 ),
                 input_schema: json!({
                     "type": "object",
@@ -191,6 +220,10 @@ impl PlatformToolGroup for WorkflowPlatformToolGroup {
                             "type": "string",
                             "description": "24-hour local HH:mm time (e.g. '09:00', '17:30')."
                         },
+                        "timezone": {
+                            "type": "string",
+                            "description": "IANA timezone (e.g. 'Asia/Shanghai') or 'local'."
+                        },
                         "weekdays": {
                             "type": "array",
                             "items": { "type": "integer" },
@@ -202,29 +235,68 @@ impl PlatformToolGroup for WorkflowPlatformToolGroup {
                         },
                         "action_kind": {
                             "type": "string",
-                            "enum": ["workflow", "chief_instruction", "create_task"]
+                            "enum": ["workflow", "agent_instruction", "chief_instruction", "create_task"]
                         },
                         "workflow_id": { "type": "string" },
+                        "agent_id": { "type": "string" },
                         "instruction_text": { "type": "string" },
                         "task_title": { "type": "string" },
+                        "task_project_id": { "type": "string" },
+                        "task_project_name": { "type": "string" },
+                        "task_assignee_id": { "type": "string" },
+                        "initial_input_template": { "type": "string" },
+                        "delivery_note": { "type": "string" },
                         "miss_policy": {
                             "type": "string",
                             "enum": ["skip_and_notify", "catch_up_once"]
+                        },
+                        "request_id": {
+                            "type": "string",
+                            "description": "Optional idempotency key so retries create at most one rule."
+                        },
+                        "intent_source": {
+                            "type": "string",
+                            "enum": ["explicit_user_request", "ai_suggestion"]
+                        },
+                        "user_confirmed": {
+                            "type": "boolean",
+                            "description": "Must be true when intent_source is ai_suggestion."
                         }
                     },
-                    "required": ["cycle", "time", "action_kind"],
                     "additionalProperties": false
                 }),
                 annotations: McpToolAnnotations::PLATFORM_ACTION,
-            },
-        ];
+            });
+            tools.push(McpToolSpec {
+                name: Cow::Borrowed("one_toggle_schedule"),
+                description: Cow::Borrowed(
+                    "Enable or pause an existing local schedule rule in the current One space.",
+                ),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "schedule_id": { "type": "string" },
+                        "enabled": { "type": "boolean" }
+                    },
+                    "required": ["schedule_id", "enabled"],
+                    "additionalProperties": false
+                }),
+                annotations: McpToolAnnotations::PLATFORM_ACTION,
+            });
+        }
 
         // D11: Dynamically register every published, unrestricted, chat-callable workflow in `space_id`
         // as an independent MCP tool using `Cow::Owned`!
         if let Ok(list) = self.workflows.list_workflows(Some(space_id)) {
             for wf in list {
                 let is_ready = wf.lifecycle.as_deref() == Some("ready");
-                if !is_ready || !wf.chat_callable || wf.invocation_restriction.is_some() {
+                if !is_ready
+                    || !wf.chat_callable
+                    || wf.invocation_restriction.is_some()
+                    || !self
+                        .workflows
+                        .is_workflow_directly_callable(space_id, &scope.agent_id, &wf.id)
+                {
                     continue;
                 }
                 let tool_name = dynamic_workflow_tool_name(&wf.id);
@@ -289,7 +361,15 @@ impl PlatformToolGroup for WorkflowPlatformToolGroup {
                     .map(|list| {
                         let callable: Vec<_> = list
                             .into_iter()
-                            .filter(|w| w.chat_callable && w.invocation_restriction.is_none())
+                            .filter(|w| {
+                                w.chat_callable
+                                    && w.invocation_restriction.is_none()
+                                    && self.workflows.is_workflow_directly_callable(
+                                        space_id,
+                                        &scope.agent_id,
+                                        &w.id,
+                                    )
+                            })
                             .map(|w| {
                                 json!({
                                     "id": w.id,
@@ -401,22 +481,99 @@ impl PlatformToolGroup for WorkflowPlatformToolGroup {
                 })();
                 Some(res)
             }
+            "one_list_schedules" => {
+                let res = self
+                    .triggers
+                    .list_schedules(Some(space_id))
+                    .map(|list| serde_json::to_string_pretty(&list).unwrap_or_else(|_| "[]".to_string()))
+                    .map_err(|e| e.to_string());
+                Some(res)
+            }
+            "one_toggle_schedule" => {
+                if !Self::allows_schedule_mutations(scope) {
+                    return Some(Err(
+                        "schedule.mutation_forbidden:This turn is not authorized to modify schedules".to_string(),
+                    ));
+                }
+                let schedule_id = args
+                    .get("schedule_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                let enabled = args
+                    .get("enabled")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let res = self
+                    .triggers
+                    .toggle_schedule(Some(space_id), schedule_id, enabled)
+                    .map(|rule| serde_json::to_string_pretty(&rule).unwrap_or_default())
+                    .map_err(|e| e.to_string());
+                Some(res)
+            }
             "one_create_schedule" => {
-                let cycle = args
+                if !Self::allows_schedule_mutations(scope) {
+                    return Some(Err(
+                        "schedule.mutation_forbidden:This turn is not authorized to create schedules".to_string(),
+                    ));
+                }
+                // A53 / D22: AI suggestions MUST NOT create a schedule before explicit user confirmation!
+                let intent_source = args
+                    .get("intent_source")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("explicit_user_request");
+                let user_confirmed = args
+                    .get("user_confirmed")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                if intent_source == "ai_suggestion" && !user_confirmed {
+                    return Some(Ok(serde_json::to_string_pretty(&json!({
+                        "status": "requires_user_confirmation",
+                        "created": false,
+                        "message": "AI 主动建议的定时规则需先经用户明确确认后才可创建"
+                    }))
+                    .unwrap_or_default()));
+                }
+
+                // A53: Missing required frequency (`cycle`), time (`time`), or target asks ONLY for missing fields!
+                let cycle_opt = args
                     .get("cycle")
                     .and_then(|v| v.as_str())
-                    .unwrap_or("daily")
-                    .to_string();
-                let time = args
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let time_opt = args
                     .get("time")
                     .and_then(|v| v.as_str())
-                    .unwrap_or("09:00")
-                    .to_string();
-                let action_kind = args
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let action_kind_opt = args
                     .get("action_kind")
                     .and_then(|v| v.as_str())
-                    .unwrap_or("chief_instruction")
-                    .to_string();
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let mut missing_fields = Vec::new();
+                if cycle_opt.is_none() {
+                    missing_fields.push("cycle");
+                }
+                if time_opt.is_none() {
+                    missing_fields.push("time");
+                }
+                if action_kind_opt.is_none() {
+                    missing_fields.push("action_kind");
+                }
+                if !missing_fields.is_empty() {
+                    return Some(Ok(serde_json::to_string_pretty(&json!({
+                        "status": "needs_clarification",
+                        "created": false,
+                        "missing_fields": missing_fields,
+                        "message": format!("请补充缺失项后立即创建：{}", missing_fields.join("、"))
+                    }))
+                    .unwrap_or_default()));
+                }
+
+                let cycle = cycle_opt.unwrap_or("daily").to_string();
+                let time = time_opt.unwrap_or("09:00").to_string();
+                let action_kind = action_kind_opt.unwrap_or("agent_instruction").to_string();
                 let weekdays = args
                     .get("weekdays")
                     .and_then(|v| v.as_array())
@@ -435,20 +592,42 @@ impl PlatformToolGroup for WorkflowPlatformToolGroup {
                     .and_then(|v| v.as_str())
                     .unwrap_or("skip_and_notify")
                     .to_string();
+                let delivery_note = args
+                    .get("delivery_note")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| {
+                        if !scope.room_id.trim().is_empty() {
+                            format!("回传对话 {}", scope.room_id)
+                        } else {
+                            "由对话创建 · 到点自动执行".to_string()
+                        }
+                    });
                 let input = SaveScheduleRuleInput {
                     id: None,
                     space_id: Some(space_id.to_string()),
-                    enabled: true,
+                    enabled: Some(true),
                     cycle,
                     weekdays,
                     day_of_month,
                     time,
+                    timezone: args
+                        .get("timezone")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string()),
                     action_kind,
                     workflow_id: args
                         .get("workflow_id")
                         .and_then(|v| v.as_str())
                         .map(|s| s.to_string()),
                     workflow_name: None,
+                    agent_id: args
+                        .get("agent_id")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string()),
+                    agent_name: None,
                     instruction_text: args
                         .get("instruction_text")
                         .and_then(|v| v.as_str())
@@ -457,15 +636,41 @@ impl PlatformToolGroup for WorkflowPlatformToolGroup {
                         .get("task_title")
                         .and_then(|v| v.as_str())
                         .map(|s| s.to_string()),
-                    task_project_name: None,
-                    delivery_note: "由对话创建 · 到点自动执行".to_string(),
+                    task_project_id: args
+                        .get("task_project_id")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string()),
+                    task_project_name: args
+                        .get("task_project_name")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string()),
+                    task_assignee_id: args
+                        .get("task_assignee_id")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string()),
+                    initial_input_template: args
+                        .get("initial_input_template")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string()),
+                    delivery_note,
                     miss_policy,
                     created_by: Some("chat".to_string()),
+                    request_id: args
+                        .get("request_id")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string()),
                 };
                 let res = self
                     .triggers
                     .save_schedule(input)
-                    .map(|rule| serde_json::to_string_pretty(&rule).unwrap_or_default())
+                    .map(|rule| {
+                        serde_json::to_string_pretty(&json!({
+                            "status": "created",
+                            "created": true,
+                            "schedule": rule,
+                        }))
+                        .unwrap_or_default()
+                    })
                     .map_err(|e| e.to_string());
                 Some(res)
             }

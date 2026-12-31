@@ -171,6 +171,10 @@ impl CoreRuntimeBuilder {
     /// 4. Start HTTP/WS gateway and Protected Local Channel inside unified `TaskTracker`.
     /// 5. Publish `core.json` (without raw secrets) and launch tracked background schedulers.
     pub async fn start(cfg: CoreRuntimeConfig) -> AppResult<CoreRuntime> {
+        Box::pin(Self::start_inner(cfg)).await
+    }
+
+    async fn start_inner(cfg: CoreRuntimeConfig) -> AppResult<CoreRuntime> {
         let paths = AppPaths::from_data_dir(cfg.data_dir.clone());
         paths.ensure_dirs()?;
 
@@ -381,6 +385,10 @@ impl CoreRuntime {
     /// and service handle, then assert `Database::try_close()` returns `Ok(())` before releasing
     /// `one.lock` (`T-P0-05` / `N-P1-01`).
     pub async fn shutdown(self) -> AppResult<()> {
+        Box::pin(self.shutdown_inner()).await
+    }
+
+    async fn shutdown_inner(self) -> AppResult<()> {
         let CoreRuntime {
             boot_instance,
             db,

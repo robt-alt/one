@@ -30,6 +30,7 @@ fn stdio_manifest(
         name: format!("Test MCP {plugin_id}"),
         description: "Test managed stdio MCP server".to_string(),
         categories: vec!["testing".to_string()],
+        dependencies: vec![],
         contributes: PluginContributes {
             skills: vec![],
             mcp_runtime: Some(LocalMcpRuntimeSpec {
@@ -584,6 +585,7 @@ while True:
         name: "User Blender Bridge".to_string(),
         description: "Attached to user-launched external app".to_string(),
         categories: vec!["3d".to_string()],
+        dependencies: vec![],
         contributes: PluginContributes {
             skills: vec![],
             mcp_runtime: Some(LocalMcpRuntimeSpec {

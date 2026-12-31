@@ -5,10 +5,12 @@ use tauri::State;
 use crate::application::AppServices;
 use crate::ipc::run_blocking;
 use crate::plugins::{
-    AgentDiscoveryScope, AgentPluginGrantRow, GatewayInvocationResponse, GatewayInvokeRequest,
-    ImportLocalMcpInput, InstalledPluginView, IntentDiscoveryOptions, IntentDiscoveryResult,
-    PluginConnectionDiagnostic, PluginOperationRecord, PluginRuntimeStatus,
-    SetAgentDiscoveryScopeInput,
+    AgentDiscoveryScope, AgentPluginGrantRow, DependencyResolutionPlan, GatewayInvocationResponse,
+    GatewayInvokeRequest, ImportLocalMcpInput, InstallWithDepsResult, InstalledPluginView,
+    IntentDiscoveryOptions, IntentDiscoveryResult, MarketplaceCatalogView, PackageCatalogEntry,
+    PluginConnectionDiagnostic, PluginOperationRecord, PluginRecord, PluginRuntimeStatus,
+    PluginUpgradeImpactReport, SetAgentDiscoveryScopeInput, UninstallPluginResult,
+    UpgradeExecutionResult,
 };
 use crate::shared::error::AppResult;
 
@@ -242,4 +244,180 @@ pub async fn cmd_get_space_grant_revision(
 ) -> AppResult<i64> {
     let svc = state.plugins.clone();
     run_blocking(move || svc.get_space_grant_revision(space_id.as_deref())).await
+}
+
+#[tauri::command]
+pub async fn cmd_resolve_plugin_install_plan(
+    state: State<'_, AppServices>,
+    root: PackageCatalogEntry,
+    catalog: Vec<PackageCatalogEntry>,
+    extra_local_packages: Option<Vec<PackageCatalogEntry>>,
+) -> AppResult<DependencyResolutionPlan> {
+    let svc = state.plugins.clone();
+    let extras = extra_local_packages.unwrap_or_default();
+    run_blocking(move || svc.resolve_plugin_install_plan(&root, &catalog, &extras)).await
+}
+
+#[tauri::command]
+pub async fn cmd_install_plugin_with_dependencies(
+    state: State<'_, AppServices>,
+    space_id: Option<String>,
+    root: PackageCatalogEntry,
+    catalog: Vec<PackageCatalogEntry>,
+    extra_local_packages: Option<Vec<PackageCatalogEntry>>,
+    enable_in_space: Option<bool>,
+) -> AppResult<InstallWithDepsResult> {
+    let svc = state.plugins.clone();
+    let extras = extra_local_packages.unwrap_or_default();
+    let enable = enable_in_space.unwrap_or(true);
+    run_blocking(move || {
+        svc.install_plugin_with_dependencies(space_id.as_deref(), &root, &catalog, &extras, enable)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn cmd_uninstall_plugin_safe(
+    state: State<'_, AppServices>,
+    plugin_id: String,
+    remove_unused_auto_deps: Option<bool>,
+) -> AppResult<UninstallPluginResult> {
+    let svc = state.plugins.clone();
+    let clean = remove_unused_auto_deps.unwrap_or(false);
+    run_blocking(move || svc.uninstall_plugin_safe(&plugin_id, clean)).await
+}
+
+#[tauri::command]
+pub async fn cmd_inspect_plugin_upgrade(
+    state: State<'_, AppServices>,
+    candidate: PackageCatalogEntry,
+) -> AppResult<PluginUpgradeImpactReport> {
+    let svc = state.plugins.clone();
+    run_blocking(move || svc.inspect_plugin_upgrade(&candidate)).await
+}
+
+#[tauri::command]
+pub async fn cmd_apply_coordinated_plugin_upgrade(
+    state: State<'_, AppServices>,
+    space_id: Option<String>,
+    candidates: Vec<PackageCatalogEntry>,
+    allow_breaking_override: Option<bool>,
+) -> AppResult<UpgradeExecutionResult> {
+    let svc = state.plugins.clone();
+    let ovr = allow_breaking_override.unwrap_or(false);
+    run_blocking(move || {
+        svc.apply_coordinated_plugin_upgrade(space_id.as_deref(), &candidates, ovr)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn cmd_finalize_staged_plugin_upgrades(
+    state: State<'_, AppServices>,
+) -> AppResult<Vec<UpgradeExecutionResult>> {
+    let svc = state.plugins.clone();
+    run_blocking(move || svc.finalize_staged_plugin_upgrades()).await
+}
+
+#[tauri::command]
+pub async fn cmd_rollback_plugin_upgrade(
+    state: State<'_, AppServices>,
+    plugin_id: String,
+) -> AppResult<PluginRecord> {
+    let svc = state.plugins.clone();
+    run_blocking(move || svc.rollback_plugin_upgrade(&plugin_id)).await
+}
+
+#[tauri::command]
+pub async fn cmd_list_marketplace_catalog(
+    state: State<'_, AppServices>,
+    space_id: Option<String>,
+    index_url: Option<String>,
+) -> AppResult<MarketplaceCatalogView> {
+    let svc = state.plugins.clone();
+    run_blocking(move || svc.list_marketplace_catalog(space_id.as_deref(), index_url.as_deref()))
+        .await
+}
+
+#[tauri::command]
+pub async fn cmd_sync_marketplace_index(
+    state: State<'_, AppServices>,
+    space_id: Option<String>,
+    index_url: Option<String>,
+) -> AppResult<MarketplaceCatalogView> {
+    state
+        .plugins
+        .sync_marketplace_index(space_id.as_deref(), index_url.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub async fn cmd_preview_marketplace_install(
+    state: State<'_, AppServices>,
+    plugin_id: String,
+    version: Option<String>,
+    index_url: Option<String>,
+) -> AppResult<DependencyResolutionPlan> {
+    let svc = state.plugins.clone();
+    run_blocking(move || {
+        svc.preview_marketplace_install(&plugin_id, version.as_deref(), index_url.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn cmd_install_from_marketplace(
+    state: State<'_, AppServices>,
+    space_id: Option<String>,
+    plugin_id: String,
+    version: Option<String>,
+    index_url: Option<String>,
+) -> AppResult<InstallWithDepsResult> {
+    let svc = state.plugins.clone();
+    run_blocking(move || {
+        svc.install_from_marketplace(
+            space_id.as_deref(),
+            &plugin_id,
+            version.as_deref(),
+            index_url.as_deref(),
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn cmd_inspect_marketplace_upgrade(
+    state: State<'_, AppServices>,
+    plugin_id: String,
+    version: Option<String>,
+    index_url: Option<String>,
+) -> AppResult<PluginUpgradeImpactReport> {
+    let svc = state.plugins.clone();
+    run_blocking(move || {
+        svc.inspect_marketplace_upgrade(&plugin_id, version.as_deref(), index_url.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn cmd_upgrade_from_marketplace(
+    state: State<'_, AppServices>,
+    space_id: Option<String>,
+    plugin_id: String,
+    version: Option<String>,
+    index_url: Option<String>,
+    allow_breaking_override: Option<bool>,
+) -> AppResult<UpgradeExecutionResult> {
+    let svc = state.plugins.clone();
+    let ovr = allow_breaking_override.unwrap_or(false);
+    run_blocking(move || {
+        svc.upgrade_from_marketplace(
+            space_id.as_deref(),
+            &plugin_id,
+            version.as_deref(),
+            index_url.as_deref(),
+            ovr,
+        )
+    })
+    .await
 }

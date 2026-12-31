@@ -216,6 +216,8 @@ fn make_wf(space_id: &str, id: &str, name: &str, steps: Vec<WorkflowStep>) -> Wo
         harness_config: None,
         recovery_policy: None,
         invocation_restriction: None,
+        account_bindings: Default::default(),
+        source_template_id: None,
         steps,
         last_run_summary: None,
         last_run_tone: None,
