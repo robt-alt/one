@@ -363,6 +363,7 @@ fn agent_calibration_tracks_solo_misses_decays_on_approvals_and_promotes_to_pers
                 sandbox_mode: "safe".into(),
                 enabled_skills: vec![],
                 node_id: String::new(),
+                max_parallel_tasks: None,
             })
             .unwrap()
     };

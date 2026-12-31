@@ -68,16 +68,47 @@ pub fn import_from_legacy_dir(legacy_dir: &Path, paths: &AppPaths) -> AppResult<
 
     paths.ensure_dirs()?;
 
-    // Use SQLite online backup API so WAL state is cleanly consolidated into the destination file
-    // without locking or mutating the live source database.
+    // Stage the SQLite backup into an isolated candidate file first, run `PRAGMA integrity_check`
+    // on a fresh verification connection, and ONLY then atomically replace `paths.db_path`
+    // (never writes a partial backup over an active or destination database file).
+    let candidate_path = paths.db_path.with_extension(format!(
+        "sqlite3.import.{}.tmp",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&candidate_path);
     {
         let src_conn = rusqlite::Connection::open_with_flags(
             &src_db,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
-        let mut dst_conn = rusqlite::Connection::open(&paths.db_path)?;
+        let mut dst_conn = rusqlite::Connection::open(&candidate_path)?;
         let backup = rusqlite::backup::Backup::new(&src_conn, &mut dst_conn)?;
         backup.run_to_completion(100, std::time::Duration::from_millis(5), None)?;
+    }
+
+    // Verify candidate integrity before swapping into place.
+    {
+        let verify_conn = rusqlite::Connection::open_with_flags(
+            &candidate_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        let integrity: String =
+            verify_conn.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
+        if !integrity.eq_ignore_ascii_case("ok") {
+            let _ = std::fs::remove_file(&candidate_path);
+            return Err(AppError::with_detail(
+                "migration.integrity_check_failed",
+                format!("Imported database failed integrity_check: {integrity}"),
+            ));
+        }
+    }
+
+    // Remove stale WAL/SHM sidecars if replacing an existing DB file before atomic rename.
+    let _ = std::fs::remove_file(format!("{}-wal", paths.db_path.display()));
+    let _ = std::fs::remove_file(format!("{}-shm", paths.db_path.display()));
+    if let Err(err) = std::fs::rename(&candidate_path, &paths.db_path) {
+        let _ = std::fs::remove_file(&candidate_path);
+        return Err(err.into());
     }
 
     let mut copied_files = 1usize;

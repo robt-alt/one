@@ -289,6 +289,7 @@ fn detach_reapable_order_sessions_clears_unit_sids_and_protects_room_and_sibling
             sandbox_mode: "safe".to_string(),
             enabled_skills: Vec::new(),
             node_id: String::new(),
+            max_parallel_tasks: None,
         })
         .unwrap();
 
@@ -484,6 +485,7 @@ fn ephemeral_agent_stays_hidden_from_global_roster_until_promoted() {
             sandbox_mode: "safe".to_string(),
             enabled_skills: vec![],
             node_id: String::new(),
+            max_parallel_tasks: None,
         })
         .unwrap();
     assert_eq!(agent_repo.list().unwrap().len(), 1);
@@ -507,6 +509,7 @@ fn ephemeral_agent_stays_hidden_from_global_roster_until_promoted() {
                 sandbox_mode: "safe".to_string(),
                 enabled_skills: vec![],
                 node_id: String::new(),
+                max_parallel_tasks: None,
             },
         )
         .unwrap();
@@ -632,7 +635,8 @@ fn roster_builder_collects_full_specialty_and_delivered_subdirs_and_respects_squ
 
     let ws = svc
         .ws_repo
-        .create(
+        .create_in_space(
+            crate::domain::space::DEFAULT_SPACE_ID,
             &CreateWorkspaceInput {
                 name: "ERP".to_string(),
                 cwd: ws_root.to_string_lossy().to_string(),
@@ -662,6 +666,7 @@ fn roster_builder_collects_full_specialty_and_delivered_subdirs_and_respects_squ
             sandbox_mode: "safe".to_string(),
             enabled_skills: vec!["rust".to_string(), "oauth".to_string()],
             node_id: String::new(),
+            max_parallel_tasks: None,
         })
         .unwrap();
 
@@ -681,6 +686,7 @@ fn roster_builder_collects_full_specialty_and_delivered_subdirs_and_respects_squ
             sandbox_mode: "safe".to_string(),
             enabled_skills: vec!["sql".to_string()],
             node_id: "node_peer_2".to_string(),
+            max_parallel_tasks: None,
         })
         .unwrap();
 
@@ -701,6 +707,7 @@ fn roster_builder_collects_full_specialty_and_delivered_subdirs_and_respects_squ
             sandbox_mode: "safe".to_string(),
             enabled_skills: vec![],
             node_id: String::new(),
+            max_parallel_tasks: None,
         })
         .unwrap();
     let _ephemeral = svc
@@ -721,6 +728,7 @@ fn roster_builder_collects_full_specialty_and_delivered_subdirs_and_respects_squ
                 sandbox_mode: "safe".to_string(),
                 enabled_skills: vec![],
                 node_id: String::new(),
+                max_parallel_tasks: None,
             },
         )
         .unwrap();
@@ -877,6 +885,7 @@ fn strong_planner_excludes_local_small_models_and_prefers_planning_specialist() 
             sandbox_mode: "safe".to_string(),
             enabled_skills: vec![],
             node_id: String::new(),
+            max_parallel_tasks: None,
         })
         .unwrap();
     assert!(resolve_strong_planner_agent(&svc.agent_repo, &settings, &[]).is_err());
@@ -898,6 +907,7 @@ fn strong_planner_excludes_local_small_models_and_prefers_planning_specialist() 
             sandbox_mode: "safe".to_string(),
             enabled_skills: vec![],
             node_id: String::new(),
+            max_parallel_tasks: None,
         })
         .unwrap();
     let resolved_exec = resolve_strong_planner_agent(&svc.agent_repo, &settings, &[]).unwrap();
@@ -920,6 +930,7 @@ fn strong_planner_excludes_local_small_models_and_prefers_planning_specialist() 
             sandbox_mode: "safe".to_string(),
             enabled_skills: vec![],
             node_id: String::new(),
+            max_parallel_tasks: None,
         })
         .unwrap();
     let resolved_plan = resolve_strong_planner_agent(&svc.agent_repo, &settings, &[]).unwrap();
@@ -956,7 +967,8 @@ fn live_roster_aware_chief_planning_eval() {
 
     let ws = svc
         .ws_repo
-        .create(
+        .create_in_space(
+            crate::domain::space::DEFAULT_SPACE_ID,
             &CreateWorkspaceInput {
                 name: "ERP".to_string(),
                 cwd: ws_root.to_string_lossy().to_string(),
@@ -985,6 +997,7 @@ fn live_roster_aware_chief_planning_eval() {
             sandbox_mode: "safe".to_string(),
             enabled_skills: vec!["rust".to_string(), "oauth".to_string()],
             node_id: String::new(),
+            max_parallel_tasks: None,
         })
         .unwrap();
 
@@ -1004,6 +1017,7 @@ fn live_roster_aware_chief_planning_eval() {
             sandbox_mode: "safe".to_string(),
             enabled_skills: vec!["rust".to_string(), "sql".to_string()],
             node_id: String::new(),
+            max_parallel_tasks: None,
         })
         .unwrap();
 
@@ -1023,6 +1037,7 @@ fn live_roster_aware_chief_planning_eval() {
             sandbox_mode: "safe".to_string(),
             enabled_skills: vec![],
             node_id: String::new(),
+            max_parallel_tasks: None,
         })
         .unwrap();
 
@@ -1220,7 +1235,8 @@ fn materialize_plan_creates_dag_waves_spawns_templated_ephemeral_and_promotes_cl
     std::fs::create_dir_all(ws_root.join("services/catalog")).unwrap();
     let ws = svc
         .ws_repo
-        .create(
+        .create_in_space(
+            crate::domain::space::DEFAULT_SPACE_ID,
             &CreateWorkspaceInput {
                 name: "ERP".to_string(),
                 cwd: ws_root.to_string_lossy().to_string(),
@@ -1249,6 +1265,7 @@ fn materialize_plan_creates_dag_waves_spawns_templated_ephemeral_and_promotes_cl
             sandbox_mode: "safe".to_string(),
             enabled_skills: vec![],
             node_id: String::new(),
+            max_parallel_tasks: None,
         })
         .unwrap();
     let planner = svc
@@ -1267,6 +1284,7 @@ fn materialize_plan_creates_dag_waves_spawns_templated_ephemeral_and_promotes_cl
             sandbox_mode: "safe".to_string(),
             enabled_skills: vec![],
             node_id: String::new(),
+            max_parallel_tasks: None,
         })
         .unwrap();
 
@@ -1630,6 +1648,7 @@ fn direct_unit_spawn_spec_instantiates_ephemeral_and_injects_subdir_prompt() {
             sandbox_mode: "safe".to_string(),
             enabled_skills: vec![],
             node_id: String::new(),
+            max_parallel_tasks: None,
         })
         .unwrap();
 
@@ -1726,6 +1745,7 @@ fn chat_subtask_dispatch_uses_three_tier_deterministic_binding_instead_of_round_
             enabled_skills: vec![],
             node_id: String::new(),
             ephemeral_order_id: String::new(),
+            max_parallel_tasks: None,
             created_at: 0.0,
             updated_at: 0.0,
         },
@@ -1866,6 +1886,7 @@ fn delivery_and_cancel_rollup_child_conclusions_and_wakeup_ready_dependents() {
             sandbox_mode: "safe".to_string(),
             enabled_skills: vec![],
             node_id: String::new(),
+            max_parallel_tasks: None,
         })
         .unwrap();
 
@@ -2102,6 +2123,7 @@ fn sidebar_order_discussion_resolves_targets_builds_readonly_prompts_and_appends
             sandbox_mode: "safe".to_string(),
             enabled_skills: vec![],
             node_id: String::new(),
+            max_parallel_tasks: None,
         })
         .unwrap();
     let strong_planner = svc
@@ -2120,6 +2142,7 @@ fn sidebar_order_discussion_resolves_targets_builds_readonly_prompts_and_appends
             sandbox_mode: "safe".to_string(),
             enabled_skills: vec![],
             node_id: String::new(),
+            max_parallel_tasks: None,
         })
         .unwrap();
 
@@ -2330,4 +2353,317 @@ fn sidebar_order_discussion_resolves_targets_builds_readonly_prompts_and_appends
         .and_then(|v| v.as_str())
         .unwrap()
         .contains("500ms"));
+}
+
+#[test]
+fn slice_2a_1b_work_service_drives_lifecycle_solely_through_execution_engine_with_zero_dual_scheduling()
+{
+    use crate::domain::agent::CreateAgentInput;
+    use crate::domain::work::{
+        ApprovalPolicy, CreateWorkOrderInput, CreateWorkStageInput, CreateWorkUnitInput,
+        DeliverWorkOrderInput, IsolationMode, ReworkWorkOrderInput, WorkOrderStatus, WorkStageKind,
+        WorkUnitStatus,
+    };
+    use rusqlite::params;
+
+    let (_dir, db, svc) = make_test_work_service();
+    let ag_a = svc
+        .agent_repo
+        .create(&CreateAgentInput {
+            name: "Backend A".to_string(),
+            provider: "claude".to_string(),
+            title: "execution".to_string(),
+            personality: String::new(),
+            avatar_emoji: "A".to_string(),
+            avatar_color: "#111827".to_string(),
+            model: String::new(),
+            reasoning_effort: String::new(),
+            role_prompt: String::new(),
+            default_cwd: String::new(),
+            sandbox_mode: "safe".to_string(),
+            enabled_skills: vec![],
+            node_id: String::new(),
+            max_parallel_tasks: None,
+        })
+        .unwrap();
+    let ag_b = svc
+        .agent_repo
+        .create(&CreateAgentInput {
+            name: "Backend B".to_string(),
+            provider: "codex".to_string(),
+            title: "execution".to_string(),
+            personality: String::new(),
+            avatar_emoji: "B".to_string(),
+            avatar_color: "#1456f0".to_string(),
+            model: String::new(),
+            reasoning_effort: String::new(),
+            role_prompt: String::new(),
+            default_cwd: String::new(),
+            sandbox_mode: "safe".to_string(),
+            enabled_skills: vec![],
+            node_id: String::new(),
+            max_parallel_tasks: None,
+        })
+        .unwrap();
+
+    // 1. Create order in FullAuto -> schedules immediately onto ExecutionEngine!
+    let order = svc
+        .create_order(&CreateWorkOrderInput {
+            title: "Unified Engine Lifecycle".to_string(),
+            brief: "Verify 100% ExecutionEngine cutover".to_string(),
+            root_workspace_id: String::new(),
+            source_room_id: String::new(),
+            source_msg_id: None,
+            source_doc_ids: vec![],
+            isolation_mode: IsolationMode::InPlace,
+            approval_policy: ApprovalPolicy::FullAuto,
+            max_rework_rounds: Some(2),
+            execution_mode: "manual_stages".to_string(),
+            stages: vec![
+                CreateWorkStageInput {
+                    title: "Produce".to_string(),
+                    role_key: "execution".to_string(),
+                    stage_kind: WorkStageKind::Produce,
+                    units: vec![
+                        CreateWorkUnitInput {
+                            title: "Unit A".to_string(),
+                            brief_override: "Build A".to_string(),
+                            driver_id: "knowledge_doc".to_string(),
+                            agent_id: ag_a.id.clone(),
+                            ..Default::default()
+                        },
+                        CreateWorkUnitInput {
+                            title: "Unit B".to_string(),
+                            brief_override: "Build B".to_string(),
+                            driver_id: "knowledge_doc".to_string(),
+                            agent_id: ag_b.id.clone(),
+                            ..Default::default()
+                        },
+                    ],
+                },
+                CreateWorkStageInput {
+                    title: "Review".to_string(),
+                    role_key: "review".to_string(),
+                    stage_kind: WorkStageKind::Review,
+                    units: vec![CreateWorkUnitInput {
+                        title: "QA".to_string(),
+                        brief_override: "Review A & B".to_string(),
+                        driver_id: "knowledge_doc".to_string(),
+                        agent_id: ag_a.id.clone(),
+                        ..Default::default()
+                    }],
+                },
+            ],
+            ..Default::default()
+        })
+        .unwrap();
+
+    let u_a = order.stages[0].units[0].id.clone();
+    let u_b = order.stages[0].units[1].id.clone();
+    let u_rev = order.stages[1].units[0].id.clone();
+
+    let (run_1, run_1_status, bindings_cnt): (String, String, i64) = db
+        .read_snapshot(|c| {
+            let rid: String = c.query_row(
+                "SELECT current_run_id FROM work_orders WHERE id = ?1",
+                params![order.id],
+                |r| r.get(0),
+            )?;
+            let st: String = c.query_row(
+                "SELECT status FROM execution_runs WHERE run_id = ?1",
+                params![rid],
+                |r| r.get(0),
+            )?;
+            let bcnt: i64 = c.query_row(
+                "SELECT COUNT(1) FROM work_node_bindings WHERE run_id = ?1 AND kind = 'unit'",
+                params![rid],
+                |r| r.get(0),
+            )?;
+            Ok((rid, st, bcnt))
+        })
+        .unwrap();
+    assert!(!run_1.is_empty());
+    assert_ne!(run_1_status, "cancelled");
+    assert_eq!(bindings_cnt, 3);
+
+    // 2. stop_order pauses via work_pause_requests + execution_runs.status = 'paused'
+    let stopped = svc.stop_order(&order.id).unwrap();
+    assert_eq!(stopped.status, WorkOrderStatus::Paused);
+    let (paused_run_st, open_pauses): (String, i64) = db
+        .read_snapshot(|c| {
+            Ok((
+                c.query_row(
+                    "SELECT status FROM execution_runs WHERE run_id = ?1",
+                    params![run_1],
+                    |r| r.get(0),
+                )?,
+                c.query_row(
+                    "SELECT COUNT(1) FROM work_pause_requests WHERE order_id = ?1 AND released_at IS NULL",
+                    params![order.id],
+                    |r| r.get(0),
+                )?,
+            ))
+        })
+        .unwrap();
+    assert_eq!(paused_run_st, "paused");
+    assert_eq!(open_pauses, 1);
+
+    // 3. approve_or_resume releases pause and keeps the EXACT same run_1 active
+    let resumed = svc.approve_or_resume(&order.id).unwrap();
+    assert_eq!(resumed.status, WorkOrderStatus::Running);
+    let (resumed_rid, resumed_st, remaining_pauses): (String, String, i64) = db
+        .read_snapshot(|c| {
+            let rid: String = c.query_row(
+                "SELECT current_run_id FROM work_orders WHERE id = ?1",
+                params![order.id],
+                |r| r.get(0),
+            )?;
+            let st: String = c.query_row(
+                "SELECT status FROM execution_runs WHERE run_id = ?1",
+                params![rid],
+                |r| r.get(0),
+            )?;
+            let open: i64 = c.query_row(
+                "SELECT COUNT(1) FROM work_pause_requests WHERE order_id = ?1 AND released_at IS NULL",
+                params![order.id],
+                |r| r.get(0),
+            )?;
+            Ok((rid, st, open))
+        })
+        .unwrap();
+    assert_eq!(resumed_rid, run_1);
+    assert_ne!(resumed_st, "paused");
+    assert_eq!(remaining_pauses, 0);
+
+    // 4. Simulate run_1 completing -> ReadyToDeliver, then request directional rework ONLY on u_b!
+    svc.work_repo
+        .update_unit_state(&u_a, &WorkUnitStatus::Completed, Some(1), None, None, Some("A ok"), None)
+        .unwrap();
+    svc.work_repo
+        .update_unit_state(&u_b, &WorkUnitStatus::Completed, Some(1), None, None, Some("B ok"), None)
+        .unwrap();
+    svc.work_repo
+        .update_order_state(&order.id, &WorkOrderStatus::ReadyToDeliver, 1, 0, None)
+        .unwrap();
+    db.write_tx(|tx| {
+        tx.execute(
+            "UPDATE execution_runs SET status = 'completed' WHERE run_id = ?1",
+            params![run_1],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+
+    let reworked = svc
+        .request_rework(
+            &order.id,
+            &ReworkWorkOrderInput {
+                feedback: "Fix edge case in B only".to_string(),
+                target_unit_ids: vec![u_b.clone()],
+            },
+        )
+        .unwrap();
+    assert_eq!(reworked.status, WorkOrderStatus::Running);
+    assert_eq!(reworked.rework_count, 1);
+
+    let (run_2, prev_rid, run_2_nodes): (String, Option<String>, Vec<String>) = db
+        .read_snapshot(|c| {
+            let rid: String = c.query_row(
+                "SELECT current_run_id FROM work_orders WHERE id = ?1",
+                params![order.id],
+                |r| r.get(0),
+            )?;
+            let prev: Option<String> = c.query_row(
+                "SELECT previous_run_id FROM execution_runs WHERE run_id = ?1",
+                params![rid],
+                |r| r.get(0),
+            )?;
+            let mut stmt = c.prepare(
+                "SELECT node_id FROM execution_node_runs WHERE run_id = ?1 ORDER BY node_id ASC",
+            )?;
+            let nodes: Vec<String> = stmt
+                .query_map(params![rid], |r| r.get(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok((rid, prev, nodes))
+        })
+        .unwrap();
+    assert_ne!(run_2, run_1);
+    assert_eq!(prev_rid.as_deref(), Some(run_1.as_str()));
+    assert!(run_2_nodes.contains(&format!("unit:{u_b}")));
+    assert!(run_2_nodes.contains(&format!("unit:{u_rev}")));
+    assert!(
+        !run_2_nodes.contains(&format!("unit:{u_a}")),
+        "Directional rework must NEVER re-schedule already-completed sibling Unit A"
+    );
+
+    // 5. cancel_order marks run_2 cancelled in ExecutionEngine
+    let cancelled = svc.cancel_order(&order.id, false).unwrap();
+    assert_eq!(cancelled.status, WorkOrderStatus::Cancelled);
+    let run_2_status: String = db
+        .read_snapshot(|c| {
+            c.query_row(
+                "SELECT status FROM execution_runs WHERE run_id = ?1",
+                params![run_2],
+                |r| r.get(0),
+            )
+            .map_err(Into::into)
+        })
+        .unwrap();
+    assert_eq!(run_2_status, "cancelled");
+
+    // 6. Verify P0-10 deliver_order persists idempotent `deliver` operation receipt in SQLite
+    let order2 = svc
+        .create_order(&CreateWorkOrderInput {
+            title: "Delivery Receipt Order".to_string(),
+            brief: "Check P0-10 ledger".to_string(),
+            root_workspace_id: String::new(),
+            source_room_id: String::new(),
+            source_msg_id: None,
+            source_doc_ids: vec![],
+            isolation_mode: IsolationMode::InPlace,
+            approval_policy: ApprovalPolicy::Supervised,
+            max_rework_rounds: Some(2),
+            execution_mode: "manual_stages".to_string(),
+            stages: vec![CreateWorkStageInput {
+                title: "Produce".to_string(),
+                role_key: "execution".to_string(),
+                stage_kind: WorkStageKind::Produce,
+                units: vec![CreateWorkUnitInput {
+                    title: "Report".to_string(),
+                    driver_id: "knowledge_doc".to_string(),
+                    agent_id: ag_a.id.clone(),
+                    ..Default::default()
+                }],
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+    svc.work_repo
+        .update_order_state(&order2.id, &WorkOrderStatus::ReadyToDeliver, 0, 0, None)
+        .unwrap();
+    let deliv = svc
+        .deliver_order(
+            &order2.id,
+            &DeliverWorkOrderInput {
+                mode: "squash".to_string(),
+                commit_message: String::new(),
+                apply_deletes: false,
+                cleanup_sandboxes: true,
+                target_subdir: String::new(),
+            },
+        )
+        .unwrap();
+    assert_eq!(deliv.order.status, WorkOrderStatus::Delivered);
+    let deliver_ops: i64 = db
+        .read_snapshot(|c| {
+            c.query_row(
+                "SELECT COUNT(1) FROM execution_operations
+                 WHERE owner_kind = 'work' AND owner_id = ?1 AND handler = 'deliver' AND status = 'done'",
+                params![order2.id],
+                |r| r.get(0),
+            )
+            .map_err(Into::into)
+        })
+        .unwrap();
+    assert_eq!(deliver_ops, 1);
 }

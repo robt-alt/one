@@ -24,7 +24,8 @@ use crate::domain::provider::ProviderTurnResult;
 use crate::domain::room::{Room, RoomMember};
 use crate::domain::settings::AppSettings;
 use crate::infra::local_runtime::sidecar::BuiltinSidecarManager;
-use crate::infra::providers::process_runner::run_provider_turn;
+use crate::infra::providers::adapter::TurnControl;
+use crate::infra::providers::process_runner::run_provider_turn_controlled;
 use crate::infra::providers::registry::adapter_capabilities;
 use crate::infra::providers::runtime_pool::{chat_slot_key, PersistentRuntimePool};
 use crate::infra::providers::LocalProviderContext;
@@ -1359,7 +1360,21 @@ async fn run_cancellable_turn(
     local_ctx: &LocalProviderContext,
     cancel_token: &Option<BackgroundCancelToken>,
 ) -> Option<ProviderTurnResult> {
-    let fut = run_provider_turn(
+    let cancel_tok = tokio_util::sync::CancellationToken::new();
+    let cancel_bridge = cancel_token.as_ref().map(|bg_tok| {
+        let tok_clone = cancel_tok.clone();
+        let bg_clone = bg_tok.clone();
+        tokio::spawn(async move {
+            bg_clone.cancelled().await;
+            tok_clone.cancel();
+        })
+    });
+    let ctrl = TurnControl::new(
+        format!("journal_{}_{}", room.id, agent.id),
+        room.space_id.clone(),
+        cancel_tok,
+    );
+    let res = run_provider_turn_controlled(
         provider,
         agent,
         room,
@@ -1370,17 +1385,16 @@ async fn run_cancellable_turn(
         STAGE_REPORT_TIMEOUT_SECS,
         Some(local_ctx),
         None,
-    );
-    match cancel_token {
-        Some(tok) => tokio::select! {
-            biased;
-            _ = tok.cancelled() => {
-                // Dropping `fut` triggers `kill_on_drop(true)` in `cli_executor`, aborting the child CLI immediately.
-                None
-            }
-            res = fut => Some(res),
-        },
-        None => Some(fut.await),
+        &ctrl,
+    )
+    .await;
+    if let Some(handle) = cancel_bridge {
+        handle.abort();
+    }
+    if ctrl.is_cancelled() || res.error_code == "provider.cancelled" {
+        None
+    } else {
+        Some(res)
     }
 }
 

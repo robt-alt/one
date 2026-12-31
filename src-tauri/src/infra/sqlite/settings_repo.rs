@@ -3,8 +3,8 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
 use crate::domain::settings::{
-    normalize_auto_distill_experience_mode, AcpAgentConfig, AppSettings, ProviderUserConfig,
-    UpdateSettingsInput,
+    normalize_auto_distill_experience_mode, normalize_interruption_recovery_mode, AcpAgentConfig,
+    AppSettings, ProviderUserConfig, UpdateSettingsInput,
 };
 use crate::domain::work::ApprovalPolicy;
 use crate::infra::sqlite::db::Database;
@@ -163,6 +163,22 @@ impl SettingsRepo {
                         }
                     }
                 }
+                "max_active_sessions" => {
+                    if let Some(n) = val.as_i64() {
+                        settings.max_active_sessions = n.clamp(1, 64) as i32;
+                    }
+                }
+                "default_agent_task_limit" => {
+                    if let Some(n) = val.as_i64() {
+                        settings.default_agent_task_limit = n.clamp(1, 32) as i32;
+                    }
+                }
+                "interruption_recovery_mode" => {
+                    if let Some(s) = val.as_str() {
+                        settings.interruption_recovery_mode =
+                            normalize_interruption_recovery_mode(s).to_string();
+                    }
+                }
                 _ => {}
             }
         }
@@ -271,6 +287,16 @@ impl SettingsRepo {
                 if !cleaned.is_empty() {
                     upsert("active_space_id", Value::String(cleaned.to_string()))?;
                 }
+            }
+            if let Some(n) = patch.max_active_sessions {
+                upsert("max_active_sessions", Value::from(n.clamp(1, 64)))?;
+            }
+            if let Some(n) = patch.default_agent_task_limit {
+                upsert("default_agent_task_limit", Value::from(n.clamp(1, 32)))?;
+            }
+            if let Some(ref mode) = patch.interruption_recovery_mode {
+                let normalized = normalize_interruption_recovery_mode(mode).to_string();
+                upsert("interruption_recovery_mode", Value::String(normalized))?;
             }
         }
         self.get(default_workspace)

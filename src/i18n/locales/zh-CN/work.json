@@ -55,6 +55,17 @@
     "completed": "已完成",
     "changes_requested": "待返工"
   },
+  "waits": {
+    "member_limit": "排队中 · 成员并发已满",
+    "global_limit": "排队中 · 全局名额已满",
+    "session_busy": "排队中 · 会话占用中",
+    "interrupted": "已中断 · 待恢复确认",
+    "dependency": "等待上游依赖完成",
+    "resource_busy": "等待写入目标释放",
+    "outcome_unknown": "待核实外部执行结果",
+    "approval": "等待人工审批",
+    "generic": "等待调度中"
+  },
   "isolation": {
     "sandbox": "隔离沙箱",
     "sandboxHint": "在独立 Worktree / 资产副本中修改，绝不污染正式目录与主分支（推荐）",

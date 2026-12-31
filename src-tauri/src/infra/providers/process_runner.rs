@@ -1,17 +1,17 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, RwLock, Weak};
 use std::time::Instant;
 
 use crate::domain::agent::Agent;
 use crate::domain::message::Message;
 use crate::domain::provider::ProviderTurnResult;
 use crate::domain::room::Room;
-use crate::infra::providers::adapter::TurnRequest;
+use crate::infra::providers::adapter::{TurnControl, TurnRequest};
 use crate::infra::providers::registry::find_adapter;
 use crate::infra::providers::usage_collector::{
-    collect_local_session_usage, parse_claude_stream_usage,
+    collect_local_session_usage_with_scope, parse_claude_stream_usage,
 };
 use crate::infra::providers::{LocalProviderContext, StreamCallback};
 
@@ -20,7 +20,7 @@ pub const DEFAULT_TIMEOUT_SECS: u64 = 600;
 /// can execute multi-hour tasks and manage their own command/API timeouts until completion or user cancel).
 pub const NO_TIMEOUT_SECS: u64 = 0;
 
-/// Single-responsibility seam allowing `run_provider_turn` to transparently route turns bound to
+/// Single-responsibility seam allowing provider turns to transparently route turns bound to
 /// a remote machine (`agent.node_id`) over the Hub's live edge-node WebSocket mesh while keeping
 /// all local orchestration, streaming, huddles, and work orders 100% unchanged.
 pub trait RemoteTurnDispatcher: Send + Sync {
@@ -42,12 +42,49 @@ pub trait RemoteTurnDispatcher: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = ProviderTurnResult> + Send>>;
 }
 
-static GLOBAL_REMOTE_DISPATCHER: RwLock<Option<Arc<dyn RemoteTurnDispatcher>>> = RwLock::new(None);
+enum RegisteredDispatcher {
+    Scoped {
+        instance_id: String,
+        weak: Weak<dyn RemoteTurnDispatcher>,
+    },
+    LegacyStrong(Arc<dyn RemoteTurnDispatcher>),
+}
 
-/// Register the active `NodeHub` dispatcher at process startup (desktop or `one-daemon`).
+static GLOBAL_REMOTE_DISPATCHER: RwLock<Option<RegisteredDispatcher>> = RwLock::new(None);
+
+/// Register the active `NodeHub` dispatcher scoped to `instance_id` using a `Weak` reference so
+/// shutting down `CoreRuntime` deterministically releases `NodeHub` and its `Database` handle
+/// (`T-P0-05` / `N-P1-01`).
+pub fn register_remote_turn_dispatcher_scoped(
+    instance_id: impl Into<String>,
+    dispatcher: Weak<dyn RemoteTurnDispatcher>,
+) {
+    if let Ok(mut guard) = GLOBAL_REMOTE_DISPATCHER.write() {
+        *guard = Some(RegisteredDispatcher::Scoped {
+            instance_id: instance_id.into(),
+            weak: dispatcher,
+        });
+    }
+}
+
+/// Unregister `instance_id` ONLY if it is still the active dispatcher (prevents a late teardown
+/// of an older Core instance from clearing a freshly started Core instance).
+pub fn unregister_remote_turn_dispatcher(instance_id: &str) {
+    if let Ok(mut guard) = GLOBAL_REMOTE_DISPATCHER.write() {
+        let matches_id = matches!(
+            guard.as_ref(),
+            Some(RegisteredDispatcher::Scoped { instance_id: cur, .. }) if cur == instance_id
+        );
+        if matches_id {
+            *guard = None;
+        }
+    }
+}
+
+/// Register the active `NodeHub` dispatcher at process startup (legacy fallback).
 pub fn register_remote_turn_dispatcher(dispatcher: Arc<dyn RemoteTurnDispatcher>) {
     if let Ok(mut guard) = GLOBAL_REMOTE_DISPATCHER.write() {
-        *guard = Some(dispatcher);
+        *guard = Some(RegisteredDispatcher::LegacyStrong(dispatcher));
     }
 }
 
@@ -55,11 +92,15 @@ fn current_remote_dispatcher() -> Option<Arc<dyn RemoteTurnDispatcher>> {
     GLOBAL_REMOTE_DISPATCHER
         .read()
         .ok()
-        .and_then(|g| g.clone())
+        .and_then(|g| match g.as_ref() {
+            Some(RegisteredDispatcher::Scoped { weak, .. }) => weak.upgrade(),
+            Some(RegisteredDispatcher::LegacyStrong(arc)) => Some(arc.clone()),
+            None => None,
+        })
 }
 
 fn should_retry_fork_as_fresh(res: &ProviderTurnResult) -> bool {
-    if res.returncode == 0 || !res.text.trim().is_empty() {
+    if res.returncode == 0 || !res.text.trim().is_empty() || res.outcome_unknown {
         return false;
     }
     if matches!(
@@ -70,6 +111,10 @@ fn should_retry_fork_as_fresh(res: &ProviderTurnResult) -> bool {
             | "provider.acp_cli_not_found"
             | "provider.acp_executable_not_found"
             | "provider.acp_command_empty"
+            | "provider.cancelled"
+            | "provider.outcome_unknown"
+            | "provider.session_unavailable"
+            | "provider.send_permit_exhausted"
             | "remote.node_offline"
     ) {
         return false;
@@ -82,8 +127,8 @@ fn should_retry_fork_as_fresh(res: &ProviderTurnResult) -> bool {
         && !lower.contains("authentication required")
 }
 
-/// Execute one isolated provider turn locally, or transparently dispatch it to a joined remote
-/// computer when `agent.node_id` points to a non-local edge node.
+/// Legacy uncontrolled entry point retained strictly for backward-compatible unit tests.
+/// All production model calls MUST use [`run_provider_turn_controlled`].
 #[allow(clippy::too_many_arguments)]
 pub async fn run_provider_turn(
     provider: &str,
@@ -97,24 +142,117 @@ pub async fn run_provider_turn(
     local_ctx: Option<&LocalProviderContext>,
     on_stream: Option<StreamCallback>,
 ) -> ProviderTurnResult {
+    run_provider_turn_inner(
+        provider,
+        agent,
+        room,
+        prompt,
+        session_id,
+        fork_from_session_id,
+        recent_messages,
+        timeout_secs,
+        local_ctx,
+        on_stream,
+        false,
+        None,
+    )
+    .await
+}
+
+/// Canonical controlled provider turn execution entry point (P0-8 / P0-9 / Slice 2A-3).
+///
+/// Propagates cooperative [`CancellationToken`], single-use [`SendPermit`], explicit `space_id`,
+/// and `strict_session_mode` into every CLI, stdio bidirectional, and local HTTP adapter while
+/// blocking blind post-prompt cold retries and silent cross-session fallbacks.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_provider_turn_controlled(
+    provider: &str,
+    agent: &Agent,
+    room: &Room,
+    prompt: &str,
+    session_id: &str,
+    fork_from_session_id: &str,
+    recent_messages: &[Message],
+    timeout_secs: u64,
+    local_ctx: Option<&LocalProviderContext>,
+    on_stream: Option<StreamCallback>,
+    control: &TurnControl,
+) -> ProviderTurnResult {
+    run_provider_turn_inner(
+        provider,
+        agent,
+        room,
+        prompt,
+        session_id,
+        fork_from_session_id,
+        recent_messages,
+        timeout_secs,
+        local_ctx,
+        on_stream,
+        control.strict_session_mode,
+        Some(control),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_provider_turn_inner(
+    provider: &str,
+    agent: &Agent,
+    room: &Room,
+    prompt: &str,
+    session_id: &str,
+    fork_from_session_id: &str,
+    recent_messages: &[Message],
+    timeout_secs: u64,
+    local_ctx: Option<&LocalProviderContext>,
+    on_stream: Option<StreamCallback>,
+    strict_session_mode: bool,
+    control: Option<&TurnControl>,
+) -> ProviderTurnResult {
+    if control.is_some_and(TurnControl::is_cancelled) {
+        return ProviderTurnResult::coded_error(
+            session_id,
+            130,
+            "provider.cancelled",
+            serde_json::json!({ "provider": provider }),
+            format!("Provider `{provider}` turn cancelled before dispatch"),
+        );
+    }
+
     let target_node = agent.node_id.trim();
     if !target_node.is_empty() && !target_node.eq_ignore_ascii_case("local") {
         if let Some(dispatcher) = current_remote_dispatcher() {
             if target_node != dispatcher.local_node_id() {
-                return dispatcher
-                    .dispatch_remote_turn(
-                        target_node.to_string(),
-                        provider.to_string(),
-                        agent.clone(),
-                        room.clone(),
-                        prompt.to_string(),
-                        session_id.to_string(),
-                        fork_from_session_id.to_string(),
-                        recent_messages.to_vec(),
-                        timeout_secs,
-                        on_stream,
-                    )
-                    .await;
+                let remote_fut = dispatcher.dispatch_remote_turn(
+                    target_node.to_string(),
+                    provider.to_string(),
+                    agent.clone(),
+                    room.clone(),
+                    prompt.to_string(),
+                    session_id.to_string(),
+                    fork_from_session_id.to_string(),
+                    recent_messages.to_vec(),
+                    timeout_secs,
+                    on_stream,
+                );
+                if let Some(ctrl) = control {
+                    let cancel_tok = ctrl.cancel.clone();
+                    return tokio::select! {
+                        biased;
+                        _ = cancel_tok.cancelled() => ProviderTurnResult {
+                            session_id: session_id.to_string(),
+                            returncode: 130,
+                            error: format!("Remote turn on node `{target_node}` cancelled"),
+                            error_code: "provider.cancelled".to_string(),
+                            error_params: serde_json::json!({ "node_id": target_node }),
+                            outcome_unknown: true,
+                            ..Default::default()
+                        },
+                        res = remote_fut => res,
+                    };
+                }
+                return remote_fut.await;
             }
         } else {
             return ProviderTurnResult::coded_error(
@@ -168,15 +306,20 @@ pub async fn run_provider_turn(
             timeout_secs,
             local_ctx,
             on_stream: wrap_stream(on_stream.clone(), started, ttft_slot.clone()),
+            strict_session_mode,
+            control,
         })
         .await;
 
-    // Universal cross-CLI fork fallback: if a native session fork fails before producing any
-    // response (e.g., cross-worktree CWD mismatch or expired parent session on Claude/Codex/Qoder),
-    // transparently retry once with a fresh session so execution never stalls.
+    // P0-8: In `strict_session_mode`, NEVER enter the silent fork->fresh second turn retry;
+    // the caller / SessionManager inspects the explicit error and decides whether to re-acquire.
     let mut active_started = started;
     let mut active_ttft = ttft_slot;
-    if attempting_fork && should_retry_fork_as_fresh(&res) {
+    if !strict_session_mode
+        && attempting_fork
+        && should_retry_fork_as_fresh(&res)
+        && !control.is_some_and(TurnControl::is_cancelled)
+    {
         tracing::warn!(
             "[provider:fork] `{}` fork from `{}` failed ({}); falling back to fresh session",
             provider,
@@ -196,6 +339,8 @@ pub async fn run_provider_turn(
                 timeout_secs,
                 local_ctx,
                 on_stream: wrap_stream(on_stream, active_started, active_ttft.clone()),
+                strict_session_mode: false,
+                control,
             })
             .await;
     }
@@ -211,13 +356,14 @@ pub async fn run_provider_turn(
     let needs_local_log = matches!(prov_lower.as_str(), "agy" | "qodercli")
         || (prov_lower == "codex"
             && (res.usage.is_none()
-                || res.usage.as_ref().is_some_and(|u| u.session.is_none())));
+                || res.usage.as_ref().is_some_and(|u| u.session.is_none())))
+        || (prov_lower == "claude" && res.usage.is_none() && res.raw_stdout.is_empty());
     if needs_local_log && !res.session_id.trim().is_empty() {
         let p_owned = prov_lower.clone();
         let sid_owned = res.session_id.trim().to_string();
         let rt_dir = local_ctx.and_then(|c| c.runtime_dir.clone());
         if let Ok(Some(local_u)) = tokio::task::spawn_blocking(move || {
-            collect_local_session_usage(&p_owned, &sid_owned, rt_dir.as_deref())
+            collect_local_session_usage_with_scope(&p_owned, &sid_owned, rt_dir.as_deref(), None)
         })
         .await
         {
@@ -255,3 +401,7 @@ pub async fn run_provider_turn(
 
     res
 }
+
+#[cfg(test)]
+#[path = "controlled_turn_tests.rs"]
+mod controlled_turn_tests;

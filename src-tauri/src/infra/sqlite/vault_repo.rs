@@ -2,6 +2,7 @@ use rusqlite::{params, OptionalExtension};
 use std::collections::HashSet;
 
 use crate::domain::agent::Agent;
+use crate::domain::space::DEFAULT_SPACE_ID;
 use crate::domain::vault::{
     CreateMemoryInput, CreateSkillInput, Memory, MemoryEvidenceRef, Skill, UpdateMemoryInput,
     UpdateSkillInput,
@@ -50,7 +51,7 @@ impl VaultRepo {
 
     // ---- Memories ----
 
-    fn resolve_space_for_root_ws(&self, root_workspace_id: &str) -> String {
+    fn resolve_space_for_root_ws(&self, root_workspace_id: &str, fallback_space_id: &str) -> String {
         let root_ws = root_workspace_id.trim();
         if !root_ws.is_empty() {
             let conn = self.db.lock();
@@ -68,7 +69,12 @@ impl VaultRepo {
                 }
             }
         }
-        self.db.active_space_id()
+        let fb = fallback_space_id.trim();
+        if !fb.is_empty() {
+            fb.to_string()
+        } else {
+            DEFAULT_SPACE_ID.to_string()
+        }
     }
 
     pub fn list_memories_in_space(
@@ -110,16 +116,6 @@ impl VaultRepo {
             .query_map(rusqlite::params_from_iter(values), Database::decode_memory)?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
-    }
-
-    pub fn list_memories_active_space(
-        &self,
-        scope: Option<&str>,
-        agent_id: Option<&str>,
-        only_enabled: bool,
-    ) -> AppResult<Vec<Memory>> {
-        let active_space = self.db.active_space_id();
-        self.list_memories_in_space(&active_space, scope, agent_id, only_enabled)
     }
 
     /// List non-dismissed memories by default (or filter explicitly by scope / agent).
@@ -166,7 +162,7 @@ impl VaultRepo {
         root_workspace_id: &str,
     ) -> AppResult<Vec<Memory>> {
         let root_ws = root_workspace_id.trim();
-        let space_id = self.resolve_space_for_root_ws(root_ws);
+        let space_id = self.resolve_space_for_root_ws(root_ws, DEFAULT_SPACE_ID);
         let conn = self.db.lock();
         let mut stmt = conn.prepare(
             r#"
@@ -204,7 +200,7 @@ impl VaultRepo {
     ) -> AppResult<Vec<Memory>> {
         let root_ws = root_workspace_id.trim();
         let target_aid = target_agent_id.map(str::trim).unwrap_or("");
-        let space_id = self.resolve_space_for_root_ws(root_ws);
+        let space_id = self.resolve_space_for_root_ws(root_ws, DEFAULT_SPACE_ID);
         let conn = self.db.lock();
         let mut stmt = conn.prepare(
             r#"
@@ -231,7 +227,7 @@ impl VaultRepo {
         limit: usize,
     ) -> AppResult<Vec<String>> {
         let root_ws = root_workspace_id.trim();
-        let space_id = self.resolve_space_for_root_ws(root_ws);
+        let space_id = self.resolve_space_for_root_ws(root_ws, DEFAULT_SPACE_ID);
         let conn = self.db.lock();
         let mut stmt = conn.prepare(
             r#"
@@ -282,6 +278,14 @@ impl VaultRepo {
     }
 
     pub fn create_memory(&self, input: &CreateMemoryInput) -> AppResult<Memory> {
+        self.create_memory_in_space(DEFAULT_SPACE_ID, input)
+    }
+
+    pub fn create_memory_in_space(
+        &self,
+        fallback_space_id: &str,
+        input: &CreateMemoryInput,
+    ) -> AppResult<Memory> {
         let ts = now_epoch();
         let id = uid("mem");
         let scope = normalize_scope(&input.scope);
@@ -294,7 +298,7 @@ impl VaultRepo {
         let space_id = if scope == "agent" {
             String::new()
         } else {
-            self.resolve_space_for_root_ws(&root_ws)
+            self.resolve_space_for_root_ws(&root_ws, fallback_space_id)
         };
         let status = normalize_status(input.status.as_deref().unwrap_or("approved"));
         let source_kind = normalize_source_kind(input.source_kind.as_deref().unwrap_or("manual"));
@@ -408,7 +412,7 @@ impl VaultRepo {
         let space_id = if scope == "agent" {
             String::new()
         } else {
-            self.resolve_space_for_root_ws(root_ws)
+            self.resolve_space_for_root_ws(root_ws, DEFAULT_SPACE_ID)
         };
         let clean_source = normalize_source_kind(source_kind);
         let clean_status = normalize_status(initial_status);
@@ -554,11 +558,11 @@ impl VaultRepo {
         let next_space_id = if next_scope == "agent" {
             String::new()
         } else if !next_root.trim().is_empty() {
-            self.resolve_space_for_root_ws(&next_root)
+            self.resolve_space_for_root_ws(&next_root, &existing.space_id)
         } else if !existing.space_id.trim().is_empty() {
             existing.space_id.clone()
         } else {
-            self.db.active_space_id()
+            DEFAULT_SPACE_ID.to_string()
         };
         {
             let conn = self.db.lock();
@@ -626,11 +630,11 @@ impl VaultRepo {
         let next_space_id = if scope == "agent" {
             String::new()
         } else if !root_ws.is_empty() {
-            self.resolve_space_for_root_ws(&root_ws)
+            self.resolve_space_for_root_ws(&root_ws, &existing.space_id)
         } else if !existing.space_id.trim().is_empty() {
             existing.space_id.clone()
         } else {
-            self.db.active_space_id()
+            DEFAULT_SPACE_ID.to_string()
         };
 
         {

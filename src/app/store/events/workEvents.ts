@@ -26,6 +26,15 @@ export function handleWorkDomainEvent(
   switch (payload.event) {
     case "work_orders_changed": {
       const orders = payload.data.orders;
+      const activeSpaceId = get().activeSpaceId;
+      if (
+        orders.length > 0 &&
+        activeSpaceId &&
+        orders.every((w) => w.space_id && w.space_id !== activeSpaceId)
+      ) {
+        void get().refreshSpaceSummaries();
+        break;
+      }
       void get().refreshSpaceSummaries();
       set((s) => {
         const alive = new Set(orders.map((w) => w.id));

@@ -31,6 +31,7 @@ fn mk_agent(repo: &AgentRepo, name: &str, title: &str, provider: &str) -> crate:
         sandbox_mode: "readonly".to_string(),
         enabled_skills: vec![],
         node_id: String::new(),
+        max_parallel_tasks: None,
     })
     .unwrap()
 }
@@ -267,6 +268,7 @@ async fn stage_report_spanning_quick_pivot_tasks_a_and_b_binds_both_task_ids_and
             sandbox_mode: "readonly".to_string(),
             enabled_skills: vec![],
             node_id: String::new(),
+            max_parallel_tasks: None,
         })
         .unwrap();
     let room = room_repo
@@ -400,6 +402,7 @@ async fn stage_report_and_weekly_rollup_bind_room_docs_and_unlink_on_delete() {
             sandbox_mode: "readonly".to_string(),
             enabled_skills: vec![],
             node_id: String::new(),
+            max_parallel_tasks: None,
         })
         .unwrap();
     let room = room_repo

@@ -15,7 +15,8 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::domain::usage::{SessionUsage, TurnUsage};
-use crate::infra::providers::codex_home::isolated_codex_home_dir;
+use crate::infra::providers::claude_home::list_claude_project_roots;
+use crate::infra::providers::codex_home::list_codex_session_roots;
 use crate::infra::providers::session_cleanup::is_safe_session_id;
 use crate::shared::paths::home_dir;
 
@@ -843,11 +844,22 @@ fn find_exact_session_file(
 }
 
 /// Best-effort post-turn enrichment from local CLI transcript files when the wire protocol did not
-/// supply full per-turn + session telemetry (notably `agy`, `qodercli`, and `codex` fallback).
+/// supply full per-turn + session telemetry (notably `agy`, `qodercli`, `claude`, and `codex`).
 pub fn collect_local_session_usage(
     provider: &str,
     session_id: &str,
     runtime_dir: Option<&Path>,
+) -> Option<TurnUsage> {
+    collect_local_session_usage_with_scope(provider, session_id, runtime_dir, None)
+}
+
+/// Space/session-aware transcript lookup honoring isolated `CODEX_HOME` and `CLAUDE_CONFIG_DIR`
+/// directories through the shared single-source resolvers (N-P1-07 / T-P0-06).
+pub fn collect_local_session_usage_with_scope(
+    provider: &str,
+    session_id: &str,
+    runtime_dir: Option<&Path>,
+    preferred_isolation_dir: Option<&Path>,
 ) -> Option<TurnUsage> {
     let sid = session_id.trim();
     if !is_safe_session_id(sid) {
@@ -874,10 +886,16 @@ pub fn collect_local_session_usage(
         }
         "claude" => {
             let exact = format!("{sid}.jsonl");
-            let root = home_dir().join(".claude").join("projects");
-            let path = find_exact_session_file(&root, 3, &|name| name == exact)?;
-            let content = std::fs::read_to_string(&path).ok()?;
-            parse_claude_stream_usage(&content)
+            for root in list_claude_project_roots(runtime_dir, &[], preferred_isolation_dir) {
+                if let Some(path) = find_exact_session_file(&root, 3, &|name| name == exact) {
+                    if let Ok(content) = std::fs::read_to_string(&path) {
+                        if let Some(u) = parse_claude_stream_usage(&content) {
+                            return Some(u);
+                        }
+                    }
+                }
+            }
+            None
         }
         "qodercli" => {
             let exact = format!("{sid}.jsonl");
@@ -890,23 +908,14 @@ pub fn collect_local_session_usage(
             let suffix = format!("-{sid}.jsonl");
             let matcher =
                 |name: &str| name == exact || (name.starts_with("rollout-") && name.ends_with(&suffix));
-            if let Some(rt_dir) = runtime_dir {
-                let iso = isolated_codex_home_dir(rt_dir).join("sessions");
-                if let Some(hit) = find_exact_session_file(&iso, 5, &matcher) {
+            for root in list_codex_session_roots(runtime_dir, &[], preferred_isolation_dir) {
+                if let Some(hit) = find_exact_session_file(&root, 5, &matcher) {
                     if let Some(u) = parse_codex_rollout_file(&hit) {
                         return Some(u);
                     }
                 }
             }
-            let base_home = std::env::var("CODEX_HOME")
-                .ok()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .map(PathBuf::from)
-                .unwrap_or_else(|| home_dir().join(".codex"));
-            let base = base_home.join("sessions");
-            let hit = find_exact_session_file(&base, 5, &matcher)?;
-            parse_codex_rollout_file(&hit)
+            None
         }
         _ => None,
     }

@@ -1,8 +1,9 @@
 use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::BTreeMap;
 
 use crate::domain::agent::{Agent, CreateAgentInput, UpdateAgentInput};
 use crate::infra::sqlite::db::Database;
-use crate::shared::error::AppResult;
+use crate::shared::error::{AppError, AppResult};
 use crate::shared::time::now_epoch;
 
 const AGENT_ID_SEQ_KEY: &str = "agent_id_seq";
@@ -152,6 +153,24 @@ impl AgentRepo {
         Ok(row)
     }
 
+    /// Return all explicit per-agent `max_parallel_tasks` overrides (`NULL` entries omitted so they
+    /// inherit `AppSettings.default_agent_task_limit`).
+    pub fn list_parallel_overrides(&self) -> AppResult<BTreeMap<String, usize>> {
+        let conn = self.db.lock();
+        let mut stmt = conn.prepare(
+            "SELECT id, max_parallel_tasks FROM agents WHERE max_parallel_tasks IS NOT NULL",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+        let mut out = BTreeMap::new();
+        for item in rows {
+            let (id, lim) = item?;
+            if lim > 0 {
+                out.insert(id, lim as usize);
+            }
+        }
+        Ok(out)
+    }
+
     fn resolve_unique_name(conn: &Connection, base_name: &str, exclude_id: Option<&str>) -> AppResult<String> {
         let base = base_name.trim();
         if base.is_empty() {
@@ -194,6 +213,11 @@ impl AgentRepo {
     }
 
     fn create_with_scope(&self, input: &CreateAgentInput, ephemeral_order_id: &str) -> AppResult<Agent> {
+        if let Some(lim) = input.max_parallel_tasks {
+            if lim <= 0 {
+                return Err(AppError::invalid("agent.max_parallel_tasks_invalid"));
+            }
+        }
         let ts = now_epoch();
         let skills_json = serde_json::to_string(&input.enabled_skills)?;
         let emoji = if input.avatar_emoji.trim().is_empty() {
@@ -224,8 +248,9 @@ impl AgentRepo {
                 INSERT INTO agents (
                     id, name, title, personality, avatar_emoji, avatar_color, provider,
                     model, reasoning_effort, role_prompt, default_cwd, sandbox_mode,
-                    enabled_skills_json, node_id, ephemeral_order_id, created_at, updated_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+                    enabled_skills_json, node_id, ephemeral_order_id, max_parallel_tasks,
+                    created_at, updated_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
                 "#,
                 params![
                     id,
@@ -243,6 +268,7 @@ impl AgentRepo {
                     skills_json,
                     input.node_id.trim(),
                     ephemeral_order_id,
+                    input.max_parallel_tasks,
                     ts,
                     ts
                 ],
@@ -344,6 +370,16 @@ impl AgentRepo {
             .as_deref()
             .map(str::trim)
             .unwrap_or(&existing.node_id);
+        let max_parallel_tasks = match patch.max_parallel_tasks {
+            None => existing.max_parallel_tasks,
+            Some(None) => None,
+            Some(Some(n)) => {
+                if n <= 0 {
+                    return Err(AppError::invalid("agent.max_parallel_tasks_invalid"));
+                }
+                Some(n)
+            }
+        };
         let ts = now_epoch();
 
         {
@@ -354,8 +390,8 @@ impl AgentRepo {
                     name = ?1, title = ?2, personality = ?3, avatar_emoji = ?4, avatar_color = ?5,
                     provider = ?6, model = ?7, reasoning_effort = ?8, role_prompt = ?9,
                     default_cwd = ?10, sandbox_mode = ?11, enabled_skills_json = ?12, node_id = ?13,
-                    updated_at = ?14
-                WHERE id = ?15
+                    max_parallel_tasks = ?14, updated_at = ?15
+                WHERE id = ?16
                 "#,
                 params![
                     name,
@@ -371,6 +407,7 @@ impl AgentRepo {
                     sandbox_mode,
                     skills_json,
                     node_id,
+                    max_parallel_tasks,
                     ts,
                     agent_id
                 ],

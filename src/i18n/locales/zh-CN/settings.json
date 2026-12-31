@@ -90,7 +90,17 @@
     "summaryCiteTtl": "引用 {{mins}} 分钟",
     "summaryCiteNever": "引用不限时",
     "workAutonomyLabel": "多 Agent 协作执行权限",
-    "workAutonomyHint": "控制消息下「开始」按钮、群聊直接说「开始进行 / 并行调研并审核」以及阶段交接/写回主目录时是否需要你逐步确认；单次建单也可临时覆盖。"
+    "workAutonomyHint": "控制消息下「开始」按钮、群聊直接说「开始进行 / 并行调研并审核」以及阶段交接/写回主目录时是否需要你逐步确认；单次建单也可临时覆盖。",
+    "concurrencySection": "并发名额与中断恢复",
+    "concurrencyHint": "全局预留 1 位给用户实时对话；个别成员可在智能体配置中单独覆盖并行上限",
+    "maxActiveSessionsLabel": "全局同时活跃回合上限",
+    "maxActiveSessionsHint": "跨所有空间同时执行模型回合的总上限（默认 10；大于 1 时自动预留 1 位优先响应实时对话）。",
+    "defaultAgentTaskLimitLabel": "单智能体默认并行任务上限",
+    "defaultAgentTaskLimitHint": "未单独配置上限的智能体默认可同时承接的不同任务数（默认 3）。",
+    "interruptionRecoveryLabel": "异常中断恢复策略",
+    "interruptionRecoveryHint": "应用异常退出或重启后，如何处理尚未完成的任务与工作流节点。",
+    "recoverySmartAuto": "智能自动恢复（推荐）",
+    "recoveryManual": "中断后始终人工确认"
   },
   "providers": {
     "title": "本机底座运行状态",

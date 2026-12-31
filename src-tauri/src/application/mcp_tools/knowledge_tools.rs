@@ -280,7 +280,12 @@ impl KnowledgeToolGroup {
             .map_err(|e| format!("Failed to save revision proposal: {}", e.detail))?;
 
         if let Some(ref bus) = self.events {
-            if let Ok(proposals) = repo.list_proposals_active_space(None, Some("pending"), 200) {
+            let target_space = if !scope.space_id.trim().is_empty() {
+                scope.space_id.clone()
+            } else {
+                self.db.active_space_id()
+            };
+            if let Ok(proposals) = repo.list_proposals_in_space(&target_space, None, Some("pending"), 200) {
                 bus.emit(DomainEvent::ProjectDocProposalsChanged { proposals });
             }
         }
@@ -614,8 +619,8 @@ impl PlatformToolGroup for KnowledgeToolGroup {
         let mut tools = Vec::new();
         if scope.allow_learnings {
             tools.push(McpToolSpec {
-                name: "propose_learning",
-                description: "Record a distilled project or general experience into One's Pending Experiences queue for the user to approve. ONLY call this tool when the user explicitly asks to capture/save lessons or experiences (never call unsolicited during normal discussion); when asked, call it once per distinct lesson (1-3 concise items) and briefly summarize them in chat.",
+                name: "propose_learning".into(),
+                description: "Record a distilled project or general experience into One's Pending Experiences queue for the user to approve. ONLY call this tool when the user explicitly asks to capture/save lessons or experiences (never call unsolicited during normal discussion); when asked, call it once per distinct lesson (1-3 concise items) and briefly summarize them in chat.".into(),
                 input_schema: json!({
                     "type": "object",
                     "properties": {
@@ -635,8 +640,8 @@ impl PlatformToolGroup for KnowledgeToolGroup {
         }
         if scope.allow_project_docs && !scope.root_workspace_id.trim().is_empty() {
             tools.push(McpToolSpec {
-                name: "list_project_docs",
-                description: "List Project Space documents with your per-session read_status (read_latest / outdated / unread). Skip re-reading read_latest docs unless your memory was compacted.",
+                name: "list_project_docs".into(),
+                description: "List Project Space documents with your per-session read_status (read_latest / outdated / unread). Skip re-reading read_latest docs unless your memory was compacted.".into(),
                 input_schema: json!({
                     "type": "object",
                     "properties": {
@@ -649,8 +654,8 @@ impl PlatformToolGroup for KnowledgeToolGroup {
                 annotations: McpToolAnnotations::READ_ONLY,
             });
             tools.push(McpToolSpec {
-                name: "read_project_doc",
-                description: "Read 1-5 Project Space documents by ID (for large docs, call mode='outline' first to inspect headings then pass sections=[...] to read only relevant chapters; previously read docs automatically return a compact version diff unless mode='full').",
+                name: "read_project_doc".into(),
+                description: "Read 1-5 Project Space documents by ID (for large docs, call mode='outline' first to inspect headings then pass sections=[...] to read only relevant chapters; previously read docs automatically return a compact version diff unless mode='full').".into(),
                 input_schema: json!({
                     "type": "object",
                     "properties": {
@@ -679,8 +684,8 @@ impl PlatformToolGroup for KnowledgeToolGroup {
                 annotations: McpToolAnnotations::READ_ONLY,
             });
             tools.push(McpToolSpec {
-                name: "propose_project_doc_update",
-                description: "Submit a reviewable revision proposal against an existing published Project Space document without modifying its formal content. The human inspects the diff in the Knowledge Base Revision Drawer and decides whether to accept (publishing vN+1) or reject. Always supply the complete updated Markdown document in `proposed_content` and a concise `reason`.",
+                name: "propose_project_doc_update".into(),
+                description: "Submit a reviewable revision proposal against an existing published Project Space document without modifying its formal content. The human inspects the diff in the Knowledge Base Revision Drawer and decides whether to accept (publishing vN+1) or reject. Always supply the complete updated Markdown document in `proposed_content` and a concise `reason`.".into(),
                 input_schema: json!({
                     "type": "object",
                     "properties": {
@@ -713,8 +718,8 @@ impl PlatformToolGroup for KnowledgeToolGroup {
         let huddle_turn = Self::is_huddle_turn(scope);
         if scope.allow_room_topics && !huddle_turn {
             tools.push(McpToolSpec {
-                name: "fetch_room_topic",
-                description: "Fetch the full transcript of 1-5 prior conversation topics strictly inside the current chat room by topic ID.",
+                name: "fetch_room_topic".into(),
+                description: "Fetch the full transcript of 1-5 prior conversation topics strictly inside the current chat room by topic ID.".into(),
                 input_schema: json!({
                     "type": "object",
                     "properties": {
@@ -729,8 +734,8 @@ impl PlatformToolGroup for KnowledgeToolGroup {
                 annotations: McpToolAnnotations::READ_ONLY,
             });
             tools.push(McpToolSpec {
-                name: "search_room_history",
-                description: "Search this chat room's full historical messages by keywords or identifiers using SQLite FTS5 BM25 (strictly isolated to the current room).",
+                name: "search_room_history".into(),
+                description: "Search this chat room's full historical messages by keywords or identifiers using SQLite FTS5 BM25 (strictly isolated to the current room).".into(),
                 input_schema: json!({
                     "type": "object",
                     "properties": {
@@ -752,12 +757,12 @@ impl PlatformToolGroup for KnowledgeToolGroup {
             || (huddle_turn && !scope.huddle_allowed_message_ranges.is_empty())
         {
             tools.push(McpToolSpec {
-                name: "fetch_message_range",
-                description: if huddle_turn {
+                name: "fetch_message_range".into(),
+                description: (if huddle_turn {
                     "Fetch verbatim messages strictly within the main-group message ID ranges explicitly authorized read-only by the Role Lead for this huddle."
                 } else {
                     "Fetch verbatim messages in an inclusive ID range [start_msg_id..end_msg_id] strictly inside the current room (e.g. to inspect full text behind a meeting minute or report anchor)."
-                },
+                }).into(),
                 input_schema: json!({
                     "type": "object",
                     "properties": {
@@ -779,12 +784,12 @@ impl PlatformToolGroup for KnowledgeToolGroup {
             || (huddle_turn && !scope.huddle_allowed_journal_ids.is_empty())
         {
             tools.push(McpToolSpec {
-                name: "list_journals",
-                description: if huddle_turn {
+                name: "list_journals".into(),
+                description: (if huddle_turn {
                     "List the main-group Stage Reports or Weekly Rollups explicitly shared read-only by the Role Lead for this huddle."
                 } else {
                     "List personal Stage Reports and Weekly Rollups strictly inside the current chat room (with message ID anchors for traceback)."
-                },
+                }).into(),
                 input_schema: json!({
                     "type": "object",
                     "properties": {
@@ -806,12 +811,12 @@ impl PlatformToolGroup for KnowledgeToolGroup {
                 annotations: McpToolAnnotations::READ_ONLY,
             });
             tools.push(McpToolSpec {
-                name: "read_journal",
-                description: if huddle_turn {
+                name: "read_journal".into(),
+                description: (if huddle_turn {
                     "Read full details of a main-group Stage Report or Weekly Rollup explicitly authorized read-only by the Role Lead for this huddle."
                 } else {
                     "Read full details of a Stage Report or Weekly Rollup strictly inside the current room by journal_id (including source stage IDs and #start..#end anchors)."
-                },
+                }).into(),
                 input_schema: json!({
                     "type": "object",
                     "properties": {

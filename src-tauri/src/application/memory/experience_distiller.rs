@@ -27,7 +27,8 @@ use crate::domain::vault::{
 };
 use crate::domain::work::WorkOrder;
 use crate::infra::local_runtime::sidecar::BuiltinSidecarManager;
-use crate::infra::providers::process_runner::run_provider_turn;
+use crate::infra::providers::adapter::TurnControl;
+use crate::infra::providers::process_runner::run_provider_turn_controlled;
 use crate::infra::providers::LocalProviderContext;
 use crate::infra::sqlite::{
     agent_repo::AgentRepo,
@@ -457,7 +458,11 @@ impl ExperienceDistiller {
                         let mut readonly_admin = admin.clone();
                         readonly_admin.sandbox_mode = "readonly".to_string();
 
-                        let res = run_provider_turn(
+                        let distill_ctrl = TurnControl::standalone(
+                            format!("distill_order_{}", order.id),
+                            room.space_id.clone(),
+                        );
+                        let res = run_provider_turn_controlled(
                             &readonly_admin.provider,
                             &readonly_admin,
                             &room,
@@ -468,6 +473,7 @@ impl ExperienceDistiller {
                             DISTILL_TIMEOUT_SECS,
                             Some(&local_ctx),
                             None,
+                            &distill_ctrl,
                         )
                         .await;
                         cleanup_disposable_cli_session(
@@ -833,7 +839,11 @@ impl ExperienceDistiller {
                     runtime_pool: None,
                     persistent_slot_key: None,
                 };
-                let res = run_provider_turn(
+                let cal_ctrl = TurnControl::standalone(
+                    format!("distill_cal_{}", agent_id),
+                    room.space_id.clone(),
+                );
+                let res = run_provider_turn_controlled(
                     &readonly_runner.provider,
                     &readonly_runner,
                     &room,
@@ -844,6 +854,7 @@ impl ExperienceDistiller {
                     DISTILL_TIMEOUT_SECS,
                     Some(&local_ctx),
                     None,
+                    &cal_ctrl,
                 )
                 .await;
                 cleanup_disposable_cli_session(

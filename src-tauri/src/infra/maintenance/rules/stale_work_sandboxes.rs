@@ -59,7 +59,14 @@ impl CleanupRule for StaleWorkSandboxesRule {
     }
 
     fn scan(&self, ctx: &MaintenanceContext<'_>) -> CleanupRuleEstimate {
-        let active_ids = WorkRepo::new(ctx.db.clone()).active_unit_ids();
+        let Ok(active_ids) = WorkRepo::new(ctx.db.clone()).active_unit_ids_checked() else {
+            tracing::warn!("[maintenance] stale_work_sandboxes scan aborted: protected unit query failed");
+            return CleanupRuleEstimate {
+                rule_id: self.id().to_string(),
+                item_count: 0,
+                reclaimable_bytes: 0,
+            };
+        };
         let mut targets = Vec::new();
         collect_stale_unit_dirs(
             &ctx.paths.worktrees_dir,
@@ -84,7 +91,16 @@ impl CleanupRule for StaleWorkSandboxesRule {
     }
 
     fn clean(&self, ctx: &MaintenanceContext<'_>) -> CleanupRuleOutcome {
-        let active_ids = WorkRepo::new(ctx.db.clone()).active_unit_ids();
+        let repo = WorkRepo::new(ctx.db.clone());
+        let Ok(active_ids) = repo.active_unit_ids_checked() else {
+            tracing::warn!("[maintenance] stale_work_sandboxes clean aborted: protected unit query failed");
+            return CleanupRuleOutcome {
+                rule_id: self.id().to_string(),
+                removed_count: 0,
+                freed_bytes: 0,
+                skipped_reason: "protected_unit_query_failed".to_string(),
+            };
+        };
         let mut targets = Vec::new();
         collect_stale_unit_dirs(
             &ctx.paths.worktrees_dir,
@@ -104,6 +120,23 @@ impl CleanupRule for StaleWorkSandboxesRule {
         let mut removed = 0u64;
         let mut freed = 0u64;
         for (path, bytes) in targets {
+            // N-P1-07: Re-verify protection immediately prior to removing each directory so any
+            // newly claimed attempt or unresolved delivery operation is never deleted mid-flight.
+            let unit_id = path
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let Ok(rechecked) = repo.active_unit_ids_checked() else {
+                return CleanupRuleOutcome {
+                    rule_id: self.id().to_string(),
+                    removed_count: removed,
+                    freed_bytes: freed,
+                    skipped_reason: "protected_unit_recheck_failed".to_string(),
+                };
+            };
+            if unit_id.is_empty() || rechecked.contains(&unit_id) {
+                continue;
+            }
             if std::fs::remove_dir_all(&path).is_ok() {
                 removed += 1;
                 freed = freed.saturating_add(bytes);

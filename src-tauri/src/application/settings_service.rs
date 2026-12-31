@@ -1,21 +1,25 @@
 use std::sync::Arc;
 
+use crate::application::load_capacity_limits_from_db;
 use crate::domain::settings::{AppSettings, SyncDefaultNicknameResult, UpdateSettingsInput};
 use crate::domain::workspace::UpdateWorkspaceInput;
 use crate::infra::providers::registry::is_valid_provider;
 use crate::infra::sqlite::{
     room_repo::RoomRepo, settings_repo::SettingsRepo, workspace_repo::WorkspaceRepo, Database,
 };
+use crate::sessions::SessionManager;
 use crate::shared::error::{AppError, AppResult};
 use crate::shared::events::{DomainEvent, EventBus};
 use crate::shared::paths::default_workspace_dir;
 
 #[derive(Clone)]
 pub struct SettingsService {
+    db: Database,
     settings_repo: SettingsRepo,
     ws_repo: WorkspaceRepo,
     room_repo: RoomRepo,
     events: Arc<dyn EventBus>,
+    sessions: Option<SessionManager>,
 }
 
 impl SettingsService {
@@ -23,9 +27,16 @@ impl SettingsService {
         Self {
             settings_repo: SettingsRepo::new(db.clone()),
             ws_repo: WorkspaceRepo::new(db.clone()),
-            room_repo: RoomRepo::new(db),
+            room_repo: RoomRepo::new(db.clone()),
+            db,
             events,
+            sessions: None,
         }
+    }
+
+    pub fn with_session_manager(mut self, sessions: SessionManager) -> Self {
+        self.sessions = Some(sessions);
+        self
     }
 
     pub fn get(&self) -> AppResult<AppSettings> {
@@ -58,11 +69,20 @@ impl SettingsService {
                     },
                 )?;
                 self.events.emit(DomainEvent::WorkspacesChanged {
-                    workspaces: self.ws_repo.list_active_space()?,
+                    workspaces: self
+                        .ws_repo
+                        .list_in_space(crate::domain::space::DEFAULT_SPACE_ID)?,
                 });
                 self.events.emit(DomainEvent::RoomsChanged {
-                    rooms: self.room_repo.list_active_space()?,
+                    rooms: self
+                        .room_repo
+                        .list_in_space(crate::domain::space::DEFAULT_SPACE_ID)?,
                 });
+            }
+        }
+        if patch.max_active_sessions.is_some() || patch.default_agent_task_limit.is_some() {
+            if let Some(ref sessions) = self.sessions {
+                sessions.update_limits(load_capacity_limits_from_db(&self.db));
             }
         }
         self.events.emit(DomainEvent::SettingsChanged {
@@ -79,8 +99,9 @@ impl SettingsService {
             &settings.default_admin_model,
             &settings.default_admin_effort,
         )?;
+        let active_space = self.db.active_space_id();
         self.events.emit(DomainEvent::RoomsChanged {
-            rooms: self.room_repo.list_active_space()?,
+            rooms: self.room_repo.list_in_space(&active_space)?,
         });
         Ok(updated)
     }

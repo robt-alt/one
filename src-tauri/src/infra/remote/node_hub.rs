@@ -89,26 +89,47 @@ impl NodeHub {
     pub fn start_sweeper(&self) {
         let hub = self.clone();
         spawn_bg(async move {
-            let mut ticker = tokio::time::interval(Duration::from_secs(SWEEPER_INTERVAL_SECS));
-            ticker.tick().await;
-            loop {
-                ticker.tick().await;
-                let stale_ids: Vec<(String, u64)> = {
-                    let guard = hub.connections.lock().unwrap_or_else(|e| e.into_inner());
-                    guard
-                        .iter()
-                        .filter(|(_, conn)| {
-                            conn.last_heartbeat.elapsed() > Duration::from_secs(HEARTBEAT_STALE_SECS)
-                        })
-                        .map(|(id, conn)| (id.clone(), conn.conn_seq))
-                        .collect()
-                };
-                for (node_id, seq) in stale_ids {
-                    tracing::warn!("[remote:hub] evicting stale edge node `{}`", node_id);
-                    hub.disconnect_node(&node_id, seq);
+            hub.run_sweeper_loop(tokio_util::sync::CancellationToken::new())
+                .await;
+        });
+    }
+
+    /// Start periodic heartbeat sweeper tracked inside `tracker` with cancellation support.
+    pub fn start_sweeper_tracked(
+        &self,
+        cancel: tokio_util::sync::CancellationToken,
+        tracker: &tokio_util::task::TaskTracker,
+    ) {
+        let hub = self.clone();
+        tracker.spawn(async move {
+            hub.run_sweeper_loop(cancel).await;
+        });
+    }
+
+    async fn run_sweeper_loop(self, cancel: tokio_util::sync::CancellationToken) {
+        let mut ticker = tokio::time::interval(Duration::from_secs(SWEEPER_INTERVAL_SECS));
+        ticker.tick().await;
+        loop {
+            tokio::select! {
+                _ = cancel.cancelled() => break,
+                _ = ticker.tick() => {
+                    let stale_ids: Vec<(String, u64)> = {
+                        let guard = self.connections.lock().unwrap_or_else(|e| e.into_inner());
+                        guard
+                            .iter()
+                            .filter(|(_, conn)| {
+                                conn.last_heartbeat.elapsed() > Duration::from_secs(HEARTBEAT_STALE_SECS)
+                            })
+                            .map(|(id, conn)| (id.clone(), conn.conn_seq))
+                            .collect()
+                    };
+                    for (node_id, seq) in stale_ids {
+                        tracing::warn!("[remote:hub] evicting stale edge node `{}`", node_id);
+                        self.disconnect_node(&node_id, seq);
+                    }
                 }
             }
-        });
+        }
     }
 
     /// List the local host plus every joined remote machine (online + offline) for UI & routing.

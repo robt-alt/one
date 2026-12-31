@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use serde_json::{Map, Value};
@@ -41,13 +42,40 @@ impl McpToolAnnotations {
 /// Typed MCP tool definition emitted by `tools/list`.
 #[derive(Debug, Clone)]
 pub struct McpToolSpec {
-    pub name: &'static str,
-    pub description: &'static str,
+    pub name: Cow<'static, str>,
+    pub description: Cow<'static, str>,
     pub input_schema: Value,
     pub annotations: McpToolAnnotations,
 }
 
 impl McpToolSpec {
+    pub fn borrowed(
+        name: &'static str,
+        description: &'static str,
+        input_schema: Value,
+        annotations: McpToolAnnotations,
+    ) -> Self {
+        Self {
+            name: Cow::Borrowed(name),
+            description: Cow::Borrowed(description),
+            input_schema,
+            annotations,
+        }
+    }
+
+    pub fn dynamic(
+        name: impl Into<String>,
+        description: impl Into<String>,
+        input_schema: Value,
+        annotations: McpToolAnnotations,
+    ) -> Self {
+        Self {
+            name: Cow::Owned(name.into()),
+            description: Cow::Owned(description.into()),
+            input_schema,
+            annotations,
+        }
+    }
     /// Extract a compact 1-line summary from `self.description` so the runtime can auto-generate
     /// a turn-scoped MCP tool manifest straight from registered `PlatformToolGroup` specs without
     /// duplicating tool names or usage rules in static prompt templates.
@@ -90,6 +118,17 @@ impl McpToolSpec {
 #[derive(Debug, Clone, Default)]
 pub struct McpTurnScope {
     pub turn_key: String,
+    /// P0 principal & per-turn authorization proof fields (P1-4 / D84 / T-P0-06).
+    pub owner_instance: String,
+    pub space_id: String,
+    pub slot_key: String,
+    pub turn_id: String,
+    pub fence: i64,
+    pub grant_revision: i64,
+    pub run_id: String,
+    pub node_id: String,
+    pub attempt_id: String,
+    pub generation: i64,
     pub room_id: String,
     pub agent_id: String,
     pub agent_name: String,

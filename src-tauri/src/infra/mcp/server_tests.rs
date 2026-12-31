@@ -9,36 +9,36 @@ struct SideEffectTestGroup;
 impl PlatformToolGroup for SideEffectTestGroup {
     fn list_tools(&self, _scope: &McpTurnScope) -> Vec<McpToolSpec> {
         vec![
-            McpToolSpec {
-                name: "test_write_doc",
-                description: "write room doc",
-                input_schema: json!({ "type": "object" }),
-                annotations: McpToolAnnotations::PLATFORM_ACTION,
-            },
-            McpToolSpec {
-                name: "test_read_doc",
-                description: "read room doc",
-                input_schema: json!({ "type": "object" }),
-                annotations: McpToolAnnotations::READ_ONLY,
-            },
-            McpToolSpec {
-                name: "test_handoff",
-                description: "handoff with auto-link",
-                input_schema: json!({ "type": "object" }),
-                annotations: McpToolAnnotations::PLATFORM_ACTION,
-            },
-            McpToolSpec {
-                name: "test_open_huddle",
-                description: "open huddle once per turn",
-                input_schema: json!({ "type": "object" }),
-                annotations: McpToolAnnotations::PLATFORM_ACTION,
-            },
-            McpToolSpec {
-                name: "test_conclude_and_verdict",
-                description: "conclude huddle and submit review verdict",
-                input_schema: json!({ "type": "object" }),
-                annotations: McpToolAnnotations::PLATFORM_ACTION,
-            },
+            McpToolSpec::borrowed(
+                "test_write_doc",
+                "write room doc",
+                json!({ "type": "object" }),
+                McpToolAnnotations::PLATFORM_ACTION,
+            ),
+            McpToolSpec::borrowed(
+                "test_read_doc",
+                "read room doc",
+                json!({ "type": "object" }),
+                McpToolAnnotations::READ_ONLY,
+            ),
+            McpToolSpec::borrowed(
+                "test_handoff",
+                "handoff with auto-link",
+                json!({ "type": "object" }),
+                McpToolAnnotations::PLATFORM_ACTION,
+            ),
+            McpToolSpec::borrowed(
+                "test_open_huddle",
+                "open huddle once per turn",
+                json!({ "type": "object" }),
+                McpToolAnnotations::PLATFORM_ACTION,
+            ),
+            McpToolSpec::borrowed(
+                "test_conclude_and_verdict",
+                "conclude huddle and submit review verdict",
+                json!({ "type": "object" }),
+                McpToolAnnotations::PLATFORM_ACTION,
+            ),
         ]
     }
 

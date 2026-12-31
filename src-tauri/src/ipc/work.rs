@@ -211,17 +211,156 @@ pub async fn cmd_delete_work_order(
 
 #[tauri::command]
 pub async fn cmd_open_work_externally(
-    services: State<'_, AppServices>,
+    proxy: State<'_, crate::infra::desktop::core_proxy::CoreProxy>,
     order_id: String,
     unit_id: String,
     relative_path: Option<String>,
     app_target: Option<String>,
 ) -> AppResult<()> {
-    let svc = services.work.clone();
-    let target = app_target.unwrap_or_else(|| "default".to_string());
-    tokio::task::spawn_blocking(move || {
-        svc.open_unit_externally(&order_id, &unit_id, relative_path.as_deref(), &target)
+    crate::ipc::proxy::open_work_externally_via_proxy(
+        proxy.inner(),
+        &order_id,
+        &unit_id,
+        relative_path.as_deref(),
+        app_target.as_deref(),
+    )
+    .await
+}
+
+/// P0 read-only space-scoped WorkSnapshot projection (2.2 / 4.2).
+#[tauri::command]
+pub async fn cmd_get_work_snapshot(
+    services: State<'_, AppServices>,
+    space_id: Option<String>,
+) -> AppResult<crate::execution::wire::WorkSnapshot<crate::work::query::ProjectedWorkOrder>> {
+    let query = services.work_query.clone();
+    let db = services.db.clone();
+    run_blocking(move || {
+        let sid = space_id
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| db.active_space_id());
+        query.list_snapshot(&sid)
     })
     .await
-    .map_err(|e| AppError::internal(e.to_string()))?
+}
+
+/// P0 recursive ownership-tree pause (graceful or immediate escalation) (3.2 / N-P0-03).
+#[tauri::command]
+pub async fn cmd_pause_work_order_tree(
+    services: State<'_, AppServices>,
+    order_id: String,
+    mode: Option<String>,
+    space_id: Option<String>,
+) -> AppResult<String> {
+    let db = services.db.clone();
+    let engine = services.execution.clone();
+    run_blocking(move || {
+        let sid = space_id
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| db.active_space_id());
+        let pause_mode = if mode.as_deref() == Some("immediate") {
+            crate::execution::wire::PauseMode::Immediate
+        } else {
+            crate::execution::wire::PauseMode::Graceful
+        };
+        let now = crate::shared::time::now_epoch();
+        let pause_id = db.write_tx(|tx| {
+            crate::work::control::pause_order_tree_in_tx(
+                tx,
+                &sid,
+                &order_id,
+                "local_owner",
+                pause_mode,
+                now,
+            )
+        })?;
+        if pause_mode == crate::execution::wire::PauseMode::Immediate {
+            if let Ok(Some((_, projected))) =
+                crate::work::query::WorkQueryService::new(db).get_order_snapshot(&sid, &order_id)
+            {
+                if let Some(run_id) = projected.execution.run_id {
+                    engine.signal_cancel_for_run(&sid, &run_id);
+                }
+            }
+        }
+        Ok(pause_id)
+    })
+    .await
+}
+
+/// P0 release a specific direct pause_id while preserving independent child pauses (3.2 / A255).
+#[tauri::command]
+pub async fn cmd_resume_work_order_pause(
+    services: State<'_, AppServices>,
+    order_id: String,
+    pause_id: String,
+    space_id: Option<String>,
+) -> AppResult<Vec<String>> {
+    let db = services.db.clone();
+    let engine = services.execution.clone();
+    run_blocking(move || {
+        let sid = space_id
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| db.active_space_id());
+        let now = crate::shared::time::now_epoch();
+        let boot = engine.boot_instance().to_string();
+        let registered = engine.registered_kinds();
+        db.write_tx(|tx| {
+            crate::work::control::resume_order_pause_in_tx(
+                tx,
+                &sid,
+                &order_id,
+                &pause_id,
+                now,
+                &boot,
+                &registered,
+            )
+        })
+    })
+    .await
+}
+
+/// P0 answer any open execution wait (Human confirmation, acceptance, or D83 `continue_run`).
+#[tauri::command]
+pub async fn cmd_answer_execution_wait(
+    services: State<'_, AppServices>,
+    run_id: String,
+    wait_id: String,
+    action: String,
+    space_id: Option<String>,
+    feedback: Option<String>,
+    request_id: Option<String>,
+) -> AppResult<crate::execution::ports::CommitReceipt> {
+    let db = services.db.clone();
+    let engine = services.execution.clone();
+    run_blocking(move || {
+        let sid = space_id
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| db.active_space_id());
+        let req_id = request_id
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| crate::shared::id::uid("wans"));
+        engine.execute_command(crate::execution::ports::EngineCommand {
+            request_id: req_id.clone(),
+            space_id: sid,
+            actor_id: "local_owner".to_string(),
+            run_id,
+            expected_revision: None,
+            action: crate::execution::ports::EngineAction::AnswerWait {
+                wait_id,
+                answer: crate::execution::wire::Answer {
+                    v: crate::execution::wire::V1,
+                    actor_id: "local_owner".to_string(),
+                    request_id: req_id,
+                    action,
+                    revision: 1,
+                    materials: std::collections::BTreeMap::new(),
+                    feedback,
+                    decision_id: None,
+                    material_set_id: None,
+                },
+            },
+        })
+    })
+    .await
 }

@@ -289,25 +289,51 @@ impl MaintenanceService {
             return;
         }
         let svc = self.clone();
-        let fut = async move {
-            tokio::time::sleep(Duration::from_secs(STARTUP_SWEEP_DELAY_SECS)).await;
-            let mut ticker = tokio::time::interval(Duration::from_secs(SCHEDULE_INTERVAL_SECS));
-            loop {
-                ticker.tick().await;
-                let fallback_ws = default_workspace_dir();
-                let Ok(settings) = svc.settings_repo.get(&fallback_ws) else {
-                    continue;
-                };
-                if !settings.auto_cleanup_enabled {
-                    continue;
-                }
-                let elapsed = now_epoch() - settings.last_cleanup_at;
-                if settings.last_cleanup_at <= 0.0 || elapsed >= (SCHEDULE_INTERVAL_SECS as f64) {
-                    let _ = svc.start_cleanup("scheduled");
+        crate::shared::runtime::spawn_bg(async move {
+            svc.run_scheduler_loop(tokio_util::sync::CancellationToken::new())
+                .await;
+        });
+    }
+
+    /// Start the background daily cleanup scheduler tracked inside `tracker` so `CoreRuntime`
+    /// cancels and drains it cleanly before calling `Database::try_close()` (`T-P0-05`).
+    pub fn start_scheduler_tracked(
+        &self,
+        cancel: tokio_util::sync::CancellationToken,
+        tracker: &tokio_util::task::TaskTracker,
+    ) {
+        if self.scheduler_started.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let svc = self.clone();
+        tracker.spawn(async move {
+            svc.run_scheduler_loop(cancel).await;
+        });
+    }
+
+    async fn run_scheduler_loop(self, cancel: tokio_util::sync::CancellationToken) {
+        tokio::select! {
+            _ = cancel.cancelled() => return,
+            _ = tokio::time::sleep(Duration::from_secs(STARTUP_SWEEP_DELAY_SECS)) => {}
+        }
+        let mut ticker = tokio::time::interval(Duration::from_secs(SCHEDULE_INTERVAL_SECS));
+        loop {
+            tokio::select! {
+                _ = cancel.cancelled() => break,
+                _ = ticker.tick() => {
+                    let fallback_ws = default_workspace_dir();
+                    let Ok(settings) = self.settings_repo.get(&fallback_ws) else {
+                        continue;
+                    };
+                    if !settings.auto_cleanup_enabled {
+                        continue;
+                    }
+                    let elapsed = now_epoch() - settings.last_cleanup_at;
+                    if settings.last_cleanup_at <= 0.0 || elapsed >= (SCHEDULE_INTERVAL_SECS as f64) {
+                        let _ = self.start_cleanup("scheduled");
+                    }
                 }
             }
-        };
-
-        crate::shared::runtime::spawn_bg(fut);
+        }
     }
 }

@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::{Arc, Mutex as StdMutex, RwLock as StdRwLock};
 use std::time::Duration;
 
 use crate::infra::mcp::types::{
@@ -29,8 +29,9 @@ pub struct OnePlatformMcpServer {
     addr: SocketAddr,
     token: String,
     shutdown_flag: Arc<AtomicBool>,
-    groups: Arc<Vec<Arc<dyn PlatformToolGroup>>>,
+    groups: Arc<StdRwLock<Vec<Arc<dyn PlatformToolGroup>>>>,
     turns: Arc<StdMutex<HashMap<String, Arc<StdMutex<RegisteredTurn>>>>>,
+    accept_thread: StdMutex<Option<std::thread::JoinHandle<()>>>,
     next_lease_id: AtomicU64,
 }
 
@@ -91,73 +92,70 @@ impl McpTurnLease {
     /// Consume and end this turn lease, returning all structured side effects recorded via MCP.
     pub fn finish(mut self) -> McpTurnEffects {
         self.consumed = true;
-        if self.persistent_slot {
-            let Some(entry) = self
-                .turns
-                .lock()
-                .ok()
-                .and_then(|map| map.get(&self.turn_key).cloned())
-            else {
-                return McpTurnEffects::default();
-            };
-            return entry
-                .lock()
-                .ok()
-                .map(|mut guard| {
-                    if guard.lease_id == self.lease_id {
-                        guard.active = false;
-                        std::mem::take(&mut guard.effects)
-                    } else {
-                        McpTurnEffects::default()
-                    }
-                })
-                .unwrap_or_default();
-        }
-        let Some(entry) = self.turns.lock().ok().and_then(|mut map| {
-            let matches = map
-                .get(&self.turn_key)
-                .and_then(|e| e.lock().ok().map(|g| g.lease_id == self.lease_id))
-                .unwrap_or(false);
-            if matches {
-                map.remove(&self.turn_key)
-            } else {
-                None
-            }
-        }) else {
-            return McpTurnEffects::default();
-        };
-        entry
+        // N-P1-06: Decouple table lock from entry lock so slow turns never stall other turns!
+        let entry_opt = self
+            .turns
             .lock()
             .ok()
-            .map(|mut guard| std::mem::take(&mut guard.effects))
-            .unwrap_or_default()
+            .and_then(|map| map.get(&self.turn_key).cloned());
+        let Some(entry) = entry_opt else {
+            return McpTurnEffects::default();
+        };
+        let (matched, effects) = entry
+            .lock()
+            .ok()
+            .map(|mut guard| {
+                if guard.lease_id == self.lease_id {
+                    guard.active = false;
+                    (true, std::mem::take(&mut guard.effects))
+                } else {
+                    (false, McpTurnEffects::default())
+                }
+            })
+            .unwrap_or((false, McpTurnEffects::default()));
+        if matched && !self.persistent_slot {
+            if let Ok(mut map) = self.turns.lock() {
+                if let Some(cur) = map.get(&self.turn_key) {
+                    if Arc::ptr_eq(cur, &entry) {
+                        map.remove(&self.turn_key);
+                    }
+                }
+            }
+        }
+        effects
     }
 }
 
 impl Drop for McpTurnLease {
     fn drop(&mut self) {
         if !self.consumed {
-            if self.persistent_slot {
-                let entry_opt = self
-                    .turns
+            let entry_opt = self
+                .turns
+                .lock()
+                .ok()
+                .and_then(|map| map.get(&self.turn_key).cloned());
+            if let Some(entry) = entry_opt {
+                let matched = entry
                     .lock()
                     .ok()
-                    .and_then(|map| map.get(&self.turn_key).cloned());
-                if let Some(entry) = entry_opt {
-                    if let Ok(mut guard) = entry.lock() {
+                    .map(|mut guard| {
                         if guard.lease_id == self.lease_id {
                             guard.active = false;
                             guard.effects = McpTurnEffects::default();
+                            true
+                        } else {
+                            false
+                        }
+                    })
+                    .unwrap_or(false);
+                if matched && !self.persistent_slot {
+                    if let Ok(mut map) = self.turns.lock() {
+                        if let Some(cur) = map.get(&self.turn_key) {
+                            if Arc::ptr_eq(cur, &entry) {
+                                map.remove(&self.turn_key);
+                            }
                         }
                     }
-                }
-            } else if let Ok(mut map) = self.turns.lock() {
-                let matches = map
-                    .get(&self.turn_key)
-                    .and_then(|e| e.lock().ok().map(|g| g.lease_id == self.lease_id))
-                    .unwrap_or(false);
-                if matches {
-                    map.remove(&self.turn_key);
                 }
             }
         }
@@ -172,7 +170,7 @@ impl OnePlatformMcpServer {
         let addr = listener.local_addr().ok()?;
         let token = uuid::Uuid::new_v4().simple().to_string();
         let shutdown_flag = Arc::new(AtomicBool::new(false));
-        let groups = Arc::new(groups);
+        let groups = Arc::new(StdRwLock::new(groups));
         let turns: Arc<StdMutex<HashMap<String, Arc<StdMutex<RegisteredTurn>>>>> =
             Arc::new(StdMutex::new(HashMap::new()));
 
@@ -180,24 +178,43 @@ impl OnePlatformMcpServer {
         let token_clone = token.clone();
         let groups_clone = groups.clone();
         let turns_clone = turns.clone();
-        let _ = std::thread::Builder::new()
+        let _ = listener.set_nonblocking(true);
+        let accept_handle = std::thread::Builder::new()
             .name("one-platform-mcp".to_string())
             .spawn(move || {
-                for incoming in listener.incoming() {
-                    if flag_clone.load(Ordering::Relaxed) {
+                loop {
+                    if flag_clone.load(Ordering::Acquire) {
                         break;
                     }
-                    let Ok(stream) = incoming else {
-                        continue;
-                    };
-                    let tok = token_clone.clone();
-                    let grps = groups_clone.clone();
-                    let trns = turns_clone.clone();
-                    std::thread::spawn(move || {
-                        handle_http_connection(stream, &tok, &grps, &trns);
-                    });
+                    match listener.accept() {
+                        Ok((stream, _peer)) => {
+                            if flag_clone.load(Ordering::Acquire) {
+                                break;
+                            }
+                            let _ = stream.set_nonblocking(false);
+                            let tok = token_clone.clone();
+                            let grps = groups_clone
+                                .read()
+                                .map(|g| g.clone())
+                                .unwrap_or_default();
+                            let trns = turns_clone.clone();
+                            std::thread::spawn(move || {
+                                handle_http_connection(stream, &tok, &grps, &trns);
+                            });
+                        }
+                        Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(15));
+                        }
+                        Err(_) => {
+                            if flag_clone.load(Ordering::Acquire) {
+                                break;
+                            }
+                            std::thread::sleep(Duration::from_millis(15));
+                        }
+                    }
                 }
-            });
+            })
+            .ok();
 
         tracing::info!("[mcp:platform] listening on http://{}/mcp", addr);
         Some(Self {
@@ -206,6 +223,7 @@ impl OnePlatformMcpServer {
             shutdown_flag,
             groups,
             turns,
+            accept_thread: StdMutex::new(accept_handle),
             next_lease_id: AtomicU64::new(1),
         })
     }
@@ -214,13 +232,22 @@ impl OnePlatformMcpServer {
         self.addr
     }
 
+    /// Dynamically mount an additional `PlatformToolGroup` (e.g. `WorkflowPlatformToolGroup`)
+    /// after server startup without introducing initialization cycles.
+    pub fn register_group(&self, group: Arc<dyn PlatformToolGroup>) {
+        if let Ok(mut guard) = self.groups.write() {
+            guard.push(group);
+        }
+    }
+
     /// Register a single turn's server-side capability scope and return an RAII lease
     /// containing its scoped loopback URL and exact exposed tool allowlist.
     ///
     /// When `scope.turn_key` starts with `slot:`, the slot URL stays fixed across consecutive
     /// turns so persistent CLI/ACP runtimes keep their MCP connection & KV cache warm.
     pub fn register_turn(&self, scope: McpTurnScope) -> McpTurnLease {
-        let scoped_specs = collect_scoped_tools(&self.groups, &scope);
+        let groups_snap = self.groups.read().map(|g| g.clone()).unwrap_or_default();
+        let scoped_specs = collect_scoped_tools(&groups_snap, &scope);
         let allowed_tool_names: Vec<String> = scoped_specs
             .iter()
             .map(|spec| spec.name.to_string())
@@ -232,43 +259,51 @@ impl OnePlatformMcpServer {
         let turn_key = scope.turn_key.clone();
         let lease_id = self.next_lease_id.fetch_add(1, Ordering::Relaxed);
         let persistent_slot = is_persistent_slot_key(&turn_key);
-        let url = format!(
-            "http://{}/mcp?token={}&turn={}",
-            self.addr,
-            percent_encode(&self.token),
-            percent_encode(&turn_key),
-        );
-        if let Ok(mut map) = self.turns.lock() {
-            if persistent_slot {
-                if let Some(existing) = map.get(&turn_key).cloned() {
-                    if let Ok(mut guard) = existing.lock() {
-                        guard.scope = scope;
-                        guard.effects = McpTurnEffects::default();
-                        guard.lease_id = lease_id;
-                        guard.active = true;
-                    }
-                } else {
-                    map.insert(
-                        turn_key.clone(),
-                        Arc::new(StdMutex::new(RegisteredTurn {
-                            scope,
-                            effects: McpTurnEffects::default(),
-                            lease_id,
-                            active: true,
-                        })),
-                    );
-                }
-            } else {
-                map.insert(
-                    turn_key.clone(),
-                    Arc::new(StdMutex::new(RegisteredTurn {
-                        scope,
-                        effects: McpTurnEffects::default(),
-                        lease_id,
-                        active: true,
-                    })),
-                );
+        // T-P0-06: When turn_id is supplied (P0 turn-scoped authorization), bind turn_id & fence
+        // into the mount URL so delayed requests from a previous turn are rejected even on a reused slot!
+        let url = if !scope.turn_id.trim().is_empty() && !persistent_slot {
+            format!(
+                "http://{}/mcp?token={}&turn={}&turn_id={}&fence={}",
+                self.addr,
+                percent_encode(&self.token),
+                percent_encode(&turn_key),
+                percent_encode(&scope.turn_id),
+                scope.fence,
+            )
+        } else {
+            format!(
+                "http://{}/mcp?token={}&turn={}",
+                self.addr,
+                percent_encode(&self.token),
+                percent_encode(&turn_key),
+            )
+        };
+        // N-P1-06: Never hold table lock while locking an entry mutex!
+        let existing_slot = if persistent_slot {
+            self.turns
+                .lock()
+                .ok()
+                .and_then(|map| map.get(&turn_key).cloned())
+        } else {
+            None
+        };
+        if let Some(existing) = existing_slot {
+            if let Ok(mut guard) = existing.lock() {
+                guard.scope = scope;
+                guard.effects = McpTurnEffects::default();
+                guard.lease_id = lease_id;
+                guard.active = true;
             }
+        } else if let Ok(mut map) = self.turns.lock() {
+            map.insert(
+                turn_key.clone(),
+                Arc::new(StdMutex::new(RegisteredTurn {
+                    scope,
+                    effects: McpTurnEffects::default(),
+                    lease_id,
+                    active: true,
+                })),
+            );
         }
         McpTurnLease {
             turns: self.turns.clone(),
@@ -286,22 +321,46 @@ impl OnePlatformMcpServer {
     }
 
     /// Remove a dormant persistent slot entry when its pooled runtime is evicted or shut down.
-    /// Never removes a slot whose turn is currently `active == true`.
+    /// Never removes a slot whose turn is currently `active == true` (N-P1-06 decoupled locking).
     pub fn evict_slot(&self, turn_key: &str) {
-        if let Ok(mut map) = self.turns.lock() {
-            let should_remove = map
-                .get(turn_key)
-                .and_then(|entry| entry.lock().ok().map(|g| !g.active))
-                .unwrap_or(false);
-            if should_remove {
-                map.remove(turn_key);
+        let entry_opt = self
+            .turns
+            .lock()
+            .ok()
+            .and_then(|map| map.get(turn_key).cloned());
+        if let Some(entry) = entry_opt {
+            let is_dormant = entry.lock().ok().map(|g| !g.active).unwrap_or(false);
+            if is_dormant {
+                if let Ok(mut map) = self.turns.lock() {
+                    if let Some(cur) = map.get(turn_key) {
+                        if Arc::ptr_eq(cur, &entry) {
+                            map.remove(turn_key);
+                        }
+                    }
+                }
             }
         }
     }
 
     pub fn shutdown(&self) {
-        self.shutdown_flag.store(true, Ordering::Relaxed);
+        self.shutdown_flag.store(true, Ordering::SeqCst);
+        if let Ok(mut grps) = self.groups.write() {
+            grps.clear();
+        }
+        if let Ok(mut trns) = self.turns.lock() {
+            trns.clear();
+        }
         let _ = TcpStream::connect_timeout(&self.addr, Duration::from_millis(120));
+        if let Some(handle) = self
+            .accept_thread
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
+        {
+            if handle.thread().id() != std::thread::current().id() {
+                let _ = handle.join();
+            }
+        }
     }
 }
 
@@ -478,6 +537,10 @@ fn handle_http_exchange<R: BufRead, W: Write>(
     }
     let provided_token = params.get("token").map(String::as_str).unwrap_or("");
     let turn_key = params.get("turn").map(String::as_str).unwrap_or("");
+    let provided_turn_id = params.get("turn_id").map(String::as_str);
+    let provided_fence = params
+        .get("fence")
+        .and_then(|v| v.parse::<i64>().ok());
     if provided_token.is_empty() || provided_token != expected_token || turn_key.is_empty() {
         write_http_response(writer, "401 Unauthorized", &[], b"unauthorized");
         return;
@@ -576,6 +639,19 @@ fn handle_http_exchange<R: BufRead, W: Write>(
             active,
             ..
         } = &mut *guard;
+        // T-P0-06: Reject stale delayed turn_id / fence proofs even on a reused slot!
+        if let Some(req_tid) = provided_turn_id {
+            if !scope.turn_id.is_empty() && scope.turn_id != req_tid {
+                write_http_response(writer, "401 Unauthorized", &[], b"stale turn_id");
+                return;
+            }
+        }
+        if let Some(req_fence) = provided_fence {
+            if scope.fence > 0 && scope.fence != req_fence {
+                write_http_response(writer, "401 Unauthorized", &[], b"stale fence");
+                return;
+            }
+        }
         handle_mcp_rpc_request_with_active(&payload, scope, groups, effects, *active)
     };
 
@@ -696,14 +772,17 @@ fn dispatch_tool_call(
     groups: &[Arc<dyn PlatformToolGroup>],
     effects: &mut McpTurnEffects,
 ) -> Value {
-    if scope.agent_id.trim().is_empty()
-        || (scope.room_id.trim().is_empty()
-            && !scope.allow_review_verdict
-            && !scope.allow_project_docs)
-    {
+    // N-P1-06: Roomless Work / Workflow / Project-doc turns are valid without a fake room_id,
+    // while room-specific tools still enforce non-empty room_id inside their own tool group.
+    let has_valid_context = !scope.room_id.trim().is_empty()
+        || !scope.work_order_id.trim().is_empty()
+        || !scope.run_id.trim().is_empty()
+        || scope.allow_review_verdict
+        || scope.allow_project_docs;
+    if scope.agent_id.trim().is_empty() || !has_valid_context {
         return json!({
             "isError": true,
-            "content": [{ "type": "text", "text": "Missing room_id or agent_id scope on MCP turn." }]
+            "content": [{ "type": "text", "text": "Missing agent_id or valid turn context on MCP turn." }]
         });
     }
 

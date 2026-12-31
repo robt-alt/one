@@ -12,6 +12,7 @@ use crate::shared::events::{DomainEvent, EventBus};
 
 #[derive(Clone)]
 pub struct VaultService {
+    db: Database,
     repo: VaultRepo,
     agent_repo: AgentRepo,
     events: Arc<dyn EventBus>,
@@ -21,20 +22,40 @@ impl VaultService {
     pub fn new(db: Database, events: Arc<dyn EventBus>) -> Self {
         Self {
             repo: VaultRepo::new(db.clone()),
-            agent_repo: AgentRepo::new(db),
+            agent_repo: AgentRepo::new(db.clone()),
+            db,
             events,
         }
     }
 
     pub fn list_memories(&self, scope: Option<&str>, agent_id: Option<&str>) -> AppResult<Vec<Memory>> {
-        self.repo.list_memories_active_space(scope, agent_id, false)
+        let sid = self.db.active_space_id();
+        self.list_memories_in_space(&sid, scope, agent_id)
+    }
+
+    pub fn list_memories_in_space(
+        &self,
+        space_id: &str,
+        scope: Option<&str>,
+        agent_id: Option<&str>,
+    ) -> AppResult<Vec<Memory>> {
+        self.repo.list_memories_in_space(space_id, scope, agent_id, false)
     }
 
     pub fn create_memory(&self, input: &CreateMemoryInput) -> AppResult<Memory> {
+        let sid = self.db.active_space_id();
+        self.create_memory_in_space(&sid, input)
+    }
+
+    pub fn create_memory_in_space(
+        &self,
+        space_id: &str,
+        input: &CreateMemoryInput,
+    ) -> AppResult<Memory> {
         if input.title.trim().is_empty() || input.content.trim().is_empty() {
             return Err(AppError::invalid("vault.memory_fields_required"));
         }
-        let mem = self.repo.create_memory(input)?;
+        let mem = self.repo.create_memory_in_space(space_id, input)?;
         self.events.emit(DomainEvent::MemoriesChanged {});
         Ok(mem)
     }

@@ -189,6 +189,78 @@ pub enum DomainEvent {
 
     #[serde(rename = "cloud_auth_changed")]
     CloudAuthChanged { auth: CloudAuthState },
+
+    /// Emitted when an event stream client lagged behind or reconnected out-of-sync and MUST
+    /// fetch authoritative snapshots (`WorkSnapshot` + `pending_interactions`) before resuming
+    /// incremental event processing (D91 / Slice 2A-2).
+    #[serde(rename = "resync_required")]
+    ResyncRequired { space_id: String, reason: String },
+}
+
+impl DomainEvent {
+    /// Return the direct `space_id` embedded on the event payload if self-describing (None for
+    /// global events or entity-ID-only events that resolve via DB lookup in `BroadcastEventBus`).
+    pub fn direct_space_id(&self) -> Option<&str> {
+        match self {
+            Self::RoomUpdated { room } if !room.space_id.trim().is_empty() => {
+                Some(room.space_id.as_str())
+            }
+            Self::RoomsChanged { rooms } => rooms
+                .first()
+                .map(|r| r.space_id.as_str())
+                .filter(|s| !s.trim().is_empty()),
+            Self::WorkOrderUpdated { order } if !order.space_id.trim().is_empty() => {
+                Some(order.space_id.as_str())
+            }
+            Self::WorkOrdersChanged { orders } => orders
+                .first()
+                .map(|o| o.space_id.as_str())
+                .filter(|s| !s.trim().is_empty()),
+            Self::WorkspacesChanged { workspaces } => workspaces
+                .first()
+                .map(|w| w.space_id.as_str())
+                .filter(|s| !s.trim().is_empty()),
+            Self::ResyncRequired { space_id, .. } if !space_id.trim().is_empty() => {
+                Some(space_id.as_str())
+            }
+            _ => None,
+        }
+    }
+
+    /// Return `(entity_kind, entity_id)` for events whose space membership is derived from a
+    /// `room_id` or `order_id` (enabling zero-churn per-space WS filtering in `BroadcastEventBus`).
+    pub fn entity_space_lookup_key(&self) -> Option<(&'static str, &str)> {
+        match self {
+            Self::RoomRead { room_id, .. }
+            | Self::RoomMemoryChanged { room_id }
+            | Self::AgentStatus { room_id, .. }
+            | Self::AgentStream { room_id, .. }
+            | Self::AdminStatus { room_id, .. }
+            | Self::RoomDocsChanged { room_id, .. }
+                if !room_id.trim().is_empty() =>
+            {
+                Some(("room", room_id.as_str()))
+            }
+            Self::MessageCreated { message } | Self::MessageUpdated { message }
+                if !message.room_id.trim().is_empty() =>
+            {
+                Some(("room", message.room_id.as_str()))
+            }
+            Self::WorkUnitProgress { order_id, .. } if !order_id.trim().is_empty() => {
+                Some(("order", order_id.as_str()))
+            }
+            Self::RuntimeInteractionOpened { interaction } => {
+                if !interaction.order_id.trim().is_empty() {
+                    Some(("order", interaction.order_id.as_str()))
+                } else if !interaction.room_id.trim().is_empty() {
+                    Some(("room", interaction.room_id.as_str()))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
 }
 
 pub trait EventBus: Send + Sync {

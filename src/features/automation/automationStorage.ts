@@ -45,3 +45,13 @@ export function saveSpaceAutomationState(spaceId: string, state: SpaceAutomation
     // Ignore storage quota errors in frontend-only mode.
   }
 }
+
+export function clearSpaceAutomationState(spaceId: string): void {
+  const safeId = spaceId?.trim();
+  if (!safeId) return;
+  try {
+    localStorage.removeItem(`${AUTOMATION_STORAGE_PREFIX}${safeId}`);
+  } catch {
+    // Ignore storage errors if unavailable.
+  }
+}

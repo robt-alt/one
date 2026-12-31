@@ -163,5 +163,9 @@
   "team.invite_exhausted": "This invite code has reached its maximum uses",
   "space.name_required": "Workspace name is required",
   "space.not_found": "Workspace not found",
-  "space.default_protected": "The default workspace cannot be deleted"
+  "space.default_protected": "The default workspace cannot be deleted",
+  "remote.local_only_command": "This action can only run directly in the local desktop app and is blocked over remote access",
+  "remote.admin_only": "This administrative action is restricted to the local desktop admin session",
+  "remote.upload_scope_denied": "Access denied for attachment outside the current workspace scope",
+  "remote.origin_forbidden": "This browser origin is not trusted by the local gateway"
 }

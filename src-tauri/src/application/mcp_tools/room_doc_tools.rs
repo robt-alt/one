@@ -470,12 +470,12 @@ impl PlatformToolGroup for RoomDocToolGroup {
         let mut tools = Vec::new();
         if can_read {
             tools.push(McpToolSpec {
-                name: "list_room_docs",
-                description: if huddle_turn {
+                name: "list_room_docs".into(),
+                description: (if huddle_turn {
                     "List huddle-local working drafts (read/write) and Lead-authorized main-group documents (read-only) with your per-session read_status (read_latest / outdated / unread). Skip calling read_room_doc on read_latest docs unless your memory was compacted."
                 } else {
                     "List room-scoped collaborative documents with your per-session read_status (read_latest / outdated / unread). Skip calling read_room_doc on read_latest docs unless you need to refresh after memory compaction."
-                },
+                }).into(),
                 input_schema: json!({
                     "type": "object",
                     "properties": {
@@ -488,12 +488,12 @@ impl PlatformToolGroup for RoomDocToolGroup {
                 annotations: McpToolAnnotations::READ_ONLY,
             });
             tools.push(McpToolSpec {
-                name: "read_room_doc",
-                description: if huddle_turn {
+                name: "read_room_doc".into(),
+                description: (if huddle_turn {
                     "Read 1-5 huddle working drafts or Lead-authorized main-group docs (supports mode='outline' + sections=[...] for targeted chapter reads on large docs, and automatic version diffs for previously read docs)."
                 } else {
                     "Read 1-5 room-scoped documents by ID (for large docs, call mode='outline' first to inspect headings then pass sections=[...] to read only relevant chapters; previously read docs automatically return a compact version diff unless mode='full')."
-                },
+                }).into(),
                 input_schema: json!({
                     "type": "object",
                     "properties": {
@@ -524,12 +524,12 @@ impl PlatformToolGroup for RoomDocToolGroup {
         }
         if can_write {
             tools.push(McpToolSpec {
-                name: "write_room_doc",
-                description: if huddle_turn {
+                name: "write_room_doc".into(),
+                description: (if huddle_turn {
                     "Offload detailed analysis, matrices, or multi-section drafts into a huddle-local working document (pass-by-reference) so huddle chat stays ultra-compact; main-group docs remain read-only."
                 } else {
                     "Create a new room-scoped Markdown document (omit doc_id) or revise an existing room document in place (pass doc_id to bump its version). Strictly scoped to the current group chat and invisible to Project Space until the user explicitly promotes it."
-                },
+                }).into(),
                 input_schema: json!({
                     "type": "object",
                     "properties": {

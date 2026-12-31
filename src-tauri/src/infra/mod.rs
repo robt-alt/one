@@ -1,9 +1,11 @@
+pub mod core_runtime;
 pub mod desktop;
 pub mod files;
 pub mod importer;
 pub mod local_runtime;
 pub mod maintenance;
 pub mod mcp;
+pub mod process;
 pub mod providers;
 pub mod remote;
 pub mod sqlite;

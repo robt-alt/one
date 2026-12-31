@@ -57,8 +57,9 @@ fn agy_execute_kind_mcp_tool_is_allowed_in_readonly_while_shell_and_foreign_mcp_
         "allow_1"
     );
 
-    // 3. User-configured external MCP tools and web fetch/search are auto-allowed in readonly
-    //    group chat (no popup), while Supervised mode still prompts for non-One MCP tools.
+    // 3. T-P0-06: Unauthorized external MCP tools MUST be rejected in strict ReadOnly mode
+    //    (only explicitly authorized One Platform MCP and pure read/search/fetch kinds pass),
+    //    and Supervised mode continues to prompt for non-One MCP tools.
     let external_prefix = json!({
         "toolCall": {
             "kind": "execute",
@@ -68,7 +69,7 @@ fn agy_execute_kind_mcp_tool_is_allowed_in_readonly_while_shell_and_foreign_mcp_
     });
     assert_eq!(
         select_permission_outcome_with_mcp(&external_prefix, "readonly", Some(&mount))["outcome"]["optionId"],
-        "allow_1"
+        "reject_1"
     );
     assert!(should_prompt_acp_permission(
         &external_prefix,
@@ -87,7 +88,7 @@ fn agy_execute_kind_mcp_tool_is_allowed_in_readonly_while_shell_and_foreign_mcp_
     });
     assert_eq!(
         select_permission_outcome_with_mcp(&external_server_field, "readonly", Some(&mount))["outcome"]["optionId"],
-        "allow_1"
+        "reject_1"
     );
 
     let web_fetch = json!({

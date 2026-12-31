@@ -3,7 +3,9 @@ pub mod calibration_repo;
 pub mod db;
 pub mod journal_repo;
 pub mod legacy_migration;
+pub mod lock;
 pub mod message_repo;
+pub mod migration_p0;
 pub mod milestone_repo;
 pub mod project_doc_repo;
 pub mod room_doc_repo;
@@ -17,3 +19,4 @@ pub mod work_repo;
 pub mod workspace_repo;
 
 pub use db::Database;
+pub use lock::DirectoryLock;

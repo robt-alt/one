@@ -90,7 +90,17 @@
     "summaryCiteTtl": "Cite {{mins}}m",
     "summaryCiteNever": "Cite Forever",
     "workAutonomyLabel": "Multi-Agent Execution Autonomy",
-    "workAutonomyHint": "Controls how message launch buttons, chat commands (\"start executing\" / \"parallel research and review\"), stage gates, and final workspace delivery behave. Can also be overridden per task."
+    "workAutonomyHint": "Controls how message launch buttons, chat commands (\"start executing\" / \"parallel research and review\"), stage gates, and final workspace delivery behave. Can also be overridden per task.",
+    "concurrencySection": "Concurrency & Recovery",
+    "concurrencyHint": "Reserves 1 slot for real-time user chat when global cap > 1; override per agent in Agent Profile",
+    "maxActiveSessionsLabel": "Global Active Sessions Limit",
+    "maxActiveSessionsHint": "Maximum concurrent model turns across all spaces (default 10; reserves 1 slot for real-time replies when > 1).",
+    "defaultAgentTaskLimitLabel": "Default Per-Agent Parallel Tasks",
+    "defaultAgentTaskLimitHint": "Default concurrent distinct tasks per agent when no member override is set (default 3).",
+    "interruptionRecoveryLabel": "Interruption Recovery Mode",
+    "interruptionRecoveryHint": "Controls how unfinished task/workflow nodes recover after an unexpected exit or restart.",
+    "recoverySmartAuto": "Smart Auto Recovery (Recommended)",
+    "recoveryManual": "Always Confirm Manually"
   },
   "providers": {
     "title": "Local CLI Engines",

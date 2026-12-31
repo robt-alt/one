@@ -24,6 +24,7 @@ pub struct AppServerDelta {
 #[derive(Debug, Default)]
 pub struct CodexAppServerBuffer {
     pub thread_id: String,
+    pub native_turn_id: String,
     pub current_agent_item_id: Option<String>,
     pub current_text: String,
     pub last_completed_text: String,
@@ -134,6 +135,16 @@ impl CodexAppServerBuffer {
 
         match method {
             "turn/started" => {
+                if let Some(tid) = params
+                    .get("turn")
+                    .and_then(|t| t.get("id"))
+                    .or_else(|| params.get("turnId"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    self.native_turn_id = tid.to_string();
+                }
                 if self.current_text.is_empty() && self.activity.is_empty() {
                     self.activity = "thinking".to_string();
                 }
@@ -241,6 +252,14 @@ impl CodexAppServerBuffer {
             "turn/completed" => {
                 self.turn_completed = true;
                 if let Some(Value::Object(turn)) = params.get("turn") {
+                    if let Some(tid) = turn
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        self.native_turn_id = tid.to_string();
+                    }
                     self.turn_status = turn
                         .get("status")
                         .and_then(|v| v.as_str())

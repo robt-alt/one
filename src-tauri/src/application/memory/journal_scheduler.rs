@@ -206,23 +206,53 @@ impl JournalScheduler {
             SCAN_INTERVAL_SECS
         );
         spawn_memory_task(async move {
-            // Delayed startup catch-up scan for any unsettled >=30m quiet windows from prior run
-            tokio::time::sleep(Duration::from_secs(STARTUP_CATCHUP_DELAY_SECS)).await;
-            sched.scan_and_enqueue_idle();
+            sched
+                .run_loop(tokio_util::sync::CancellationToken::new())
+                .await;
+        });
+    }
 
-            let mut scan_tick = tokio::time::interval(Duration::from_secs(SCAN_INTERVAL_SECS));
-            let mut drain_tick = tokio::time::interval(Duration::from_secs(DRAIN_TICK_SECS));
-            loop {
-                tokio::select! {
-                    _ = scan_tick.tick() => {
-                        sched.scan_and_enqueue_idle();
-                    }
-                    _ = drain_tick.tick() => {
-                        sched.drain_ready_jobs();
-                    }
+    /// Start the journal scheduler loop inside `tracker` with cancellation support (`T-P0-05`).
+    pub fn start_tracked(
+        &self,
+        cancel: tokio_util::sync::CancellationToken,
+        tracker: &tokio_util::task::TaskTracker,
+    ) {
+        if self.started.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let sched = self.clone();
+        tracing::info!(
+            "[journal:scheduler] started tracked (idle={}s, startup_catchup={}s, scan={}s)",
+            AGENT_IDLE_SECS as u64,
+            STARTUP_CATCHUP_DELAY_SECS,
+            SCAN_INTERVAL_SECS
+        );
+        tracker.spawn(async move {
+            sched.run_loop(cancel).await;
+        });
+    }
+
+    async fn run_loop(self, cancel: tokio_util::sync::CancellationToken) {
+        tokio::select! {
+            _ = cancel.cancelled() => return,
+            _ = tokio::time::sleep(Duration::from_secs(STARTUP_CATCHUP_DELAY_SECS)) => {}
+        }
+        self.scan_and_enqueue_idle();
+
+        let mut scan_tick = tokio::time::interval(Duration::from_secs(SCAN_INTERVAL_SECS));
+        let mut drain_tick = tokio::time::interval(Duration::from_secs(DRAIN_TICK_SECS));
+        loop {
+            tokio::select! {
+                _ = cancel.cancelled() => break,
+                _ = scan_tick.tick() => {
+                    self.scan_and_enqueue_idle();
+                }
+                _ = drain_tick.tick() => {
+                    self.drain_ready_jobs();
                 }
             }
-        });
+        }
     }
 
     pub fn scan_and_enqueue_idle(&self) -> usize {

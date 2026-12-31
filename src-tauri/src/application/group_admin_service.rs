@@ -21,7 +21,8 @@ use crate::domain::room::{Room, RoomMember};
 use crate::infra::providers::builtin_local::{
     admin_coarse_role_json_schema_str, admin_decision_json_schema_str,
 };
-use crate::infra::providers::process_runner::run_provider_turn;
+use crate::infra::providers::adapter::TurnControl;
+use crate::infra::providers::process_runner::run_provider_turn_controlled;
 use crate::infra::providers::registry::adapter_capabilities;
 use crate::infra::providers::LocalProviderContext;
 use crate::shared::text::take_chars;
@@ -202,6 +203,7 @@ pub async fn decide_next_speakers(
         enabled_skills: Vec::new(),
         node_id: String::new(),
         ephemeral_order_id: String::new(),
+        max_parallel_tasks: None,
         created_at: 0.0,
         updated_at: 0.0,
     };
@@ -276,7 +278,11 @@ pub async fn decide_next_speakers(
             runtime_pool: None,
             persistent_slot_key: None,
         };
-        let coarse_res = run_provider_turn(
+        let coarse_ctrl = TurnControl::standalone(
+            format!("admin_coarse_{}_{}", room.id, hop),
+            room.space_id.clone(),
+        );
+        let coarse_res = run_provider_turn_controlled(
             provider,
             &coarse_agent,
             room,
@@ -287,6 +293,7 @@ pub async fn decide_next_speakers(
             30,
             Some(&coarse_ctx),
             None,
+            &coarse_ctrl,
         )
         .await;
 
@@ -461,7 +468,11 @@ pub async fn decide_next_speakers(
                 );
                 (p, synth_ref.clone())
             };
-            let res = run_provider_turn(
+            let admin_ctrl = TurnControl::standalone(
+                format!("admin_route_{}_{}", room.id, hop),
+                room.space_id.clone(),
+            );
+            let res = run_provider_turn_controlled(
                 provider,
                 &effective_agent,
                 room,
@@ -472,6 +483,7 @@ pub async fn decide_next_speakers(
                 45,
                 Some(ctx_ref),
                 None,
+                &admin_ctrl,
             )
             .await;
 

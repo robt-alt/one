@@ -1,3 +1,4 @@
+use rusqlite::params;
 use std::collections::HashSet;
 use std::path::PathBuf;
 
@@ -10,13 +11,16 @@ use crate::domain::work::{
     ArtifactPreview, DeliverWorkOrderInput, WorkDeliveryResult, WorkOrder, WorkOrderStatus,
     WorkStageKind, WorkUnitStatus,
 };
+use crate::execution::wire::{encode_strict, OperationInput, OperationReceipt, V1};
 use crate::infra::desktop::opener::open_path_externally;
 use crate::infra::providers::session_cleanup::cleanup_ephemeral_provider_session;
 use crate::infra::work::driver::{sanitize_relative_path, DeliveryOptions};
 use crate::infra::work::drivers::file_asset::suggest_one_output_subdir;
 use crate::infra::work::registry::find_driver;
 use crate::shared::error::{AppError, AppResult};
+use crate::shared::id::uid;
 use crate::shared::paths::default_workspace_dir;
+use crate::shared::time::now_epoch;
 
 use super::WorkService;
 
@@ -128,6 +132,16 @@ impl WorkService {
         if order.status == WorkOrderStatus::Running {
             return Err(AppError::invalid("work.busy"));
         }
+        // N-P1-07: Mutual exclusion against open approval waits & in-flight delivery operations
+        {
+            let conn = self.db.lock();
+            crate::work::control::check_restore_checkpoint_conflicts_in_tx(
+                &conn,
+                &order.space_id,
+                order_id,
+                unit_id,
+            )?;
+        }
         let unit = order
             .stages
             .iter()
@@ -195,13 +209,20 @@ impl WorkService {
         } else {
             input.commit_message.trim().to_string()
         };
+        // P0-10: NEVER pass `cleanup_sandbox = true` inline into `driver.deliver(...)`!
+        // Each unit commits its `Delivered` state + durable `deliver` operation receipt to
+        // SQLite FIRST; sandbox cleanup ONLY executes afterwards as a separate post-commit
+        // `cleanup` operation so partial batch failures never lose un-committed sandboxes
+        // AND already-delivered units never leak stale worktrees.
         let opts = DeliveryOptions {
             mode: input.mode.clone(),
             commit_message: commit_msg,
             apply_deletes: input.apply_deletes,
-            cleanup_sandbox: input.cleanup_sandboxes,
+            cleanup_sandbox: false,
             target_subdir: input.target_subdir.clone(),
         };
+        let keep_branch = input.mode.eq_ignore_ascii_case("keep_branch");
+        let space_id = Self::effective_space_id(&order).to_string();
 
         let total_disk_artifacts: usize = order
             .stages
@@ -302,9 +323,6 @@ impl WorkService {
                 // Upstream analysis/research/planning units may produce rich text handoffs with 0 disk edits:
                 // skip empty merge/commit so multi-produce pipelines never fail on an empty diff.
                 let msg = if u.latest_artifacts.is_empty() && !u.checkpoints.is_empty() {
-                    if unit_opts.cleanup_sandbox {
-                        let _ = driver.cleanup_sandbox(&handle);
-                    }
                     "no file changes (skipped merge)".to_string()
                 } else {
                     match driver.deliver(&handle, &unit_opts) {
@@ -319,9 +337,7 @@ impl WorkService {
                         }
                     }
                 };
-                if opts.cleanup_sandbox || opts.mode.eq_ignore_ascii_case("keep_branch") {
-                    let _ = self.work_repo.clear_unit_sandbox_path(&u.id);
-                }
+                // Step 1 (P0-10): Commit durable unit `Delivered` state + `deliver` receipt BEFORE cleanup!
                 self.work_repo.update_unit_state(
                     &u.id,
                     &WorkUnitStatus::Delivered,
@@ -331,6 +347,87 @@ impl WorkService {
                     None,
                     Some(""),
                 )?;
+                let unit_deliver_key = format!("deliver_unit:{}:{}:{}", order_id, u.id, order.rework_count);
+                let unit_now = now_epoch();
+                let _ = self.db.write_tx(|tx| {
+                    let input_json = encode_strict(&OperationInput::Notify {
+                        v: V1,
+                        event_id: unit_deliver_key.clone(),
+                        purpose: "work_unit_delivery".to_string(),
+                        payload_ref: format!("unit:{}", u.id),
+                    })?;
+                    let receipt_json = encode_strict(&OperationReceipt::Notify {
+                        v: V1,
+                        event_id: unit_deliver_key.clone(),
+                        receipt_id: msg.clone(),
+                    })?;
+                    tx.execute(
+                        "INSERT OR IGNORE INTO execution_operations (
+                            operation_id, space_id, owner_kind, owner_id, operation_key, handler,
+                            target_kind, target_id, input_json, status, revision, owner_instance,
+                            receipt_json, next_check_at, created_at, updated_at
+                         ) VALUES (?1, ?2, 'work', ?3, ?4, 'deliver', 'unit', ?5, ?6, 'done', 1, 'core', ?7, NULL, ?8, ?8)",
+                        params![
+                            uid("op"),
+                            space_id,
+                            order_id,
+                            unit_deliver_key,
+                            u.id,
+                            input_json,
+                            receipt_json,
+                            unit_now
+                        ],
+                    )?;
+                    Ok(())
+                });
+
+                // Step 2 (P0-10): Post-commit sandbox cleanup phase (strictly AFTER unit DB receipt!)
+                if input.cleanup_sandboxes && !keep_branch {
+                    let cleaned_ok = driver.cleanup_sandbox(&handle).is_ok();
+                    let _ = self.work_repo.clear_unit_sandbox_path(&u.id);
+                    let unit_cleanup_key =
+                        format!("cleanup_unit:{}:{}:{}", order_id, u.id, order.rework_count);
+                    let cleanup_now = now_epoch();
+                    let _ = self.db.write_tx(|tx| {
+                        let input_json = encode_strict(&OperationInput::Cleanup {
+                            v: V1,
+                            resource_id: u.id.clone(),
+                            revision: order.rework_count as i64 + 1,
+                            evidence_refs: vec![unit_deliver_key.clone()],
+                        })?;
+                        let receipt_json = encode_strict(&OperationReceipt::Cleanup {
+                            v: V1,
+                            resource_id: u.id.clone(),
+                            revision: order.rework_count as i64 + 1,
+                            proof_ref: if cleaned_ok {
+                                format!("cleaned:{}", u.id)
+                            } else {
+                                format!("skipped:{}", u.id)
+                            },
+                        })?;
+                        tx.execute(
+                            "INSERT OR IGNORE INTO execution_operations (
+                                operation_id, space_id, owner_kind, owner_id, operation_key, handler,
+                                target_kind, target_id, input_json, status, revision, owner_instance,
+                                receipt_json, next_check_at, created_at, updated_at
+                             ) VALUES (?1, ?2, 'work', ?3, ?4, 'cleanup', 'unit', ?5, ?6, 'done', 1, 'core', ?7, NULL, ?8, ?8)",
+                            params![
+                                uid("op"),
+                                space_id,
+                                order_id,
+                                unit_cleanup_key,
+                                u.id,
+                                input_json,
+                                receipt_json,
+                                cleanup_now
+                            ],
+                        )?;
+                        Ok(())
+                    });
+                } else if keep_branch {
+                    let _ = self.work_repo.clear_unit_sandbox_path(&u.id);
+                }
+
                 summaries.push(format!("{}: {}", u.title, msg));
             }
         }
@@ -347,6 +444,65 @@ impl WorkService {
             order.rework_count,
             Some(&joined),
         )?;
+
+        // Commit order-level idempotent `deliver` operation receipt
+        let deliver_op_key = format!("deliver:{}:{}", order_id, order.rework_count);
+        let deliver_now = now_epoch();
+        let _ = self.db.write_tx(|tx| {
+            let input_json = encode_strict(&OperationInput::Notify {
+                v: V1,
+                event_id: deliver_op_key.clone(),
+                purpose: "work_delivery".to_string(),
+                payload_ref: format!("order:{order_id}"),
+            })?;
+            let receipt_json = encode_strict(&OperationReceipt::Notify {
+                v: V1,
+                event_id: deliver_op_key.clone(),
+                receipt_id: format!("delivered:{}:{}", order_id, summaries.len()),
+            })?;
+            tx.execute(
+                "INSERT OR IGNORE INTO execution_operations (
+                    operation_id, space_id, owner_kind, owner_id, operation_key, handler,
+                    target_kind, target_id, input_json, status, revision, owner_instance,
+                    receipt_json, next_check_at, created_at, updated_at
+                 ) VALUES (?1, ?2, 'work', ?3, ?4, 'deliver', 'order', ?3, ?5, 'done', 1, 'core', ?6, NULL, ?7, ?7)",
+                params![
+                    uid("op"),
+                    space_id,
+                    order_id,
+                    deliver_op_key,
+                    input_json,
+                    receipt_json,
+                    deliver_now
+                ],
+            )?;
+            // P0-B 24h post-delivery TTL stamp (idempotent on delivery replay: never extends already-stamped refs).
+            let _ = crate::sessions::store::mark_delivered_session_ttl_in_tx(
+                tx,
+                &space_id,
+                "work",
+                order_id,
+                deliver_now,
+            )?;
+            let current_run_id: Option<String> = tx
+                .query_row(
+                    "SELECT current_run_id FROM work_orders WHERE id = ?1",
+                    params![order_id],
+                    |r| r.get(0),
+                )
+                .ok()
+                .flatten();
+            if let Some(ref rid) = current_run_id {
+                let _ = crate::sessions::store::mark_delivered_session_ttl_in_tx(
+                    tx,
+                    &space_id,
+                    "run",
+                    rid,
+                    deliver_now,
+                )?;
+            }
+            Ok(())
+        });
         let updated = self.get_order(order_id)?;
         if let Some(hub) = self.interactions.get() {
             hub.clear_order_grants(order_id);
@@ -377,7 +533,7 @@ impl WorkService {
             && extract_handoff_status(&updated.parent_summary) != "NEED_HUMAN"
         {
             if let (Some(anchor_msg_id), Some(sink)) =
-                (delivered_msg_id.or(updated.source_msg_id), self.handoff_sink.get())
+                (delivered_msg_id.or(updated.source_msg_id), self.handoff_sink())
             {
                 let fallback_ws = default_workspace_dir();
                 let locale = self
@@ -433,13 +589,15 @@ impl WorkService {
         })
     }
 
-    pub fn open_unit_externally(
+    /// Validate and resolve the local filesystem target path for a unit/artifact without executing
+    /// any OS launcher. Used both by direct `open_unit_externally` and by Core's local-channel
+    /// resolver so the thin desktop shell opens the path locally (`T-P1-07`).
+    pub fn resolve_unit_external_target(
         &self,
         order_id: &str,
         unit_id: &str,
         relative_path: Option<&str>,
-        app_target: &str,
-    ) -> AppResult<()> {
+    ) -> AppResult<PathBuf> {
         let order = self.get_order(order_id)?;
         let unit = order
             .stages
@@ -462,6 +620,17 @@ impl WorkService {
             }
             None => base,
         };
+        Ok(target)
+    }
+
+    pub fn open_unit_externally(
+        &self,
+        order_id: &str,
+        unit_id: &str,
+        relative_path: Option<&str>,
+        app_target: &str,
+    ) -> AppResult<()> {
+        let target = self.resolve_unit_external_target(order_id, unit_id, relative_path)?;
         open_path_externally(&target, app_target)
     }
 

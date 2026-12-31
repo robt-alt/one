@@ -5,7 +5,14 @@ import { useAppStore } from "@/app/store";
 import { ipc } from "@/shared/api/ipcClient";
 import type { WorkOrder } from "@/shared/types/domain";
 import { BoltIcon, ChevronRightIcon } from "@/shared/ui/Icons";
-import { isKnowledgeOnlyOrder, workStatusBadgeClass } from "@/shared/utils/workOrder";
+import {
+  canStartOrAdvanceWorkOrder,
+  canStopWorkOrder,
+  isActiveWorkOrder,
+  isAwaitingStageGateAction,
+  isKnowledgeOnlyOrder,
+  workStatusBadgeClass,
+} from "@/shared/utils/workOrder";
 
 interface WorkFloatingProgressBarProps {
   roomId: string;
@@ -149,26 +156,13 @@ export const WorkFloatingProgressBar: React.FC<WorkFloatingProgressBarProps> = (
   const safeIdx = Math.min(selectedIdx, roomOrders.length - 1);
   const order = roomOrders[safeIdx];
   const orderPendingCount = pendingCountByOrder.get(order.id) || 0;
-  const isActiveOrder =
-    orderPendingCount > 0 ||
-    order.status === "running" ||
-    order.status === "paused" ||
-    order.status === "awaiting_review" ||
-    order.status === "awaiting_rework" ||
-    order.status === "pending_approval" ||
-    order.status === "awaiting_stage_gate" ||
-    order.status === "ready_to_deliver" ||
-    order.status === "failed";
+  const isActiveOrder = orderPendingCount > 0 || isActiveWorkOrder(order);
   // Dissolved or completed-only rooms default to a subtle collapsed pill so chat stays unobstructed.
   const collapsed = userCollapsed !== null ? userCollapsed : isRoomDissolved || !isActiveOrder;
 
-  const canStart =
-    !isRoomDissolved &&
-    (order.status === "pending_approval" ||
-      order.status === "paused" ||
-      order.status === "awaiting_stage_gate" ||
-      order.status === "failed");
-  const canStop = !isRoomDissolved && order.status === "running";
+  const canStart = !isRoomDissolved && canStartOrAdvanceWorkOrder(order);
+  const canStop = !isRoomDissolved && canStopWorkOrder(order);
+  const isStageGate = isAwaitingStageGateAction(order);
 
   // Build truthful progress nodes:
   // - Scoped Parent-Agent single-step orders display: Current Step -> [Parent Synthesis] -> [Chat Auto-Review / Return to Chat] -> [Deliver]
@@ -185,7 +179,7 @@ export const WorkFloatingProgressBar: React.FC<WorkFloatingProgressBarProps> = (
     const execState: FloatingStepNode["state"] =
       order.status === "awaiting_rework"
         ? "awaiting_gate"
-        : order.status === "awaiting_stage_gate"
+        : isStageGate
           ? "completed"
           : st.status === "completed" || st.status === "synthesizing"
             ? "completed"
@@ -211,7 +205,7 @@ export const WorkFloatingProgressBar: React.FC<WorkFloatingProgressBarProps> = (
         state:
           order.status === "awaiting_rework"
             ? "pending"
-            : order.status === "awaiting_stage_gate"
+            : isStageGate
               ? "completed"
               : st.status === "synthesizing"
                 ? "running"
@@ -227,7 +221,7 @@ export const WorkFloatingProgressBar: React.FC<WorkFloatingProgressBarProps> = (
         order.next_role === "review" ||
         order.status === "awaiting_review" ||
         order.status === "awaiting_rework" ||
-        order.status === "awaiting_stage_gate" ||
+        isStageGate ||
         st.reviews.length > 0;
       if (hasReviewLoop) {
         nodes.push({
@@ -238,7 +232,7 @@ export const WorkFloatingProgressBar: React.FC<WorkFloatingProgressBarProps> = (
               ? "running"
               : order.status === "awaiting_rework"
                 ? "failed"
-                : order.status === "awaiting_stage_gate"
+                : isStageGate
                   ? "awaiting_gate"
                   : order.status === "ready_to_deliver" || order.status === "delivered"
                     ? "completed"

@@ -15,7 +15,8 @@ use crate::domain::work::{
     AskWorkOrderAgentInput, AskWorkOrderAgentResult, UpdateWorkOrderMetaInput, WorkOrder,
 };
 use crate::infra::local_runtime::sidecar::BuiltinSidecarManager;
-use crate::infra::providers::process_runner::run_provider_turn;
+use crate::infra::providers::adapter::TurnControl;
+use crate::infra::providers::process_runner::run_provider_turn_controlled;
 use crate::infra::providers::LocalProviderContext;
 use crate::infra::sqlite::{
     agent_repo::AgentRepo, project_doc_repo::ProjectDocRepo, settings_repo::SettingsRepo,
@@ -487,7 +488,11 @@ where
         persistent_slot_key: None,
     };
 
-    let turn = run_provider_turn(
+    let discuss_ctrl = TurnControl::standalone(
+        format!("work_discuss_{}_{}", order.id, input.question_id),
+        order.space_id.clone(),
+    );
+    let turn = run_provider_turn_controlled(
         &target_agent.provider,
         &runner_agent,
         &discuss_room,
@@ -498,6 +503,7 @@ where
         DISCUSSION_TIMEOUT_SECS,
         Some(&local_ctx),
         None,
+        &discuss_ctrl,
     )
     .await;
 

@@ -7,18 +7,19 @@ use std::any::Any;
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
-use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, Command};
 
 use crate::domain::provider::ProviderTurnResult;
 use crate::domain::runtime_interaction::{
     ApprovalDecision, RuntimeInteractionContext, RuntimeInteractionHandler,
     RuntimeInteractionRequest, RuntimePermissionMode,
 };
+use crate::execution::wire::Mode;
 use crate::infra::mcp::PlatformMcpMount;
+use crate::infra::process::{ManagedChild, ManagedStdin, ProcessStdio, ProcessTreeSpec};
+use crate::infra::providers::adapter::TurnControl;
 use crate::infra::providers::cli_locator::{build_augmented_path, is_windows_cmd_shim};
 use crate::infra::providers::runtime_pool::{
     compute_fingerprint, PersistentRuntimePool, PooledRuntime, RuntimeSlotMeta, StderrRing,
@@ -29,6 +30,7 @@ use crate::infra::providers::stdio_rpc::{
 };
 use crate::infra::providers::usage_collector::parse_acp_wire_usage;
 use crate::infra::providers::{StreamCallback, StreamProgress};
+use crate::sessions::OpenedSession;
 
 pub use interactions::{select_permission_outcome, select_permission_outcome_with_mcp};
 pub use probe::{probe_acp_stdio, split_command_tokens};
@@ -128,8 +130,8 @@ struct AcpPersistentRuntime {
     provider_id: String,
     fingerprint: String,
     session_id: String,
-    child: Child,
-    stdin: ChildStdin,
+    child: ManagedChild,
+    stdin: ManagedStdin,
     stream: BufferedLineStream,
     stderr: StderrRing,
     next_rpc_id: u64,
@@ -168,7 +170,7 @@ impl PooledRuntime for AcpPersistentRuntime {
                 .await
                 .is_err()
             {
-                let _ = self.child.kill().await;
+                let _ = self.child.terminate_tree(Duration::from_millis(200)).await;
             }
         })
     }
@@ -182,7 +184,7 @@ async fn teardown_acp_runtime(mut rt: AcpPersistentRuntime, force_kill: bool) ->
             .await
             .is_err()
     {
-        let _ = rt.child.kill().await;
+        let _ = rt.child.terminate_tree(Duration::from_millis(250)).await;
     }
     rt.stderr.flush_after_exit(Duration::from_millis(400)).await
 }
@@ -248,7 +250,7 @@ async fn await_acp_interaction(
 async fn wait_for_rpc_response(
     stream: &mut BufferedLineStream,
     budget: &mut ActiveTimeoutBudget,
-    stdin: &mut ChildStdin,
+    stdin: &mut ManagedStdin,
     expected_id: u64,
     collect_updates: bool,
     sandbox_mode: &str,
@@ -517,7 +519,7 @@ async fn negotiate_acp_session_options(
     next_id: &mut u64,
     stream: &mut BufferedLineStream,
     budget: &mut ActiveTimeoutBudget,
-    stdin: &mut ChildStdin,
+    stdin: &mut ManagedStdin,
     raw_stdout: &mut String,
     buf: &mut AcpTurnBuffer,
 ) -> Result<(), StdioReadErr> {
@@ -721,6 +723,7 @@ async fn negotiate_acp_session_options(
         .await
         {
             Ok(_) => {}
+            Err(StdioReadErr::Cancelled) => return Err(StdioReadErr::Cancelled),
             Err(StdioReadErr::TimedOut) => return Err(StdioReadErr::TimedOut),
             Err(StdioReadErr::Io(err)) => {
                 if stream.eof {
@@ -816,7 +819,23 @@ pub async fn run_acp_turn_with_interactions(
 /// interactive `session/request_permission` pass-through, and transparent 1-shot recovery on
 /// dead warm pipes or transient disguised executor errors (e.g. `agy` `loadCodeAssist` EOF).
 pub async fn run_acp_turn_with_config(cfg: AcpTurnConfig<'_>) -> ProviderTurnResult {
-    let (first_res, signal) = run_acp_turn_once(&cfg, true).await;
+    run_acp_turn_with_config_controlled(cfg, false, None).await
+}
+
+/// Controlled ACP JSON-RPC turn execution enforcing P0-8 strict session/permit gating,
+/// cooperative `CancellationToken`, and zero post-`session/prompt` blind cold retries.
+pub async fn run_acp_turn_with_config_controlled(
+    cfg: AcpTurnConfig<'_>,
+    strict_session_mode: bool,
+    control: Option<&TurnControl>,
+) -> ProviderTurnResult {
+    let effective_strict =
+        strict_session_mode || control.is_some_and(|c| c.strict_session_mode);
+    let (first_res, signal) =
+        run_acp_turn_once(&cfg, true, effective_strict, control).await;
+    if effective_strict || first_res.outcome_unknown {
+        return first_res;
+    }
     match signal {
         AcpRetrySignal::None => first_res,
         AcpRetrySignal::WarmPipeFailed => {
@@ -825,7 +844,8 @@ pub async fn run_acp_turn_with_config(cfg: AcpTurnConfig<'_>) -> ProviderTurnRes
                 cfg.provider_id,
                 cfg.persistent_slot_key
             );
-            let (retry_res, _) = run_acp_turn_once(&cfg, false).await;
+            let (retry_res, _) =
+                run_acp_turn_once(&cfg, false, effective_strict, control).await;
             retry_res
         }
         AcpRetrySignal::DisguisedExecutorError => {
@@ -837,7 +857,8 @@ pub async fn run_acp_turn_with_config(cfg: AcpTurnConfig<'_>) -> ProviderTurnRes
             if let Some(ref cb) = cfg.on_stream {
                 cb(StreamProgress::default());
             }
-            let (retry_res, _) = run_acp_turn_once(&cfg, false).await;
+            let (retry_res, _) =
+                run_acp_turn_once(&cfg, false, effective_strict, control).await;
             retry_res
         }
     }
@@ -846,6 +867,8 @@ pub async fn run_acp_turn_with_config(cfg: AcpTurnConfig<'_>) -> ProviderTurnRes
 async fn run_acp_turn_once(
     cfg: &AcpTurnConfig<'_>,
     allow_warm: bool,
+    strict_session_mode: bool,
+    control: Option<&TurnControl>,
 ) -> (ProviderTurnResult, AcpRetrySignal) {
     let pool_slot = cfg.runtime_pool.zip(
         cfg.persistent_slot_key
@@ -856,7 +879,20 @@ async fn run_acp_turn_once(
 
     let mut raw_stdout = String::new();
     let mut buf = AcpTurnBuffer::default();
-    let mut budget = ActiveTimeoutBudget::new(cfg.timeout_secs);
+    let mut budget =
+        ActiveTimeoutBudget::with_cancel(cfg.timeout_secs, control.map(|c| c.cancel.clone()));
+    if control.is_some_and(TurnControl::is_cancelled) {
+        return (
+            ProviderTurnResult::coded_error(
+                cfg.session_id,
+                130,
+                "provider.cancelled",
+                json!({ "provider": cfg.provider_id }),
+                format!("ACP agent `{}` cancelled before launch", cfg.provider_id),
+            ),
+            AcpRetrySignal::None,
+        );
+    }
 
     let warm_rt = if allow_warm {
         pool_slot.and_then(|(pool, slot)| {
@@ -870,31 +906,24 @@ async fn run_acp_turn_once(
         warm.stderr.clear();
         (*warm, true)
     } else {
-        let mut cmd = if is_windows_cmd_shim(cfg.exe) {
-            let mut c = Command::new("cmd.exe");
-            c.arg("/C").arg(cfg.exe);
-            c
+        let mut spec = if is_windows_cmd_shim(cfg.exe) {
+            let mut s = ProcessTreeSpec::new("cmd.exe");
+            s.args.push("/C".to_string());
+            s.args.push(cfg.exe.to_string_lossy().into_owned());
+            s
         } else {
-            Command::new(cfg.exe)
+            ProcessTreeSpec::new(cfg.exe)
         };
-        cmd.args(cfg.extra_args)
-            .current_dir(cfg.cwd)
+        spec = spec
+            .args(cfg.extra_args.iter().cloned())
+            .cwd(cfg.cwd)
             .env("PATH", build_augmented_path())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
+            .envs(cfg.extra_env.iter().cloned())
+            .stdin(ProcessStdio::Piped)
+            .stdout(ProcessStdio::Piped)
+            .stderr(ProcessStdio::Piped);
 
-        for (k, v) in cfg.extra_env {
-            cmd.env(k, v);
-        }
-
-        #[cfg(target_os = "windows")]
-        {
-            cmd.creation_flags(0x08000000);
-        }
-
-        let mut child = match cmd.spawn() {
+        let mut child = match ManagedChild::spawn(spec) {
             Ok(c) => c,
             Err(err) => {
                 return (
@@ -912,7 +941,8 @@ async fn run_acp_turn_once(
             }
         };
 
-        let Some(stdin) = child.stdin.take() else {
+        let Some(stdin) = child.take_stdin() else {
+            let _ = child.terminate_tree(Duration::from_millis(150)).await;
             return (
                 ProviderTurnResult {
                     session_id: cfg.session_id.to_string(),
@@ -923,7 +953,8 @@ async fn run_acp_turn_once(
                 AcpRetrySignal::None,
             );
         };
-        let Some(stdout) = child.stdout.take() else {
+        let Some(stdout) = child.take_stdout() else {
+            let _ = child.terminate_tree(Duration::from_millis(150)).await;
             return (
                 ProviderTurnResult {
                     session_id: cfg.session_id.to_string(),
@@ -934,7 +965,7 @@ async fn run_acp_turn_once(
                 AcpRetrySignal::None,
             );
         };
-        let stderr = match child.stderr.take() {
+        let stderr = match child.take_stderr() {
             Some(pipe) => StderrRing::spawn(pipe),
             None => StderrRing::default(),
         };
@@ -1067,17 +1098,38 @@ async fn run_acp_turn_once(
                 .await
                 {
                     Ok(res) => {
+                        let confirmed_sid = res
+                            .get("sessionId")
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty());
+                        if strict_session_mode {
+                            if let Some(got) = confirmed_sid {
+                                if got != cfg.session_id.trim() {
+                                    return Err(StdioReadErr::Io(format!(
+                                        "ACP session/load returned mismatched sessionId `{got}` (expected `{}`)",
+                                        cfg.session_id.trim()
+                                    )));
+                                }
+                            }
+                        }
                         rt.session_id = cfg.session_id.trim().to_string();
                         session_meta = res;
                         session_ready = true;
                     }
+                    Err(StdioReadErr::Cancelled) => return Err(StdioReadErr::Cancelled),
                     Err(StdioReadErr::TimedOut) => return Err(StdioReadErr::TimedOut),
                     Err(StdioReadErr::Io(err)) => {
-                        if rt.stream.eof {
+                        if rt.stream.eof || strict_session_mode {
                             return Err(StdioReadErr::Io(err));
                         }
                     }
                 }
+            } else if !cfg.session_id.trim().is_empty() && strict_session_mode {
+                return Err(StdioReadErr::Io(format!(
+                    "ACP agent `{}` does not advertise `loadSession` required for strict resume",
+                    cfg.provider_id
+                )));
             } else if cfg.session_id.trim().is_empty()
                 && !cfg.fork_from_session_id.trim().is_empty()
                 && supports_fork_session
@@ -1117,20 +1169,39 @@ async fn run_acp_turn_once(
                         if let Some(sid) = res
                             .get("sessionId")
                             .and_then(|v| v.as_str())
+                            .map(str::trim)
                             .filter(|s| !s.is_empty())
                         {
+                            if strict_session_mode && sid == cfg.fork_from_session_id.trim() {
+                                return Err(StdioReadErr::Io(format!(
+                                    "ACP session/fork returned source sessionId `{sid}`; refusing to overwrite source session"
+                                )));
+                            }
                             rt.session_id = sid.to_string();
                             session_meta = res;
                             session_ready = true;
+                        } else if strict_session_mode {
+                            return Err(StdioReadErr::Io(
+                                "ACP session/fork did not return a new sessionId".to_string(),
+                            ));
                         }
                     }
+                    Err(StdioReadErr::Cancelled) => return Err(StdioReadErr::Cancelled),
                     Err(StdioReadErr::TimedOut) => return Err(StdioReadErr::TimedOut),
                     Err(StdioReadErr::Io(err)) => {
-                        if rt.stream.eof {
+                        if rt.stream.eof || strict_session_mode {
                             return Err(StdioReadErr::Io(err));
                         }
                     }
                 }
+            } else if cfg.session_id.trim().is_empty()
+                && !cfg.fork_from_session_id.trim().is_empty()
+                && strict_session_mode
+            {
+                return Err(StdioReadErr::Io(format!(
+                    "ACP agent `{}` does not advertise `sessionCapabilities.fork` required for strict fork",
+                    cfg.provider_id
+                )));
             }
 
             if !session_ready {
@@ -1198,6 +1269,23 @@ async fn run_acp_turn_once(
             let (final_thinking, final_text) = buf.merged_thinking_and_text();
             let clean_text = final_text.trim().to_string();
             return match err {
+                StdioReadErr::Cancelled => (
+                    ProviderTurnResult {
+                        text: clean_text,
+                        thinking: final_thinking,
+                        session_id: sid,
+                        raw_stdout,
+                        raw_stderr,
+                        returncode: 130,
+                        error: format!("ACP agent `{}` cancelled during handshake", cfg.provider_id),
+                        error_code: "provider.cancelled".to_string(),
+                        error_params: json!({ "provider": cfg.provider_id }),
+                        denied_actions: buf.denied_actions,
+                        activity_steps: buf.steps,
+                        ..Default::default()
+                    },
+                    AcpRetrySignal::None,
+                ),
                 StdioReadErr::TimedOut => (
                     ProviderTurnResult {
                         text: clean_text,
@@ -1214,7 +1302,7 @@ async fn run_acp_turn_once(
                         error_params: json!({ "provider": cfg.provider_id, "seconds": cfg.timeout_secs }),
                         denied_actions: buf.denied_actions,
                         activity_steps: buf.steps,
-                        usage: None,
+                        ..Default::default()
                     },
                     AcpRetrySignal::None,
                 ),
@@ -1235,6 +1323,11 @@ async fn run_acp_turn_once(
                             raw_stderr,
                             returncode: 1,
                             error: err_detail,
+                            error_code: if strict_session_mode {
+                                "provider.session_unavailable".to_string()
+                            } else {
+                                String::new()
+                            },
                             denied_actions: buf.denied_actions,
                             activity_steps: buf.steps,
                             ..Default::default()
@@ -1248,7 +1341,38 @@ async fn run_acp_turn_once(
         (rt, false)
     };
 
+    // P0-8: Gate `session/prompt` behind verified session identity, cancellation & single-use SendPermit.
+    if let Some(ctrl) = control {
+        let observed_mode = if !cfg.session_id.trim().is_empty() {
+            Mode::Resume
+        } else if !cfg.fork_from_session_id.trim().is_empty() {
+            Mode::Fork
+        } else {
+            Mode::Fresh
+        };
+        let opened = OpenedSession {
+            observed_mode,
+            provider_scope: cfg.provider_id.to_string(),
+            native_id: (!rt.session_id.is_empty()).then(|| rt.session_id.clone()),
+            source_native_id: (!cfg.fork_from_session_id.trim().is_empty())
+                .then(|| cfg.fork_from_session_id.trim().to_string()),
+            handshake_ref: format!(
+                "acp:{}:{}:{}",
+                cfg.provider_id,
+                if was_warm { "warm" } else { "cold" },
+                rt.session_id
+            ),
+            process: Some(rt.child.process_identity()),
+            remote_job_id: None,
+        };
+        if let Err(abort) = ctrl.authorize_prompt_send(opened) {
+            let _ = teardown_acp_runtime(rt, true).await;
+            return (abort.into_turn_result(cfg.session_id), AcpRetrySignal::None);
+        }
+    }
+
     // 3. Send prompt turn (`session/prompt`) and stream live `session/update` chunks
+    let mut prompt_written = false;
     let outcome = async {
         let prompt_id = rt.next_rpc_id;
         rt.next_rpc_id += 1;
@@ -1266,6 +1390,7 @@ async fn run_acp_turn_once(
                 ]
             }
         });
+        prompt_written = true;
         write_json_line(&mut rt.stdin, &prompt_req)
             .await
             .map_err(StdioReadErr::Io)?;
@@ -1302,6 +1427,35 @@ async fn run_acp_turn_once(
     let clean_text = final_text.trim().to_string();
 
     match outcome {
+        Err(StdioReadErr::Cancelled) => {
+            if !active_session_id.is_empty() {
+                let cancel_notif = json!({
+                    "jsonrpc": "2.0",
+                    "method": "session/cancel",
+                    "params": { "sessionId": active_session_id }
+                });
+                let _ = write_json_line(&mut rt.stdin, &cancel_notif).await;
+            }
+            let raw_stderr = teardown_acp_runtime(rt, true).await;
+            (
+                ProviderTurnResult {
+                    text: clean_text,
+                    thinking: final_thinking,
+                    session_id: active_session_id,
+                    raw_stdout,
+                    raw_stderr,
+                    returncode: 130,
+                    error: format!("ACP agent `{}` turn cancelled", cfg.provider_id),
+                    error_code: "provider.cancelled".to_string(),
+                    error_params: json!({ "provider": cfg.provider_id }),
+                    denied_actions: buf.denied_actions,
+                    activity_steps: buf.steps,
+                    outcome_unknown: prompt_written,
+                    ..Default::default()
+                },
+                AcpRetrySignal::None,
+            )
+        }
         Err(StdioReadErr::TimedOut) => {
             let raw_stderr = teardown_acp_runtime(rt, true).await;
             (
@@ -1320,7 +1474,8 @@ async fn run_acp_turn_once(
                     error_params: json!({ "provider": cfg.provider_id, "seconds": cfg.timeout_secs }),
                     denied_actions: buf.denied_actions,
                     activity_steps: buf.steps,
-                    usage: None,
+                    outcome_unknown: prompt_written,
+                    ..Default::default()
                 },
                 AcpRetrySignal::None,
             )
@@ -1328,7 +1483,8 @@ async fn run_acp_turn_once(
         Ok(prompt_res) => {
             if is_disguised_acp_executor_error(&clean_text) {
                 let raw_stderr = teardown_acp_runtime(rt, false).await;
-                let signal = if is_retryable_disguised_executor_error(&clean_text) {
+                // P0-8: In strict mode, NEVER resend based on returned text after `session/prompt`.
+                let signal = if !strict_session_mode && is_retryable_disguised_executor_error(&clean_text) {
                     AcpRetrySignal::DisguisedExecutorError
                 } else {
                     AcpRetrySignal::None
@@ -1342,8 +1498,14 @@ async fn run_acp_turn_once(
                         raw_stderr,
                         returncode: 1,
                         error: clean_text,
+                        error_code: if prompt_written && strict_session_mode {
+                            "provider.outcome_unknown".to_string()
+                        } else {
+                            String::new()
+                        },
                         denied_actions: buf.denied_actions,
                         activity_steps: buf.steps,
+                        outcome_unknown: prompt_written && strict_session_mode,
                         ..Default::default()
                     },
                     signal,
@@ -1456,11 +1618,12 @@ async fn run_acp_turn_once(
                 } else {
                     rpc_err
                 };
-                let signal = if was_warm {
+                let signal = if !strict_session_mode && was_warm {
                     AcpRetrySignal::WarmPipeFailed
                 } else {
                     AcpRetrySignal::None
                 };
+                let unknown = prompt_written && strict_session_mode;
                 (
                     ProviderTurnResult {
                         text: String::new(),
@@ -1470,8 +1633,14 @@ async fn run_acp_turn_once(
                         raw_stderr,
                         returncode: 1,
                         error: err_detail,
+                        error_code: if unknown {
+                            "provider.outcome_unknown".to_string()
+                        } else {
+                            String::new()
+                        },
                         denied_actions: buf.denied_actions,
                         activity_steps: buf.steps,
+                        outcome_unknown: unknown,
                         ..Default::default()
                     },
                     signal,

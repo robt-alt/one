@@ -163,5 +163,9 @@
   "team.invite_exhausted": "该邀请码已达到使用次数上限",
   "space.name_required": "请填写工作空间名称",
   "space.not_found": "未找到对应的工作空间",
-  "space.default_protected": "默认工作空间不可删除"
+  "space.default_protected": "默认工作空间不可删除",
+  "remote.local_only_command": "该操作仅支持在本机桌面端直接执行，远程连接已自动拦截",
+  "remote.admin_only": "该管理操作仅限本机管理员会话执行",
+  "remote.upload_scope_denied": "无权访问当前工作空间之外的附件资源",
+  "remote.origin_forbidden": "当前访问来源未被本机网关信任"
 }

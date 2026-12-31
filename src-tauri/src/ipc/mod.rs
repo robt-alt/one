@@ -1,4 +1,5 @@
 pub mod agents;
+pub mod automation;
 pub mod bootstrap;
 pub mod cloud_auth;
 pub mod files;
@@ -8,8 +9,10 @@ pub mod local_runtime;
 pub mod maintenance;
 pub mod memory;
 pub mod messages;
+pub mod plugins;
 pub mod project_docs;
 pub mod providers;
+pub mod proxy;
 pub mod remote;
 pub mod room_docs;
 pub mod rooms;

@@ -158,6 +158,15 @@ pub struct ProviderTurnResult {
     /// Optional provider-normalized token/cache/latency/session telemetry collected for this turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<TurnUsage>,
+    /// True when the prompt payload was already sent (or attempted) before a pipe disconnect,
+    /// EOF, timeout, or disguised executor error — callers MUST verify/reconcile rather than
+    /// blindly cold-retrying (P0-8).
+    #[serde(default)]
+    pub outcome_unknown: bool,
+    /// Optional provider-native turn identifier observed before completion or interruption
+    /// (e.g. Codex `turn.id`) for post-disconnect verification.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub native_turn_id: String,
 }
 
 impl ProviderTurnResult {

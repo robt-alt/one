@@ -44,6 +44,7 @@ fn create_milestone_seals_range_posts_marker_and_rejects_empty_or_already_sealed
             sandbox_mode: "readonly".to_string(),
             enabled_skills: vec![],
             node_id: String::new(),
+            max_parallel_tasks: None,
         })
         .unwrap();
 

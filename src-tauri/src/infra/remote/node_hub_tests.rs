@@ -75,6 +75,7 @@ fn node_hub_registers_persists_routes_streams_and_handles_disconnect() {
             enabled_skills: vec![],
             node_id: "node_gpu_b".into(),
             ephemeral_order_id: String::new(),
+            max_parallel_tasks: None,
             created_at: 0.0,
             updated_at: 0.0,
         };

@@ -265,11 +265,6 @@ impl RoomRepo {
         Ok(rooms)
     }
 
-    pub fn list_active_space(&self) -> AppResult<Vec<Room>> {
-        let active_space = self.db.active_space_id();
-        self.list_in_space(&active_space)
-    }
-
     pub fn get(&self, room_id: &str) -> AppResult<Option<Room>> {
         let conn = self.db.lock();
         let room = conn
@@ -280,11 +275,6 @@ impl RoomRepo {
             )
             .optional()?;
         Ok(room)
-    }
-
-    pub fn find_self_memo(&self) -> AppResult<Option<Room>> {
-        let active_space = self.db.active_space_id();
-        self.find_self_memo_in_space(&active_space)
     }
 
     pub fn find_self_memo_in_space(&self, space_id: &str) -> AppResult<Option<Room>> {
@@ -341,7 +331,7 @@ impl RoomRepo {
         if !explicit.is_empty() {
             return explicit.to_string();
         }
-        self.db.active_space_id()
+        DEFAULT_SPACE_ID.to_string()
     }
 
     pub fn create(&self, input: &NewRoomRecord) -> AppResult<Room> {
@@ -1400,11 +1390,6 @@ impl RoomRepo {
             params![room_id, agent_id, json, ts],
         )?;
         Ok(())
-    }
-
-    pub fn find_dm_room(&self, agent_id: &str, workspace_id: &str) -> AppResult<Option<Room>> {
-        let active_space = self.db.active_space_id();
-        self.find_dm_room_in_space(agent_id, workspace_id, &active_space)
     }
 
     pub fn find_dm_room_in_space(

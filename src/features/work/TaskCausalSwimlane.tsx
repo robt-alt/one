@@ -13,6 +13,11 @@ import type {
   RuntimeInteractionRequest,
 } from "@/shared/types/domain";
 import { formatTimestamp } from "@/shared/utils/formatters";
+import {
+  isAwaitingStageGateAction,
+  isReadyToDeliverWorkOrder,
+  needsHumanDecisionOnOrder,
+} from "@/shared/utils/workOrder";
 
 interface TaskCausalSwimlaneProps {
   card: ProjectedTaskCard;
@@ -159,8 +164,7 @@ export const TaskCausalSwimlane: React.FC<TaskCausalSwimlaneProps> = ({
     !isPlanningFailed &&
     (Boolean(firstPendingInteraction) ||
       openQuestionsCount > 0 ||
-      order.status === "awaiting_stage_gate" ||
-      order.status === "ready_to_deliver" ||
+      needsHumanDecisionOnOrder(order) ||
       (order.status === "pending_approval" && card.totalUnits > 0));
 
   type VisibleLaneKind = "source" | "question" | "team" | "subtasks" | "outcome";
@@ -242,9 +246,9 @@ export const TaskCausalSwimlane: React.FC<TaskCausalSwimlaneProps> = ({
     ? firstPendingInteraction.title
     : activeQuestion && !activeQuestion.decided
       ? activeQuestion.title
-      : order.status === "ready_to_deliver"
+      : isReadyToDeliverWorkOrder(order)
         ? t("work:taskRoom.decisionReadyDeliver")
-        : order.status === "awaiting_stage_gate"
+        : isAwaitingStageGateAction(order)
           ? t("work:taskRoom.decisionStageGate")
           : order.status === "pending_approval"
             ? t("work:taskRoom.decisionStartApproval")

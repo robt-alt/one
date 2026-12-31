@@ -1,3 +1,4 @@
+use futures_util::future::BoxFuture;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -279,6 +280,25 @@ impl UpdaterService {
     /// Begin streaming download of the pending update, gracefully stop active One background
     /// services, verify signature & install, then restart the desktop app.
     pub async fn start_install(&self, services: AppServices) -> AppResult<AppUpdateState> {
+        let hook: BoxFuture<'static, AppResult<()>> = Box::pin(async move {
+            let _ = tokio::task::spawn_blocking(move || {
+                services.work.abort_all_running();
+                services.shutdown_mcp();
+                services.local_runtime.shutdown_blocking();
+            })
+            .await;
+            Ok(())
+        });
+        self.start_install_with_prepare(Some(hook)).await
+    }
+
+    /// Thin-shell variant accepting an async `pre_install` hook (used by `CoreProxy` to request
+    /// `prepare_maintenance` + graceful shutdown from `one-daemon` over Protected Local Channel
+    /// before replacing binaries, without touching SQLite in the desktop process).
+    pub async fn start_install_with_prepare(
+        &self,
+        pre_install: Option<BoxFuture<'static, AppResult<()>>>,
+    ) -> AppResult<AppUpdateState> {
         let cur = self.get_state();
         if !cur.configured {
             return Err(AppError::invalid("updater.unconfigured"));
@@ -378,21 +398,18 @@ impl UpdaterService {
             installing.percent = 100.0;
             svc.update_and_emit(installing);
 
-            // Gracefully stop running work orders, loopback MCP server, and managed llama-server
-            // before replacing binaries (prevents Windows file-lock errors during NSIS overwrite).
+            if let Some(hook) = pre_install {
+                if let Err(err) = hook.await {
+                    tracing::warn!("[updater] pre-install Core shutdown hook warning: {}", err);
+                }
+            }
+
             let update_for_install = update.clone();
-            let install_res = tokio::task::spawn_blocking(move || {
-                services.work.abort_all_running();
-                services.shutdown_mcp();
-                services.local_runtime.shutdown_blocking();
-                update_for_install.install(&bytes)
-            })
-            .await;
+            let install_res =
+                tokio::task::spawn_blocking(move || update_for_install.install(&bytes)).await;
 
             match install_res {
                 Ok(Ok(())) => {
-                    // On Windows, `install()` already spawns the NSIS updater and exits the app.
-                    // On macOS / Linux, explicitly restart to boot the freshly replaced bundle.
                     app.restart();
                 }
                 Ok(Err(err)) => {

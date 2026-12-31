@@ -1,14 +1,15 @@
 mod delivery;
-mod pipeline;
+mod engine_bridge;
 mod room_intake;
 mod room_reporting;
+mod stage_settlement;
+
+pub use engine_bridge::WorkEngineBridge;
 
 use serde_json::{json, Map};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex, OnceLock};
-use tokio::task::AbortHandle;
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use crate::application::memory::{ExperienceDistiller, ProviderActivityHub};
 use crate::application::runtime_interaction_hub::RuntimeInteractionHub;
@@ -55,12 +56,6 @@ use crate::infra::work::registry::detect_best_driver;
 use crate::shared::error::{AppError, AppResult};
 use crate::shared::events::{DomainEvent, EventBus};
 use crate::shared::paths::{default_workspace_dir, AppPaths};
-
-/// Active pipeline handle pairing Tokio task abortion with cooperative blocking-I/O cancellation.
-struct RunningPipelineHandle {
-    abort: AbortHandle,
-    cancel: Arc<AtomicBool>,
-}
 
 /// RAII lock guarding per-order state transitions (`deliver_order`, `assign_review_agents`)
 /// against concurrent double-click / auto-deliver races.
@@ -126,14 +121,15 @@ pub struct WorkService {
     msg_repo: MessageRepo,
     pub(crate) agent_repo: AgentRepo,
     settings_repo: SettingsRepo,
-    running_orders: Arc<Mutex<HashMap<String, RunningPipelineHandle>>>,
+    pending_rework_feedback: Arc<Mutex<HashMap<String, String>>>,
     delivering_orders: Arc<Mutex<HashSet<String>>>,
     planning_orders: Arc<Mutex<HashSet<String>>>,
-    handoff_sink: Arc<OnceLock<Arc<dyn ChatHandoffSink>>>,
-    platform_mcp: Arc<OnceLock<Arc<OnePlatformMcpServer>>>,
+    handoff_sink: Arc<OnceLock<Weak<dyn ChatHandoffSink>>>,
+    platform_mcp: Arc<OnceLock<Weak<OnePlatformMcpServer>>>,
     interactions: Arc<OnceLock<Arc<RuntimeInteractionHub>>>,
     provider_activity: Arc<OnceLock<ProviderActivityHub>>,
     experience_distiller: Arc<OnceLock<ExperienceDistiller>>,
+    execution_engine: Arc<OnceLock<Arc<crate::execution::engine::ExecutionEngine>>>,
 }
 
 impl WorkService {
@@ -155,7 +151,7 @@ impl WorkService {
             db,
             events,
             sidecar,
-            running_orders: Arc::new(Mutex::new(HashMap::new())),
+            pending_rework_feedback: Arc::new(Mutex::new(HashMap::new())),
             delivering_orders: Arc::new(Mutex::new(HashSet::new())),
             planning_orders: Arc::new(Mutex::new(HashSet::new())),
             handoff_sink: Arc::new(OnceLock::new()),
@@ -163,15 +159,24 @@ impl WorkService {
             interactions: Arc::new(OnceLock::new()),
             provider_activity: Arc::new(OnceLock::new()),
             experience_distiller: Arc::new(OnceLock::new()),
+            execution_engine: Arc::new(OnceLock::new()),
         }
     }
 
-    pub fn set_handoff_sink(&self, sink: Arc<dyn ChatHandoffSink>) {
+    pub fn set_handoff_sink(&self, sink: Weak<dyn ChatHandoffSink>) {
         let _ = self.handoff_sink.set(sink);
     }
 
-    pub fn set_platform_mcp(&self, mcp: Arc<OnePlatformMcpServer>) {
+    pub fn set_platform_mcp(&self, mcp: Weak<OnePlatformMcpServer>) {
         let _ = self.platform_mcp.set(mcp);
+    }
+
+    pub(super) fn handoff_sink(&self) -> Option<Arc<dyn ChatHandoffSink>> {
+        self.handoff_sink.get().and_then(Weak::upgrade)
+    }
+
+    pub(super) fn platform_mcp(&self) -> Option<Arc<OnePlatformMcpServer>> {
+        self.platform_mcp.get().and_then(Weak::upgrade)
     }
 
     pub fn set_interactions(&self, hub: Arc<RuntimeInteractionHub>) {
@@ -184,6 +189,38 @@ impl WorkService {
 
     pub fn set_experience_distiller(&self, distiller: ExperienceDistiller) {
         let _ = self.experience_distiller.set(distiller);
+    }
+
+    pub fn set_execution_engine(
+        &self,
+        engine: Arc<crate::execution::engine::ExecutionEngine>,
+    ) {
+        let _ = self.execution_engine.set(engine);
+    }
+
+    /// Start or idempotently attach a `WorkOrder` to the shared P0 `ExecutionEngine` (`4.1`).
+    pub fn start_or_attach_execution_run(
+        &self,
+        order_id: &str,
+        source: &str,
+        request_id: &str,
+        actor_id: &str,
+    ) -> AppResult<crate::work::intake::AttachedRunResult> {
+        let engine = self.execution_engine_or_fallback();
+        let order = self.get_order(order_id)?;
+        let recovery_mode = self
+            .settings_repo
+            .get("")
+            .map(|s| crate::domain::settings::parse_recovery_mode(&s.interruption_recovery_mode))
+            .unwrap_or(crate::execution::wire::RecoveryMode::SmartAuto);
+        let intake = crate::work::intake::WorkIntakeService::new(self.db.clone(), engine);
+        intake.start_or_attach_order_run(
+            &order,
+            source,
+            request_id,
+            actor_id,
+            recovery_mode,
+        )
     }
 
     fn acquire_order_mutation_guard(&self, order_id: &str) -> AppResult<OrderMutationGuard> {
@@ -201,7 +238,12 @@ impl WorkService {
     }
 
     pub fn list_orders(&self) -> AppResult<Vec<WorkOrder>> {
-        self.work_repo.list_orders_active_space()
+        let sid = self.db.active_space_id();
+        self.list_orders_in_space(&sid)
+    }
+
+    pub fn list_orders_in_space(&self, space_id: &str) -> AppResult<Vec<WorkOrder>> {
+        self.work_repo.list_orders_in_space(space_id)
     }
 
     pub fn get_order(&self, order_id: &str) -> AppResult<WorkOrder> {
@@ -289,7 +331,12 @@ impl WorkService {
     }
 
     fn emit_orders_list(&self) {
-        if let Ok(orders) = self.work_repo.list_orders_active_space() {
+        let sid = self.db.active_space_id();
+        self.emit_orders_list_for_space(&sid);
+    }
+
+    fn emit_orders_list_for_space(&self, space_id: &str) {
+        if let Ok(orders) = self.work_repo.list_orders_in_space(space_id) {
             self.events.emit(DomainEvent::WorkOrdersChanged { orders });
         }
     }
@@ -329,11 +376,31 @@ impl WorkService {
 
 
     pub fn create_order(&self, input: &CreateWorkOrderInput) -> AppResult<WorkOrder> {
-        self.create_order_with_subdir_hint(input, false, "")
+        let sid = self.db.active_space_id();
+        self.create_order_in_space(&sid, input)
+    }
+
+    pub fn create_order_in_space(
+        &self,
+        fallback_space_id: &str,
+        input: &CreateWorkOrderInput,
+    ) -> AppResult<WorkOrder> {
+        self.create_order_with_subdir_hint_in_space(fallback_space_id, input, false, "")
     }
 
     pub fn create_order_with_subdir_hint(
         &self,
+        input: &CreateWorkOrderInput,
+        explicit_launch: bool,
+        target_subdir_hint: &str,
+    ) -> AppResult<WorkOrder> {
+        let sid = self.db.active_space_id();
+        self.create_order_with_subdir_hint_in_space(&sid, input, explicit_launch, target_subdir_hint)
+    }
+
+    pub fn create_order_with_subdir_hint_in_space(
+        &self,
+        fallback_space_id: &str,
         input: &CreateWorkOrderInput,
         explicit_launch: bool,
         target_subdir_hint: &str,
@@ -494,14 +561,17 @@ impl WorkService {
                     .filter(|id| !id.trim().is_empty())
                     .unwrap_or_default()
             } else {
-                self.ws_repo.ensure_default("").map(|w| w.id).unwrap_or_default()
+                self.ws_repo
+                    .ensure_default_in_space(fallback_space_id, "")
+                    .map(|w| w.id)
+                    .unwrap_or_default()
             }
         } else {
             input.root_workspace_id.clone()
         };
 
         let rec = NewWorkOrderRecord {
-            space_id: String::new(),
+            space_id: fallback_space_id.trim().to_string(),
             title: input.title.clone(),
             brief: input.brief.clone(),
             root_workspace_id: resolved_root_ws_id,
@@ -658,7 +728,7 @@ impl WorkService {
         self.emit_orders_list();
 
         if init_status == WorkOrderStatus::Running {
-            self.spawn_pipeline(order.id.clone(), None);
+            let _ = self.schedule_order_via_engine(&order.id, "create_order", None);
         } else if !waiting_on_deps
             && order.stages.is_empty()
             && should_run_chief_planning(&order.execution_mode)
@@ -762,7 +832,7 @@ impl WorkService {
                 self.emit_order_update(&materialized.order);
                 self.emit_orders_list();
                 for oid in materialized.launch_order_ids {
-                    self.spawn_pipeline(oid, None);
+                    let _ = self.schedule_order_via_engine(&oid, "chief_plan", None);
                 }
                 Ok(materialized.order)
             }
@@ -841,7 +911,7 @@ impl WorkService {
                     let should_run = self.apply_stage_advance(order_id, &order, adv);
                     let updated = self.get_order(order_id)?;
                     if should_run {
-                        self.spawn_pipeline(order_id.to_string(), None);
+                        let _ = self.schedule_order_via_engine(order_id, "stage_gate_approve", None);
                     } else if is_auto_deliver {
                         self.spawn_auto_deliver(order_id.to_string());
                     }
@@ -894,7 +964,7 @@ impl WorkService {
                 let updated = self.get_order(order_id)?;
                 self.emit_order_update(&updated);
                 self.emit_orders_list();
-                self.spawn_pipeline(order_id.to_string(), None);
+                let _ = self.schedule_order_via_engine(order_id, "resume_upstream_blocker", None);
                 return Ok(updated);
             }
         }
@@ -959,7 +1029,7 @@ impl WorkService {
         )?;
         let updated = self.get_order(order_id)?;
         self.emit_order_update(&updated);
-        self.spawn_pipeline(order_id.to_string(), None);
+        let _ = self.schedule_order_via_engine(order_id, "approve_or_resume", None);
         Ok(updated)
     }
 
@@ -973,12 +1043,7 @@ impl WorkService {
         target_subdir: Option<&str>,
     ) -> AppResult<WorkOrder> {
         let _mutation_guard = self.acquire_order_mutation_guard(order_id)?;
-        if self
-            .running_orders
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .contains_key(order_id)
-        {
+        if self.is_order_actively_executing(order_id) {
             return Err(AppError::invalid("work.busy"));
         }
         let order = self.get_order(order_id)?;
@@ -1068,7 +1133,7 @@ impl WorkService {
         let updated = self.get_order(order_id)?;
         self.emit_order_update(&updated);
         self.emit_orders_list();
-        self.spawn_pipeline(order_id.to_string(), None);
+        let _ = self.schedule_order_via_engine(order_id, "retry_with_mode", None);
         Ok(updated)
     }
 
@@ -1153,7 +1218,11 @@ impl WorkService {
 
         let updated = self.get_order(order_id)?;
         self.emit_order_update(&updated);
-        self.spawn_pipeline(order_id.to_string(), Some(feedback.to_string()));
+        let _ = self.schedule_order_via_engine(
+            order_id,
+            "request_rework",
+            Some(feedback.to_string()),
+        );
         Ok(updated)
     }
 
@@ -1165,12 +1234,7 @@ impl WorkService {
         agent_ids: &[String],
     ) -> AppResult<WorkOrder> {
         let _mutation_guard = self.acquire_order_mutation_guard(order_id)?;
-        if self
-            .running_orders
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .contains_key(order_id)
-        {
+        if self.is_order_actively_executing(order_id) {
             return Err(AppError::invalid("work.busy"));
         }
         let order = self.get_order(order_id)?;
@@ -1305,7 +1369,7 @@ impl WorkService {
         let updated = self.get_order(order_id)?;
         self.emit_order_update(&updated);
         self.emit_orders_list();
-        self.spawn_pipeline(order_id.to_string(), None);
+        let _ = self.schedule_order_via_engine(order_id, "assign_review_agents", None);
         Ok(updated)
     }
 
@@ -1350,7 +1414,7 @@ impl WorkService {
             ));
         }
 
-        self.abort_running_pipeline(order_id);
+        self.pause_order_via_engine(&order);
 
         // Re-read after abort so any unit that completed or persisted its session ID right before
         // stopping is preserved accurately.
@@ -1438,7 +1502,7 @@ impl WorkService {
     pub fn cancel_order(&self, order_id: &str, cleanup_sandboxes: bool) -> AppResult<WorkOrder> {
         let order = self.get_order(order_id)?;
         self.ensure_order_room_active(&order)?;
-        self.abort_running_pipeline(order_id);
+        self.cancel_order_via_engine(order_id, &format!("work_service_cancel:{order_id}"));
         if cleanup_sandboxes {
             self.cleanup_order_sandboxes(&order);
         }
@@ -1535,7 +1599,11 @@ impl WorkService {
                                 self.emit_order_update(&fresh);
                                 list_dirty = true;
                             }
-                            self.spawn_pipeline(dep_order.id, None);
+                            let _ = self.schedule_order_via_engine(
+                                &dep_order.id,
+                                "dep_order_wakeup",
+                                None,
+                            );
                         }
                     }
                     WakeupAction::PlanAndLaunch => {
@@ -1575,11 +1643,11 @@ impl WorkService {
     pub fn delete_order(&self, order_id: &str) -> AppResult<bool> {
         if let Ok(order) = self.get_order(order_id) {
             self.ensure_order_room_active(&order)?;
-            self.abort_running_pipeline(order_id);
+            self.cancel_order_via_engine(order_id, &format!("work_service_delete:{order_id}"));
             self.cleanup_order_sandboxes(&order);
             self.reap_order_sessions(&order);
         } else {
-            self.abort_running_pipeline(order_id);
+            self.cancel_order_via_engine(order_id, &format!("work_service_delete:{order_id}"));
         }
         let deleted = self.work_repo.delete_order(order_id)?;
         if deleted {

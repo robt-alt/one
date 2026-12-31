@@ -9,4 +9,6 @@ pub mod unit_runner;
 pub mod work_service;
 
 pub use handoff::ChatHandoffSink;
-pub use work_service::{AgentWorkRequestOutcome, ChatReviewVerdictOutcome, WorkService};
+pub use work_service::{
+    AgentWorkRequestOutcome, ChatReviewVerdictOutcome, WorkEngineBridge, WorkService,
+};

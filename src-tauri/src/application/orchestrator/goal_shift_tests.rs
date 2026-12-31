@@ -49,6 +49,7 @@ fn setup_goal_test_fixture() -> (
             sandbox_mode: "readonly".to_string(),
             enabled_skills: Vec::new(),
             node_id: String::new(),
+            max_parallel_tasks: None,
         })
         .unwrap();
     let a2 = agent_repo
@@ -66,6 +67,7 @@ fn setup_goal_test_fixture() -> (
             sandbox_mode: "readonly".to_string(),
             enabled_skills: Vec::new(),
             node_id: String::new(),
+            max_parallel_tasks: None,
         })
         .unwrap();
 

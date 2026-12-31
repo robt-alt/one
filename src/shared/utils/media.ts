@@ -17,12 +17,55 @@ export function folderBaseName(raw?: string | null): string {
   return parts.length ? parts[parts.length - 1] : norm;
 }
 
-function buildRemoteUploadUrl(file: string): string {
+const authenticatedBlobCache = new Map<string, string>();
+
+function buildRemoteUploadUrl(file: string, spaceId?: string): string {
   const cfg = loadRemoteConfig();
   const base = cfg.serverUrl || "";
   const encoded = encodeURIComponent(file);
-  const tokenQuery = cfg.deviceToken ? `?token=${encodeURIComponent(cfg.deviceToken)}` : "";
-  return `${base}/api/uploads/${encoded}${tokenQuery}`;
+  const params = new URLSearchParams();
+  if (cfg.deviceToken) params.set("token", cfg.deviceToken);
+  if (spaceId) params.set("space_id", spaceId);
+  const qs = params.toString();
+  return `${base}/api/uploads/${encoded}${qs ? `?${qs}` : ""}`;
+}
+
+/**
+ * Fetch a remote upload using `Authorization: Bearer` header (never leaking token in query string)
+ * and cache an ephemeral object URL that is revoked on auth change / logout.
+ */
+export async function fetchAuthenticatedUploadObjectUrl(
+  file: string,
+  spaceId?: string,
+): Promise<string> {
+  const cfg = loadRemoteConfig();
+  if (!cfg.serverUrl || !cfg.deviceToken || !file) return "";
+  const key = `${cfg.serverUrl}|${cfg.deviceToken}|${spaceId || ""}|${file}`;
+  const cached = authenticatedBlobCache.get(key);
+  if (cached) return cached;
+
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${cfg.deviceToken}`,
+  };
+  if (spaceId) headers["X-One-Space-Id"] = spaceId;
+  const res = await fetch(`${cfg.serverUrl}/api/uploads/${encodeURIComponent(file)}`, { headers });
+  if (!res.ok) return "";
+  const blob = await res.blob();
+  const objectUrl = URL.createObjectURL(blob);
+  authenticatedBlobCache.set(key, objectUrl);
+  return objectUrl;
+}
+
+/** Revoke all cached authenticated upload object URLs (call on logout, device revocation, or space switch). */
+export function revokeAuthenticatedUploadCache(): void {
+  for (const url of authenticatedBlobCache.values()) {
+    try {
+      URL.revokeObjectURL(url);
+    } catch {
+      // ignore
+    }
+  }
+  authenticatedBlobCache.clear();
 }
 
 /**

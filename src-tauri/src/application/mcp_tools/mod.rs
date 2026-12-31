@@ -20,6 +20,7 @@ use crate::application::mcp_tools::{
 use crate::application::work::WorkService;
 use crate::infra::mcp::PlatformToolGroup;
 use crate::infra::sqlite::Database;
+use crate::plugins::{PluginPlatformToolGroup, PluginService};
 use crate::shared::events::EventBus;
 
 /// Assemble One's default upper-layer Platform MCP tool groups.
@@ -29,6 +30,7 @@ pub fn build_default_platform_tool_groups(
     db: Database,
     events: Arc<dyn EventBus>,
     work: WorkService,
+    plugins: PluginService,
 ) -> Vec<Arc<dyn PlatformToolGroup>> {
     vec![
         Arc::new(ProfileToolGroup::new(db.clone(), events.clone())),
@@ -38,5 +40,6 @@ pub fn build_default_platform_tool_groups(
         Arc::new(HuddleToolGroup::new(db)),
         Arc::new(WorkbenchToolGroup::new(work)),
         Arc::new(WorkspaceReadToolGroup::new()),
+        Arc::new(PluginPlatformToolGroup::new(plugins)),
     ]
 }

@@ -11,6 +11,7 @@ import type { KnowledgeDrawerTab } from "@/features/projectSpace/KnowledgeRevisi
 import { KnowledgeSelectionBar } from "@/features/projectSpace/KnowledgeSelectionBar";
 import { ProjectSpaceChildGrid } from "@/features/projectSpace/ProjectSpaceChildGrid";
 import { useDismissibleLayer } from "@/shared/hooks/useDismissibleLayer";
+import { needsHumanDecisionOnOrder } from "@/shared/utils/workOrder";
 import type {
   ProjectDoc,
   ProjectDocProposal,
@@ -594,8 +595,7 @@ export const KnowledgeDocStage: React.FC<KnowledgeDocStageProps> = ({
                     ? t("projectSpace:hub.taskPassedBadge")
                     : ord.status === "running"
                       ? t("work:board.colRunning")
-                      : ord.status === "ready_to_deliver" ||
-                          ord.status === "awaiting_stage_gate"
+                      : needsHumanDecisionOnOrder(ord)
                         ? t("work:board.colNeedsMe")
                         : t("work:board.colQueued");
                   const rawCitations = Array.isArray(ord.task_meta?.docCitations)

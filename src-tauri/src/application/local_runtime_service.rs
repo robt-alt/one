@@ -321,8 +321,9 @@ impl LocalRuntimeService {
         self.inner.events.emit(DomainEvent::AgentsChanged {
             agents: agent_repo.list()?,
         });
+        let active_space = self.inner.db.active_space_id();
         self.inner.events.emit(DomainEvent::RoomsChanged {
-            rooms: room_repo.list_active_space()?,
+            rooms: room_repo.list_in_space(&active_space)?,
         });
         self.inner.events.emit(DomainEvent::SettingsChanged {
             settings: updated.clone(),

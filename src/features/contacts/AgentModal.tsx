@@ -28,6 +28,7 @@ export const AgentModal: React.FC<AgentModalProps> = ({ existing, onClose }) => 
   const providers = useAppStore((s) => s.providers);
   const remoteNodes = useAppStore((s) => s.remoteNodes);
   const skills = useAppStore((s) => s.skills);
+  const defaultAgentTaskLimit = useAppStore((s) => s.settings.default_agent_task_limit ?? 3);
   const toast = useAppStore((s) => s.toast);
 
   const remoteEdgeNodes = useMemo(
@@ -119,6 +120,11 @@ export const AgentModal: React.FC<AgentModalProps> = ({ existing, onClose }) => 
   const [color, setColor] = useState(existing.avatar_color || "#1456f0");
   const [rolePrompt, setRolePrompt] = useState(() => existing.role_prompt || "");
   const [enabledSkills, setEnabledSkills] = useState<string[]>(existing.enabled_skills || []);
+  const [maxParallelTasks, setMaxParallelTasks] = useState(() =>
+    existing.max_parallel_tasks && existing.max_parallel_tasks > 0
+      ? String(existing.max_parallel_tasks)
+      : ""
+  );
   const [showAvatarPanel, setShowAvatarPanel] = useState(false);
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -189,6 +195,16 @@ export const AgentModal: React.FC<AgentModalProps> = ({ existing, onClose }) => 
       toast(t("contacts:modal.noAvailableProvider"));
       return;
     }
+    const rawLimit = maxParallelTasks.trim();
+    let parsedParallelLimit: number | null = null;
+    if (rawLimit !== "") {
+      const n = Number(rawLimit);
+      if (!Number.isInteger(n) || n < 1 || n > 32) {
+        toast(t("contacts:modal.maxParallelInvalid"));
+        return;
+      }
+      parsedParallelLimit = n;
+    }
     setSaving(true);
     try {
       const payload = {
@@ -204,6 +220,7 @@ export const AgentModal: React.FC<AgentModalProps> = ({ existing, onClose }) => 
         role_prompt: rolePrompt.trim(),
         enabled_skills: enabledSkills,
         node_id: nodeId,
+        max_parallel_tasks: parsedParallelLimit,
       };
       await ipc.updateAgent(existing.id, payload);
       toast(t("contacts:modal.updated", { name: cleanName }));
@@ -404,6 +421,35 @@ export const AgentModal: React.FC<AgentModalProps> = ({ existing, onClose }) => 
           onModelChange={setModel}
           onEffortChange={setEffort}
         />
+      </div>
+
+      <div className="field" data-tour="agent-field-parallel-limit">
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+          <label className="field-label-text">{t("contacts:modal.maxParallelLabel")}</label>
+          {maxParallelTasks.trim() !== "" && (
+            <button
+              type="button"
+              className="ws-add-btn"
+              style={{ padding: 0, fontSize: 12 }}
+              onClick={() => setMaxParallelTasks("")}
+            >
+              {t("contacts:modal.maxParallelReset")}
+            </button>
+          )}
+        </div>
+        <input
+          type="number"
+          min={1}
+          max={32}
+          value={maxParallelTasks}
+          placeholder={t("contacts:modal.maxParallelPlaceholder", {
+            count: defaultAgentTaskLimit,
+          })}
+          onChange={(e) => setMaxParallelTasks(e.target.value)}
+        />
+        <span style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+          {t("contacts:modal.maxParallelHint", { count: defaultAgentTaskLimit })}
+        </span>
       </div>
 
       <div className="field" data-tour="agent-field-prompt">

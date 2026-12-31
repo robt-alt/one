@@ -14,7 +14,8 @@ use crate::domain::orchestration::unread_minutes::build_compact_transcript;
 use crate::domain::room::Room;
 use crate::domain::settings::AppSettings;
 use crate::infra::local_runtime::sidecar::BuiltinSidecarManager;
-use crate::infra::providers::process_runner::run_provider_turn;
+use crate::infra::providers::adapter::TurnControl;
+use crate::infra::providers::process_runner::run_provider_turn_controlled;
 use crate::infra::providers::LocalProviderContext;
 use crate::infra::sqlite::{
     journal_repo::JournalRepo, message_repo::MessageRepo, milestone_repo::MilestoneRepo,
@@ -345,7 +346,11 @@ impl MilestoneService {
             let mut readonly_admin = admin.clone();
             readonly_admin.sandbox_mode = "readonly".to_string();
 
-            let result = run_provider_turn(
+            let ms_ctrl = TurnControl::standalone(
+                format!("milestone_refine_{}_{}", room.id, milestone.id),
+                room.space_id.clone(),
+            );
+            let result = run_provider_turn_controlled(
                 &readonly_admin.provider,
                 &readonly_admin,
                 &room,
@@ -356,6 +361,7 @@ impl MilestoneService {
                 ASYNC_SUMMARY_TIMEOUT_SECS,
                 Some(&local_ctx),
                 None,
+                &ms_ctrl,
             )
             .await;
 

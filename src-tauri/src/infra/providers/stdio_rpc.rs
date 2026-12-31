@@ -2,44 +2,74 @@ use serde_json::Value;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncWriteExt, BufReader};
-use tokio::process::{ChildStdin, ChildStdout};
+use tokio_util::sync::CancellationToken;
+
+use crate::infra::process::{ManagedStdin, ManagedStdout};
 
 /// Unified read error for interactive line-delimited stdio CLI protocols
 /// (Codex App-Server, ACP JSON-RPC, Claude Code NDJSON control protocol).
 pub enum StdioReadErr {
     Io(String),
     TimedOut,
+    Cancelled,
 }
 
 /// Active execution timeout budget that pauses automatically while waiting on human interaction
-/// (`RuntimeInteractionHandler::request`), so users reviewing an approval or input card never
-/// trigger spurious turn timeouts.
+/// (`RuntimeInteractionHandler::request`) and respects cooperative [`CancellationToken`].
 pub struct ActiveTimeoutBudget {
     remaining: Option<Duration>,
+    cancel: Option<CancellationToken>,
 }
 
 impl ActiveTimeoutBudget {
-    pub fn new(timeout_secs: u64) -> Self {
+    pub fn with_cancel(timeout_secs: u64, cancel: Option<CancellationToken>) -> Self {
         Self {
             remaining: (timeout_secs > 0).then(|| Duration::from_secs(timeout_secs)),
+            cancel,
         }
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel
+            .as_ref()
+            .is_some_and(CancellationToken::is_cancelled)
     }
 
     pub async fn next_line(
         &mut self,
-        lines: &mut tokio::io::Lines<BufReader<ChildStdout>>,
+        lines: &mut tokio::io::Lines<BufReader<ManagedStdout>>,
     ) -> Result<Option<String>, StdioReadErr> {
+        if self.is_cancelled() {
+            return Err(StdioReadErr::Cancelled);
+        }
         let Some(rem) = self.remaining else {
-            return lines
-                .next_line()
-                .await
-                .map_err(|e| StdioReadErr::Io(e.to_string()));
+            return if let Some(ref tok) = self.cancel {
+                tokio::select! {
+                    biased;
+                    _ = tok.cancelled() => Err(StdioReadErr::Cancelled),
+                    res = lines.next_line() => res.map_err(|e| StdioReadErr::Io(e.to_string())),
+                }
+            } else {
+                lines
+                    .next_line()
+                    .await
+                    .map_err(|e| StdioReadErr::Io(e.to_string()))
+            };
         };
         if rem.is_zero() {
             return Err(StdioReadErr::TimedOut);
         }
         let started = Instant::now();
-        match tokio::time::timeout(rem, lines.next_line()).await {
+        let read_res = if let Some(ref tok) = self.cancel {
+            tokio::select! {
+                biased;
+                _ = tok.cancelled() => return Err(StdioReadErr::Cancelled),
+                res = tokio::time::timeout(rem, lines.next_line()) => res,
+            }
+        } else {
+            tokio::time::timeout(rem, lines.next_line()).await
+        };
+        match read_res {
             Ok(Ok(line)) => {
                 self.remaining = Some(rem.saturating_sub(started.elapsed()));
                 Ok(line)
@@ -65,13 +95,13 @@ pub fn append_raw_line(raw_stdout: &mut String, line: &str) {
 /// human interaction so subprocess EOF/crashes or server-side cancellations immediately drop
 /// pending UI cards without losing any queued JSON/NDJSON frames.
 pub struct BufferedLineStream {
-    pub lines: tokio::io::Lines<BufReader<ChildStdout>>,
+    pub lines: tokio::io::Lines<BufReader<ManagedStdout>>,
     pub queued: VecDeque<String>,
     pub eof: bool,
 }
 
 impl BufferedLineStream {
-    pub fn new(lines: tokio::io::Lines<BufReader<ChildStdout>>) -> Self {
+    pub fn new(lines: tokio::io::Lines<BufReader<ManagedStdout>>) -> Self {
         Self {
             lines,
             queued: VecDeque::new(),
@@ -104,7 +134,7 @@ impl BufferedLineStream {
 }
 
 /// Serialize one JSON-RPC or NDJSON payload as a single newline-delimited frame and flush.
-pub async fn write_json_line(stdin: &mut ChildStdin, payload: &Value) -> Result<(), String> {
+pub async fn write_json_line(stdin: &mut ManagedStdin, payload: &Value) -> Result<(), String> {
     let mut encoded = serde_json::to_string(payload).map_err(|e| e.to_string())?;
     encoded.push('\n');
     stdin

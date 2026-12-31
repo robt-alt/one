@@ -242,6 +242,31 @@ impl SpaceRepo {
             params![&existing.id],
         )?;
 
+        // Delete P0/P1/P3/P4 space-scoped execution, plugin, workflow & schedule tables (A271).
+        for table in [
+            "one_schedule_triggers",
+            "one_schedules",
+            "one_workflow_runs",
+            "one_workflows",
+            "one_agent_plugin_grants",
+            "one_space_plugins",
+            "one_command_receipts",
+            "one_deletion_scopes",
+            "one_space_revisions",
+            "execution_operations",
+            "execution_runs",
+        ] {
+            let exists: i64 = tx.query_row(
+                "SELECT COUNT(1) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                params![table],
+                |r| r.get(0),
+            )?;
+            if exists > 0 {
+                let sql = format!("DELETE FROM {table} WHERE space_id = ?1");
+                tx.execute(&sql, params![&existing.id])?;
+            }
+        }
+
         let deleted = tx.execute("DELETE FROM spaces WHERE id = ?1", params![&existing.id])?;
         tx.commit()?;
         Ok(deleted > 0)

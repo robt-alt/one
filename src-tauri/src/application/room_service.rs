@@ -27,6 +27,7 @@ use crate::shared::paths::default_workspace_dir;
 
 #[derive(Clone)]
 pub struct RoomService {
+    db: Database,
     room_repo: RoomRepo,
     agent_repo: AgentRepo,
     msg_repo: MessageRepo,
@@ -45,7 +46,8 @@ impl RoomService {
             msg_repo: MessageRepo::new(db.clone()),
             topic_repo: TopicRepo::new(db.clone()),
             ws_repo: WorkspaceRepo::new(db.clone()),
-            settings_repo: SettingsRepo::new(db),
+            settings_repo: SettingsRepo::new(db.clone()),
+            db,
             events,
             runtime_pool: None,
         }
@@ -57,7 +59,12 @@ impl RoomService {
     }
 
     pub fn list(&self) -> AppResult<Vec<Room>> {
-        self.room_repo.list_active_space()
+        let sid = self.db.active_space_id();
+        self.list_in_space(&sid)
+    }
+
+    pub fn list_in_space(&self, space_id: &str) -> AppResult<Vec<Room>> {
+        self.room_repo.list_in_space(space_id)
     }
 
     pub fn get(&self, room_id: &str) -> AppResult<Room> {
@@ -77,7 +84,12 @@ impl RoomService {
     /// Ensure the user's standalone pinned Personal Memo ("chat with self") room exists.
     /// Does not belong to any project (`workspace_id = ""`) and starts pinned at top.
     pub fn open_or_create_self_memo(&self) -> AppResult<Room> {
-        if let Some(existing) = self.room_repo.find_self_memo()? {
+        let sid = self.db.active_space_id();
+        self.open_or_create_self_memo_in_space(&sid)
+    }
+
+    pub fn open_or_create_self_memo_in_space(&self, space_id: &str) -> AppResult<Room> {
+        if let Some(existing) = self.room_repo.find_self_memo_in_space(space_id)? {
             return Ok(existing);
         }
 
@@ -92,6 +104,7 @@ impl RoomService {
             name: "我的备忘录".to_string(),
             kind: "self".to_string(),
             cwd: String::new(),
+            space_id: space_id.to_string(),
             workspace_id: String::new(),
             member_ids: Vec::new(),
             auto_relay: false,
@@ -129,12 +142,17 @@ impl RoomService {
             room = fresh;
         }
         self.events.emit(DomainEvent::RoomsChanged {
-            rooms: self.room_repo.list_active_space()?,
+            rooms: self.room_repo.list_in_space(&room.space_id)?,
         });
         Ok(room)
     }
 
     pub fn create(&self, input: &CreateRoomInput) -> AppResult<Room> {
+        let sid = self.db.active_space_id();
+        self.create_in_space(&sid, input)
+    }
+
+    pub fn create_in_space(&self, space_id: &str, input: &CreateRoomInput) -> AppResult<Room> {
         let fallback = default_workspace_dir();
         let settings = self.settings_repo.get(&fallback)?;
         let default_cwd = if settings.default_workspace.trim().is_empty() {
@@ -212,10 +230,10 @@ impl RoomService {
         let target_ws = if !input.workspace_id.trim().is_empty() {
             match self.ws_repo.get(input.workspace_id.trim())? {
                 Some(ws) => ws,
-                None => self.ws_repo.ensure_default(&default_cwd)?,
+                None => self.ws_repo.ensure_default_in_space(space_id, &default_cwd)?,
             }
         } else {
-            self.ws_repo.ensure_default(&default_cwd)?
+            self.ws_repo.ensure_default_in_space(space_id, &default_cwd)?
         };
 
         let room_cwd = if !input.cwd.trim().is_empty() {
@@ -311,7 +329,7 @@ impl RoomService {
         }
 
         self.events.emit(DomainEvent::RoomsChanged {
-            rooms: self.room_repo.list_active_space()?,
+            rooms: self.room_repo.list_in_space(&room.space_id)?,
         });
         Ok(room)
     }
@@ -371,6 +389,11 @@ impl RoomService {
     }
 
     pub fn delete(&self, room_id: &str) -> AppResult<()> {
+        let space_id = self
+            .room_repo
+            .get(room_id)?
+            .map(|r| r.space_id)
+            .unwrap_or_else(|| self.db.active_space_id());
         if let Some(ref pool) = self.runtime_pool {
             pool.evict_room(room_id);
         }
@@ -378,7 +401,7 @@ impl RoomService {
             return Err(AppError::not_found("room.not_found"));
         }
         self.events.emit(DomainEvent::RoomsChanged {
-            rooms: self.room_repo.list_active_space()?,
+            rooms: self.room_repo.list_in_space(&space_id)?,
         });
         Ok(())
     }
@@ -586,7 +609,7 @@ impl RoomService {
         self.events
             .emit(DomainEvent::RoomUpdated { room: fresh.clone() });
         self.events.emit(DomainEvent::RoomsChanged {
-            rooms: self.room_repo.list_active_space()?,
+            rooms: self.room_repo.list_in_space(&fresh.space_id)?,
         });
         Ok(DissolveRoomResult {
             room: fresh,

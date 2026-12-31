@@ -155,6 +155,59 @@ export interface WorkStage {
   reviews: WorkReview[];
 }
 
+export interface WorkCommandContext {
+  spaceId: string;
+  requestId: string;
+  runId?: string;
+  planVersion?: number;
+  expectedRevision?: number;
+  action?: "start" | "resume" | "answer" | "pause" | "escalate";
+  pauseId?: string;
+  pauseMode?: "graceful" | "immediate";
+  waitId?: string;
+  answer?: string;
+  materialSetId?: string;
+}
+
+export interface WorkPauseSummary {
+  pause_id: string;
+  target: { kind: "order"; order_id: string } | { kind: "run"; run_id: string };
+  mode: "graceful" | "immediate";
+}
+
+export interface WorkWaitSummary {
+  wait_id: string;
+  reason: string;
+  actions: string[];
+  node_id?: string;
+  source_order_id?: string;
+  material_set_id?: string;
+  missing_output?: string;
+}
+
+export interface WorkExecutionSummary {
+  run_id?: string;
+  plan_version?: number;
+  revision: number;
+  snapshot_revision: number;
+  order_revision: number;
+  status?: "queued" | "running" | "waiting" | "paused" | "completed" | "failed" | "cancelled";
+  active_count: number;
+  recovery?: {
+    mode: "smart_auto" | "manual";
+    source: "global" | "workflow" | "fallback";
+  };
+  pause_sources: WorkPauseSummary[];
+  waits: WorkWaitSummary[];
+  available_actions: string[];
+}
+
+export interface WorkSnapshotPayload {
+  space_id: string;
+  snapshot_revision: number;
+  orders: WorkOrder[];
+}
+
 export interface WorkOrder {
   id: string;
   space_id?: string;
@@ -185,6 +238,7 @@ export interface WorkOrder {
   created_at: number;
   updated_at: number;
   stages: WorkStage[];
+  execution?: WorkExecutionSummary;
 }
 
 export interface ArtifactPreview {

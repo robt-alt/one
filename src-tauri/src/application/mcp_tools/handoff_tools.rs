@@ -229,8 +229,8 @@ impl PlatformToolGroup for HandoffToolGroup {
             return Vec::new();
         }
         vec![McpToolSpec {
-            name: "handoff_to_member",
-            description: "Formally hand off the next step to 1-3 Role Leads in this main group chat with a lightweight Task Card (what to do + concise summary of what you provided; doc bodies are NOT auto-inlined so receivers read room docs on demand). Main-group handoffs may target Role Leads only—never hand off to non-lead teammates (use `open_role_huddle` for same-role collaboration or hand off to another role's Lead). ONLY call when your deliverable/proposal is ready and NO blocking user confirmation is missing (never combine with NEED_HUMAN).",
+            name: "handoff_to_member".into(),
+            description: "Formally hand off the next step to 1-3 Role Leads in this main group chat with a lightweight Task Card (what to do + concise summary of what you provided; doc bodies are NOT auto-inlined so receivers read room docs on demand). Main-group handoffs may target Role Leads only—never hand off to non-lead teammates (use `open_role_huddle` for same-role collaboration or hand off to another role's Lead). ONLY call when your deliverable/proposal is ready and NO blocking user confirmation is missing (never combine with NEED_HUMAN).".into(),
             input_schema: json!({
                 "type": "object",
                 "properties": {

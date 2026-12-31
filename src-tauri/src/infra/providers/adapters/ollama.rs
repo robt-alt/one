@@ -112,7 +112,21 @@ impl ProviderAdapter for OllamaAdapter {
                 .map(|c| c.ollama_base_url.as_str())
                 .unwrap_or(DEFAULT_OLLAMA_URL);
             let schema = req.local_ctx.and_then(|c| c.json_schema.clone());
-            run_ollama_chat(
+            if let Some(ctrl) = req.control {
+                let opened = crate::sessions::OpenedSession {
+                    observed_mode: crate::execution::wire::Mode::Fresh,
+                    provider_scope: self.meta().id.to_string(),
+                    native_id: None,
+                    source_native_id: None,
+                    handshake_ref: format!("ollama:{}", req.agent.model.trim()),
+                    process: None,
+                    remote_job_id: None,
+                };
+                if let Err(abort) = ctrl.authorize_prompt_send(opened) {
+                    return abort.into_turn_result(req.session_id);
+                }
+            }
+            let fut = run_ollama_chat(
                 base_url,
                 &req.agent.model,
                 &req.agent.role_prompt,
@@ -120,8 +134,23 @@ impl ProviderAdapter for OllamaAdapter {
                 schema,
                 req.timeout_secs,
                 req.on_stream,
-            )
-            .await
+            );
+            if let Some(ctrl) = req.control {
+                let cancel_tok = ctrl.cancel.clone();
+                return tokio::select! {
+                    biased;
+                    _ = cancel_tok.cancelled() => ProviderTurnResult {
+                        session_id: req.session_id.to_string(),
+                        returncode: 130,
+                        error: "Ollama turn cancelled".to_string(),
+                        error_code: "provider.cancelled".to_string(),
+                        outcome_unknown: true,
+                        ..Default::default()
+                    },
+                    res = fut => res,
+                };
+            }
+            fut.await
         })
     }
 }

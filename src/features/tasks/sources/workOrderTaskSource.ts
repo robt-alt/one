@@ -1,5 +1,5 @@
 import i18n from "@/i18n";
-import { activeStageProgress } from "@/shared/utils/workOrder";
+import { activeStageProgress, isAwaitingStageGateAction } from "@/shared/utils/workOrder";
 import type { BackgroundTaskItem, TaskSource, TaskStatus } from "@/features/tasks/types";
 
 /**
@@ -55,7 +55,7 @@ export const workOrderTaskSource: TaskSource = {
         subtitle = i18n.t("common:tasks.workOrderPending");
       } else if (order.status === "paused") {
         subtitle = i18n.t("common:tasks.workOrderPaused");
-      } else if (order.status === "awaiting_stage_gate") {
+      } else if (isAwaitingStageGateAction(order)) {
         subtitle = i18n.t("common:tasks.workOrderGate");
       } else if (order.status === "failed") {
         subtitle = i18n.t("common:tasks.workOrderFailed");

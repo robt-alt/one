@@ -17,11 +17,6 @@ impl WorkspaceRepo {
         Self { db }
     }
 
-    pub fn ensure_default(&self, default_cwd: &str) -> AppResult<Workspace> {
-        let active_space = self.db.active_space_id();
-        self.ensure_default_in_space(&active_space, default_cwd)
-    }
-
     pub fn ensure_default_in_space(&self, space_id: &str, default_cwd: &str) -> AppResult<Workspace> {
         let sid = if space_id.trim().is_empty() {
             DEFAULT_SPACE_ID
@@ -98,11 +93,6 @@ impl WorkspaceRepo {
         Ok(rows)
     }
 
-    pub fn list_active_space(&self) -> AppResult<Vec<Workspace>> {
-        let active_space = self.db.active_space_id();
-        self.list_in_space(&active_space)
-    }
-
     pub fn get(&self, workspace_id: &str) -> AppResult<Option<Workspace>> {
         let conn = self.db.lock();
         let row = conn
@@ -113,11 +103,6 @@ impl WorkspaceRepo {
             )
             .optional()?;
         Ok(row)
-    }
-
-    pub fn create(&self, input: &CreateWorkspaceInput, fallback_cwd: &str) -> AppResult<Workspace> {
-        let active_space = self.db.active_space_id();
-        self.create_in_space(&active_space, input, fallback_cwd)
     }
 
     pub fn create_in_space(

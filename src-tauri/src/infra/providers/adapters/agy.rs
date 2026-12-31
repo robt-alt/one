@@ -12,16 +12,16 @@ use crate::domain::provider::{
 };
 use crate::domain::runtime_interaction::RuntimePermissionMode;
 use crate::infra::providers::acp_client::{
-    probe_acp_stdio, run_acp_turn_with_config, AcpTurnConfig,
+    probe_acp_stdio, run_acp_turn_with_config_controlled, AcpTurnConfig,
 };
 use crate::infra::providers::adapter::{
     BoxFuture, ProbeContext, ProbeOutcome, ProviderAdapter, ProviderMeta, TurnRequest,
 };
 use crate::infra::providers::catalog::get_provider_catalog;
 use crate::infra::providers::cli_executor::{
-    collect_provider_env, effective_sandbox_mode, execute_cli_invocation, probe_cli_for_provider,
-    resolve_provider_binary, resolve_turn_cwd, run_cli_sync_with_exe, sort_efforts,
-    standard_efforts, truncate_windows_cli_prompt, CliInvocation,
+    collect_provider_env, effective_sandbox_mode, execute_cli_invocation_controlled,
+    probe_cli_for_provider, resolve_provider_binary, resolve_turn_cwd, run_cli_sync_with_exe,
+    sort_efforts, standard_efforts, truncate_windows_cli_prompt, CliInvocation,
 };
 use crate::infra::providers::cli_locator::{
     build_augmented_path, is_windows_cmd_shim, resolve_cli_for_provider,
@@ -381,28 +381,37 @@ impl ProviderAdapter for AgyAdapter {
                 && probe_acp_stdio(&exe, &["acp", "--stdio"], &extra_env).await
             {
                 let acp_args = build_agy_acp_args(sandbox_mode);
-                let acp_res = run_acp_turn_with_config(AcpTurnConfig {
-                    provider_id: self.meta().id,
-                    exe: &exe,
-                    extra_args: &acp_args,
-                    cwd: &cwd,
-                    prompt: req.prompt,
-                    session_id: req.session_id,
-                    fork_from_session_id: req.fork_from_session_id,
-                    model: &model,
-                    effort: &effort,
-                    sandbox_mode,
-                    timeout_secs: req.timeout_secs,
-                    extra_env: &extra_env,
-                    platform_mcp,
-                    interaction_handler,
-                    interaction_ctx: req.local_ctx.and_then(|c| c.interaction_ctx.as_ref()),
-                    runtime_pool,
-                    persistent_slot_key,
-                    on_stream: req.on_stream.clone(),
-                })
+                let acp_res = run_acp_turn_with_config_controlled(
+                    AcpTurnConfig {
+                        provider_id: self.meta().id,
+                        exe: &exe,
+                        extra_args: &acp_args,
+                        cwd: &cwd,
+                        prompt: req.prompt,
+                        session_id: req.session_id,
+                        fork_from_session_id: req.fork_from_session_id,
+                        model: &model,
+                        effort: &effort,
+                        sandbox_mode,
+                        timeout_secs: req.timeout_secs,
+                        extra_env: &extra_env,
+                        platform_mcp,
+                        interaction_handler,
+                        interaction_ctx: req.local_ctx.and_then(|c| c.interaction_ctx.as_ref()),
+                        runtime_pool,
+                        persistent_slot_key,
+                        on_stream: req.on_stream.clone(),
+                    },
+                    req.strict_session_mode,
+                    req.control,
+                )
                 .await;
 
+                // P0-8: Controlled/strict turns MUST NEVER silently fall back from ACP to `agy -p`
+                // (which drops Platform MCP, interactive permissions, and risks duplicate delivery).
+                if req.strict_session_mode || acp_res.outcome_unknown {
+                    return acp_res;
+                }
                 let acp_auth_missing = acp_res.returncode != 0
                     && acp_res.text.is_empty()
                     && acp_res
@@ -450,7 +459,7 @@ impl ProviderAdapter for AgyAdapter {
                 args.push(effort);
             }
 
-            execute_cli_invocation(
+            execute_cli_invocation_controlled(
                 CliInvocation {
                     provider_id: self.meta().id,
                     exe,
@@ -464,6 +473,7 @@ impl ProviderAdapter for AgyAdapter {
                 req.session_id,
                 req.timeout_secs,
                 req.on_stream,
+                req.control,
             )
             .await
         })

@@ -173,6 +173,7 @@ fn build_work_self_digest_prefers_disk_artifacts_and_review_digest_lists_reviewe
                 verdict: Some("approved".to_string()),
                 summary: "All 168 tests pass with zero warnings.".to_string(),
                 target_unit_ids: Vec::new(),
+                raw_target_ids: Vec::new(),
                 blocker_role: String::new(),
             },
         )],

@@ -208,11 +208,11 @@ fn has_explicit_acp_mcp_marker(params: &Value) -> bool {
     })
 }
 
-/// Group-chat `readonly` auto-allow policy:
-/// - Strictly blocks local file writes/deletes and local shell/terminal execution (which belong in
-///   the isolated Workbench sandbox);
-/// - Auto-allows read-only inspection, web search/fetch, One Platform MCP, and user-configured
-///   external MCP tools silently with zero interactive popups.
+/// Strict explicit allowlist for `ReadOnly` ACP turns (T-P0-06 / 3.1):
+/// - Permits verified One Platform MCP tools (`is_allowed_platform_mcp_permission`);
+/// - Permits pure read-only inspection/web kinds (`read`/`search`/`fetch`/`think`/`network`)
+///   with zero shell commands and zero file diffs;
+/// - Blocks local writes, shell execution, AND arbitrary unauthorized third-party MCP tools.
 fn is_acp_readonly_allowed(params: &Value, platform_mcp: Option<&PlatformMcpMount>) -> bool {
     if platform_mcp.is_some_and(|mcp| is_allowed_platform_mcp_permission(params, mcp)) {
         return true;
@@ -239,23 +239,15 @@ fn is_acp_readonly_allowed(params: &Value, platform_mcp: Option<&PlatformMcpMoun
     if !diff_preview.is_empty() {
         return false;
     }
+    // Reject unauthorized external MCP markers in ReadOnly mode (T-P0-06).
+    if has_explicit_acp_mcp_marker(params) {
+        return false;
+    }
 
-    if matches!(
+    matches!(
         kind_lc.as_str(),
         "read" | "search" | "fetch" | "think" | "network"
-    ) {
-        return true;
-    }
-
-    let has_locations = tool_call
-        .get("locations")
-        .and_then(|v| v.as_array())
-        .is_some_and(|locs| !locs.is_empty());
-    if !has_locations && has_explicit_acp_mcp_marker(params) {
-        return true;
-    }
-
-    false
+    )
 }
 
 /// Select an ACP permission response outcome matching One's agent `sandbox_mode`,

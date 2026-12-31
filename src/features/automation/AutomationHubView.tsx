@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
@@ -8,6 +8,7 @@ import { ScheduleListView } from "@/features/automation/ScheduleListView";
 import { WorkflowEditorView } from "@/features/automation/WorkflowEditorView";
 import { WorkflowOverviewView } from "@/features/automation/WorkflowOverviewView";
 import { WorkflowRunView } from "@/features/automation/WorkflowRunView";
+import { ipc } from "@/shared/api/ipcClient";
 
 /**
  * 08 · Automation Hub (`features/automation/`):
@@ -20,11 +21,17 @@ import { WorkflowRunView } from "@/features/automation/WorkflowRunView";
 export const AutomationHubView: React.FC = () => {
   const { t } = useTranslation(["automation"]);
   const sidebarPinned = useAppStore((s) => s.sidebarPinned);
+  const activeSpaceId = useAppStore((s) => s.activeSpaceId);
+  const syncAutomationForSpace = useAppStore((s) => s.syncAutomationForSpace);
   const subView = useAppStore((s) => s.automationSubView);
   const activeWorkflowId = useAppStore((s) => s.activeWorkflowId);
   const activeWorkflowRunId = useAppStore((s) => s.activeWorkflowRunId);
   const workflows = useAppStore((s) => s.workflows);
   const workflowRuns = useAppStore((s) => s.workflowRuns);
+
+  useEffect(() => {
+    syncAutomationForSpace(activeSpaceId);
+  }, [activeSpaceId, syncAutomationForSpace]);
 
   const activeRun = useMemo(
     () =>
@@ -33,6 +40,30 @@ export const AutomationHubView: React.FC = () => {
         : null,
     [workflowRuns, activeWorkflowRunId]
   );
+
+  // Live poll active running ExecutionEngine workflow runs until they settle into awaiting_confirm/completed/interrupted
+  useEffect(() => {
+    if (!activeRun || activeRun.status !== "running") return;
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const latest = await ipc.getWorkflowRun(activeRun.id, activeSpaceId);
+        if (!cancelled && latest) {
+          useAppStore.setState((s) => ({
+            workflowRuns: s.workflowRuns.map((r) => (r.id === latest.id ? latest : r)),
+          }));
+        }
+      } catch {
+        // Ignore in preview-only mode
+      }
+    };
+    const timer = window.setInterval(() => void poll(), 1200);
+    void poll();
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [activeRun?.id, activeRun?.status, activeSpaceId]);
 
   const activeWorkflow = useMemo(
     () =>

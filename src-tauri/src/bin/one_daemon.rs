@@ -5,28 +5,23 @@ use tokio::sync::oneshot;
 use tracing_subscriber::EnvFilter;
 
 use agent_chat_desktop_lib::application::AppServices;
-use agent_chat_desktop_lib::infra::providers::process_runner::register_remote_turn_dispatcher;
+use agent_chat_desktop_lib::infra::core_runtime::{CoreRuntimeBuilder, CoreRuntimeConfig};
 use agent_chat_desktop_lib::infra::remote::{
-    auth::{resolve_node_identity, RemoteAuthManager},
+    auth::resolve_node_identity,
     default_daemon_data_dir,
-    edge_manager::ManagedEdgeWorker,
     node_client::{
         edge_join_file_path, load_edge_join_credentials, pair_edge_with_hub, run_edge_node_loop,
         save_edge_join_credentials, EdgeJoinCredentials,
     },
-    node_hub::NodeHub,
-    server::start_gateway_server,
     static_files::resolve_dist_dir,
-    tunnel::ManagedTunnelManager,
     ws_bus::BroadcastEventBus,
     DEFAULT_REMOTE_GATEWAY_PORT,
 };
 use agent_chat_desktop_lib::infra::sqlite::{
-    legacy_migration::migrate_legacy_if_needed,
     seed::{ensure_default_admin_agent, seed_defaults_if_empty},
     settings_repo::SettingsRepo,
     workspace_repo::WorkspaceRepo,
-    Database,
+    Database, DirectoryLock,
 };
 use agent_chat_desktop_lib::shared::paths::{
     default_workspace_dir, expand_tilde, resolve_app_data_dir, AppPaths,
@@ -36,7 +31,9 @@ use agent_chat_desktop_lib::shared::runtime::register_tokio_handle;
 struct CliArgs {
     host: String,
     port: u16,
+    explicit_port: bool,
     data_dir: Option<PathBuf>,
+    allow_legacy_migration_flag: bool,
     dist_dir: Option<PathBuf>,
     public_url: Option<String>,
     enable_tunnel: bool,
@@ -53,11 +50,13 @@ fn parse_cli() -> CliArgs {
         .ok()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "127.0.0.1".to_string());
-    let mut port = std::env::var("ONE_GATEWAY_PORT")
+    let env_port = std::env::var("ONE_GATEWAY_PORT")
         .ok()
-        .and_then(|s| s.trim().parse::<u16>().ok())
-        .unwrap_or(DEFAULT_REMOTE_GATEWAY_PORT);
+        .and_then(|s| s.trim().parse::<u16>().ok());
+    let mut port = env_port.unwrap_or(DEFAULT_REMOTE_GATEWAY_PORT);
+    let mut explicit_port = env_port.is_some();
     let mut data_dir = None;
+    let mut allow_legacy_migration_flag = false;
     let mut dist_dir = None;
     let mut public_url = std::env::var("ONE_PUBLIC_URL")
         .ok()
@@ -75,9 +74,9 @@ fn parse_cli() -> CliArgs {
         match arg.as_str() {
             "-h" | "--help" => {
                 println!(
-                    "one-daemon {} — Headless One Hub & Multi-Machine Edge Node Daemon\n\n\
+                    "one-daemon {} — Headless One Core Hub & Multi-Machine Edge Node Daemon\n\n\
                      USAGE:\n  \
-                       one-daemon [HUB OPTIONS]                          # Run as Hub host\n  \
+                       one-daemon [HUB OPTIONS]                          # Run as One Core Hub host\n  \
                        one-daemon --join [HUB_URL] [--code CODE]         # Join another PC as an Edge Worker node\n\n\
                      HUB OPTIONS:\n  \
                        --host <ADDR>           Bind host (default: 127.0.0.1 or $ONE_GATEWAY_HOST)\n  \
@@ -106,6 +105,7 @@ fn parse_cli() -> CliArgs {
                 if let Some(v) = args.next() {
                     if let Ok(p) = v.parse::<u16>() {
                         port = p;
+                        explicit_port = true;
                     }
                 }
             }
@@ -113,6 +113,9 @@ fn parse_cli() -> CliArgs {
                 if let Some(v) = args.next() {
                     data_dir = Some(expand_tilde(&v));
                 }
+            }
+            "--allow-legacy-migration" => {
+                allow_legacy_migration_flag = true;
             }
             "--dist-dir" => {
                 if let Some(v) = args.next() {
@@ -160,7 +163,9 @@ fn parse_cli() -> CliArgs {
     CliArgs {
         host,
         port,
+        explicit_port,
         data_dir,
+        allow_legacy_migration_flag,
         dist_dir,
         public_url,
         enable_tunnel,
@@ -188,117 +193,48 @@ async fn main() {
         Some(dir) => (dir, true),
         None => resolve_app_data_dir(default_daemon_data_dir()),
     };
-    let paths = AppPaths::from_data_dir(app_data_dir);
-    paths
-        .ensure_dirs()
-        .expect("failed to create One daemon data directories");
-
-    if !custom_data_dir && !cli.join_mode {
-        if let Ok(report) = migrate_legacy_if_needed(&paths) {
-            if report.migrated {
-                tracing::info!(
-                    "Migrated legacy database from {} ({} files)",
-                    report.source_dir,
-                    report.copied_files
-                );
-            }
-        }
-    }
-
-    let db = Database::open(&paths.db_path).expect("failed to open sqlite database");
-    let default_ws = default_workspace_dir();
-    seed_defaults_if_empty(&db, &default_ws).expect("failed to seed defaults");
-    ensure_default_admin_agent(&db, &default_ws).expect("failed to ensure default admin agent");
-
-    let init_settings = SettingsRepo::new(db.clone())
-        .get(&default_ws)
-        .unwrap_or_else(|_| {
-            agent_chat_desktop_lib::domain::settings::AppSettings::with_defaults(&default_ws)
-        });
-    let ws_cwd = if init_settings.default_workspace.trim().is_empty() {
-        default_ws.as_str()
-    } else {
-        init_settings.default_workspace.as_str()
-    };
-    WorkspaceRepo::new(db.clone())
-        .ensure_default(ws_cwd)
-        .expect("failed to ensure default workspace");
-
-    let ws_bus = BroadcastEventBus::new();
-    let event_bus: Arc<dyn agent_chat_desktop_lib::shared::events::EventBus> =
-        Arc::new(ws_bus.clone());
-    let (node_id, detected_name) = resolve_node_identity(&paths.data_dir);
-    let effective_node_name = cli
-        .node_name
-        .clone()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or(detected_name);
-
-    let services = AppServices::new(paths.clone(), db.clone(), event_bus.clone());
-    services.local_runtime.warmup_if_configured();
-    {
-        let pool = services.runtime_pool.clone();
-        tokio::spawn(async move {
-            pool.start_reaper();
-        });
-    }
 
     // Mode 1: Edge Worker Node (`one-daemon --join ...`) connecting outward to a Hub.
     if cli.join_mode {
-        run_edge_worker_cli(cli, paths, services, node_id, effective_node_name).await;
+        run_edge_worker_mode(cli, app_data_dir).await;
         return;
     }
 
-    // Mode 2: Hub Daemon hosting HTTP RPC + WS + PWA + Multi-Node Hub.
-    let _ = services.rooms.open_or_create_self_memo();
-    services.maintenance.start_scheduler();
-    services.journal_scheduler.start();
-
-    let remote_auth = Arc::new(RemoteAuthManager::new(
-        db.clone(),
-        node_id.clone(),
-        effective_node_name.clone(),
-    ));
-    let tunnel_mgr =
-        ManagedTunnelManager::new(db.clone(), paths.runtime_dir.clone(), event_bus.clone());
-    let node_hub = NodeHub::new(
-        db,
-        node_id.clone(),
-        effective_node_name.clone(),
-        event_bus.clone(),
-    );
-    register_remote_turn_dispatcher(Arc::new(node_hub.clone()));
-    node_hub.start_sweeper();
-    let edge_worker = ManagedEdgeWorker::new(services.clone(), event_bus);
-    edge_worker.start_if_joined();
-
+    // Mode 2: Hub Daemon running unified single-owner `CoreRuntime` (D86 / T-P0-05).
     let dist_dir = resolve_dist_dir(cli.dist_dir);
+    let cfg = CoreRuntimeConfig {
+        data_dir: app_data_dir.clone(),
+        allow_legacy_migration: !custom_data_dir || cli.allow_legacy_migration_flag,
+        bind_host: cli.host.clone(),
+        preferred_port: cli.port,
+        fallback_ephemeral: !cli.explicit_port,
+        dist_dir: dist_dir.clone(),
+        node_name_override: cli.node_name.clone(),
+        start_background_daemons: true,
+        enable_local_warmup: true,
+        open_self_memo_on_boot: true,
+    };
 
-    let (addr, shutdown_tx) = start_gateway_server(
-        &cli.host,
-        cli.port,
-        false,
-        services.clone(),
-        remote_auth.clone(),
-        ws_bus,
-        tunnel_mgr.clone(),
-        node_hub,
-        edge_worker.clone(),
-        dist_dir.clone(),
-    )
-    .await
-    .expect("failed to bind one-daemon HTTP/WS listener");
-
-    let local_url = format!("http://127.0.0.1:{}", addr.port());
+    let runtime = match CoreRuntimeBuilder::start(cfg).await {
+        Ok(rt) => rt,
+        Err(err) => {
+            eprintln!(
+                "Refusing to start one-daemon on {}: {}",
+                app_data_dir.display(),
+                err
+            );
+            std::process::exit(1);
+        }
+    };
 
     let mut resolved_tunnel_url = None;
     if cli.enable_tunnel {
         println!("Starting managed Cloudflare Tunnel...");
-        if let Err(err) = tunnel_mgr.start(addr.port(), cli.tunnel_mode.as_deref()) {
+        if let Err(err) = runtime.gateway().start_tunnel(cli.tunnel_mode.as_deref()) {
             tracing::warn!("Failed to start managed tunnel: {}", err);
         } else {
             for _ in 0..60 {
-                let st = tunnel_mgr.status();
+                let st = runtime.gateway().tunnel_status();
                 if st.state == "running" && !st.public_url.is_empty() {
                     resolved_tunnel_url = Some(st.public_url);
                     break;
@@ -311,29 +247,30 @@ async fn main() {
             }
         }
     } else {
-        tunnel_mgr.start_if_auto_enabled(addr.port());
+        runtime.gateway().start_tunnel_if_auto_enabled();
     }
 
     let offer_base = cli
         .public_url
         .as_deref()
         .or(resolved_tunnel_url.as_deref())
-        .unwrap_or(&local_url);
-    let initial_offer = remote_auth.create_pairing_offer(offer_base);
+        .unwrap_or(&runtime.base_url);
+    let initial_offer = runtime.auth().create_pairing_offer(offer_base);
 
     println!();
     println!("==============================================================");
     println!(
-        "  One Hub Daemon v{} ({})",
+        "  One Core Daemon v{} ({})",
         env!("CARGO_PKG_VERSION"),
-        effective_node_name
+        runtime.node_name
     );
     println!("==============================================================");
-    println!("  Local Gateway : {}", local_url);
+    println!("  Local Gateway : {}", runtime.base_url);
+    println!("  Local Channel : {}", runtime.local_endpoint);
     if let Some(ref pub_url) = resolved_tunnel_url {
         println!("  Public Tunnel : {}", pub_url);
     }
-    println!("  Data Dir      : {}", paths.data_dir.display());
+    println!("  Data Dir      : {}", runtime.paths.data_dir.display());
     println!(
         "  Web PWA Dist  : {}",
         dist_dir
@@ -354,22 +291,77 @@ async fn main() {
     println!("  Press Ctrl+C to stop cleanly.");
     println!();
 
-    wait_for_shutdown_signal().await;
-    tracing::info!("Received shutdown signal; stopping one-daemon...");
-    edge_worker.shutdown();
-    tunnel_mgr.shutdown_blocking();
-    let _ = shutdown_tx.send(());
+    let local_shutdown = runtime.shutdown_token();
+    tokio::select! {
+        _ = wait_for_shutdown_signal() => {
+            tracing::info!("Received OS shutdown signal; stopping one-daemon cleanly...");
+        }
+        _ = local_shutdown.cancelled() => {
+            tracing::info!("Received Protected Local Channel shutdown request; stopping one-daemon cleanly...");
+        }
+    }
 
-    teardown_services(services).await;
+    if let Err(err) = runtime.shutdown().await {
+        tracing::error!("one-daemon shutdown reported an error: {}", err);
+        std::process::exit(2);
+    }
+    tracing::info!("one-daemon stopped cleanly and released SQLite & directory lock.");
 }
 
-async fn run_edge_worker_cli(
-    cli: CliArgs,
-    paths: AppPaths,
-    services: AppServices,
-    node_id: String,
-    node_name: String,
-) {
+async fn run_edge_worker_mode(cli: CliArgs, app_data_dir: PathBuf) {
+    let paths = AppPaths::from_data_dir(app_data_dir);
+    paths
+        .ensure_dirs()
+        .expect("failed to create One edge daemon data directories");
+    let _directory_lock = match DirectoryLock::acquire(&paths.data_dir) {
+        Ok(lock) => lock,
+        Err(err) => {
+            eprintln!(
+                "Refusing to start one-daemon --join: another One instance holds the lock on {} ({})",
+                paths.data_dir.display(),
+                err
+            );
+            std::process::exit(1);
+        }
+    };
+
+    let db = Database::open(&paths.db_path).expect("failed to open sqlite database");
+    let default_ws = default_workspace_dir();
+    seed_defaults_if_empty(&db, &default_ws).expect("failed to seed defaults");
+    ensure_default_admin_agent(&db, &default_ws).expect("failed to ensure default admin agent");
+    let init_settings = SettingsRepo::new(db.clone())
+        .get(&default_ws)
+        .unwrap_or_else(|_| {
+            agent_chat_desktop_lib::domain::settings::AppSettings::with_defaults(&default_ws)
+        });
+    let ws_cwd = if init_settings.default_workspace.trim().is_empty() {
+        default_ws.as_str()
+    } else {
+        init_settings.default_workspace.as_str()
+    };
+    WorkspaceRepo::new(db.clone())
+        .ensure_default_in_space(
+            agent_chat_desktop_lib::domain::space::DEFAULT_SPACE_ID,
+            ws_cwd,
+        )
+        .expect("failed to ensure default workspace");
+
+    let ws_bus = BroadcastEventBus::with_db(db.clone());
+    let event_bus: Arc<dyn agent_chat_desktop_lib::shared::events::EventBus> =
+        Arc::new(ws_bus.clone());
+    let (node_id, detected_name) = resolve_node_identity(&paths.data_dir);
+    let node_name = cli
+        .node_name
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(detected_name);
+    let services = AppServices::new(paths.clone(), db, event_bus);
+    services.local_runtime.warmup_if_configured();
+    let pool = services.runtime_pool.clone();
+    tokio::spawn(async move {
+        pool.start_reaper();
+    });
+
     let creds: EdgeJoinCredentials = if let Some(ref code) = cli.join_code {
         let Some(ref hub_url) = cli.join_hub_url else {
             eprintln!("Error: --join <HUB_URL> is required when pairing with --code");
@@ -444,10 +436,6 @@ async fn run_edge_worker_cli(
     tracing::info!("Received shutdown signal; disconnecting edge node...");
     let _ = shutdown_tx.send(());
     let _ = tokio::time::timeout(Duration::from_secs(5), worker_handle).await;
-    teardown_services(services).await;
-}
-
-async fn teardown_services(services: AppServices) {
     let _ = tokio::task::spawn_blocking(move || {
         services.work.abort_all_running();
         services.shutdown_runtime_pool();

@@ -17,6 +17,13 @@ import type { Agent, ProjectDoc } from "@/shared/types/domain";
 import { AgentAvatar } from "@/shared/ui/Avatar";
 import { PlusIcon, RightPanelToggleIcon } from "@/shared/ui/Icons";
 import { formatTimestamp } from "@/shared/utils/formatters";
+import {
+  getPrimaryExecutionWait,
+  isAwaitingStageGateAction,
+  isReadyToDeliverWorkOrder,
+  needsHumanDecisionOnOrder,
+  workWaitReasonI18nKey,
+} from "@/shared/utils/workOrder";
 
 interface TaskDetailViewProps {
   card: ProjectedTaskCard;
@@ -58,8 +65,7 @@ export const TaskDetailView: React.FC<TaskDetailViewProps> = ({
     !isFinished &&
     (pendingInteractions.some((i) => i.order_id === order.id) ||
       (meta?.questionCards || []).some((q) => !q.decided) ||
-      order.status === "awaiting_stage_gate" ||
-      order.status === "ready_to_deliver");
+      needsHumanDecisionOnOrder(order));
 
   const [activeTab, setActiveTab] = useState<TaskRoomTab>("overview");
   const [sidebarOpen, setSidebarOpen] = useState(initialHasPendingDecision);
@@ -95,8 +101,7 @@ export const TaskDetailView: React.FC<TaskDetailViewProps> = ({
       !finished &&
       (pendingInteractions.some((i) => i.order_id === order.id) ||
         (meta?.questionCards || []).some((q) => !q.decided) ||
-        order.status === "awaiting_stage_gate" ||
-        order.status === "ready_to_deliver");
+        needsHumanDecisionOnOrder(order));
     setSidebarOpen(shouldAutoOpen);
     setSidebarFocusWide(false);
     // Only re-evaluate default open state when switching to a different task order.
@@ -309,7 +314,12 @@ export const TaskDetailView: React.FC<TaskDetailViewProps> = ({
   };
 
   const handleArchiveAction = () => {
-    if (order.status === "ready_to_deliver" || order.status === "awaiting_stage_gate") {
+    if (isAwaitingStageGateAction(order) && !isReadyToDeliverWorkOrder(order)) {
+      // 4.2 fix: `awaiting_stage_gate` MUST advance the stage gate via approve, NEVER route straight to deliver!
+      void handleApproveOrder();
+      return;
+    }
+    if (isReadyToDeliverWorkOrder(order)) {
       void handleDeliverOrder();
       return;
     }
@@ -364,6 +374,7 @@ export const TaskDetailView: React.FC<TaskDetailViewProps> = ({
 
   const showTimeCapsule =
     !isFinished || Boolean(meta?.expectedTimeLabel || meta?.promisedTimeLabel);
+  const primaryWait = !isFinished ? getPrimaryExecutionWait(order) : null;
 
   return (
     <div className="tr-shell one-view-enter" ref={splitContainerRef}>
@@ -395,6 +406,22 @@ export const TaskDetailView: React.FC<TaskDetailViewProps> = ({
               t(`work:status.${order.status}` as never, { defaultValue: order.status } as never)
             )}
           </span>
+          {primaryWait && primaryWait.reason !== "approval" && (
+            <span
+              className="tr-status-pill is-attention"
+              title={
+                primaryWait.node_id
+                  ? `${primaryWait.reason} · ${primaryWait.node_id}`
+                  : primaryWait.reason
+              }
+            >
+              {String(
+                t(workWaitReasonI18nKey(primaryWait.reason) as never, {
+                  defaultValue: primaryWait.reason,
+                } as never)
+              )}
+            </span>
+          )}
 
           {/* Three-Time Capsule (hidden on finished tasks when unset to avoid noise) */}
           {showTimeCapsule && (

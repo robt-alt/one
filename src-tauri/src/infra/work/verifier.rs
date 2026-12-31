@@ -1,8 +1,10 @@
 use std::path::Path;
-use std::process::Stdio;
 use std::time::{Duration, Instant};
-use tokio::process::Command;
+use tokio_util::sync::CancellationToken;
 
+use crate::infra::process::{
+    run_managed_command_to_output, ManagedOutputOutcome, ProcessStdio, ProcessTreeSpec,
+};
 use crate::shared::error::{AppError, AppResult};
 
 const MAX_LOG_TAIL_CHARS: usize = 8000;
@@ -18,19 +20,29 @@ pub struct CommandVerifyOutcome {
 }
 
 /// Execute a host project script (`setup_cmd` or `verify_cmd`) inside `sandbox_path`
-/// asynchronously with `stdin(null)`, `kill_on_drop(true)`, and a hard timeout so
-/// WorkOrder cancellation or hanging commands never deadlock the pipeline or orphan processes.
+/// inside an isolated process tree (`process_group(0)` / Windows Job Object) with a hard
+/// timeout so cancellation or hanging scripts never orphan grandchild processes (P0-9).
 pub async fn run_shell_command(
     sandbox_path: &Path,
     command_line: &str,
 ) -> AppResult<CommandVerifyOutcome> {
-    run_shell_command_with_timeout(sandbox_path, command_line, DEFAULT_VERIFY_TIMEOUT_SECS).await
+    run_shell_command_with_cancel(sandbox_path, command_line, DEFAULT_VERIFY_TIMEOUT_SECS, None)
+        .await
 }
 
 pub async fn run_shell_command_with_timeout(
     sandbox_path: &Path,
     command_line: &str,
     timeout_secs: u64,
+) -> AppResult<CommandVerifyOutcome> {
+    run_shell_command_with_cancel(sandbox_path, command_line, timeout_secs, None).await
+}
+
+pub async fn run_shell_command_with_cancel(
+    sandbox_path: &Path,
+    command_line: &str,
+    timeout_secs: u64,
+    cancel: Option<&CancellationToken>,
 ) -> AppResult<CommandVerifyOutcome> {
     let trimmed = command_line.trim();
     if trimmed.is_empty() {
@@ -45,75 +57,69 @@ pub async fn run_shell_command_with_timeout(
 
     let started = Instant::now();
     #[cfg(windows)]
-    let mut cmd = {
-        let mut c = Command::new("cmd");
-        c.args(["/C", trimmed]);
-        c.creation_flags(0x08000000);
-        c
-    };
+    let spec = ProcessTreeSpec::new("cmd.exe")
+        .args(["/C", trimmed])
+        .cwd(sandbox_path)
+        .stdin(ProcessStdio::Null)
+        .stdout(ProcessStdio::Piped)
+        .stderr(ProcessStdio::Piped);
     #[cfg(not(windows))]
-    let mut cmd = {
-        let mut c = Command::new("sh");
-        c.args(["-lc", trimmed]);
-        c
-    };
+    let spec = ProcessTreeSpec::new("sh")
+        .args(["-lc", trimmed])
+        .cwd(sandbox_path)
+        .stdin(ProcessStdio::Null)
+        .stdout(ProcessStdio::Piped)
+        .stderr(ProcessStdio::Piped);
 
-    cmd.current_dir(sandbox_path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-
-    let child = cmd
-        .spawn()
-        .map_err(|e| AppError::internal(format!("Failed to launch command '{trimmed}': {e}")))?;
-
-    let wait_res =
-        tokio::time::timeout(Duration::from_secs(timeout_secs.max(1)), child.wait_with_output())
-            .await;
+    let outcome = run_managed_command_to_output(
+        spec,
+        Some(Duration::from_secs(timeout_secs.max(1))),
+        cancel,
+    )
+    .await
+    .map_err(|e| AppError::internal(format!("Failed to launch command '{trimmed}': {e}")))?;
 
     let duration_ms = started.elapsed().as_millis() as i64;
 
-    let output = match wait_res {
-        Ok(Ok(out)) => out,
-        Ok(Err(e)) => {
-            return Err(AppError::internal(format!(
-                "Failed waiting on command '{trimmed}': {e}"
-            )));
-        }
-        Err(_) => {
+    let (status, stdout_bytes, stderr_bytes) = match outcome {
+        ManagedOutputOutcome::Exited {
+            status,
+            stdout,
+            stderr,
+        } => (status, stdout, stderr),
+        ManagedOutputOutcome::TimedOut { stdout, stderr } => {
+            let tail = format_combined_log_tail(&stdout, &stderr);
             return Ok(CommandVerifyOutcome {
                 passed: false,
                 exit_code: -1,
                 summary: format!("Timed out after {timeout_secs}s"),
-                log_tail: format!("Command timed out after {timeout_secs}s: {trimmed}"),
+                log_tail: if tail.is_empty() {
+                    format!("Command timed out after {timeout_secs}s: {trimmed}")
+                } else {
+                    format!("Command timed out after {timeout_secs}s: {trimmed}\n{tail}")
+                },
+                duration_ms,
+            });
+        }
+        ManagedOutputOutcome::Cancelled { stdout, stderr } => {
+            let tail = format_combined_log_tail(&stdout, &stderr);
+            return Ok(CommandVerifyOutcome {
+                passed: false,
+                exit_code: 130,
+                summary: format!("Cancelled ({duration_ms}ms)"),
+                log_tail: if tail.is_empty() {
+                    format!("Command cancelled: {trimmed}")
+                } else {
+                    format!("Command cancelled: {trimmed}\n{tail}")
+                },
                 duration_ms,
             });
         }
     };
 
-    let exit_code = output.status.code().unwrap_or(-1);
-    let passed = output.status.success();
-
-    let mut combined = String::new();
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    if !stdout.trim().is_empty() {
-        combined.push_str(stdout.trim());
-    }
-    if !stderr.trim().is_empty() {
-        if !combined.is_empty() {
-            combined.push('\n');
-        }
-        combined.push_str(stderr.trim());
-    }
-
-    let log_tail: String = if combined.chars().count() > MAX_LOG_TAIL_CHARS {
-        let skip = combined.chars().count() - MAX_LOG_TAIL_CHARS;
-        combined.chars().skip(skip).collect()
-    } else {
-        combined
-    };
+    let exit_code = status.code().unwrap_or(-1);
+    let passed = status.success();
+    let log_tail = format_combined_log_tail(&stdout_bytes, &stderr_bytes);
 
     let summary = if passed {
         format!("Passed (exit 0, {duration_ms}ms)")
@@ -128,4 +134,25 @@ pub async fn run_shell_command_with_timeout(
         log_tail,
         duration_ms,
     })
+}
+
+fn format_combined_log_tail(stdout_bytes: &[u8], stderr_bytes: &[u8]) -> String {
+    let mut combined = String::new();
+    let stdout = String::from_utf8_lossy(stdout_bytes);
+    let stderr = String::from_utf8_lossy(stderr_bytes);
+    if !stdout.trim().is_empty() {
+        combined.push_str(stdout.trim());
+    }
+    if !stderr.trim().is_empty() {
+        if !combined.is_empty() {
+            combined.push('\n');
+        }
+        combined.push_str(stderr.trim());
+    }
+    if combined.chars().count() > MAX_LOG_TAIL_CHARS {
+        let skip = combined.chars().count() - MAX_LOG_TAIL_CHARS;
+        combined.chars().skip(skip).collect()
+    } else {
+        combined
+    }
 }

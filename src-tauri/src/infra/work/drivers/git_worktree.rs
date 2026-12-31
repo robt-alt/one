@@ -533,7 +533,11 @@ impl WorkDriver for GitWorkDriver {
             &["read-tree", "--reset", "-u", ref_token],
             &[],
         )?;
-        let _ = run_git(&sandbox.sandbox_path, &["clean", "-fd"], &[]);
+        // Only clean untracked files inside a verified isolated linked worktree sandbox.
+        // Never run `git clean -fd` on `InPlace` / main repository directories so user untracked files stay intact.
+        if is_managed_isolated_worktree(sandbox) {
+            let _ = run_git(&sandbox.sandbox_path, &["clean", "-fd"], &[]);
+        }
         Ok(())
     }
 
@@ -625,9 +629,10 @@ impl WorkDriver for GitWorkDriver {
 
         if mode == "squash" {
             if let Err(err) = run_git_ok(&repo_root, &["merge", "--squash", &branch], &[]) {
-                // Roll back partial conflicted index/working tree so the user's main repo stays clean.
+                // Roll back only staged/conflicted index & tracked state via `reset --merge`.
+                // Never run `git clean -fd` on the user's main repository (`repo_root`) so any
+                // untracked user files created concurrently remain untouched.
                 let _ = run_git(&repo_root, &["reset", "--merge"], &[]);
-                let _ = run_git(&repo_root, &["clean", "-fd"], &[]);
                 if let Ok((true, git_dir_out, _)) =
                     run_git(&repo_root, &["rev-parse", "--git-dir"], &[])
                 {
@@ -708,3 +713,39 @@ impl WorkDriver for GitWorkDriver {
         Ok(())
     }
 }
+
+/// Verify that `sandbox` points to an isolated One-managed linked worktree distinct from the
+/// user's main repository checkout (`.git` is a linked worktree file, never the primary `.git` dir).
+fn is_managed_isolated_worktree(sandbox: &SandboxHandle) -> bool {
+    if sandbox.isolation != IsolationMode::Sandbox {
+        return false;
+    }
+    let Ok(canonical_sandbox) = sandbox.sandbox_path.canonicalize() else {
+        return false;
+    };
+    let repo_root = sandbox
+        .meta
+        .get("repo_root")
+        .and_then(|v| v.as_str())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| sandbox.target_cwd.clone());
+    if let Ok(canonical_root) = repo_root.canonicalize() {
+        if canonical_sandbox == canonical_root {
+            return false;
+        }
+    }
+    let dot_git = canonical_sandbox.join(".git");
+    let Ok(meta) = std::fs::symlink_metadata(&dot_git) else {
+        return false;
+    };
+    if !meta.file_type().is_file() {
+        return false;
+    }
+    std::fs::read_to_string(&dot_git)
+        .map(|content| content.contains("/worktrees/") || content.contains("\\worktrees\\"))
+        .unwrap_or(false)
+}
+
+#[cfg(test)]
+#[path = "git_worktree_tests.rs"]
+mod tests;

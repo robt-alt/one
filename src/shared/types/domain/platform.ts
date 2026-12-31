@@ -13,6 +13,7 @@ import type { Space, SpaceSummary } from "@/shared/types/domain/space";
 import type { ProjectDoc, ProjectDocProposal, Workspace } from "@/shared/types/domain/workspace";
 
 export type AutoDistillExperienceMode = "off" | "review" | "auto_save";
+export type InterruptionRecoveryMode = "smart_auto" | "manual";
 
 export interface AppSettings {
   locale: string;
@@ -36,6 +37,9 @@ export interface AppSettings {
   work_autonomy_policy: ApprovalPolicy;
   auto_distill_experience_mode?: AutoDistillExperienceMode | string;
   active_space_id?: string;
+  max_active_sessions: number;
+  default_agent_task_limit: number;
+  interruption_recovery_mode: InterruptionRecoveryMode | string;
   acp_agents: AcpAgentConfig[];
   provider_configs: Record<string, ProviderUserConfig>;
 }

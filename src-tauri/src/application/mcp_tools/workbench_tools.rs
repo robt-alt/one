@@ -421,8 +421,8 @@ impl PlatformToolGroup for WorkbenchToolGroup {
         let mut tools = Vec::new();
         if scope.allow_workbench {
             tools.push(McpToolSpec {
-                name: "launch_work_order",
-                description: "Request One execution through the platform's 4-level side-effect control plane (group chat itself stays read-only; NEVER dump host-runnable shell commands onto the user when you can run `action` here): (1) `read` (R0): pure file/doc/web read-only research or analysis (NO terminal/shell access) — starts immediately; (2) `additive` (W1): pure new output files/folder (new report, doc, spreadsheet, or standalone new project subdir; never edits existing files) — starts immediately without git worktree or merge delivery; (3) `action` (W2): ANY local shell/CLI command (including read-only environment probes, local service/daemon ops, or external MCP tool calls) that does NOT modify existing project source files — starts immediately under standard policy with zero worktree/merge overhead (runtime still gates destructive/irreversible ops) and hands off `next_role` automatically; (4) `mutate` (W3): modifying or overwriting existing project files/code — runs in an isolated sandbox (`git_worktree` / `file_asset`) with diff review and delivery confirmation.",
+                name: "launch_work_order".into(),
+                description: "Request One execution through the platform's 4-level side-effect control plane (group chat itself stays read-only; NEVER dump host-runnable shell commands onto the user when you can run `action` here): (1) `read` (R0): pure file/doc/web read-only research or analysis (NO terminal/shell access) — starts immediately; (2) `additive` (W1): pure new output files/folder (new report, doc, spreadsheet, or standalone new project subdir; never edits existing files) — starts immediately without git worktree or merge delivery; (3) `action` (W2): ANY local shell/CLI command (including read-only environment probes, local service/daemon ops, or external MCP tool calls) that does NOT modify existing project source files — starts immediately under standard policy with zero worktree/merge overhead (runtime still gates destructive/irreversible ops) and hands off `next_role` automatically; (4) `mutate` (W3): modifying or overwriting existing project files/code — runs in an isolated sandbox (`git_worktree` / `file_asset`) with diff review and delivery confirmation.".into(),
                 input_schema: json!({
                     "type": "object",
                     "properties": {
@@ -501,8 +501,8 @@ impl PlatformToolGroup for WorkbenchToolGroup {
                 annotations: McpToolAnnotations::PLATFORM_ACTION,
             });
             tools.push(McpToolSpec {
-                name: "rework_work_order",
-                description: "Continue fixing an existing blocked or upstream-paused Workbench sandbox WorkOrder in place without creating a duplicate order.",
+                name: "rework_work_order".into(),
+                description: "Continue fixing an existing blocked or upstream-paused Workbench sandbox WorkOrder in place without creating a duplicate order.".into(),
                 input_schema: json!({
                     "type": "object",
                     "properties": {
@@ -527,8 +527,8 @@ impl PlatformToolGroup for WorkbenchToolGroup {
         }
         if scope.allow_review_verdict {
             tools.push(McpToolSpec {
-                name: "submit_review_verdict",
-                description: "Submit your structured sandbox Review/QA verdict directly to One Workbench after inspecting files and running real tests inside the sandbox.",
+                name: "submit_review_verdict".into(),
+                description: "Submit your structured sandbox Review/QA verdict directly to One Workbench after inspecting files and running real tests inside the sandbox.".into(),
                 input_schema: json!({
                     "type": "object",
                     "properties": {

@@ -22,8 +22,9 @@ use crate::domain::work::{
 use crate::infra::local_runtime::sidecar::BuiltinSidecarManager;
 use crate::infra::mcp::{McpReviewVerdict, McpTurnScope, OnePlatformMcpServer};
 use crate::infra::providers::output_parser::has_explicit_write_denial;
+use crate::infra::providers::adapter::TurnControl;
 use crate::infra::providers::process_runner::{
-    run_provider_turn, DEFAULT_TIMEOUT_SECS, NO_TIMEOUT_SECS,
+    run_provider_turn_controlled, DEFAULT_TIMEOUT_SECS, NO_TIMEOUT_SECS,
 };
 use crate::infra::providers::registry::adapter_capabilities;
 use crate::infra::providers::session_cleanup::cleanup_ephemeral_provider_session;
@@ -35,7 +36,7 @@ use crate::infra::sqlite::{
 use crate::infra::work::auto_env::{hydrate_sandbox_env, infer_auto_verify_command};
 use crate::infra::work::driver::{CapturedArtifact, SandboxHandle};
 use crate::infra::work::registry::{detect_best_driver, find_driver};
-use crate::infra::work::verifier::run_shell_command;
+use crate::infra::work::verifier::{run_shell_command_with_cancel, DEFAULT_VERIFY_TIMEOUT_SECS};
 use crate::shared::error::{AppError, AppResult};
 use crate::shared::events::{DomainEvent, EventBus};
 use crate::shared::paths::{default_workspace_dir, AppPaths};
@@ -564,8 +565,15 @@ pub async fn execute_work_unit(
                             thinking_text: String::new(),
                             step_update: Some(setup_start),
                         });
-                        let setup_res =
-                            run_shell_command(&handle.sandbox_path, &resolved_setup_cmd).await;
+                        let setup_cancel = bridge_atomic_cancel(&cancel);
+                        let setup_res = run_shell_command_with_cancel(
+                            &handle.sandbox_path,
+                            &resolved_setup_cmd,
+                            DEFAULT_VERIFY_TIMEOUT_SECS,
+                            Some(&setup_cancel.0),
+                        )
+                        .await;
+                        setup_cancel.1.abort();
 
                         match setup_res {
                             Ok(v) => {
@@ -1089,7 +1097,19 @@ pub async fn execute_work_unit(
         });
 
         let turn_started = std::time::Instant::now();
-        let mut turn = run_provider_turn(
+        let (turn_cancel_tok, turn_cancel_guard) = bridge_atomic_cancel(&cancel);
+        let turn_ctrl = TurnControl::new(
+            format!("work_unit_{}_r{}", unit.id, next_round),
+            order.space_id.clone(),
+            turn_cancel_tok.clone(),
+        )
+        .with_mcp_scope_turn_id(
+            mcp_lease
+                .as_ref()
+                .map(|l| l.mount().server_name.clone())
+                .unwrap_or_default(),
+        );
+        let mut turn = run_provider_turn_controlled(
             &agent.provider,
             &agent,
             &synthetic_room,
@@ -1099,9 +1119,40 @@ pub async fn execute_work_unit(
             &[],
             NO_TIMEOUT_SECS,
             Some(&local_ctx),
-            Some(on_stream),
+            Some(on_stream.clone()),
+            &turn_ctrl,
         )
         .await;
+        // P0-8 explicit fork->fresh re-acquire ONLY when confirmed zero prompt bytes were sent.
+        if unit.provider_session_id.trim().is_empty()
+            && !room_fork_source_sid.trim().is_empty()
+            && turn.returncode != 0
+            && !turn.outcome_unknown
+            && !turn_ctrl.was_prompt_sent()
+            && turn.error_code == "provider.session_unavailable"
+            && !cancel.load(Ordering::Relaxed)
+        {
+            let fresh_ctrl = TurnControl::new(
+                format!("work_unit_{}_r{}_fresh", unit.id, next_round),
+                order.space_id.clone(),
+                turn_cancel_tok.clone(),
+            );
+            turn = run_provider_turn_controlled(
+                &agent.provider,
+                &agent,
+                &synthetic_room,
+                &prompt,
+                "",
+                "",
+                &[],
+                NO_TIMEOUT_SECS,
+                Some(&local_ctx),
+                Some(on_stream),
+                &fresh_ctrl,
+            )
+            .await;
+        }
+        turn_cancel_guard.abort();
         let mut turn_wall_ms = turn_started.elapsed().as_millis() as u64;
 
         unit.current_round = next_round;
@@ -1164,7 +1215,13 @@ pub async fn execute_work_unit(
                 });
             });
             let rec_started = std::time::Instant::now();
-            let mut rec_turn = run_provider_turn(
+            let (rec_cancel_tok, rec_cancel_guard) = bridge_atomic_cancel(&cancel);
+            let rec_ctrl = TurnControl::new(
+                format!("work_unit_{}_r{}_rec", unit.id, next_round),
+                order.space_id.clone(),
+                rec_cancel_tok,
+            );
+            let mut rec_turn = run_provider_turn_controlled(
                 &agent.provider,
                 &agent,
                 &synthetic_room,
@@ -1175,8 +1232,10 @@ pub async fn execute_work_unit(
                 NO_TIMEOUT_SECS,
                 Some(&local_ctx),
                 Some(on_rec_stream),
+                &rec_ctrl,
             )
             .await;
+            rec_cancel_guard.abort();
             turn_wall_ms = turn_wall_ms.saturating_add(rec_started.elapsed().as_millis() as u64);
             if !rec_turn.session_id.trim().is_empty() {
                 unit.provider_session_id = rec_turn.session_id.clone();
@@ -1463,7 +1522,15 @@ pub async fn execute_work_unit(
             });
 
             let sb_for_verify = PathBuf::from(&effective_cwd);
-            let v_res = run_shell_command(&sb_for_verify, &effective_verify_cmd).await;
+            let (verify_cancel_tok, verify_cancel_guard) = bridge_atomic_cancel(&cancel);
+            let v_res = run_shell_command_with_cancel(
+                &sb_for_verify,
+                &effective_verify_cmd,
+                DEFAULT_VERIFY_TIMEOUT_SECS,
+                Some(&verify_cancel_tok),
+            )
+            .await;
+            verify_cancel_guard.abort();
 
             match v_res {
                 Ok(v) => {
@@ -1750,7 +1817,11 @@ pub async fn run_parent_synthesis(
         String::new()
     };
     let prompt = build_parent_synthesize_prompt(order, stage, &parent_agent, linked_docs, prompt_locale);
-    let mut turn = run_provider_turn(
+    let synth_ctrl = TurnControl::standalone(
+        format!("work_synth_{}_{}", order.id, stage.id),
+        order.space_id.clone(),
+    );
+    let mut turn = run_provider_turn_controlled(
         &parent_agent.provider,
         &parent_agent,
         &synth_room,
@@ -1761,8 +1832,34 @@ pub async fn run_parent_synthesis(
         DEFAULT_TIMEOUT_SECS,
         Some(&local_ctx),
         None,
+        &synth_ctrl,
     )
     .await;
+    if !synth_fork_sid.trim().is_empty()
+        && turn.returncode != 0
+        && !turn.outcome_unknown
+        && !synth_ctrl.was_prompt_sent()
+        && turn.error_code == "provider.session_unavailable"
+    {
+        let fresh_synth_ctrl = TurnControl::standalone(
+            format!("work_synth_{}_{}_fresh", order.id, stage.id),
+            order.space_id.clone(),
+        );
+        turn = run_provider_turn_controlled(
+            &parent_agent.provider,
+            &parent_agent,
+            &synth_room,
+            &prompt,
+            "",
+            "",
+            &[],
+            DEFAULT_TIMEOUT_SECS,
+            Some(&local_ctx),
+            None,
+            &fresh_synth_ctrl,
+        )
+        .await;
+    }
 
     if turn.text.trim().is_empty()
         && !turn.denied_actions.is_empty()
@@ -1770,7 +1867,11 @@ pub async fn run_parent_synthesis(
     {
         let blocked_list = turn.denied_actions.join(", ");
         let recovery_prompt = build_work_readonly_recovery_prompt(&blocked_list, prompt_locale);
-        turn = run_provider_turn(
+        let synth_rec_ctrl = TurnControl::standalone(
+            format!("work_synth_{}_{}_rec", order.id, stage.id),
+            order.space_id.clone(),
+        );
+        turn = run_provider_turn_controlled(
             &parent_agent.provider,
             &parent_agent,
             &synth_room,
@@ -1781,6 +1882,7 @@ pub async fn run_parent_synthesis(
             DEFAULT_TIMEOUT_SECS,
             Some(&local_ctx),
             None,
+            &synth_rec_ctrl,
         )
         .await;
     }
@@ -1828,4 +1930,30 @@ fn build_work_readonly_recovery_prompt(blocked_list: &str, locale: PromptLocale)
             "[System Recovery] Local write and shell/command tools ({blocked_list}) are disabled in this read-only work unit. Do NOT run shell commands again. Use built-in read-only file tools or the read-only directory/search tools exposed via One Platform MCP (or existing context) to produce the complete Markdown report ending with `[SUMMARY: ≤35 chars]`."
         ),
     }
+}
+
+/// Bridge legacy `Arc<AtomicBool>` work-order cancellation flags into a cooperative
+/// `tokio_util::sync::CancellationToken` so both `run_provider_turn_controlled` and
+/// `verifier::run_shell_command_with_cancel` tear down their isolated process trees promptly.
+fn bridge_atomic_cancel(
+    cancel: &Arc<AtomicBool>,
+) -> (tokio_util::sync::CancellationToken, tokio::task::JoinHandle<()>) {
+    let tok = tokio_util::sync::CancellationToken::new();
+    let tok_watch = tok.clone();
+    let flag = cancel.clone();
+    let handle = tokio::spawn(async move {
+        if flag.load(Ordering::Relaxed) {
+            tok_watch.cancel();
+            return;
+        }
+        let mut interval = tokio::time::interval(std::time::Duration::from_millis(80));
+        loop {
+            interval.tick().await;
+            if flag.load(Ordering::Relaxed) {
+                tok_watch.cancel();
+                break;
+            }
+        }
+    });
+    (tok, handle)
 }

@@ -14,11 +14,14 @@ use crate::infra::providers::adapter::{
     BoxFuture, ProbeContext, ProbeOutcome, ProviderAdapter, ProviderMeta, TurnRequest,
 };
 use crate::infra::providers::claude_control::{
-    run_claude_control_turn, ClaudeControlTurnConfig,
+    run_claude_control_turn_controlled, ClaudeControlTurnConfig,
+};
+use crate::infra::providers::claude_home::{
+    list_claude_project_roots, prepare_scoped_claude_config_dir, ClaudeIsolationOutcome,
 };
 use crate::infra::providers::cli_executor::{
-    collect_provider_env, effective_sandbox_mode, execute_cli_invocation, resolve_provider_binary,
-    resolve_turn_cwd, truncate_windows_cli_prompt, CliInvocation,
+    collect_provider_env, effective_sandbox_mode, execute_cli_invocation_controlled,
+    resolve_provider_binary, resolve_turn_cwd, truncate_windows_cli_prompt, CliInvocation,
 };
 use crate::infra::providers::cli_locator::{
     build_augmented_path, is_windows_cmd_shim, resolve_cli_for_provider,
@@ -277,7 +280,7 @@ impl ProviderAdapter for ClaudeCodeAdapter {
         }
     }
 
-    fn delete_session(&self, session_id: &str, _ctx: &ProbeContext<'_>) -> bool {
+    fn delete_session(&self, session_id: &str, ctx: &ProbeContext<'_>) -> bool {
         use crate::infra::providers::session_cleanup::{
             is_safe_session_id, remove_exact_session_files,
         };
@@ -286,8 +289,15 @@ impl ProviderAdapter for ClaudeCodeAdapter {
             return false;
         }
         let exact = format!("{sid}.jsonl");
-        let projects_root = crate::shared::paths::home_dir().join(".claude").join("projects");
-        remove_exact_session_files(&projects_root, 2, |name| name == exact) > 0
+        let explicit_env: Vec<(String, String)> = ctx
+            .env_value("claude", "CLAUDE_CONFIG_DIR")
+            .map(|v| vec![("CLAUDE_CONFIG_DIR".to_string(), v)])
+            .unwrap_or_default();
+        let mut removed = 0usize;
+        for projects_root in list_claude_project_roots(ctx.runtime_dir, &explicit_env, None) {
+            removed += remove_exact_session_files(&projects_root, 2, |name| name == exact);
+        }
+        removed > 0
     }
 
     fn run_turn<'a>(&'a self, req: TurnRequest<'a>) -> BoxFuture<'a, ProviderTurnResult> {
@@ -310,7 +320,43 @@ impl ProviderAdapter for ClaudeCodeAdapter {
                 &req.agent.reasoning_effort,
                 &ProbeContext::default_loopback(),
             );
-            let extra_env = collect_provider_env(self.meta().id, req.local_ctx);
+            let mut extra_env = collect_provider_env(self.meta().id, req.local_ctx);
+            if let Some(rt_dir) = req.local_ctx.and_then(|c| c.runtime_dir.as_deref()) {
+                match prepare_scoped_claude_config_dir(
+                    rt_dir,
+                    &home_dir().join(".claude"),
+                    req.effective_space_id(),
+                    &extra_env,
+                    req.strict_session_mode,
+                ) {
+                    ClaudeIsolationOutcome::Isolated { dir, .. } => {
+                        extra_env.push((
+                            "CLAUDE_CONFIG_DIR".to_string(),
+                            dir.to_string_lossy().into_owned(),
+                        ));
+                    }
+                    ClaudeIsolationOutcome::ExplicitOverride(_)
+                    | ClaudeIsolationOutcome::UnisolatedKeychainFallback { .. } => {}
+                    ClaudeIsolationOutcome::NeedsIsolatedLogin {
+                        dir,
+                        isolation_ref,
+                        reason,
+                    } => {
+                        return ProviderTurnResult::coded_error(
+                            req.session_id,
+                            1,
+                            "provider.auth_required",
+                            serde_json::json!({
+                                "provider": "claude",
+                                "isolation_ref": isolation_ref,
+                                "isolation_dir": dir.to_string_lossy(),
+                                "login_hint": format!("CLAUDE_CONFIG_DIR=\"{}\" claude auth login", dir.display()),
+                            }),
+                            reason,
+                        );
+                    }
+                }
+            }
             let interaction_handler = req.local_ctx.and_then(|c| c.interaction_handler.as_ref());
             let runtime_pool = req.local_ctx.and_then(|c| c.runtime_pool.as_ref());
             let persistent_slot_key = req
@@ -322,24 +368,28 @@ impl ProviderAdapter for ClaudeCodeAdapter {
             if (interaction_handler.is_some() || persistent_slot_key.is_some())
                 && probe_claude_control_stdio(&exe, &extra_env).await
             {
-                return run_claude_control_turn(ClaudeControlTurnConfig {
-                    exe: &exe,
-                    cwd: &cwd,
-                    prompt: req.prompt,
-                    session_id: req.session_id,
-                    fork_from_session_id: req.fork_from_session_id,
-                    model: &model,
-                    effort: &effort,
-                    sandbox_mode,
-                    timeout_secs: req.timeout_secs,
-                    extra_env: &extra_env,
-                    platform_mcp: req.local_ctx.and_then(|c| c.platform_mcp.as_ref()),
-                    interaction_handler,
-                    interaction_ctx: req.local_ctx.and_then(|c| c.interaction_ctx.as_ref()),
-                    runtime_pool,
-                    persistent_slot_key,
-                    on_stream: req.on_stream,
-                })
+                return run_claude_control_turn_controlled(
+                    ClaudeControlTurnConfig {
+                        exe: &exe,
+                        cwd: &cwd,
+                        prompt: req.prompt,
+                        session_id: req.session_id,
+                        fork_from_session_id: req.fork_from_session_id,
+                        model: &model,
+                        effort: &effort,
+                        sandbox_mode,
+                        timeout_secs: req.timeout_secs,
+                        extra_env: &extra_env,
+                        platform_mcp: req.local_ctx.and_then(|c| c.platform_mcp.as_ref()),
+                        interaction_handler,
+                        interaction_ctx: req.local_ctx.and_then(|c| c.interaction_ctx.as_ref()),
+                        runtime_pool,
+                        persistent_slot_key,
+                        on_stream: req.on_stream,
+                    },
+                    req.strict_session_mode,
+                    req.control,
+                )
                 .await;
             }
 
@@ -421,7 +471,7 @@ impl ProviderAdapter for ClaudeCodeAdapter {
                 args.push(effort);
             }
 
-            execute_cli_invocation(
+            execute_cli_invocation_controlled(
                 CliInvocation {
                     provider_id: self.meta().id,
                     exe,
@@ -435,6 +485,7 @@ impl ProviderAdapter for ClaudeCodeAdapter {
                 req.session_id,
                 req.timeout_secs,
                 req.on_stream,
+                req.control,
             )
             .await
         })

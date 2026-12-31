@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::time::Duration;
 
 use crate::domain::maintenance::{CleanupRuleEstimate, CleanupRuleOutcome};
 use crate::infra::maintenance::rule::{CleanupRule, MaintenanceContext};
@@ -71,13 +72,16 @@ impl CleanupRule for SqliteCompactRule {
             && (freelist_bytes >= VACUUM_MIN_FREELIST_BYTES
                 || (page_count > 0 && freelist_count.saturating_mul(5) >= page_count));
 
-        {
-            let conn = ctx.db.lock();
-            let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA optimize;");
-            if should_vacuum {
-                let _ = conn.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);");
-            }
-        }
+        let _ = ctx
+            .db
+            .with_drained_readonly_pool(Duration::from_secs(5), || {
+                let conn = ctx.db.lock();
+                let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA optimize;");
+                if should_vacuum {
+                    let _ = conn.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);");
+                }
+                Ok(())
+            });
 
         let after = sqlite_disk_bytes(&ctx.paths.db_path);
         let freed = before.saturating_sub(after);

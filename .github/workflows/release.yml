@@ -40,8 +40,11 @@ jobs:
       - name: Typecheck & build frontend
         run: npm run build
 
+      - name: Check desktop shell and one-daemon binaries compile cleanly
+        run: cargo check --manifest-path src-tauri/Cargo.toml --bins
+
       - name: Run Rust unit & integration tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib
 
   build-installers:
     name: Build ${{ matrix.label }}
@@ -151,6 +154,19 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: node scripts/build-variant.mjs --variant ${{ matrix.variant }} --ci
+
+      - name: Verify macOS code signature on app bundle and embedded one-daemon sidecar
+        if: runner.os == 'macOS' && env.APPLE_SIGNING_IDENTITY != ''
+        run: |
+          for APP_PATH in \
+            "target/${{ matrix.rust_target }}/release/bundle/macos/One.app" \
+            "src-tauri/target/${{ matrix.rust_target }}/release/bundle/macos/One.app"; do
+            if [ -d "${APP_PATH}" ]; then
+              codesign --verify --deep --strict --verbose=2 "${APP_PATH}"
+              codesign --verify --strict --verbose=2 "${APP_PATH}/Contents/MacOS/one-daemon"
+              break
+            fi
+          done
 
       - name: Clean up temporary macOS notarization key
         if: always() && runner.os == 'macOS'

@@ -55,6 +55,7 @@ fn adopt_memory_to_new_and_existing_skill_binds_explicit_agent_allowlist_and_cle
                 sandbox_mode: "safe".into(),
                 enabled_skills: skills,
                 node_id: String::new(),
+                max_parallel_tasks: None,
             })
             .unwrap()
     };

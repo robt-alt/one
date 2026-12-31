@@ -3,7 +3,7 @@ import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
 import { ipc } from "@/shared/api/ipcClient";
-import type { ApprovalPolicy } from "@/shared/types/domain";
+import type { ApprovalPolicy, InterruptionRecoveryMode } from "@/shared/types/domain";
 import { Select } from "@/shared/ui/Select";
 import { ToggleSwitch } from "@/shared/ui/ToggleSwitch";
 
@@ -26,6 +26,15 @@ export const SettingsSecretarySection: React.FC = () => {
   const [workAutonomy, setWorkAutonomy] = useState<ApprovalPolicy>(
     settings.work_autonomy_policy || "gate_start_and_deliver"
   );
+  const [maxActiveSessions, setMaxActiveSessions] = useState(
+    String(settings.max_active_sessions ?? 10)
+  );
+  const [defaultAgentTaskLimit, setDefaultAgentTaskLimit] = useState(
+    String(settings.default_agent_task_limit ?? 3)
+  );
+  const [recoveryMode, setRecoveryMode] = useState<InterruptionRecoveryMode>(
+    settings.interruption_recovery_mode === "manual" ? "manual" : "smart_auto"
+  );
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -33,6 +42,11 @@ export const SettingsSecretarySection: React.FC = () => {
     setMaxHops(settings.default_max_hops > 0 ? String(settings.default_max_hops) : "");
     setDocCiteTtl(String(settings.doc_citation_ttl_minutes ?? 30));
     setWorkAutonomy(settings.work_autonomy_policy || "gate_start_and_deliver");
+    setMaxActiveSessions(String(settings.max_active_sessions ?? 10));
+    setDefaultAgentTaskLimit(String(settings.default_agent_task_limit ?? 3));
+    setRecoveryMode(
+      settings.interruption_recovery_mode === "manual" ? "manual" : "smart_auto"
+    );
   }, [settings]);
 
   const handleToggleAutoRelay = async (next: boolean) => {
@@ -55,6 +69,16 @@ export const SettingsSecretarySection: React.FC = () => {
     }
   };
 
+  const handleRecoveryModeChange = async (nextMode: InterruptionRecoveryMode) => {
+    setRecoveryMode(nextMode);
+    try {
+      await ipc.updateSettings({ interruption_recovery_mode: nextMode });
+      toast(t("settings:saved"));
+    } catch (e) {
+      toast((e as Error).message);
+    }
+  };
+
   const handleSaveNumericDefaults = async () => {
     setSaving(true);
     try {
@@ -62,11 +86,22 @@ export const SettingsSecretarySection: React.FC = () => {
       const safeTtl = Number.isFinite(parsedTtl)
         ? Math.max(0, Math.min(1440, Math.floor(parsedTtl)))
         : 30;
+      const parsedGlobalCap = Number(maxActiveSessions);
+      const safeGlobalCap = Number.isFinite(parsedGlobalCap)
+        ? Math.max(1, Math.min(64, Math.floor(parsedGlobalCap)))
+        : 10;
+      const parsedAgentCap = Number(defaultAgentTaskLimit);
+      const safeAgentCap = Number.isFinite(parsedAgentCap)
+        ? Math.max(1, Math.min(32, Math.floor(parsedAgentCap)))
+        : 3;
       await ipc.updateSettings({
         default_auto_relay: autoRelay,
         default_max_hops: Math.max(0, Number(maxHops || 0)),
         doc_citation_ttl_minutes: safeTtl,
         work_autonomy_policy: workAutonomy,
+        max_active_sessions: safeGlobalCap,
+        default_agent_task_limit: safeAgentCap,
+        interruption_recovery_mode: recoveryMode,
       });
       toast(t("settings:saved"));
     } catch (e) {
@@ -186,6 +221,92 @@ export const SettingsSecretarySection: React.FC = () => {
               >
                 {t("common:actions.save")}
               </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section className="set2-block">
+        <div className="set2-block-head">
+          <h2>{t("settings:defaults.concurrencySection")}</h2>
+          <span>{t("settings:defaults.concurrencyHint")}</span>
+        </div>
+
+        <div className="set2-card">
+          <div className="set2-row">
+            <div className="set2-row-copy">
+              <strong>{t("settings:defaults.maxActiveSessionsLabel")}</strong>
+              <span>{t("settings:defaults.maxActiveSessionsHint")}</span>
+            </div>
+            <div className="set2-inline-input-group">
+              <input
+                type="number"
+                className="set2-num-input"
+                min={1}
+                max={64}
+                value={maxActiveSessions}
+                onChange={(e) => setMaxActiveSessions(e.target.value)}
+              />
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={saving}
+                onClick={() => void handleSaveNumericDefaults()}
+              >
+                {t("common:actions.save")}
+              </button>
+            </div>
+          </div>
+
+          <div className="set2-divider" />
+
+          <div className="set2-row">
+            <div className="set2-row-copy">
+              <strong>{t("settings:defaults.defaultAgentTaskLimitLabel")}</strong>
+              <span>{t("settings:defaults.defaultAgentTaskLimitHint")}</span>
+            </div>
+            <div className="set2-inline-input-group">
+              <input
+                type="number"
+                className="set2-num-input"
+                min={1}
+                max={32}
+                value={defaultAgentTaskLimit}
+                onChange={(e) => setDefaultAgentTaskLimit(e.target.value)}
+              />
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={saving}
+                onClick={() => void handleSaveNumericDefaults()}
+              >
+                {t("common:actions.save")}
+              </button>
+            </div>
+          </div>
+
+          <div className="set2-divider" />
+
+          <div className="set2-row">
+            <div className="set2-row-copy">
+              <strong>{t("settings:defaults.interruptionRecoveryLabel")}</strong>
+              <span>{t("settings:defaults.interruptionRecoveryHint")}</span>
+            </div>
+            <div style={{ width: 220 }}>
+              <Select
+                value={recoveryMode}
+                onChange={(v) => void handleRecoveryModeChange(v as InterruptionRecoveryMode)}
+                options={[
+                  {
+                    value: "smart_auto",
+                    label: t("settings:defaults.recoverySmartAuto"),
+                  },
+                  {
+                    value: "manual",
+                    label: t("settings:defaults.recoveryManual"),
+                  },
+                ]}
+              />
             </div>
           </div>
         </div>

@@ -12,7 +12,9 @@ import {
   type AppSliceCreator,
   type PlatformSlice,
 } from "@/app/store/types";
-import { ipc, remoteApi } from "@/shared/api/ipcClient";
+import { clearSpaceAutomationState } from "@/features/automation/automationStorage";
+import { notifyWsSpaceChanged } from "@/shared/api/eventBridge";
+import { ipc, remoteApi, setClientActiveSpaceId } from "@/shared/api/ipcClient";
 import type {
   CloudTeam,
   CloudTeamMember,
@@ -167,7 +169,10 @@ export const createPlatformSlice: AppSliceCreator<PlatformSlice> = (set, get) =>
       memoryDrawerOpen: false,
       pulseDrawerOpen: false,
     }));
-    get().syncAutomationForSpace(snapshot.active_space_id || DEFAULT_SPACE_ID);
+    const resolvedSpaceId = snapshot.active_space_id || DEFAULT_SPACE_ID;
+    setClientActiveSpaceId(resolvedSpaceId);
+    notifyWsSpaceChanged(resolvedSpaceId);
+    get().syncAutomationForSpace(resolvedSpaceId);
     get().syncDocumentTitle();
   },
 
@@ -205,6 +210,7 @@ export const createPlatformSlice: AppSliceCreator<PlatformSlice> = (set, get) =>
 
   deleteSpace: async (spaceId: string): Promise<void> => {
     const snap = await ipc.deleteSpace(spaceId);
+    clearSpaceAutomationState(spaceId);
     get().applySpaceSnapshot(snap);
   },
 
@@ -396,9 +402,11 @@ export const createPlatformSlice: AppSliceCreator<PlatformSlice> = (set, get) =>
           activeModal: s.activeModal,
         }));
 
-        get().syncAutomationForSpace(
-          data.active_space_id || effectiveSettings.active_space_id || DEFAULT_SPACE_ID
-        );
+        const resolvedSpaceId =
+          data.active_space_id || effectiveSettings.active_space_id || DEFAULT_SPACE_ID;
+        setClientActiveSpaceId(resolvedSpaceId);
+        notifyWsSpaceChanged(resolvedSpaceId);
+        get().syncAutomationForSpace(resolvedSpaceId);
 
         if (hasLegacyExistingWorkspace) {
           void ipc.completeAdminOnboarding().catch(() => {});

@@ -14,6 +14,7 @@ import type {
   Agent,
   AgentIdentityTemplate,
   AgentJournal,
+  AgentPluginGrantRow,
   AppSettings,
   AppUpdateState,
   ArtifactPreview,
@@ -40,6 +41,8 @@ import type {
   HarnessConversation,
   HarnessPreview,
   HarnessSourceMeta,
+  ImportLocalMcpInput,
+  InstalledPluginView,
   JoinCloudTeamInput,
   JoinHubClusterInput,
   LocalFilePreview,
@@ -50,6 +53,7 @@ import type {
   Message,
   MessageReference,
   OllamaStatus,
+  PartialRunSelection,
   ProjectDoc,
   ProjectDocProposal,
   PromoteRoomDocResult,
@@ -73,6 +77,7 @@ import type {
   Room,
   RoomDoc,
   RoomMilestone,
+  ScheduleRule,
   RuntimeInteractionRequest,
   RuntimeInteractionResponse,
   Skill,
@@ -95,6 +100,10 @@ import type {
   WorkDeliveryResult,
   WorkOrder,
   WorkRosterSnapshot,
+  WorkSnapshotPayload,
+  WorkflowDefinition,
+  WorkflowRun,
+  WorkflowRunConfirmAction,
   Workspace,
 } from "@/shared/types/domain";
 
@@ -187,6 +196,24 @@ function handleWebOnlyFallback<T>(cmd: string, args?: Record<string, unknown>): 
   return { handled: false };
 }
 
+let clientActiveSpaceId = "";
+
+/**
+ * Update the per-client active space sent via `X-One-Space-Id` on remote RPC requests
+ * and notify the local desktop `CoreProxy` WebSocket bridge so multi-window/device spaces
+ * stay strictly isolated (D91).
+ */
+export function setClientActiveSpaceId(spaceId: string): void {
+  clientActiveSpaceId = (spaceId || "").trim();
+  if (isTauriRuntime() && getActiveTransportMode() === "tauri") {
+    void invoke("cmd_set_proxy_active_space", { spaceId: clientActiveSpaceId }).catch(() => {});
+  }
+}
+
+export function getClientActiveSpaceId(): string {
+  return clientActiveSpaceId;
+}
+
 async function callRemoteRpc<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   const fallback = handleWebOnlyFallback<T>(cmd, args);
   if (fallback.handled) {
@@ -204,6 +231,9 @@ async function callRemoteRpc<T>(cmd: string, args?: Record<string, unknown>): Pr
   };
   if (cfg.deviceToken) {
     headers.Authorization = `Bearer ${cfg.deviceToken}`;
+  }
+  if (clientActiveSpaceId) {
+    headers["X-One-Space-Id"] = clientActiveSpaceId;
   }
 
   let bodyPayload: Record<string, unknown> = args ? { ...args } : {};
@@ -229,10 +259,17 @@ async function callRemoteRpc<T>(cmd: string, args?: Record<string, unknown>): Pr
     throw new Error(i18n.t("common:remote.errNetwork"));
   }
 
-  if (res.status === 401 || res.status === 403) {
+  if (res.status === 401) {
     const payload = await parseErrorPayload(res);
     setConnectionStatus("auth_required", formatAppError(payload));
     throw new Error(i18n.t("common:remote.errUnauthorized"));
+  }
+
+  if (res.status === 403) {
+    // 403 indicates scope/local-only/admin restriction for an authenticated device;
+    // preserve pairing credentials instead of forcing re-pairing.
+    const payload = await parseErrorPayload(res);
+    throw new Error(formatAppError(payload));
   }
 
   if (!res.ok) {
@@ -248,16 +285,87 @@ async function callRemoteRpc<T>(cmd: string, args?: Record<string, unknown>): Pr
   return JSON.parse(text) as T;
 }
 
+const LOCAL_DESKTOP_SHELL_COMMANDS = new Set([
+  "cmd_open_link",
+  "cmd_open_provider_docs",
+]);
+
+/** Commands handled directly by the native Tauri desktop thin shell (zero business SQLite). */
+const NATIVE_TAURI_COMMANDS = new Set([
+  "cmd_pick_folder",
+  "cmd_pick_file",
+  "cmd_open_link",
+  "cmd_read_local_file_preview",
+  "cmd_open_work_externally",
+  "cmd_launch_provider_login",
+  "cmd_open_provider_docs",
+  "cmd_get_app_update_state",
+  "cmd_check_app_update",
+  "cmd_install_app_update",
+]);
+
+async function invokeCoreProxy<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  return invoke<T>("cmd_core_proxy", {
+    cmd,
+    args: args ?? {},
+    spaceId: clientActiveSpaceId || null,
+  });
+}
+
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
-  if (getActiveTransportMode() === "tauri" && isTauriRuntime()) {
+  // Desktop-shell OS actions (external URLs / provider docs) execute locally when running inside
+  // Tauri even if connected to a remote `one-daemon`, while host-filesystem / host-CLI launchers
+  // (`cmd_open_work_externally`, `cmd_launch_provider_login`) stay blocked over remote RPC (403).
+  if (
+    isTauriRuntime() &&
+    (getActiveTransportMode() === "tauri" || LOCAL_DESKTOP_SHELL_COMMANDS.has(cmd))
+  ) {
     try {
-      return await invoke<T>(cmd, args);
+      if (NATIVE_TAURI_COMMANDS.has(cmd)) {
+        return await invoke<T>(cmd, args);
+      }
+      return await invokeCoreProxy<T>(cmd, args);
     } catch (err) {
       throw new Error(formatAppError(err));
     }
   }
   return callRemoteRpc<T>(cmd, args);
 }
+
+export interface CoreConnectionState {
+  status: string;
+  boot_instance: string;
+  pid: number;
+  base_url: string;
+  local_endpoint: string;
+  detail: string;
+}
+
+/** Desktop thin-shell connection controls for local `one-daemon` Core (`D86`). */
+export const coreApi = {
+  async getConnectionState(): Promise<CoreConnectionState | null> {
+    if (!isTauriRuntime() || getActiveTransportMode() !== "tauri") return null;
+    try {
+      return await invoke<CoreConnectionState>("cmd_get_core_connection_state");
+    } catch {
+      return null;
+    }
+  },
+  async reconnect(): Promise<CoreConnectionState> {
+    try {
+      return await invoke<CoreConnectionState>("cmd_reconnect_core");
+    } catch (err) {
+      throw new Error(formatAppError(err));
+    }
+  },
+  async stopLocalCore(): Promise<CoreConnectionState> {
+    try {
+      return await invoke<CoreConnectionState>("cmd_stop_local_core");
+    } catch (err) {
+      throw new Error(formatAppError(err));
+    }
+  },
+};
 
 /** Remote `one-daemon` connectivity, health probe, device pairing & short-lived WS ticket helpers. */
 export const remoteApi = {
@@ -317,8 +425,12 @@ export const remoteApi = {
       method: "POST",
       headers,
     });
-    if (res.status === 401 || res.status === 403) {
+    if (res.status === 401) {
       throw new Error("401 Unauthorized");
+    }
+    if (res.status === 403) {
+      const payload = await parseErrorPayload(res);
+      throw new Error(formatAppError(payload));
     }
     if (!res.ok) {
       const payload = await parseErrorPayload(res);
@@ -334,7 +446,7 @@ export const remoteApi = {
   async getGatewayStatus(): Promise<RemoteGatewayStatus | null> {
     if (getActiveTransportMode() === "tauri" && isTauriRuntime()) {
       try {
-        return await invoke<RemoteGatewayStatus>("cmd_get_remote_gateway_status");
+        return await invokeCoreProxy<RemoteGatewayStatus>("cmd_get_remote_gateway_status");
       } catch {
         return null;
       }
@@ -393,7 +505,7 @@ export const remoteApi = {
     const cleanPublic = publicBaseUrl ? normalizeServerUrl(publicBaseUrl) : "";
     if (getActiveTransportMode() === "tauri" && isTauriRuntime()) {
       try {
-        return await invoke<RemotePairingOffer>("cmd_create_pairing_offer", {
+        return await invokeCoreProxy<RemotePairingOffer>("cmd_create_pairing_offer", {
           publicBaseUrl: cleanPublic || null,
         });
       } catch (err) {
@@ -424,7 +536,7 @@ export const remoteApi = {
   async revokeDevice(deviceId: string): Promise<boolean> {
     if (getActiveTransportMode() === "tauri" && isTauriRuntime()) {
       try {
-        return await invoke<boolean>("cmd_revoke_remote_device", { deviceId });
+        return await invokeCoreProxy<boolean>("cmd_revoke_remote_device", { deviceId });
       } catch (err) {
         throw new Error(formatAppError(err));
       }
@@ -451,7 +563,7 @@ export const remoteApi = {
   async listNodes(): Promise<RemoteNodeInfo[]> {
     if (getActiveTransportMode() === "tauri" && isTauriRuntime()) {
       try {
-        return await invoke<RemoteNodeInfo[]>("cmd_list_remote_nodes");
+        return await invokeCoreProxy<RemoteNodeInfo[]>("cmd_list_remote_nodes");
       } catch {
         return [];
       }
@@ -473,7 +585,7 @@ export const remoteApi = {
   async removeNode(nodeId: string): Promise<boolean> {
     if (getActiveTransportMode() === "tauri" && isTauriRuntime()) {
       try {
-        return await invoke<boolean>("cmd_remove_remote_node", { nodeId });
+        return await invokeCoreProxy<boolean>("cmd_remove_remote_node", { nodeId });
       } catch (err) {
         throw new Error(formatAppError(err));
       }
@@ -498,7 +610,7 @@ export const remoteApi = {
   async getEdgeWorkerStatus(): Promise<RemoteEdgeWorkerStatus | null> {
     if (getActiveTransportMode() === "tauri" && isTauriRuntime()) {
       try {
-        return await invoke<RemoteEdgeWorkerStatus>("cmd_get_edge_worker_status");
+        return await invokeCoreProxy<RemoteEdgeWorkerStatus>("cmd_get_edge_worker_status");
       } catch {
         return null;
       }
@@ -519,7 +631,7 @@ export const remoteApi = {
   async joinHubCluster(input: JoinHubClusterInput): Promise<RemoteEdgeWorkerStatus> {
     if (getActiveTransportMode() === "tauri" && isTauriRuntime()) {
       try {
-        return await invoke<RemoteEdgeWorkerStatus>("cmd_join_hub_cluster", { input });
+        return await invokeCoreProxy<RemoteEdgeWorkerStatus>("cmd_join_hub_cluster", { input });
       } catch (err) {
         throw new Error(formatAppError(err));
       }
@@ -543,7 +655,7 @@ export const remoteApi = {
   async leaveHubCluster(): Promise<RemoteEdgeWorkerStatus> {
     if (getActiveTransportMode() === "tauri" && isTauriRuntime()) {
       try {
-        return await invoke<RemoteEdgeWorkerStatus>("cmd_leave_hub_cluster");
+        return await invokeCoreProxy<RemoteEdgeWorkerStatus>("cmd_leave_hub_cluster");
       } catch (err) {
         throw new Error(formatAppError(err));
       }
@@ -567,7 +679,7 @@ export const remoteApi = {
   async getTunnelStatus(): Promise<RemoteTunnelStatus | null> {
     if (getActiveTransportMode() === "tauri" && isTauriRuntime()) {
       try {
-        return await invoke<RemoteTunnelStatus>("cmd_get_remote_tunnel_status");
+        return await invokeCoreProxy<RemoteTunnelStatus>("cmd_get_remote_tunnel_status");
       } catch {
         return null;
       }
@@ -588,7 +700,7 @@ export const remoteApi = {
   async startTunnel(mode?: "quick" | "named"): Promise<RemoteTunnelStatus> {
     if (getActiveTransportMode() === "tauri" && isTauriRuntime()) {
       try {
-        return await invoke<RemoteTunnelStatus>("cmd_start_remote_tunnel", {
+        return await invokeCoreProxy<RemoteTunnelStatus>("cmd_start_remote_tunnel", {
           mode: mode || null,
         });
       } catch (err) {
@@ -614,7 +726,7 @@ export const remoteApi = {
   async stopTunnel(): Promise<RemoteTunnelStatus> {
     if (getActiveTransportMode() === "tauri" && isTauriRuntime()) {
       try {
-        return await invoke<RemoteTunnelStatus>("cmd_stop_remote_tunnel");
+        return await invokeCoreProxy<RemoteTunnelStatus>("cmd_stop_remote_tunnel");
       } catch (err) {
         throw new Error(formatAppError(err));
       }
@@ -638,7 +750,7 @@ export const remoteApi = {
   async saveNamedTunnelConfig(input: SaveNamedTunnelConfigInput): Promise<RemoteTunnelStatus> {
     if (getActiveTransportMode() === "tauri" && isTauriRuntime()) {
       try {
-        return await invoke<RemoteTunnelStatus>("cmd_save_named_tunnel_config", { input });
+        return await invokeCoreProxy<RemoteTunnelStatus>("cmd_save_named_tunnel_config", { input });
       } catch (err) {
         throw new Error(formatAppError(err));
       }
@@ -1147,6 +1259,39 @@ export const ipc = {
       relativePath: relativePath || null,
       appTarget,
     }),
+  getWorkSnapshot: (spaceId?: string) =>
+    call<WorkSnapshotPayload>("cmd_get_work_snapshot", {
+      spaceId: spaceId || null,
+    }),
+  pauseWorkOrderTree: (orderId: string, mode: "graceful" | "immediate" = "graceful", spaceId?: string) =>
+    call<string>("cmd_pause_work_order_tree", {
+      orderId,
+      mode,
+      spaceId: spaceId || null,
+    }),
+  resumeWorkOrderPause: (orderId: string, pauseId: string, spaceId?: string) =>
+    call<string[]>("cmd_resume_work_order_pause", {
+      orderId,
+      pauseId,
+      spaceId: spaceId || null,
+    }),
+  answerExecutionWait: (
+    runId: string,
+    waitId: string,
+    action: string,
+    opts?: { spaceId?: string; feedback?: string; requestId?: string }
+  ) =>
+    call<{ request_id: string; run_id: string; plan_version: number; revision: number }>(
+      "cmd_answer_execution_wait",
+      {
+        runId,
+        waitId,
+        action,
+        spaceId: opts?.spaceId || null,
+        feedback: opts?.feedback || null,
+        requestId: opts?.requestId || null,
+      }
+    ),
 
   // Runtime Interactive Approval & UserInput Pass-Through
   listPendingInteractions: () =>
@@ -1202,4 +1347,111 @@ export const ipc = {
     }),
   cloudRemoveTeamMember: (teamId: string, userId: string) =>
     call<void>("cmd_cloud_remove_team_member", { teamId, userId }),
+
+  // P1 Plugins & Local MCP Catalog
+  listPlugins: (spaceId?: string | null) =>
+    call<InstalledPluginView[]>("cmd_list_plugins", { spaceId: spaceId ?? null }),
+  importLocalMcpPlugin: (input: ImportLocalMcpInput) =>
+    call<InstalledPluginView>("cmd_import_local_mcp_plugin", { input }),
+  setSpacePluginEnabled: (
+    pluginId: string,
+    enabled: boolean,
+    opts?: { spaceId?: string | null; configJson?: string | null }
+  ) =>
+    call<InstalledPluginView>("cmd_set_space_plugin_enabled", {
+      spaceId: opts?.spaceId ?? null,
+      pluginId,
+      enabled,
+      configJson: opts?.configJson ?? null,
+    }),
+  setAgentPluginGrant: (
+    agentId: string,
+    pluginId: string,
+    policy: string,
+    spaceId?: string | null
+  ) =>
+    call<AgentPluginGrantRow>("cmd_set_agent_plugin_grant", {
+      spaceId: spaceId ?? null,
+      agentId,
+      pluginId,
+      policy,
+    }),
+  listAgentPluginGrants: (opts?: { spaceId?: string | null; agentId?: string | null }) =>
+    call<AgentPluginGrantRow[]>("cmd_list_agent_plugin_grants", {
+      spaceId: opts?.spaceId ?? null,
+      agentId: opts?.agentId ?? null,
+    }),
+  uninstallPlugin: (pluginId: string) =>
+    call<boolean>("cmd_uninstall_plugin", { pluginId }),
+
+  // P3/P4 Workflows & Local Cron Schedules
+  listWorkflows: (spaceId?: string | null) =>
+    call<WorkflowDefinition[]>("cmd_list_workflows", { spaceId: spaceId ?? null }),
+  saveWorkflow: (workflow: WorkflowDefinition) =>
+    call<WorkflowDefinition>("cmd_save_workflow", { workflow }),
+  publishWorkflow: (workflowId: string, spaceId?: string | null) =>
+    call<WorkflowDefinition>("cmd_publish_workflow", {
+      spaceId: spaceId ?? null,
+      workflowId,
+    }),
+  deleteWorkflow: (workflowId: string, spaceId?: string | null) =>
+    call<boolean>("cmd_delete_workflow", { spaceId: spaceId ?? null, workflowId }),
+  startWorkflowRun: (input: {
+    spaceId?: string | null;
+    workflowId: string;
+    triggerLabel?: string | null;
+    partial?: PartialRunSelection | null;
+    initialInput?: string | null;
+  }) => call<WorkflowRun>("cmd_start_workflow_run", { input }),
+  listWorkflowRuns: (spaceId?: string | null) =>
+    call<WorkflowRun[]>("cmd_list_workflow_runs", { spaceId: spaceId ?? null }),
+  getWorkflowRun: (runId: string, spaceId?: string | null) =>
+    call<WorkflowRun | null>("cmd_get_workflow_run", {
+      spaceId: spaceId ?? null,
+      runId,
+    }),
+  submitWorkflowConfirm: (
+    runId: string,
+    payload: {
+      draftTitle: string;
+      draftBody: string;
+      actions: WorkflowRunConfirmAction[];
+    },
+    spaceId?: string | null
+  ) =>
+    call<WorkflowRun>("cmd_submit_workflow_confirm", {
+      spaceId: spaceId ?? null,
+      runId,
+      payload,
+    }),
+  resumeWorkflowRun: (runId: string, spaceId?: string | null) =>
+    call<WorkflowRun>("cmd_resume_workflow_run", { spaceId: spaceId ?? null, runId }),
+  cancelWorkflowRun: (runId: string, spaceId?: string | null) =>
+    call<WorkflowRun>("cmd_cancel_workflow_run", { spaceId: spaceId ?? null, runId }),
+  discardWorkflowRun: (runId: string, spaceId?: string | null) =>
+    call<boolean>("cmd_discard_workflow_run", { spaceId: spaceId ?? null, runId }),
+  listSchedules: (spaceId?: string | null) =>
+    call<ScheduleRule[]>("cmd_list_schedules", { spaceId: spaceId ?? null }),
+  saveSchedule: (input: Record<string, unknown>) =>
+    call<ScheduleRule>("cmd_save_schedule", { input }),
+  toggleSchedule: (scheduleId: string, enabled: boolean, spaceId?: string | null) =>
+    call<ScheduleRule>("cmd_toggle_schedule", {
+      spaceId: spaceId ?? null,
+      scheduleId,
+      enabled,
+    }),
+  deleteSchedule: (scheduleId: string, spaceId?: string | null) =>
+    call<boolean>("cmd_delete_schedule", { spaceId: spaceId ?? null, scheduleId }),
+  triggerScheduleOnce: (
+    scheduleId: string,
+    opts?: { spaceId?: string | null; isCatchUp?: boolean }
+  ) =>
+    call<{ schedule: ScheduleRule; workflowRunId?: string | null; message: string }>(
+      "cmd_trigger_schedule_once",
+      {
+        spaceId: opts?.spaceId ?? null,
+        scheduleId,
+        isCatchUp: opts?.isCatchUp ?? false,
+      }
+    ),
 };

@@ -1,9 +1,13 @@
 use base64::Engine;
 use rand::RngExt;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::broadcast;
+use tokio_util::sync::CancellationToken;
+
+use crate::infra::remote::ws_bus::BroadcastEnvelope;
 
 const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(25);
@@ -19,10 +23,33 @@ pub fn compute_accept_key(sec_websocket_key: &str) -> String {
 }
 
 /// Run an authenticated RFC 6455 event stream loop directly over an upgraded `TcpStream`.
+/// - Filters space-scoped events strictly to `subscribed_space` (D91 multi-client isolation).
+/// - Accepts live `{"action":"subscribe_space","space_id":"..."}` frames to switch subscription.
+/// - Emits an explicit `resync_required` frame whenever the broadcast channel lags (A205/A267).
 pub async fn serve_ws_stream(
+    stream: TcpStream,
+    initial_unread: Vec<u8>,
+    rx: broadcast::Receiver<Arc<BroadcastEnvelope>>,
+    subscribed_space: Option<String>,
+) {
+    serve_ws_stream_with_cancel(
+        stream,
+        initial_unread,
+        rx,
+        subscribed_space,
+        CancellationToken::new(),
+    )
+    .await;
+}
+
+/// Cancellable RFC 6455 event stream loop so `CoreRuntime` shutdown cleanly closes all active
+/// WebSocket sessions before calling `Database::try_close()`.
+pub async fn serve_ws_stream_with_cancel(
     mut stream: TcpStream,
     initial_unread: Vec<u8>,
-    mut rx: broadcast::Receiver<String>,
+    mut rx: broadcast::Receiver<Arc<BroadcastEnvelope>>,
+    mut subscribed_space: Option<String>,
+    cancel: CancellationToken,
 ) {
     let mut ping_ticker = tokio::time::interval(HEARTBEAT_INTERVAL);
     ping_ticker.tick().await; // consume immediate first tick
@@ -32,16 +59,40 @@ pub async fn serve_ws_stream(
 
     loop {
         tokio::select! {
+            _ = cancel.cancelled() => {
+                let _ = stream.write_all(&encode_frame(0x8, &[])).await;
+                break;
+            }
             recv = rx.recv() => {
                 match recv {
-                    Ok(json) => {
-                        let frame = encode_frame(0x1, json.as_bytes());
+                    Ok(env) => {
+                        if let (Some(sub), Some(ev_space)) =
+                            (subscribed_space.as_deref(), env.space_id.as_deref())
+                        {
+                            if !sub.is_empty() && !ev_space.is_empty() && sub != ev_space {
+                                continue;
+                            }
+                        }
+                        let frame = encode_frame(0x1, env.json.as_bytes());
                         if stream.write_all(&frame).await.is_err() {
                             break;
                         }
                     }
                     Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                        tracing::debug!("[remote:ws] client lagged by {} events", skipped);
+                        tracing::debug!("[remote:ws] client lagged by {} events; requesting resync", skipped);
+                        let resync_space = subscribed_space.clone().unwrap_or_default();
+                        let resync_json = serde_json::json!({
+                            "event": "resync_required",
+                            "data": {
+                                "space_id": resync_space,
+                                "reason": format!("ws_lagged:{skipped}")
+                            }
+                        })
+                        .to_string();
+                        let frame = encode_frame(0x1, resync_json.as_bytes());
+                        if stream.write_all(&frame).await.is_err() {
+                            break;
+                        }
                     }
                     Err(broadcast::error::RecvError::Closed) => break,
                 }
@@ -75,6 +126,18 @@ pub async fn serve_ws_stream(
                                             let pong = encode_frame(0x1, br#"{"event":"pong"}"#);
                                             if stream.write_all(&pong).await.is_err() {
                                                 return;
+                                            }
+                                        } else if text.contains("subscribe_space") {
+                                            if let Ok(val) = serde_json::from_str::<serde_json::Value>(text) {
+                                                if let Some(next_sp) = val
+                                                    .get("space_id")
+                                                    .or_else(|| val.get("spaceId"))
+                                                    .and_then(|v| v.as_str())
+                                                    .map(str::trim)
+                                                    .filter(|s| !s.is_empty())
+                                                {
+                                                    subscribed_space = Some(next_sp.to_string());
+                                                }
                                             }
                                         }
                                     }

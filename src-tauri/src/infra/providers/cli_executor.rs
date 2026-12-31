@@ -1,15 +1,16 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::process::{Command as StdCommand, Stdio};
+use std::process::Command as StdCommand;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::process::Command;
 
 use crate::domain::agent::Agent;
 use crate::domain::message::Message;
 use crate::domain::provider::ProviderTurnResult;
 use crate::domain::room::Room;
-use crate::infra::providers::adapter::{ProbeContext, ProbeOutcome};
+use crate::execution::wire::Mode;
+use crate::infra::process::{ManagedChild, ProcessStdio, ProcessTreeSpec};
+use crate::infra::providers::adapter::{ProbeContext, ProbeOutcome, TurnControl};
 use crate::infra::providers::cli_locator::{
     build_augmented_path, is_windows_cmd_shim, resolve_cli_for_provider,
 };
@@ -18,6 +19,7 @@ use crate::infra::providers::output_parser::{
 };
 use crate::infra::providers::stream_decoder::{DefaultCliStreamDecoder, StreamEventDecoder};
 use crate::infra::providers::{LocalProviderContext, StreamCallback, StreamProgress};
+use crate::sessions::OpenedSession;
 use crate::shared::paths::{default_workspace_dir, resolve_existing_dir, unbound_workspace_dir};
 
 const EFFORT_ORDER: &[&str] = &["none", "low", "medium", "high", "xhigh", "max", "ultra"];
@@ -203,12 +205,24 @@ pub async fn execute_cli_invocation(
     timeout_secs: u64,
     on_stream: Option<StreamCallback>,
 ) -> ProviderTurnResult {
-    execute_cli_invocation_with_decoder(
+    execute_cli_invocation_controlled(inv, session_id, timeout_secs, on_stream, None).await
+}
+
+/// Execute a CLI invocation under an optional [`TurnControl`] envelope (P0-8/P0-9).
+pub async fn execute_cli_invocation_controlled(
+    inv: CliInvocation,
+    session_id: &str,
+    timeout_secs: u64,
+    on_stream: Option<StreamCallback>,
+    control: Option<&TurnControl>,
+) -> ProviderTurnResult {
+    execute_cli_invocation_with_decoder_controlled(
         inv,
         Box::new(DefaultCliStreamDecoder::new()),
         session_id,
         timeout_secs,
         on_stream,
+        control,
     )
     .await
 }
@@ -217,10 +231,29 @@ pub async fn execute_cli_invocation(
 /// normalizing provider-specific JSONL lines into One's internal `ExecutionStep` stream.
 pub async fn execute_cli_invocation_with_decoder(
     inv: CliInvocation,
+    decoder: Box<dyn StreamEventDecoder>,
+    session_id: &str,
+    timeout_secs: u64,
+    on_stream: Option<StreamCallback>,
+) -> ProviderTurnResult {
+    execute_cli_invocation_with_decoder_controlled(
+        inv,
+        decoder,
+        session_id,
+        timeout_secs,
+        on_stream,
+        None,
+    )
+    .await
+}
+
+pub async fn execute_cli_invocation_with_decoder_controlled(
+    inv: CliInvocation,
     mut decoder: Box<dyn StreamEventDecoder>,
     session_id: &str,
     timeout_secs: u64,
     on_stream: Option<StreamCallback>,
+    control: Option<&TurnControl>,
 ) -> ProviderTurnResult {
     let CliInvocation {
         provider_id,
@@ -233,35 +266,50 @@ pub async fn execute_cli_invocation_with_decoder(
         temp_dir,
     } = inv;
 
-    let mut cmd = if is_windows_cmd_shim(&exe) {
-        let mut c = Command::new("cmd.exe");
-        c.arg("/C").arg(&exe);
-        c
-    } else {
-        Command::new(&exe)
-    };
-    cmd.args(&args)
-        .current_dir(&cwd)
-        .env("PATH", build_augmented_path())
-        .stdin(if stdin_bytes.is_some() {
-            Stdio::piped()
+    // P0-8: For one-shot CLI invocations whose args/stdin contain the prompt payload, authorize
+    // SendPermit & cancellation BEFORE spawning the OS process.
+    if let Some(ctrl) = control {
+        let mode = if session_id.trim().is_empty() {
+            Mode::Fresh
         } else {
-            Stdio::null()
+            Mode::Resume
+        };
+        let opened = OpenedSession {
+            observed_mode: mode,
+            provider_scope: provider_id.to_string(),
+            native_id: (!session_id.trim().is_empty()).then(|| session_id.trim().to_string()),
+            source_native_id: None,
+            handshake_ref: format!("cli_oneshot:{provider_id}"),
+            process: None,
+            remote_job_id: None,
+        };
+        if let Err(abort) = ctrl.authorize_prompt_send(opened) {
+            return abort.into_turn_result(session_id);
+        }
+    }
+
+    let mut spec = if is_windows_cmd_shim(&exe) {
+        let mut s = ProcessTreeSpec::new("cmd.exe");
+        s.args.push("/C".to_string());
+        s.args.push(exe.to_string_lossy().into_owned());
+        s
+    } else {
+        ProcessTreeSpec::new(&exe)
+    };
+    spec = spec
+        .args(args)
+        .cwd(&cwd)
+        .env("PATH", build_augmented_path())
+        .envs(extra_env)
+        .stdin(if stdin_bytes.is_some() {
+            ProcessStdio::Piped
+        } else {
+            ProcessStdio::Null
         })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+        .stdout(ProcessStdio::Piped)
+        .stderr(ProcessStdio::Piped);
 
-    for (k, v) in extra_env {
-        cmd.env(k, v);
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        cmd.creation_flags(0x08000000);
-    }
-
-    let mut child = match cmd.spawn() {
+    let mut child = match ManagedChild::spawn(spec) {
         Ok(c) => c,
         Err(err) => {
             return ProviderTurnResult {
@@ -274,20 +322,26 @@ pub async fn execute_cli_invocation_with_decoder(
     };
 
     if let Some(bytes) = stdin_bytes {
-        if let Some(mut stdin) = child.stdin.take() {
+        if let Some(mut stdin) = child.take_stdin() {
             let _ = stdin.write_all(&bytes).await;
             let _ = stdin.shutdown().await;
         }
     }
 
-    let stdout_pipe = child.stdout.take();
-    let stderr_pipe = child.stderr.take();
+    let stdout_pipe = child.take_stdout();
+    let stderr_pipe = child.take_stderr();
 
     let mut stdout_s = String::new();
     let mut stderr_s = String::new();
     let mut emitted_session_id = session_id.trim().to_string();
 
-    let timed_status = {
+    enum CliWaitOutcome {
+        Finished(std::io::Result<std::process::ExitStatus>),
+        TimedOut,
+        Cancelled,
+    }
+
+    let wait_outcome = {
         let stream_fut = async {
             let stdout_task = async {
                 if let Some(out) = stdout_pipe {
@@ -340,17 +394,66 @@ pub async fn execute_cli_invocation_with_decoder(
             child.wait().await
         };
 
-        if timeout_secs == 0 {
-            Ok(stream_fut.await)
-        } else {
-            tokio::time::timeout(Duration::from_secs(timeout_secs), stream_fut).await
+        let cancel_tok = control.map(|c| c.cancel.clone());
+        match (timeout_secs > 0, cancel_tok) {
+            (true, Some(tok)) => {
+                tokio::select! {
+                    biased;
+                    _ = tok.cancelled() => CliWaitOutcome::Cancelled,
+                    res = tokio::time::timeout(Duration::from_secs(timeout_secs), stream_fut) => match res {
+                        Ok(st) => CliWaitOutcome::Finished(st),
+                        Err(_) => CliWaitOutcome::TimedOut,
+                    }
+                }
+            }
+            (true, None) => match tokio::time::timeout(Duration::from_secs(timeout_secs), stream_fut).await {
+                Ok(st) => CliWaitOutcome::Finished(st),
+                Err(_) => CliWaitOutcome::TimedOut,
+            },
+            (false, Some(tok)) => {
+                tokio::select! {
+                    biased;
+                    _ = tok.cancelled() => CliWaitOutcome::Cancelled,
+                    st = stream_fut => CliWaitOutcome::Finished(st),
+                }
+            }
+            (false, None) => CliWaitOutcome::Finished(stream_fut.await),
         }
     };
 
-    let status_res = match timed_status {
-        Ok(res) => res,
-        Err(_) => {
-            let _ = child.kill().await;
+    let status_res = match wait_outcome {
+        CliWaitOutcome::Finished(res) => res,
+        CliWaitOutcome::Cancelled => {
+            let _ = child.terminate_tree(Duration::from_millis(400)).await;
+            let live_sid = if !decoder.session_id().is_empty() {
+                decoder.session_id().to_string()
+            } else {
+                let (_, parsed_sid) = parse_json_or_jsonl(&stdout_s);
+                if !parsed_sid.is_empty() {
+                    parsed_sid
+                } else {
+                    session_id.to_string()
+                }
+            };
+            return ProviderTurnResult {
+                text: decoder.best_text(),
+                thinking: decoder.thinking_text().to_string(),
+                session_id: live_sid,
+                raw_stdout: stdout_s,
+                raw_stderr: stderr_s,
+                returncode: 130,
+                error: format!("CLI `{provider_id}` cancelled"),
+                error_code: "provider.cancelled".to_string(),
+                error_params: serde_json::json!({ "provider": provider_id }),
+                denied_actions: Vec::new(),
+                activity_steps: decoder.steps().to_vec(),
+                usage: None,
+                outcome_unknown: true,
+                native_turn_id: String::new(),
+            };
+        }
+        CliWaitOutcome::TimedOut => {
+            let _ = child.terminate_tree(Duration::from_millis(400)).await;
             let live_sid = if !decoder.session_id().is_empty() {
                 decoder.session_id().to_string()
             } else {
@@ -375,6 +478,8 @@ pub async fn execute_cli_invocation_with_decoder(
                 denied_actions,
                 activity_steps: decoder.steps().to_vec(),
                 usage: None,
+                outcome_unknown: true,
+                native_turn_id: String::new(),
             };
         }
     };

@@ -74,9 +74,12 @@ fn project_scope_isolation_pending_exclusion_and_review_transitions_work() {
 
     // Deleting a root workspace migrates its project memories to fallback default workspace (zero orphans)
     let ws_repo = crate::infra::sqlite::workspace_repo::WorkspaceRepo::new(repo.db.clone());
-    let def_ws = ws_repo.ensure_default("").unwrap();
+    let def_ws = ws_repo
+        .ensure_default_in_space(crate::domain::space::DEFAULT_SPACE_ID, "")
+        .unwrap();
     let custom_ws = ws_repo
-        .create(
+        .create_in_space(
+            crate::domain::space::DEFAULT_SPACE_ID,
             &crate::domain::workspace::CreateWorkspaceInput {
                 name: "Temp Project".to_string(),
                 cwd: String::new(),

@@ -113,6 +113,10 @@ pub struct Agent {
     /// hidden from the global permanent roster until explicitly promoted.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub ephemeral_order_id: String,
+    /// Optional per-agent concurrent task limit override (`NULL` = inherit global `default_agent_task_limit`).
+    /// Strictly positive when set (`CHECK(max_parallel_tasks > 0)`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_parallel_tasks: Option<i32>,
     pub created_at: f64,
     pub updated_at: f64,
 }
@@ -143,6 +147,15 @@ pub struct CreateAgentInput {
     pub enabled_skills: Vec<String>,
     #[serde(default)]
     pub node_id: String,
+    #[serde(default)]
+    pub max_parallel_tasks: Option<i32>,
+}
+
+fn deserialize_nullable_opt_i32<'de, D>(deserializer: D) -> Result<Option<Option<i32>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Some(Option::<i32>::deserialize(deserializer)?))
 }
 
 fn default_emoji() -> String {
@@ -172,4 +185,10 @@ pub struct UpdateAgentInput {
     pub sandbox_mode: Option<String>,
     pub enabled_skills: Option<Vec<String>>,
     pub node_id: Option<String>,
+    /// Tri-state patch for `agents.max_parallel_tasks`:
+    /// - omitted (`None`): keep existing value
+    /// - `null` (`Some(None)`): clear override back to `NULL` (inherit global default)
+    /// - integer (`Some(Some(n))`): set explicit override (must be `> 0`)
+    #[serde(default, deserialize_with = "deserialize_nullable_opt_i32")]
+    pub max_parallel_tasks: Option<Option<i32>>,
 }

@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import { useAppStore } from "@/app/store";
+import { isActiveWorkOrder } from "@/shared/utils/workOrder";
 import { resolveRootWorkspace } from "@/shared/utils/workspaceTree";
 
 /**
@@ -68,15 +69,7 @@ export function useShellMetrics() {
     return workOrders.filter(
       (w) =>
         !(w.source_room_id && dissolvedRoomIds.has(w.source_room_id)) &&
-        (pendingOrderIds.has(w.id) ||
-          w.status === "running" ||
-          w.status === "paused" ||
-          w.status === "pending_approval" ||
-          w.status === "awaiting_stage_gate" ||
-          w.status === "awaiting_review" ||
-          w.status === "awaiting_rework" ||
-          w.status === "ready_to_deliver" ||
-          w.status === "failed")
+        (pendingOrderIds.has(w.id) || isActiveWorkOrder(w))
     ).length;
   }, [workOrders, rooms, pendingInteractions]);
 

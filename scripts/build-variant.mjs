@@ -126,6 +126,84 @@ const hasSigningKey = Boolean(
 );
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const manifestPath = path.join(rootDir, "src-tauri", "Cargo.toml");
+const sidecarConfPath = path.join(rootDir, "src-tauri", "tauri.sidecar.conf.json");
+
+function detectHostTriple() {
+  const probe = spawnSync("rustc", ["-vV"], { encoding: "utf8" });
+  if (probe.status === 0 && probe.stdout) {
+    const match = probe.stdout.match(/^host:\s*(\S+)/m);
+    if (match?.[1]) return match[1].trim();
+  }
+  if (process.platform === "darwin") {
+    return process.arch === "arm64" ? "aarch64-apple-darwin" : "x86_64-apple-darwin";
+  }
+  if (process.platform === "win32") {
+    return "x86_64-pc-windows-msvc";
+  }
+  return "x86_64-unknown-linux-gnu";
+}
+
+const sidecarTriple = effectiveTarget || detectHostTriple();
+const isWindowsTarget = sidecarTriple.includes("windows");
+const exeSuffix = isWindowsTarget ? ".exe" : "";
+
+console.log(
+  `[One] Building embedded Core sidecar one-daemon for target=${sidecarTriple}...`
+);
+const daemonCargoArgs = [
+  "build",
+  "--manifest-path",
+  manifestPath,
+  "--release",
+  "--bin",
+  "one-daemon",
+];
+if (effectiveTarget) {
+  daemonCargoArgs.push("--target", effectiveTarget);
+}
+if (offline) {
+  daemonCargoArgs.push("--locked", "--offline");
+}
+const daemonBuildRes = spawnSync("cargo", daemonCargoArgs, {
+  cwd: rootDir,
+  stdio: "inherit",
+});
+if (daemonBuildRes.status !== 0) {
+  process.exit(daemonBuildRes.status ?? 1);
+}
+
+const cargoTargetDirs = [
+  process.env.CARGO_TARGET_DIR ? path.resolve(process.env.CARGO_TARGET_DIR) : "",
+  path.join(rootDir, "target"),
+  path.join(rootDir, "src-tauri", "target"),
+].filter(Boolean);
+
+const builtDaemonCandidates = cargoTargetDirs.flatMap((base) =>
+  effectiveTarget
+    ? [
+        path.join(base, effectiveTarget, "release", `one-daemon${exeSuffix}`),
+        path.join(base, "release", `one-daemon${exeSuffix}`),
+      ]
+    : [path.join(base, "release", `one-daemon${exeSuffix}`)]
+);
+const builtDaemonPath = builtDaemonCandidates.find((p) => fs.existsSync(p));
+if (!builtDaemonPath) {
+  console.error(
+    `[One] Expected compiled sidecar binary not found in:\n  ${builtDaemonCandidates.join("\n  ")}`
+  );
+  process.exit(1);
+}
+
+const binariesDir = path.join(rootDir, "src-tauri", "binaries");
+fs.mkdirSync(binariesDir, { recursive: true });
+const stagedSidecarPath = path.join(binariesDir, `one-daemon-${sidecarTriple}${exeSuffix}`);
+fs.copyFileSync(builtDaemonPath, stagedSidecarPath);
+if (!isWindowsTarget) {
+  fs.chmodSync(stagedSidecarPath, 0o755);
+}
+console.log(`[One] Staged sidecar -> ${stagedSidecarPath}`);
+
 const tauriBin = path.join(
   rootDir,
   "node_modules",
@@ -133,7 +211,7 @@ const tauriBin = path.join(
   process.platform === "win32" ? "tauri.cmd" : "tauri"
 );
 
-const tauriArgs = ["build"];
+const tauriArgs = ["build", "--config", sidecarConfPath];
 if (effectiveTarget) {
   tauriArgs.push("--target", effectiveTarget);
 }
@@ -152,7 +230,7 @@ if (!hasSigningKey) {
   tauriArgs.push("--config", JSON.stringify({ bundle: { createUpdaterArtifacts: false } }));
 }
 if (offline) {
-  tauriArgs.push("--", "--offline");
+  tauriArgs.push("--", "--locked", "--offline");
 }
 
 console.log(
@@ -190,12 +268,32 @@ for (const existing of fs.readdirSync(outDir)) {
   }
 }
 
-const targetBundleDir = effectiveTarget
-  ? path.join(rootDir, "src-tauri", "target", effectiveTarget, "release", "bundle")
-  : "";
-const hostBundleDir = path.join(rootDir, "src-tauri", "target", "release", "bundle");
+const bundleDirCandidates = cargoTargetDirs.flatMap((base) =>
+  effectiveTarget
+    ? [
+        path.join(base, effectiveTarget, "release", "bundle"),
+        path.join(base, "release", "bundle"),
+      ]
+    : [path.join(base, "release", "bundle")]
+);
 const bundleDir =
-  targetBundleDir && fs.existsSync(targetBundleDir) ? targetBundleDir : hostBundleDir;
+  bundleDirCandidates.find((p) => fs.existsSync(p)) ||
+  path.join(rootDir, "target", "release", "bundle");
+
+// Verify that the embedded `one-daemon` Core sidecar actually landed inside the packaged bundle.
+const macAppSidecar = path.join(bundleDir, "macos", "One.app", "Contents", "MacOS", "one-daemon");
+if (fs.existsSync(path.join(bundleDir, "macos", "One.app"))) {
+  if (!fs.existsSync(macAppSidecar)) {
+    console.error(`[One] FATAL: bundled sidecar missing at ${macAppSidecar}`);
+    process.exit(1);
+  }
+  const st = fs.statSync(macAppSidecar);
+  if ((st.mode & 0o111) === 0) {
+    console.error(`[One] FATAL: bundled sidecar is not executable: ${macAppSidecar}`);
+    process.exit(1);
+  }
+  console.log(`[One] Verified macOS sidecar executable -> ${macAppSidecar}`);
+}
 
 function findMatching(subDir, predicate) {
   const fullSub = path.join(bundleDir, subDir);

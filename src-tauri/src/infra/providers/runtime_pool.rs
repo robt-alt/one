@@ -7,7 +7,8 @@ use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use tokio::io::AsyncReadExt;
-use tokio::process::ChildStderr;
+
+use crate::infra::process::ManagedStderr;
 
 /// Default idle TTL before an unused persistent CLI/ACP subprocess is gracefully reaped.
 pub const DEFAULT_IDLE_TTL: Duration = Duration::from_secs(300);
@@ -89,7 +90,7 @@ pub struct StderrRing {
 
 impl StderrRing {
     /// Spawn a background reader draining `stderr` into a bounded [`MAX_STDERR_RING_BYTES`] tail.
-    pub fn spawn(mut stderr: ChildStderr) -> Self {
+    pub fn spawn(mut stderr: ManagedStderr) -> Self {
         let buf = Arc::new(StdMutex::new(String::new()));
         let buf_clone = buf.clone();
         let handle = tokio::spawn(async move {
@@ -266,6 +267,48 @@ impl PersistentRuntimePool {
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             self.start_reaper_on(handle);
         }
+    }
+
+    /// Start the periodic idle-TTL reaper tracked inside `tracker` with cancellation support.
+    pub fn start_reaper_tracked(
+        self: &Arc<Self>,
+        cancel: tokio_util::sync::CancellationToken,
+        tracker: &tokio_util::task::TaskTracker,
+    ) {
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let _ = self.runtime_handle.set(handle);
+        }
+        if self
+            .reaper_started
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+        let weak = Arc::downgrade(self);
+        tracker.spawn(async move {
+            let mut ticker = tokio::time::interval(REAPER_INTERVAL);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            ticker.tick().await;
+            loop {
+                tokio::select! {
+                    _ = cancel.cancelled() => break,
+                    _ = ticker.tick() => {
+                        let Some(pool) = weak.upgrade() else {
+                            break;
+                        };
+                        let reaped = pool.evict_idle_expired();
+                        if reaped > 0 {
+                            tracing::info!(
+                                "[runtime_pool] reaped {} idle runtime(s) (remaining={})",
+                                reaped,
+                                pool.len()
+                            );
+                        }
+                    }
+                }
+            }
+        });
     }
 
     /// Start the periodic idle-TTL reaper on an explicit Tokio runtime handle.

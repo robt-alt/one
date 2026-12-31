@@ -1,10 +1,10 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::fmt;
 
 /// Structured error returned across all IPC boundaries.
 /// Frontend maps `code` + `params` through `locales/*/errors.json` for full i18n support.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppError {
     pub code: String,
     #[serde(default, skip_serializing_if = "Map::is_empty")]
@@ -51,8 +51,20 @@ impl AppError {
         Self::new(code)
     }
 
+    pub fn validation(detail: impl Into<String>) -> Self {
+        Self::with_detail("validation.invalid", detail)
+    }
+
     pub fn internal(detail: impl Into<String>) -> Self {
         Self::with_detail("internal", detail)
+    }
+
+    pub fn is_db_busy(&self) -> bool {
+        self.code == "db.busy"
+    }
+
+    pub fn is_db_locked(&self) -> bool {
+        self.code == "db.locked"
     }
 }
 
@@ -70,7 +82,19 @@ impl std::error::Error for AppError {}
 
 impl From<rusqlite::Error> for AppError {
     fn from(err: rusqlite::Error) -> Self {
-        Self::with_detail("db.error", err.to_string())
+        match &err {
+            rusqlite::Error::SqliteFailure(ffi_err, _) => match ffi_err.code {
+                rusqlite::ErrorCode::DatabaseBusy => Self::with_detail("db.busy", err.to_string())
+                    .with_param("extended_code", ffi_err.extended_code),
+                rusqlite::ErrorCode::DatabaseLocked => {
+                    Self::with_detail("db.locked", err.to_string())
+                        .with_param("extended_code", ffi_err.extended_code)
+                }
+                _ => Self::with_detail("db.error", err.to_string())
+                    .with_param("extended_code", ffi_err.extended_code),
+            },
+            _ => Self::with_detail("db.error", err.to_string()),
+        }
     }
 }
 

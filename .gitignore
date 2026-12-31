@@ -3,6 +3,7 @@ dist/
 release-artifacts/
 target/
 src-tauri/target/
+src-tauri/binaries/
 src-tauri/src/tests/
 ARCHITECTURE.md
 DESIGN.md

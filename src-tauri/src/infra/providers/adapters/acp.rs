@@ -6,7 +6,7 @@ use crate::domain::provider::{
 };
 use crate::domain::settings::AcpAgentConfig;
 use crate::infra::providers::acp_client::{
-    run_acp_turn_with_config, split_command_tokens, AcpTurnConfig,
+    run_acp_turn_with_config_controlled, split_command_tokens, AcpTurnConfig,
 };
 use crate::infra::providers::adapter::{
     BoxFuture, ProbeContext, ProbeOutcome, ProviderAdapter, ProviderMeta, TurnRequest,
@@ -316,28 +316,32 @@ impl ProviderAdapter for AcpAdapter {
             let extra_env =
                 crate::infra::providers::cli_executor::collect_provider_env(self.meta().id, req.local_ctx);
 
-            run_acp_turn_with_config(AcpTurnConfig {
-                provider_id: self.meta().id,
-                exe: &exe,
-                extra_args: &args,
-                cwd: &cwd,
-                prompt: req.prompt,
-                session_id: req.session_id,
-                fork_from_session_id: req.fork_from_session_id,
-                model: "",
-                effort: &req.agent.reasoning_effort,
-                sandbox_mode,
-                timeout_secs: req.timeout_secs,
-                extra_env: &extra_env,
-                platform_mcp: req.local_ctx.and_then(|c| c.platform_mcp.as_ref()),
-                interaction_handler: req.local_ctx.and_then(|c| c.interaction_handler.as_ref()),
-                interaction_ctx: req.local_ctx.and_then(|c| c.interaction_ctx.as_ref()),
-                runtime_pool: req.local_ctx.and_then(|c| c.runtime_pool.as_ref()),
-                persistent_slot_key: req
-                    .local_ctx
-                    .and_then(|c| c.persistent_slot_key.as_deref()),
-                on_stream: req.on_stream,
-            })
+            run_acp_turn_with_config_controlled(
+                AcpTurnConfig {
+                    provider_id: self.meta().id,
+                    exe: &exe,
+                    extra_args: &args,
+                    cwd: &cwd,
+                    prompt: req.prompt,
+                    session_id: req.session_id,
+                    fork_from_session_id: req.fork_from_session_id,
+                    model: "",
+                    effort: &req.agent.reasoning_effort,
+                    sandbox_mode,
+                    timeout_secs: req.timeout_secs,
+                    extra_env: &extra_env,
+                    platform_mcp: req.local_ctx.and_then(|c| c.platform_mcp.as_ref()),
+                    interaction_handler: req.local_ctx.and_then(|c| c.interaction_handler.as_ref()),
+                    interaction_ctx: req.local_ctx.and_then(|c| c.interaction_ctx.as_ref()),
+                    runtime_pool: req.local_ctx.and_then(|c| c.runtime_pool.as_ref()),
+                    persistent_slot_key: req
+                        .local_ctx
+                        .and_then(|c| c.persistent_slot_key.as_deref()),
+                    on_stream: req.on_stream,
+                },
+                req.strict_session_mode,
+                req.control,
+            )
             .await
         })
     }

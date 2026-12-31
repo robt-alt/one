@@ -128,11 +128,6 @@ impl ProjectDocRepo {
         Ok(rows)
     }
 
-    pub fn list_all_active_space(&self) -> AppResult<Vec<ProjectDoc>> {
-        let active_space = self.db.active_space_id();
-        self.list_all_in_space(&active_space)
-    }
-
     pub fn list_by_root(&self, root_workspace_id: &str, limit: usize) -> AppResult<Vec<ProjectDoc>> {
         let conn = self.db.lock();
         let mut stmt = conn.prepare(
@@ -1196,16 +1191,6 @@ impl ProjectDocRepo {
             }
         };
         Ok(rows)
-    }
-
-    pub fn list_proposals_active_space(
-        &self,
-        doc_id: Option<i64>,
-        status: Option<&str>,
-        limit: usize,
-    ) -> AppResult<Vec<ProjectDocProposal>> {
-        let active_space = self.db.active_space_id();
-        self.list_proposals_in_space(&active_space, doc_id, status, limit)
     }
 
     pub fn list_proposals(

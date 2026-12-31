@@ -31,6 +31,7 @@ fn handoff_mcp_tool_validates_teammates_stays_lean_without_auto_linking_and_isol
                 sandbox_mode: "readonly".to_string(),
                 enabled_skills: vec![],
                 node_id: String::new(),
+                max_parallel_tasks: None,
             })
             .unwrap()
     };
@@ -198,6 +199,7 @@ fn handoff_mcp_tool_blocks_shadowed_non_leads_in_main_group_and_guides_caller() 
                 sandbox_mode: "readonly".to_string(),
                 enabled_skills: vec![],
                 node_id: String::new(),
+                max_parallel_tasks: None,
             })
             .unwrap()
     };
@@ -338,6 +340,7 @@ fn handoff_mcp_tool_merges_multiple_calls_in_same_turn_and_rejects_overflow() {
                 sandbox_mode: "readonly".to_string(),
                 enabled_skills: vec![],
                 node_id: String::new(),
+                max_parallel_tasks: None,
             })
             .unwrap()
     };

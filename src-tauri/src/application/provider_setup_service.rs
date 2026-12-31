@@ -1,6 +1,16 @@
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+
+/// Resolved local CLI login specification returned by Core so the thin desktop shell can open
+/// the user's native terminal without opening SQLite directly (`T-P1-07`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProviderLoginLaunchSpec {
+    pub exe: String,
+    pub args: Vec<String>,
+    pub extra_env: Vec<(String, String)>,
+}
 
 use crate::domain::provider::{ProviderInfo, ProviderInstallState, ProviderTestResult};
 use crate::domain::settings::{ProviderUserConfig, UpdateSettingsInput};
@@ -318,8 +328,9 @@ impl ProviderSetupService {
         Ok(initial)
     }
 
-    /// Launch the provider's official interactive login command inside the user's native terminal.
-    pub fn launch_login(&self, provider_id: &str) -> AppResult<String> {
+    /// Resolve the interactive terminal login executable, args, and extra env from persisted
+    /// settings without spawning a terminal inside headless Core (`T-P1-07`).
+    pub fn resolve_login_spec(&self, provider_id: &str) -> AppResult<ProviderLoginLaunchSpec> {
         let adapter = find_adapter(provider_id).ok_or_else(|| {
             AppError::invalid("provider.unsupported").with_param("provider", provider_id.to_string())
         })?;
@@ -356,18 +367,33 @@ impl ProviderSetupService {
             .map(|c| c.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
             .unwrap_or_default();
 
-        launch_interactive_login(&exe, &auth_spec.login_args, &extra_env)
+        Ok(ProviderLoginLaunchSpec {
+            exe: exe.to_string_lossy().into_owned(),
+            args: auth_spec.login_args,
+            extra_env,
+        })
+    }
+
+    /// Launch the provider's official interactive login command inside the user's native terminal.
+    pub fn launch_login(&self, provider_id: &str) -> AppResult<String> {
+        let spec = self.resolve_login_spec(provider_id)?;
+        launch_interactive_login(&PathBuf::from(&spec.exe), &spec.args, &spec.extra_env)
+    }
+
+    /// Resolve the official download / documentation URL for a provider without opening a browser.
+    pub fn resolve_docs_url(&self, provider_id: &str) -> AppResult<String> {
+        let adapter = find_adapter(provider_id).ok_or_else(|| {
+            AppError::invalid("provider.unsupported").with_param("provider", provider_id.to_string())
+        })?;
+        Ok(adapter
+            .install_spec()
+            .map(|s| s.docs_url)
+            .unwrap_or_default())
     }
 
     /// Open the provider's official download / documentation page in the default browser.
     pub fn open_docs(&self, provider_id: &str) -> AppResult<()> {
-        let adapter = find_adapter(provider_id).ok_or_else(|| {
-            AppError::invalid("provider.unsupported").with_param("provider", provider_id.to_string())
-        })?;
-        let url = adapter
-            .install_spec()
-            .map(|s| s.docs_url)
-            .unwrap_or_default();
+        let url = self.resolve_docs_url(provider_id)?;
         open_external_url(&url)
     }
 

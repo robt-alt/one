@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use crate::application::load_capacity_limits_from_db;
 use crate::domain::agent::{normalize_role_key, Agent, CreateAgentInput, UpdateAgentInput};
 use crate::domain::room::Room;
 use crate::infra::providers::registry::is_valid_provider;
@@ -11,18 +12,21 @@ use crate::infra::sqlite::{
     workspace_repo::WorkspaceRepo,
     Database,
 };
+use crate::sessions::SessionManager;
 use crate::shared::error::{AppError, AppResult};
 use crate::shared::events::{DomainEvent, EventBus};
 use crate::shared::paths::default_workspace_dir;
 
 #[derive(Clone)]
 pub struct AgentService {
+    db: Database,
     agent_repo: AgentRepo,
     room_repo: RoomRepo,
     ws_repo: WorkspaceRepo,
     settings_repo: SettingsRepo,
     events: Arc<dyn EventBus>,
     runtime_pool: Option<Arc<PersistentRuntimePool>>,
+    sessions: Option<SessionManager>,
 }
 
 impl AgentService {
@@ -31,15 +35,28 @@ impl AgentService {
             agent_repo: AgentRepo::new(db.clone()),
             room_repo: RoomRepo::new(db.clone()),
             ws_repo: WorkspaceRepo::new(db.clone()),
-            settings_repo: SettingsRepo::new(db),
+            settings_repo: SettingsRepo::new(db.clone()),
+            db,
             events,
             runtime_pool: None,
+            sessions: None,
         }
     }
 
     pub fn with_runtime_pool(mut self, pool: Arc<PersistentRuntimePool>) -> Self {
         self.runtime_pool = Some(pool);
         self
+    }
+
+    pub fn with_session_manager(mut self, sessions: SessionManager) -> Self {
+        self.sessions = Some(sessions);
+        self
+    }
+
+    fn refresh_session_limits(&self) {
+        if let Some(ref sessions) = self.sessions {
+            sessions.update_limits(load_capacity_limits_from_db(&self.db));
+        }
     }
 
     pub fn list(&self) -> AppResult<Vec<Agent>> {
@@ -83,6 +100,9 @@ impl AgentService {
         let mut normalized = input.clone();
         normalized.title = normalize_role_key(&input.title).to_string();
         let agent = self.agent_repo.create(&normalized)?;
+        if agent.max_parallel_tasks.is_some() {
+            self.refresh_session_limits();
+        }
         self.events.emit(DomainEvent::AgentsChanged {
             agents: self.agent_repo.list()?,
         });
@@ -134,11 +154,15 @@ impl AgentService {
                 pool.evict_agent(agent_id);
             }
         }
+        if patch.max_parallel_tasks.is_some() {
+            self.refresh_session_limits();
+        }
         self.events.emit(DomainEvent::AgentsChanged {
             agents: self.agent_repo.list()?,
         });
+        let active_space = self.db.active_space_id();
         self.events.emit(DomainEvent::RoomsChanged {
-            rooms: self.room_repo.list_active_space()?,
+            rooms: self.room_repo.list_in_space(&active_space)?,
         });
         Ok(updated)
     }
@@ -159,19 +183,31 @@ impl AgentService {
         if let Some(ref pool) = self.runtime_pool {
             pool.evict_agent(agent_id);
         }
+        self.refresh_session_limits();
         for rid in affected_groups {
             let _ = self.room_repo.ensure_role_leads(&rid);
         }
         self.events.emit(DomainEvent::AgentsChanged {
             agents: self.agent_repo.list()?,
         });
+        let active_space = self.db.active_space_id();
         self.events.emit(DomainEvent::RoomsChanged {
-            rooms: self.room_repo.list_active_space()?,
+            rooms: self.room_repo.list_in_space(&active_space)?,
         });
         Ok(())
     }
 
     pub fn open_or_create_dm(&self, agent_id: &str, workspace_id: &str) -> AppResult<Room> {
+        let sid = self.db.active_space_id();
+        self.open_or_create_dm_in_space(&sid, agent_id, workspace_id)
+    }
+
+    pub fn open_or_create_dm_in_space(
+        &self,
+        space_id: &str,
+        agent_id: &str,
+        workspace_id: &str,
+    ) -> AppResult<Room> {
         let agent = self
             .agent_repo
             .get(agent_id)?
@@ -183,7 +219,7 @@ impl AgentService {
         } else {
             settings.default_workspace.clone()
         };
-        let default_ws = self.ws_repo.ensure_default(&default_cwd)?;
+        let default_ws = self.ws_repo.ensure_default_in_space(space_id, &default_cwd)?;
         let requested_ws = if !workspace_id.trim().is_empty() {
             self.ws_repo.get(workspace_id.trim())?
         } else {
@@ -191,7 +227,10 @@ impl AgentService {
         };
 
         let (target_ws, dm_cwd) = if let Some(ws) = requested_ws {
-            if let Some(existing) = self.room_repo.find_dm_room(agent_id, &ws.id)? {
+            if let Some(existing) = self
+                .room_repo
+                .find_dm_room_in_space(agent_id, &ws.id, &ws.space_id)?
+            {
                 return Ok(existing);
             }
             let cwd = if !ws.cwd.trim().is_empty() {
@@ -203,7 +242,10 @@ impl AgentService {
             };
             (ws, cwd)
         } else {
-            if let Some(existing) = self.room_repo.find_dm_room(agent_id, "")? {
+            if let Some(existing) = self
+                .room_repo
+                .find_dm_room_in_space(agent_id, "", &default_ws.space_id)?
+            {
                 return Ok(existing);
             }
             let cwd = if !agent.default_cwd.trim().is_empty() {
@@ -216,10 +258,12 @@ impl AgentService {
             (default_ws, cwd)
         };
 
+        let target_space = target_ws.space_id.clone();
         let room = self.room_repo.create(&NewRoomRecord {
             name: agent.name,
             kind: "dm".to_string(),
             cwd: dm_cwd,
+            space_id: target_space.clone(),
             workspace_id: target_ws.id,
             member_ids: vec![agent_id.to_string()],
             auto_relay: false,
@@ -240,7 +284,7 @@ impl AgentService {
             ..Default::default()
         })?;
         self.events.emit(DomainEvent::RoomsChanged {
-            rooms: self.room_repo.list_active_space()?,
+            rooms: self.room_repo.list_in_space(&room.space_id)?,
         });
         Ok(room)
     }

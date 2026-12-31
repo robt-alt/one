@@ -1,6 +1,6 @@
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useAppStore } from "@/app/store";
-import { ipc, remoteApi } from "@/shared/api/ipcClient";
+import { getClientActiveSpaceId, ipc, remoteApi } from "@/shared/api/ipcClient";
 import {
   getActiveTransportMode,
   isTauriRuntime,
@@ -13,9 +13,29 @@ import type { DomainEventPayload } from "@/shared/types/domain";
 
 let activeTeardown: (() => void) | null = null;
 let attachGeneration = 0;
+let activeRemoteSocket: WebSocket | null = null;
+let resyncInFlight: Promise<void> | null = null;
+let resyncPendingAgain = false;
+const bufferedResyncEvents: DomainEventPayload[] = [];
+const MAX_BUFFERED_RESYNC_EVENTS = 512;
 
 const WS_INITIAL_RETRY_MS = 1000;
 const WS_MAX_RETRY_MS = 15000;
+
+/**
+ * Notify an active remote WebSocket stream that this client switched to another space (D91).
+ */
+export function notifyWsSpaceChanged(spaceId: string): void {
+  const clean = (spaceId || "").trim();
+  if (!clean) return;
+  if (activeRemoteSocket && activeRemoteSocket.readyState === WebSocket.OPEN) {
+    try {
+      activeRemoteSocket.send(JSON.stringify({ action: "subscribe_space", space_id: clean }));
+    } catch {
+      // Non-fatal; reconnect will resubscribe with ?space_id=
+    }
+  }
+}
 
 /** Catch up any persisted messages missed while the mobile/web WebSocket was offline. */
 async function syncActiveRoomAfterReconnect(): Promise<void> {
@@ -37,6 +57,71 @@ async function syncActiveRoomAfterReconnect(): Promise<void> {
   }
 }
 
+/**
+ * Snapshot-gated resync triggered on WebSocket reconnect or server `resync_required` (A205/A267).
+ * While fetching the authoritative work snapshot + pending interactions, incremental events are
+ * buffered in order and flushed immediately after snapshot application.
+ */
+export function requestSpaceResync(_reason = "resync_required"): Promise<void> {
+  if (resyncInFlight) {
+    resyncPendingAgain = true;
+    return resyncInFlight;
+  }
+  resyncInFlight = (async () => {
+    try {
+      const st = useAppStore.getState();
+      if (!st.ready) return;
+      const targetSpaceId = getClientActiveSpaceId() || st.activeSpaceId;
+      const [workSnap, pendingInteractions] = await Promise.all([
+        ipc.getWorkSnapshot(targetSpaceId).catch(() => null),
+        ipc.listPendingInteractions().catch(() => null),
+      ]);
+      // Only apply snapshot if the user didn't switch to another space mid-flight.
+      const latest = useAppStore.getState();
+      if (!targetSpaceId || latest.activeSpaceId === targetSpaceId) {
+        if (workSnap) {
+          useAppStore.setState({ workOrders: workSnap.orders || [] });
+        }
+        if (pendingInteractions) {
+          useAppStore.setState({ pendingInteractions });
+        }
+      }
+      await syncActiveRoomAfterReconnect();
+    } finally {
+      const pending = bufferedResyncEvents.splice(0, bufferedResyncEvents.length);
+      resyncInFlight = null;
+      for (const ev of pending) {
+        await useAppStore.getState().handleDomainEvent(ev);
+      }
+      if (resyncPendingAgain) {
+        resyncPendingAgain = false;
+        void requestSpaceResync("resync_followup");
+      }
+    }
+  })();
+  return resyncInFlight;
+}
+
+function routeIncomingDomainEvent(payload: DomainEventPayload): void {
+  if (payload.event === "resync_required") {
+    const activeSpace = getClientActiveSpaceId() || useAppStore.getState().activeSpaceId;
+    const evSpace = payload.data?.space_id?.trim() || "";
+    if (!evSpace || !activeSpace || evSpace === activeSpace) {
+      void requestSpaceResync(payload.data?.reason || "resync_required");
+    }
+    return;
+  }
+  if (resyncInFlight) {
+    if (bufferedResyncEvents.length < MAX_BUFFERED_RESYNC_EVENTS) {
+      bufferedResyncEvents.push(payload);
+    } else {
+      resyncPendingAgain = true;
+    }
+    return;
+  }
+  void useAppStore.getState().handleDomainEvent(payload);
+}
+
 function attachRemoteWebSocket(gen: number): () => void {
   let disposed = false;
   let socket: WebSocket | null = null;
@@ -53,6 +138,9 @@ function attachRemoteWebSocket(gen: number): () => void {
 
   const closeSocket = () => {
     if (socket) {
+      if (activeRemoteSocket === socket) {
+        activeRemoteSocket = null;
+      }
       try {
         socket.onopen = null;
         socket.onmessage = null;
@@ -102,7 +190,9 @@ function attachRemoteWebSocket(gen: number): () => void {
     try {
       const wsBase = toWebSocketBaseUrl(cfg.serverUrl);
       const ticket = await remoteApi.fetchWsTicket();
-      wsUrl = `${wsBase}/api/ws/events?ticket=${encodeURIComponent(ticket)}`;
+      const spaceId = getClientActiveSpaceId() || useAppStore.getState().activeSpaceId || "";
+      const spaceParam = spaceId ? `&space_id=${encodeURIComponent(spaceId)}` : "";
+      wsUrl = `${wsBase}/api/ws/events?ticket=${encodeURIComponent(ticket)}${spaceParam}`;
     } catch (err) {
       if (disposed || gen !== attachGeneration) return;
       const msg = err instanceof Error ? err.message : String(err);
@@ -119,6 +209,7 @@ function attachRemoteWebSocket(gen: number): () => void {
     try {
       const ws = new WebSocket(wsUrl);
       socket = ws;
+      activeRemoteSocket = ws;
 
       ws.onopen = () => {
         if (disposed || gen !== attachGeneration) {
@@ -129,8 +220,12 @@ function attachRemoteWebSocket(gen: number): () => void {
         hadConnectedOnce = true;
         retryDelay = WS_INITIAL_RETRY_MS;
         setConnectionStatus("connected");
+        const curSpace = getClientActiveSpaceId() || useAppStore.getState().activeSpaceId || "";
+        if (curSpace) {
+          notifyWsSpaceChanged(curSpace);
+        }
         if (wasReconnect) {
-          void syncActiveRoomAfterReconnect();
+          void requestSpaceResync("ws_reconnect");
         }
       };
 
@@ -140,7 +235,7 @@ function attachRemoteWebSocket(gen: number): () => void {
         try {
           const parsed = JSON.parse(ev.data) as DomainEventPayload | { event?: string };
           if (parsed && typeof parsed.event === "string" && parsed.event !== "pong") {
-            void useAppStore.getState().handleDomainEvent(parsed as DomainEventPayload);
+            routeIncomingDomainEvent(parsed as DomainEventPayload);
           }
         } catch {
           // ignore malformed non-event frames
@@ -155,9 +250,18 @@ function attachRemoteWebSocket(gen: number): () => void {
         if (socket === ws) {
           socket = null;
         }
+        if (activeRemoteSocket === ws) {
+          activeRemoteSocket = null;
+        }
         if (disposed || gen !== attachGeneration) return;
-        if (ev.code === 4401 || ev.code === 4403) {
+        if (ev.code === 4401) {
           setConnectionStatus("auth_required");
+          return;
+        }
+        if (ev.code === 4403) {
+          // 4403 means scope/origin rejection on an authenticated socket; preserve pairing.
+          setConnectionStatus("reconnecting", "WS 4403 forbidden");
+          scheduleReconnect();
           return;
         }
         scheduleReconnect();
@@ -223,7 +327,7 @@ export async function attachEventBridge(): Promise<() => void> {
   if (mode === "tauri" && isTauriRuntime()) {
     setConnectionStatus("connected");
     const tauriUnlisten = await listen<DomainEventPayload>("domain-event", (ev) => {
-      void useAppStore.getState().handleDomainEvent(ev.payload);
+      routeIncomingDomainEvent(ev.payload);
     });
     if (gen !== attachGeneration) {
       tauriUnlisten();

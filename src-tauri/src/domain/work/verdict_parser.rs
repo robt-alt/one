@@ -7,6 +7,8 @@ pub struct ParsedReviewVerdict {
     /// `Some("approved")` | `Some("changes_requested")` | `Some("blocked_upstream")` | `None` (uncertain -> fail-safe human gate)
     pub verdict: Option<String>,
     pub target_unit_ids: Vec<String>,
+    /// Unfiltered raw target tokens extracted before `filter_valid_targets` (for 1.1 strict target validation).
+    pub raw_target_ids: Vec<String>,
     /// Optional canonical upstream role key responsible for resolving a `blocked_upstream` prerequisite.
     pub blocker_role: String,
     pub summary: String,
@@ -98,9 +100,15 @@ pub fn parse_review_verdict(raw_reply: &str, valid_unit_ids: &[String]) -> Parse
             .map(str::to_string)
             .unwrap_or_else(|| fallback_summary(raw_reply));
         if verdict.is_some() {
+            let raw_target_ids: Vec<String> = targets
+                .iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
             return ParsedReviewVerdict {
                 verdict,
                 target_unit_ids: filter_valid_targets(targets, valid_unit_ids),
+                raw_target_ids,
                 blocker_role,
                 summary,
             };
@@ -149,9 +157,15 @@ pub fn parse_review_verdict(raw_reply: &str, valid_unit_ids: &[String]) -> Parse
                         }
                     }
                 }
+                let raw_target_ids: Vec<String> = targets
+                    .iter()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
                 return ParsedReviewVerdict {
                     verdict: Some(v.to_string()),
                     target_unit_ids: filter_valid_targets(targets, valid_unit_ids),
+                    raw_target_ids,
                     blocker_role,
                     summary: fallback_summary(raw_reply),
                 };
@@ -162,6 +176,7 @@ pub fn parse_review_verdict(raw_reply: &str, valid_unit_ids: &[String]) -> Parse
     ParsedReviewVerdict {
         verdict: None,
         target_unit_ids: Vec::new(),
+        raw_target_ids: Vec::new(),
         blocker_role: String::new(),
         summary: fallback_summary(raw_reply),
     }
@@ -180,6 +195,7 @@ pub fn aggregate_review_verdicts(
         return ParsedReviewVerdict {
             verdict: None,
             target_unit_ids: Vec::new(),
+            raw_target_ids: Vec::new(),
             blocker_role: String::new(),
             summary: String::new(),
         };
@@ -244,10 +260,26 @@ pub fn aggregate_review_verdicts(
     all_notes.extend(rejected_notes);
     all_notes.extend(other_notes);
 
+    let mut merged_raw_targets: Vec<String> = Vec::new();
+    for (_, item) in per_reviewer {
+        if item.verdict.as_deref() == Some("changes_requested") {
+            for raw_tid in &item.raw_target_ids {
+                if !merged_raw_targets.contains(raw_tid) {
+                    merged_raw_targets.push(raw_tid.clone());
+                }
+            }
+        }
+    }
+
     ParsedReviewVerdict {
         verdict,
         target_unit_ids: if !any_blocked_upstream && any_rejected {
             merged_targets
+        } else {
+            Vec::new()
+        },
+        raw_target_ids: if !any_blocked_upstream && any_rejected {
+            merged_raw_targets
         } else {
             Vec::new()
         },

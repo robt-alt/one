@@ -2,6 +2,9 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use tokio_util::sync::CancellationToken;
 
 use crate::domain::agent::Agent;
 use crate::domain::message::Message;
@@ -13,6 +16,7 @@ use crate::domain::room::Room;
 use crate::domain::settings::{AcpAgentConfig, ProviderUserConfig};
 use crate::infra::local_runtime::sidecar::BuiltinSidecarManager;
 use crate::infra::providers::{LocalProviderContext, StreamCallback};
+use crate::sessions::{OpenedSession, SendPermit};
 
 /// Heap-allocated async result returned by [`ProviderAdapter::run_turn`] without extra crate dependencies.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -127,6 +131,165 @@ impl ProbeOutcome {
     }
 }
 
+/// Abort reason returned by [`TurnControl::authorize_prompt_send`] BEFORE any prompt bytes
+/// are transmitted over the provider transport (P0-8 / P0-9).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TurnAbortReason {
+    Cancelled,
+    HandshakeRejected(String),
+    PermitAlreadyConsumed,
+}
+
+impl TurnAbortReason {
+    pub fn into_turn_result(self, session_id: &str) -> ProviderTurnResult {
+        match self {
+            Self::Cancelled => ProviderTurnResult::coded_error(
+                session_id,
+                130,
+                "provider.cancelled",
+                serde_json::json!({}),
+                "Turn cancelled before prompt transmission",
+            ),
+            Self::HandshakeRejected(detail) => ProviderTurnResult::coded_error(
+                session_id,
+                1,
+                "provider.session_unavailable",
+                serde_json::json!({ "detail": detail }),
+                detail,
+            ),
+            Self::PermitAlreadyConsumed => ProviderTurnResult::coded_error(
+                session_id,
+                1,
+                "provider.send_permit_exhausted",
+                serde_json::json!({}),
+                "SendPermit for this controlled turn was already consumed; duplicate send blocked",
+            ),
+        }
+    }
+}
+
+/// Handshake verification callback invoked after opening/verifying the native session and
+/// immediately before sending the business prompt body (P0-8).
+pub type SessionHandshakeCallback =
+    Arc<dyn Fn(OpenedSession) -> Result<Option<SendPermit>, String> + Send + Sync>;
+
+/// Per-turn execution control envelope threaded from `run_provider_turn_controlled` into every
+/// provider transport (P0-8 / P0-9).
+pub struct TurnControl {
+    pub turn_id: String,
+    pub space_id: String,
+    pub strict_session_mode: bool,
+    pub cancel: CancellationToken,
+    pub mcp_scope_turn_id: Option<String>,
+    send_permit: Mutex<Option<SendPermit>>,
+    prompt_sent: AtomicBool,
+    on_session_opened: Option<SessionHandshakeCallback>,
+}
+
+impl TurnControl {
+    /// Construct a strict controlled-turn envelope (`strict_session_mode = true`) bound to an
+    /// explicit `turn_id`, `space_id`, and cooperative `CancellationToken`.
+    pub fn new(
+        turn_id: impl Into<String>,
+        space_id: impl Into<String>,
+        cancel: CancellationToken,
+    ) -> Self {
+        Self {
+            turn_id: turn_id.into(),
+            space_id: space_id.into(),
+            strict_session_mode: true,
+            cancel,
+            mcp_scope_turn_id: None,
+            send_permit: Mutex::new(None),
+            prompt_sent: AtomicBool::new(false),
+            on_session_opened: None,
+        }
+    }
+
+    /// Construct a strict controlled turn using a fresh standalone cancellation token.
+    pub fn standalone(turn_id: impl Into<String>, space_id: impl Into<String>) -> Self {
+        Self::new(turn_id, space_id, CancellationToken::new())
+    }
+
+    pub fn with_send_permit(self, permit: SendPermit) -> Self {
+        if let Ok(mut guard) = self.send_permit.lock() {
+            *guard = Some(permit);
+        }
+        self
+    }
+
+    pub fn with_mcp_scope_turn_id(mut self, scope_turn_id: impl Into<String>) -> Self {
+        let trimmed = scope_turn_id.into();
+        if !trimmed.trim().is_empty() {
+            self.mcp_scope_turn_id = Some(trimmed);
+        }
+        self
+    }
+
+    pub fn with_session_handshake(mut self, cb: SessionHandshakeCallback) -> Self {
+        self.on_session_opened = Some(cb);
+        self
+    }
+
+    pub fn with_strict_session_mode(mut self, strict: bool) -> Self {
+        self.strict_session_mode = strict;
+        self
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel.is_cancelled()
+    }
+
+    pub fn was_prompt_sent(&self) -> bool {
+        self.prompt_sent.load(Ordering::Acquire)
+    }
+
+    /// Single-use prompt transmission gate (P0-8).
+    ///
+    /// Every controlled transport MUST call this immediately before writing business prompt bytes:
+    /// 1. Aborts immediately if `cancel` is already triggered.
+    /// 2. Invokes `on_session_opened` handshake callback (if attached) and captures any returned `SendPermit`.
+    /// 3. Re-checks `cancel` after handshake.
+    /// 4. Consumes `SendPermit` exactly once and latches `prompt_sent = true`, making any second
+    ///    write attempt on the same controlled turn structurally impossible.
+    pub fn authorize_prompt_send(&self, opened: OpenedSession) -> Result<(), TurnAbortReason> {
+        if self.cancel.is_cancelled() {
+            return Err(TurnAbortReason::Cancelled);
+        }
+        if let Some(ref cb) = self.on_session_opened {
+            match cb(opened) {
+                Ok(Some(permit)) => {
+                    if let Ok(mut guard) = self.send_permit.lock() {
+                        *guard = Some(permit);
+                    }
+                }
+                Ok(None) => {}
+                Err(reason) => return Err(TurnAbortReason::HandshakeRejected(reason)),
+            }
+        }
+        if self.cancel.is_cancelled() {
+            return Err(TurnAbortReason::Cancelled);
+        }
+        if let Ok(mut guard) = self.send_permit.lock() {
+            if let Some(ref mut permit) = *guard {
+                if !permit.consume() {
+                    return Err(TurnAbortReason::PermitAlreadyConsumed);
+                }
+            }
+        }
+        if self.strict_session_mode
+            && self
+                .prompt_sent
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+        {
+            return Err(TurnAbortReason::PermitAlreadyConsumed);
+        }
+        self.prompt_sent.store(true, Ordering::Release);
+        Ok(())
+    }
+}
+
 /// Self-contained execution payload passed to [`ProviderAdapter::run_turn`].
 pub struct TurnRequest<'a> {
     pub agent: &'a Agent,
@@ -138,6 +301,23 @@ pub struct TurnRequest<'a> {
     pub timeout_secs: u64,
     pub local_ctx: Option<&'a LocalProviderContext>,
     pub on_stream: Option<StreamCallback>,
+    /// Enforces P0-8 strict session verification and disables silent post-prompt retries/fallbacks.
+    pub strict_session_mode: bool,
+    /// Optional per-turn execution control envelope (`CancellationToken`, `SendPermit`, `space_id`).
+    pub control: Option<&'a TurnControl>,
+}
+
+impl<'a> TurnRequest<'a> {
+    /// Resolve explicit space ownership for this turn (preferring `control.space_id` over `room.space_id`).
+    pub fn effective_space_id(&self) -> &str {
+        if let Some(ctrl) = self.control {
+            let sid = ctrl.space_id.trim();
+            if !sid.is_empty() {
+                return sid;
+            }
+        }
+        self.room.space_id.trim()
+    }
 }
 
 /// Capability-driven plugin contract implemented by every CLI / HTTP / protocol provider.

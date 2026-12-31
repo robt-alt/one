@@ -21,7 +21,13 @@ import { MarkdownView } from "@/shared/ui/MarkdownView";
 import { RuntimeInteractionBanner } from "@/shared/ui/RuntimeInteractionBanner";
 import { Select } from "@/shared/ui/Select";
 import { normalizeAgentRoleKey } from "@/shared/utils/agentRoles";
-import { hasZeroDiskArtifactsDelivery, workStatusBadgeClass } from "@/shared/utils/workOrder";
+import {
+  canDeliverWorkOrder,
+  canStartOrAdvanceWorkOrder,
+  canStopWorkOrder,
+  hasZeroDiskArtifactsDelivery,
+  workStatusBadgeClass,
+} from "@/shared/utils/workOrder";
 
 const ACTIVE_UNIT_STATUSES = new Set(["preparing", "running", "verifying"]);
 const ATTENTION_UNIT_STATUSES = new Set(["failed", "changes_requested"]);
@@ -382,18 +388,9 @@ export const WorkDeliveryDock: React.FC<WorkDeliveryDockProps> = ({
     : null;
   const isSourceRoomDissolved = Boolean(sourceRoom?.dissolved_at);
   const canPostToSourceRoom = Boolean(sourceRoom && !sourceRoom.dissolved_at);
-  const canStart =
-    !isSourceRoomDissolved &&
-    (order.status === "pending_approval" ||
-      order.status === "paused" ||
-      order.status === "awaiting_stage_gate" ||
-      order.status === "failed");
-  const canStop = !isSourceRoomDissolved && order.status === "running";
-  const canDeliverOrder =
-    !isSourceRoomDissolved &&
-    (order.status === "ready_to_deliver" ||
-      order.status === "awaiting_stage_gate" ||
-      order.status === "awaiting_review");
+  const canStart = !isSourceRoomDissolved && canStartOrAdvanceWorkOrder(order);
+  const canStop = !isSourceRoomDissolved && canStopWorkOrder(order);
+  const canDeliverOrder = !isSourceRoomDissolved && canDeliverWorkOrder(order);
   const hasGitProduce = order.stages.some(
     (s) => s.stage_kind === "produce" && s.units.some((u) => u.driver_id === "git_worktree")
   );

@@ -23,6 +23,7 @@ use crate::shared::paths::{default_workspace_dir, normalize_path_str};
 
 #[derive(Clone)]
 pub struct ImporterService {
+    db: Database,
     agent_repo: AgentRepo,
     room_repo: RoomRepo,
     msg_repo: MessageRepo,
@@ -38,7 +39,8 @@ impl ImporterService {
             room_repo: RoomRepo::new(db.clone()),
             msg_repo: MessageRepo::new(db.clone()),
             ws_repo: WorkspaceRepo::new(db.clone()),
-            settings_repo: SettingsRepo::new(db),
+            settings_repo: SettingsRepo::new(db.clone()),
+            db,
             events,
         }
     }
@@ -112,6 +114,7 @@ impl ImporterService {
                         sandbox_mode: "safe".to_string(),
                         enabled_skills: Vec::new(),
                         node_id: String::new(),
+                        max_parallel_tasks: None,
                     })?;
                     self.events.emit(DomainEvent::AgentsChanged {
                         agents: self.agent_repo.list()?,
@@ -126,7 +129,8 @@ impl ImporterService {
         // 2) Explicit workspace_cwd (or original conversation cwd when no workspace_id was chosen):
         //    match existing workspace by normalized cwd, or auto-create a new workspace if missing.
         // 3) Fallback to default workspace.
-        let default_ws = self.ws_repo.ensure_default(&default_cwd)?;
+        let active_space = self.db.active_space_id();
+        let default_ws = self.ws_repo.ensure_default_in_space(&active_space, &default_cwd)?;
         let default_norm = normalize_path_str(&default_cwd);
         let desired_cwd = if !input.workspace_cwd.trim().is_empty() {
             input.workspace_cwd.trim().to_string()
@@ -168,7 +172,8 @@ impl ImporterService {
                     unique_name = format!("{raw_name} ({suffix})");
                     suffix += 1;
                 }
-                let created = self.ws_repo.create(
+                let created = self.ws_repo.create_in_space(
+                    &active_space,
                     &CreateWorkspaceInput {
                         name: unique_name,
                         cwd: desired_cwd.clone(),
@@ -179,7 +184,7 @@ impl ImporterService {
                     &default_cwd,
                 )?;
                 self.events.emit(DomainEvent::WorkspacesChanged {
-                    workspaces: self.ws_repo.list_active_space()?,
+                    workspaces: self.ws_repo.list_in_space(&created.space_id)?,
                 });
                 created
             }
@@ -315,7 +320,7 @@ impl ImporterService {
 
         let fresh = self.room_repo.get(&room.id)?.unwrap_or(room);
         self.events.emit(DomainEvent::RoomsChanged {
-            rooms: self.room_repo.list_active_space()?,
+            rooms: self.room_repo.list_in_space(&fresh.space_id)?,
         });
         Ok(fresh)
     }

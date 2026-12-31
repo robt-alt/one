@@ -52,6 +52,7 @@ fn long_work_conclusion_auto_archives_to_room_doc_and_keeps_chat_digest_concise(
             default_cwd: String::new(),
             enabled_skills: Vec::new(),
             node_id: String::new(),
+            max_parallel_tasks: None,
         })
         .unwrap();
 

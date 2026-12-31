@@ -107,7 +107,7 @@ impl WorkRepo {
         if !explicit.is_empty() {
             return explicit.to_string();
         }
-        self.db.active_space_id()
+        DEFAULT_SPACE_ID.to_string()
     }
 
     /// Atomically persist a WorkOrder with all of its serial Stages and parallel Units.
@@ -345,11 +345,6 @@ impl WorkRepo {
             }
         }
         Ok(orders)
-    }
-
-    pub fn list_orders_active_space(&self) -> AppResult<Vec<WorkOrder>> {
-        let active_space = self.db.active_space_id();
-        self.list_orders_in_space(&active_space)
     }
 
     pub fn get_order(&self, order_id: &str) -> AppResult<Option<WorkOrder>> {
@@ -1115,27 +1110,64 @@ impl WorkRepo {
         Ok(n > 0)
     }
 
-    /// Return all unit IDs belonging to active (non-terminal) work orders so maintenance cleanup
-    /// never touches a live worktree or file-asset sandbox.
-    pub fn active_unit_ids(&self) -> HashSet<String> {
+    /// Return all unit IDs whose sandboxes MUST be protected from maintenance cleanup (`N-P1-07` / `A265`):
+    /// 1. Every unit belonging to any non-terminal WorkOrder (`status NOT IN ('delivered', 'cancelled')`),
+    ///    **regardless of whether its source room was dissolved** (`dissolved_at` MUST NOT drop protection!).
+    /// 2. Every unit linked via `work_node_bindings` to an active `execution_attempts` row
+    ///    (`phase IN ('claimed', 'started', 'waiting', 'unknown')`).
+    /// 3. Every unit referenced directly (`target_id = wu.id`) or via its order/run (`owner_id` /
+    ///    `target_id`) by any unresolved `execution_operations` row
+    ///    (`status IN ('pending', 'sent', 'unknown', 'retry')`).
+    ///
+    /// Fails closed by returning `Err` on any SQL/row error so maintenance cleanup aborts instead
+    /// of treating a partial/empty set as safe to delete.
+    pub fn active_unit_ids_checked(&self) -> AppResult<HashSet<String>> {
         let conn = self.db.lock();
         let mut set = HashSet::new();
-        if let Ok(mut stmt) = conn.prepare(
+        for sql in [
             r#"
             SELECT wu.id FROM work_units wu
             JOIN work_orders wo ON wo.id = wu.order_id
-            LEFT JOIN rooms r ON r.id = wo.source_room_id
             WHERE wo.status NOT IN ('delivered', 'cancelled')
-              AND (r.id IS NULL OR r.dissolved_at IS NULL)
             "#,
-        ) {
-            if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
-                for id in rows.flatten() {
-                    set.insert(id);
-                }
+            r#"
+            SELECT DISTINCT wnb.unit_id
+            FROM work_node_bindings wnb
+            JOIN execution_attempts ea
+              ON ea.run_id = wnb.run_id
+             AND ea.node_id = wnb.node_id
+            WHERE wnb.unit_id IS NOT NULL
+              AND wnb.unit_id != ''
+              AND ea.phase IN ('claimed', 'started', 'waiting', 'unknown')
+            "#,
+            r#"
+            SELECT DISTINCT wu.id
+            FROM work_units wu
+            JOIN execution_operations eo
+              ON (eo.target_id = wu.id OR eo.target_id = wu.order_id OR eo.owner_id = wu.order_id)
+            WHERE eo.status IN ('pending', 'sent', 'unknown', 'retry')
+            "#,
+            r#"
+            SELECT DISTINCT wu.id
+            FROM work_units wu
+            JOIN work_node_bindings wnb ON wnb.order_id = wu.order_id
+            JOIN execution_operations eo
+              ON (eo.owner_id = wnb.run_id OR eo.target_id = wnb.run_id)
+            WHERE eo.status IN ('pending', 'sent', 'unknown', 'retry')
+            "#,
+        ] {
+            let mut stmt = conn.prepare(sql)?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            for row in rows {
+                set.insert(row?);
             }
         }
-        set
+        Ok(set)
+    }
+
+    /// Backwards-compatible wrapper around [`active_unit_ids_checked`].
+    pub fn active_unit_ids(&self) -> HashSet<String> {
+        self.active_unit_ids_checked().unwrap_or_default()
     }
 
     /// Return all `source_msg_id` values already launched as non-cancelled WorkOrders in `room_id`.

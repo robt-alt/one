@@ -107,7 +107,17 @@ impl ProfileToolGroup {
         if let Ok(agents) = agent_repo.list() {
             self.events.emit(DomainEvent::AgentsChanged { agents });
         }
-        if let Ok(rooms) = room_repo.list_active_space() {
+        let target_space = if !scope.space_id.trim().is_empty() {
+            scope.space_id.clone()
+        } else {
+            room_repo
+                .get(&scope.room_id)
+                .ok()
+                .flatten()
+                .map(|r| r.space_id)
+                .unwrap_or_else(|| self.db.active_space_id())
+        };
+        if let Ok(rooms) = room_repo.list_in_space(&target_space) {
             self.events.emit(DomainEvent::RoomsChanged { rooms });
         }
 
@@ -188,8 +198,8 @@ impl PlatformToolGroup for ProfileToolGroup {
         let mut tools = Vec::new();
         if scope.allow_profile {
             tools.push(McpToolSpec {
-                name: "update_my_profile",
-                description: "Update your OWN profile appearance or persona in One (display name, avatar emoji, avatar hex color, or personality style) when asked by the user. Strictly scoped to yourself.",
+                name: "update_my_profile".into(),
+                description: "Update your OWN profile appearance or persona in One (display name, avatar emoji, avatar hex color, or personality style) when asked by the user. Strictly scoped to yourself.".into(),
                 input_schema: json!({
                     "type": "object",
                     "properties": {
@@ -216,8 +226,8 @@ impl PlatformToolGroup for ProfileToolGroup {
         }
         if scope.allow_room_nickname && scope.is_group_chat {
             tools.push(McpToolSpec {
-                name: "update_my_room_nickname",
-                description: "Set or clear your OWN display nickname strictly inside the current group chat (pass empty string to restore default name). Mentioning the new nickname will wake you immediately.",
+                name: "update_my_room_nickname".into(),
+                description: "Set or clear your OWN display nickname strictly inside the current group chat (pass empty string to restore default name). Mentioning the new nickname will wake you immediately.".into(),
                 input_schema: json!({
                     "type": "object",
                     "properties": {

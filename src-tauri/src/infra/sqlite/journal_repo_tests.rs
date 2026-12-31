@@ -132,6 +132,7 @@ fn pending_past_week_rollups_skips_current_week_and_solo_past_week() {
             sandbox_mode: "readonly".to_string(),
             enabled_skills: vec![],
             node_id: String::new(),
+            max_parallel_tasks: None,
         })
         .unwrap();
     let room = room_repo

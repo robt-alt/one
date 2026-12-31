@@ -13,6 +13,10 @@ import { AgentAvatar } from "@/shared/ui/Avatar";
 import { FileTextIcon, SearchIcon } from "@/shared/ui/Icons";
 import { Select } from "@/shared/ui/Select";
 import { formatTimestamp } from "@/shared/utils/formatters";
+import {
+  isAwaitingStageGateAction,
+  isReadyToDeliverWorkOrder,
+} from "@/shared/utils/workOrder";
 
 interface TaskKanbanBoardProps {
   projection: TaskProjectionSummary;
@@ -205,10 +209,10 @@ export const TaskKanbanBoard: React.FC<TaskKanbanBoardProps> = ({
         </span>
       );
     }
-    if (card.order.status === "ready_to_deliver") {
+    if (isReadyToDeliverWorkOrder(card.order)) {
       return <span className="tk-status-tag is-ready">{t("work:board.badgeReady")}</span>;
     }
-    if (card.order.status === "awaiting_stage_gate") {
+    if (isAwaitingStageGateAction(card.order)) {
       return <span className="tk-status-tag is-attention">{t("work:board.badgeNeedsMe")}</span>;
     }
     if (card.order.status === "pending_approval" || card.order.status === "paused") {

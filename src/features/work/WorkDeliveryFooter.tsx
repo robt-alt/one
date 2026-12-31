@@ -4,6 +4,7 @@ import { WorkAssignReviewPanel } from "@/features/work/WorkAssignReviewPanel";
 import { useImeInput } from "@/shared/hooks/useImeInput";
 import type { Agent, Room, WorkOrder } from "@/shared/types/domain";
 import { Select } from "@/shared/ui/Select";
+import { canReworkWorkOrder } from "@/shared/utils/workOrder";
 
 interface WorkDeliveryFooterProps {
   order: WorkOrder;
@@ -281,12 +282,7 @@ export const WorkDeliveryFooter: React.FC<WorkDeliveryFooterProps> = ({
                   {t("work:detail.deleteOrderBtn")}
                 </button>
               )}
-              {(order.status === "ready_to_deliver" ||
-                order.status === "paused" ||
-                order.status === "awaiting_stage_gate" ||
-                order.status === "awaiting_review" ||
-                order.status === "awaiting_rework" ||
-                order.status === "failed") && (
+              {canReworkWorkOrder(order) && (
                 <button
                   type="button"
                   className="btn btn-sm"

@@ -120,6 +120,7 @@ fn explicit_handoff_fast_path_blocks_shadowed_non_leads_in_main_group_only() {
                 enabled_skills: vec![],
                 node_id: String::new(),
                 ephemeral_order_id: String::new(),
+                max_parallel_tasks: None,
                 created_at: 0.0,
                 updated_at: 0.0,
             },

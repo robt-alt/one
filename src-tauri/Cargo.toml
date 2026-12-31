@@ -31,6 +31,7 @@ tauri-plugin-updater = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "process", "sync", "time", "macros", "io-util", "fs", "net", "signal"] }
+tokio-util = { version = "0.7.20", features = ["rt"] }
 bytes = "1"
 http = "1"
 httparse = "1"
@@ -56,3 +57,18 @@ futures-util = "0.3"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 flate2 = "1"
 tar = "0.4"
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.32.0", features = ["signal", "process", "socket", "user"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+    "Win32_System_Pipes",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+] }

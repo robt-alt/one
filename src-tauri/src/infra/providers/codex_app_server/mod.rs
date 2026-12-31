@@ -6,11 +6,9 @@ use std::any::Any;
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
-use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, Command};
 
 use crate::domain::provider::ProviderTurnResult;
 use crate::domain::runtime_interaction::{
@@ -18,7 +16,10 @@ use crate::domain::runtime_interaction::{
     RuntimeInteractionKind, RuntimeInteractionRequest, RuntimeInteractionResponse,
     RuntimePermissionMode,
 };
+use crate::execution::wire::Mode;
 use crate::infra::mcp::PlatformMcpMount;
+use crate::infra::process::{ManagedChild, ManagedStdin, ProcessStdio, ProcessTreeSpec};
+use crate::infra::providers::adapter::TurnControl;
 use crate::infra::providers::cli_locator::{build_augmented_path, is_windows_cmd_shim};
 use crate::infra::providers::runtime_pool::{
     compute_fingerprint, PersistentRuntimePool, PooledRuntime, RuntimeSlotMeta, StderrRing,
@@ -28,6 +29,7 @@ use crate::infra::providers::stdio_rpc::{
     StdioReadErr,
 };
 use crate::infra::providers::{StreamCallback, StreamProgress};
+use crate::sessions::OpenedSession;
 use crate::shared::text::take_chars;
 
 pub use buffer::{AppServerDelta, CodexAppServerBuffer};
@@ -105,8 +107,8 @@ fn compute_codex_fingerprint(cfg: &CodexAppServerTurnConfig<'_>, args: &[String]
 struct CodexPersistentRuntime {
     fingerprint: String,
     thread_id: String,
-    child: Child,
-    stdin: ChildStdin,
+    child: ManagedChild,
+    stdin: ManagedStdin,
     stream: BufferedLineStream,
     stderr: StderrRing,
     next_rpc_id: u64,
@@ -191,13 +193,13 @@ async fn teardown_codex_runtime(
     drop(rt.stdin);
 
     let exit_code = if force_kill {
-        let _ = rt.child.kill().await;
+        let _ = rt.child.terminate_tree(Duration::from_millis(150)).await;
         None
     } else {
         match tokio::time::timeout(wait_budget, rt.child.wait()).await {
             Ok(Ok(st)) => st.code(),
             _ => {
-                let _ = rt.child.kill().await;
+                let _ = rt.child.terminate_tree(Duration::from_millis(250)).await;
                 None
             }
         }
@@ -306,7 +308,7 @@ async fn process_incoming_line(
     trimmed: &str,
     stream: &mut BufferedLineStream,
     raw_stdout: &mut String,
-    stdin: &mut ChildStdin,
+    stdin: &mut ManagedStdin,
     sandbox_mode: &str,
     platform_mcp: Option<&PlatformMcpMount>,
     interaction_handler: Option<&Arc<dyn RuntimeInteractionHandler>>,
@@ -431,7 +433,7 @@ async fn process_incoming_line(
 async fn wait_for_rpc_response(
     stream: &mut BufferedLineStream,
     budget: &mut ActiveTimeoutBudget,
-    stdin: &mut ChildStdin,
+    stdin: &mut ManagedStdin,
     expected_id: u64,
     sandbox_mode: &str,
     platform_mcp: Option<&PlatformMcpMount>,
@@ -475,13 +477,28 @@ fn is_active_writer_conflict(err: &str) -> bool {
 /// real-time token-by-token text deltas, live reasoning summaries, structured `ExecutionStep`
 /// updates, and persistent subprocess pooling across consecutive chat turns.
 pub async fn run_codex_app_server_turn(cfg: CodexAppServerTurnConfig<'_>) -> ProviderTurnResult {
-    let (first_res, warm_pipe_failed) = run_codex_app_server_turn_once(&cfg, true).await;
-    if warm_pipe_failed {
+    run_codex_app_server_turn_controlled(cfg, false, None).await
+}
+
+/// Controlled Codex App-Server execution enforcing P0-8 strict session verification,
+/// single-use `SendPermit` gating, cooperative `CancellationToken`, and zero post-`turn/start`
+/// blind cold retries.
+pub async fn run_codex_app_server_turn_controlled(
+    cfg: CodexAppServerTurnConfig<'_>,
+    strict_session_mode: bool,
+    control: Option<&TurnControl>,
+) -> ProviderTurnResult {
+    let effective_strict =
+        strict_session_mode || control.is_some_and(|c| c.strict_session_mode);
+    let (first_res, warm_pipe_failed) =
+        run_codex_app_server_turn_once(&cfg, true, effective_strict, control).await;
+    if warm_pipe_failed && !effective_strict && !first_res.outcome_unknown {
         tracing::warn!(
             "[codex_app_server] warm pooled runtime failed on slot={:?}; cold-retrying once",
             cfg.persistent_slot_key
         );
-        let (retry_res, _) = run_codex_app_server_turn_once(&cfg, false).await;
+        let (retry_res, _) =
+            run_codex_app_server_turn_once(&cfg, false, effective_strict, control).await;
         return retry_res;
     }
     first_res
@@ -490,6 +507,8 @@ pub async fn run_codex_app_server_turn(cfg: CodexAppServerTurnConfig<'_>) -> Pro
 async fn run_codex_app_server_turn_once(
     cfg: &CodexAppServerTurnConfig<'_>,
     allow_warm: bool,
+    strict_session_mode: bool,
+    control: Option<&TurnControl>,
 ) -> (ProviderTurnResult, bool) {
     let cwd_str = cfg.cwd.to_string_lossy().into_owned();
     let mut args: Vec<String> = vec![
@@ -523,9 +542,23 @@ async fn run_codex_app_server_turn_once(
     let sandbox_str = thread_sandbox_mode(perm_mode);
     let (approval_policy_str, approvals_reviewer_opt) =
         codex_approval_policy(perm_mode, cfg.interaction_handler.is_some());
-    let mut budget = ActiveTimeoutBudget::new(cfg.timeout_secs);
+    let mut budget =
+        ActiveTimeoutBudget::with_cancel(cfg.timeout_secs, control.map(|c| c.cancel.clone()));
     let mut raw_stdout = String::new();
     let mut buf = CodexAppServerBuffer::new(cfg.session_id);
+
+    if control.is_some_and(TurnControl::is_cancelled) {
+        return (
+            ProviderTurnResult::coded_error(
+                cfg.session_id,
+                130,
+                "provider.cancelled",
+                json!({ "provider": "codex" }),
+                "Codex turn cancelled before launch",
+            ),
+            false,
+        );
+    }
 
     let warm_rt = if allow_warm {
         pool_slot.and_then(|(pool, slot)| {
@@ -540,31 +573,24 @@ async fn run_codex_app_server_turn_once(
         buf.thread_id = warm.thread_id.clone();
         (*warm, true)
     } else {
-        let mut cmd = if is_windows_cmd_shim(cfg.exe) {
-            let mut c = Command::new("cmd.exe");
-            c.arg("/C").arg(cfg.exe);
-            c
+        let mut spec = if is_windows_cmd_shim(cfg.exe) {
+            let mut s = ProcessTreeSpec::new("cmd.exe");
+            s.args.push("/C".to_string());
+            s.args.push(cfg.exe.to_string_lossy().into_owned());
+            s
         } else {
-            Command::new(cfg.exe)
+            ProcessTreeSpec::new(cfg.exe)
         };
-        cmd.args(&args)
-            .current_dir(cfg.cwd)
+        spec = spec
+            .args(args)
+            .cwd(cfg.cwd)
             .env("PATH", build_augmented_path())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
+            .envs(cfg.extra_env.iter().cloned())
+            .stdin(ProcessStdio::Piped)
+            .stdout(ProcessStdio::Piped)
+            .stderr(ProcessStdio::Piped);
 
-        for (k, v) in cfg.extra_env {
-            cmd.env(k, v);
-        }
-
-        #[cfg(target_os = "windows")]
-        {
-            cmd.creation_flags(0x08000000);
-        }
-
-        let mut child = match cmd.spawn() {
+        let mut child = match ManagedChild::spawn(spec) {
             Ok(c) => c,
             Err(err) => {
                 return (
@@ -579,8 +605,8 @@ async fn run_codex_app_server_turn_once(
             }
         };
 
-        let Some(stdin) = child.stdin.take() else {
-            let _ = child.kill().await;
+        let Some(stdin) = child.take_stdin() else {
+            let _ = child.terminate_tree(Duration::from_millis(150)).await;
             return (
                 ProviderTurnResult {
                     session_id: cfg.session_id.to_string(),
@@ -591,8 +617,8 @@ async fn run_codex_app_server_turn_once(
                 false,
             );
         };
-        let Some(stdout) = child.stdout.take() else {
-            let _ = child.kill().await;
+        let Some(stdout) = child.take_stdout() else {
+            let _ = child.terminate_tree(Duration::from_millis(150)).await;
             return (
                 ProviderTurnResult {
                     session_id: cfg.session_id.to_string(),
@@ -603,7 +629,7 @@ async fn run_codex_app_server_turn_once(
                 false,
             );
         };
-        let stderr = match child.stderr.take() {
+        let stderr = match child.take_stderr() {
             Some(pipe) => StderrRing::spawn(pipe),
             None => StderrRing::default(),
         };
@@ -707,7 +733,9 @@ async fn run_codex_app_server_turn_once(
             {
                 Ok(res) => res,
                 Err(StdioReadErr::Io(err))
-                    if thread_method == "thread/resume" && is_active_writer_conflict(&err) =>
+                    if !strict_session_mode
+                        && thread_method == "thread/resume"
+                        && is_active_writer_conflict(&err) =>
                 {
                     tokio::time::sleep(Duration::from_millis(450)).await;
                     let retry_req = json!({
@@ -770,7 +798,8 @@ async fn run_codex_app_server_turn_once(
                     }
                 }
                 Err(StdioReadErr::Io(err))
-                    if !rt.stream.eof
+                    if !strict_session_mode
+                        && !rt.stream.eof
                         && (thread_method == "thread/fork"
                             || (thread_method == "thread/resume"
                                 && (err.to_ascii_lowercase().contains("not found")
@@ -826,6 +855,21 @@ async fn run_codex_app_server_turn_once(
                     "Codex app-server did not return a thread.id".to_string(),
                 ));
             }
+            if strict_session_mode {
+                if !cfg.session_id.trim().is_empty() && buf.thread_id != cfg.session_id.trim() {
+                    return Err(StdioReadErr::Io(format!(
+                        "Codex thread/resume returned mismatched thread_id `{}` (expected `{}`)",
+                        buf.thread_id,
+                        cfg.session_id.trim()
+                    )));
+                }
+                if is_fork && buf.thread_id == cfg.fork_from_session_id.trim() {
+                    return Err(StdioReadErr::Io(format!(
+                        "Codex thread/fork returned source thread_id `{}`; refusing to overwrite source session",
+                        buf.thread_id
+                    )));
+                }
+            }
             Ok::<(), StdioReadErr>(())
         }
         .await;
@@ -839,6 +883,23 @@ async fn run_codex_app_server_turn_once(
                 cfg.session_id.to_string()
             };
             return match err {
+                StdioReadErr::Cancelled => (
+                    ProviderTurnResult {
+                        text: buf.best_text(),
+                        thinking: buf.thinking_text.trim().to_string(),
+                        session_id: final_sid,
+                        raw_stdout,
+                        raw_stderr,
+                        returncode: 130,
+                        error: "CLI `codex` cancelled during handshake".to_string(),
+                        error_code: "provider.cancelled".to_string(),
+                        error_params: json!({ "provider": "codex" }),
+                        denied_actions: buf.denied_actions,
+                        activity_steps: buf.steps,
+                        ..Default::default()
+                    },
+                    false,
+                ),
                 StdioReadErr::TimedOut => (
                     ProviderTurnResult {
                         text: buf.best_text(),
@@ -852,7 +913,7 @@ async fn run_codex_app_server_turn_once(
                         error_params: json!({ "provider": "codex", "seconds": cfg.timeout_secs }),
                         denied_actions: buf.denied_actions,
                         activity_steps: buf.steps,
-                        usage: None,
+                        ..Default::default()
                     },
                     false,
                 ),
@@ -865,6 +926,11 @@ async fn run_codex_app_server_turn_once(
                         raw_stderr,
                         returncode: 1,
                         error: err_msg,
+                        error_code: if strict_session_mode {
+                            "provider.session_unavailable".to_string()
+                        } else {
+                            String::new()
+                        },
                         denied_actions: buf.denied_actions,
                         activity_steps: buf.steps,
                         ..Default::default()
@@ -877,7 +943,37 @@ async fn run_codex_app_server_turn_once(
         (rt, false)
     };
 
+    // P0-8: Verify opened thread identity, cancellation, and consume single-use SendPermit BEFORE `turn/start`.
+    if let Some(ctrl) = control {
+        let observed_mode = if !cfg.session_id.trim().is_empty() {
+            Mode::Resume
+        } else if !cfg.fork_from_session_id.trim().is_empty() {
+            Mode::Fork
+        } else {
+            Mode::Fresh
+        };
+        let opened = OpenedSession {
+            observed_mode,
+            provider_scope: "codex".to_string(),
+            native_id: (!buf.thread_id.is_empty()).then(|| buf.thread_id.clone()),
+            source_native_id: (!cfg.fork_from_session_id.trim().is_empty())
+                .then(|| cfg.fork_from_session_id.trim().to_string()),
+            handshake_ref: format!(
+                "codex:{}:{}",
+                if was_warm { "warm" } else { "cold" },
+                buf.thread_id
+            ),
+            process: Some(rt.child.process_identity()),
+            remote_job_id: None,
+        };
+        if let Err(abort) = ctrl.authorize_prompt_send(opened) {
+            let _ = teardown_codex_runtime(rt, !was_warm, true, Duration::from_millis(250)).await;
+            return (abort.into_turn_result(&buf.thread_id), false);
+        }
+    }
+
     // 3. Start turn with text + optional local images and stream until `turn/completed`
+    let mut prompt_written = false;
     let outcome = async {
         let mut input_items: Vec<Value> = vec![json!({
             "type": "text",
@@ -917,10 +1013,11 @@ async fn run_codex_app_server_turn_once(
             "method": "turn/start",
             "params": Value::Object(turn_params)
         });
+        prompt_written = true;
         write_json_line(&mut rt.stdin, &turn_req)
             .await
             .map_err(StdioReadErr::Io)?;
-        let _ = wait_for_rpc_response(
+        let turn_start_res = wait_for_rpc_response(
             &mut rt.stream,
             &mut budget,
             &mut rt.stdin,
@@ -934,6 +1031,16 @@ async fn run_codex_app_server_turn_once(
             &cfg.on_stream,
         )
         .await?;
+        if let Some(tid) = turn_start_res
+            .get("turn")
+            .and_then(|t| t.get("id"))
+            .or_else(|| turn_start_res.get("turnId"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            buf.native_turn_id = tid.to_string();
+        }
 
         // Persist the live thread ID immediately once `turn/start` is acknowledged so an
         // interruption on Turn 1 can still resume the exact Codex thread.
@@ -981,6 +1088,39 @@ async fn run_codex_app_server_turn_once(
     let thinking = buf.thinking_text.trim().to_string();
 
     match outcome {
+        Err(StdioReadErr::Cancelled) => {
+            if !buf.native_turn_id.is_empty() && !buf.thread_id.is_empty() {
+                let int_id = rt.alloc_rpc_id();
+                let int_req = json!({
+                    "jsonrpc": "2.0",
+                    "id": int_id,
+                    "method": "turn/interrupt",
+                    "params": { "threadId": buf.thread_id, "turnId": buf.native_turn_id }
+                });
+                let _ = write_json_line(&mut rt.stdin, &int_req).await;
+            }
+            let (_, raw_stderr) =
+                teardown_codex_runtime(rt, false, true, Duration::from_millis(300)).await;
+            (
+                ProviderTurnResult {
+                    text,
+                    thinking,
+                    session_id: final_sid,
+                    raw_stdout,
+                    raw_stderr,
+                    returncode: 130,
+                    error: "CLI `codex` turn cancelled".to_string(),
+                    error_code: "provider.cancelled".to_string(),
+                    error_params: json!({ "provider": "codex" }),
+                    denied_actions: buf.denied_actions,
+                    activity_steps: buf.steps,
+                    usage: buf.usage,
+                    outcome_unknown: prompt_written,
+                    native_turn_id: buf.native_turn_id,
+                },
+                false,
+            )
+        }
         Err(StdioReadErr::TimedOut) => {
             let (_, raw_stderr) =
                 teardown_codex_runtime(rt, false, true, Duration::from_millis(500)).await;
@@ -998,6 +1138,8 @@ async fn run_codex_app_server_turn_once(
                     denied_actions: buf.denied_actions,
                     activity_steps: buf.steps,
                     usage: buf.usage,
+                    outcome_unknown: prompt_written,
+                    native_turn_id: buf.native_turn_id,
                 },
                 false,
             )
@@ -1005,7 +1147,9 @@ async fn run_codex_app_server_turn_once(
         Err(StdioReadErr::Io(err_msg)) => {
             let (_, raw_stderr) =
                 teardown_codex_runtime(rt, false, true, Duration::from_millis(500)).await;
-            let retry_warm = was_warm && text.is_empty();
+            // P0-8: Once `turn/start` has been written in strict mode, NEVER blind cold-retry;
+            // report `outcome_unknown = true` preserving `session_id` and `native_turn_id`.
+            let retry_warm = !strict_session_mode && was_warm && text.is_empty();
             (
                 ProviderTurnResult {
                     text,
@@ -1015,8 +1159,15 @@ async fn run_codex_app_server_turn_once(
                     raw_stderr,
                     returncode: 1,
                     error: err_msg,
+                    error_code: if prompt_written && strict_session_mode {
+                        "provider.outcome_unknown".to_string()
+                    } else {
+                        String::new()
+                    },
                     denied_actions: buf.denied_actions,
                     activity_steps: buf.steps,
+                    outcome_unknown: prompt_written && strict_session_mode,
+                    native_turn_id: buf.native_turn_id,
                     ..Default::default()
                 },
                 retry_warm,
@@ -1044,6 +1195,7 @@ async fn run_codex_app_server_turn_once(
                         error: err,
                         denied_actions: buf.denied_actions,
                         activity_steps: buf.steps,
+                        native_turn_id: buf.native_turn_id,
                         ..Default::default()
                     },
                     false,
@@ -1054,7 +1206,8 @@ async fn run_codex_app_server_turn_once(
                 let (exit_code_opt, raw_stderr) =
                     teardown_codex_runtime(rt, true, false, Duration::from_millis(2000)).await;
                 let exit_code = exit_code_opt.unwrap_or(0);
-                let retry_warm = was_warm && !buf.turn_completed;
+                let retry_warm = !strict_session_mode && was_warm && !buf.turn_completed;
+                let unknown = prompt_written && !buf.turn_completed && strict_session_mode;
                 let err = if !buf.turn_error.is_empty() {
                     buf.turn_error
                 } else if exit_code != 0 && !raw_stderr.trim().is_empty() {
@@ -1071,8 +1224,15 @@ async fn run_codex_app_server_turn_once(
                         raw_stderr,
                         returncode: if exit_code != 0 { exit_code } else { 1 },
                         error: err,
+                        error_code: if unknown {
+                            "provider.outcome_unknown".to_string()
+                        } else {
+                            String::new()
+                        },
                         denied_actions: buf.denied_actions,
                         activity_steps: buf.steps,
+                        outcome_unknown: unknown,
+                        native_turn_id: buf.native_turn_id,
                         ..Default::default()
                     },
                     retry_warm,

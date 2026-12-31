@@ -49,5 +49,8 @@ export async function dispatchDomainEvent(
     case "cloud_auth_changed":
       await handlePlatformDomainEvent(payload, set, get);
       return;
+
+    case "resync_required":
+      return;
   }
 }

@@ -46,7 +46,17 @@ export async function handlePlatformDomainEvent(
       break;
     }
     case "workspaces_changed": {
-      set({ workspaces: payload.data.workspaces });
+      const workspaces = payload.data.workspaces;
+      const activeSpaceId = get().activeSpaceId;
+      if (
+        workspaces.length > 0 &&
+        activeSpaceId &&
+        workspaces.every((w) => w.space_id && w.space_id !== activeSpaceId)
+      ) {
+        void get().refreshSpaceSummaries();
+        break;
+      }
+      set({ workspaces });
       void get().refreshSpaceSummaries();
       break;
     }

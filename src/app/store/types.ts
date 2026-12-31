@@ -594,6 +594,9 @@ export const INITIAL_SETTINGS: AppSettings = {
   default_user_nickname: "",
   work_autonomy_policy: "gate_start_and_deliver",
   auto_distill_experience_mode: "off",
+  max_active_sessions: 10,
+  default_agent_task_limit: 3,
+  interruption_recovery_mode: "smart_auto",
   acp_agents: [],
   provider_configs: {},
 };

@@ -15,7 +15,8 @@ use tokio_rustls::TlsConnector;
 
 use crate::application::AppServices;
 use crate::domain::provider::ProviderTurnResult;
-use crate::infra::providers::process_runner::run_provider_turn;
+use crate::infra::providers::adapter::TurnControl;
+use crate::infra::providers::process_runner::run_provider_turn_controlled;
 use crate::infra::providers::registry::list_providers_with_context;
 use crate::infra::providers::{LocalProviderContext, StreamCallback};
 use crate::infra::remote::auth::resolve_node_identity;
@@ -500,7 +501,11 @@ async fn execute_turn_locally_on_edge(
         )),
     };
 
-    run_provider_turn(
+    let edge_ctrl = TurnControl::standalone(
+        format!("edge_turn_{}_{}", payload.room.id, payload.agent.id),
+        payload.room.space_id.clone(),
+    );
+    run_provider_turn_controlled(
         &payload.provider,
         &payload.agent,
         &payload.room,
@@ -511,6 +516,7 @@ async fn execute_turn_locally_on_edge(
         payload.timeout_secs,
         Some(&local_ctx),
         Some(on_stream),
+        &edge_ctrl,
     )
     .await
 }

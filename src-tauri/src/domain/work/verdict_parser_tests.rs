@@ -28,6 +28,7 @@ fn parses_blocked_upstream_from_tag_and_json_and_prioritizes_over_approval() {
             ParsedReviewVerdict {
                 verdict: Some("approved".to_string()),
                 target_unit_ids: vec![],
+                raw_target_ids: vec![],
                 blocker_role: String::new(),
                 summary: "Static code looks fine".to_string(),
             },

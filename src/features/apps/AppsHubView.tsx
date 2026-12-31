@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type React from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/app/store";
@@ -11,7 +11,7 @@ import {
   resolveSkillGlyph,
 } from "@/features/apps/catalog";
 import { ipc } from "@/shared/api/ipcClient";
-import type { Skill } from "@/shared/types/domain";
+import type { InstalledPluginView, Skill } from "@/shared/types/domain";
 import { AppBrandIcon } from "@/shared/ui/AppBrandIcon";
 import { SearchIcon, ShieldCheckIcon } from "@/shared/ui/Icons";
 
@@ -27,6 +27,7 @@ export const AppsHubView: React.FC = () => {
   const { t } = useTranslation(["apps", "common"]);
   const skills = useAppStore((s) => s.skills);
   const agents = useAppStore((s) => s.agents);
+  const activeSpaceId = useAppStore((s) => s.activeSpaceId);
   const mode = useAppStore((s) => s.appsMode);
   const setMode = useAppStore((s) => s.setAppsMode);
   const sidebarPinned = useAppStore((s) => s.sidebarPinned);
@@ -36,9 +37,108 @@ export const AppsHubView: React.FC = () => {
   const [activeTab, setActiveTab] = useState<InstalledFilterTab>("all");
   const [query, setQuery] = useState("");
   const [busySkillId, setBusySkillId] = useState<string | null>(null);
+  const [installedPlugins, setInstalledPlugins] = useState<InstalledPluginView[]>([]);
+  const [busyPluginId, setBusyPluginId] = useState<string | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
+  const [importPluginId, setImportPluginId] = useState("");
+  const [importName, setImportName] = useState("");
+  const [importCommand, setImportCommand] = useState("");
+  const [importArgs, setImportArgs] = useState("");
+  const [importDesc, setImportDesc] = useState("");
+  const [importProbe, setImportProbe] = useState(true);
+  const [importing, setImporting] = useState(false);
   const isSidebarPinned = sidebarPinned;
 
-  const totalInstalled = BUILTIN_INSTALLED_PLUGINS.length + skills.length;
+  const refreshPlugins = useCallback(async () => {
+    try {
+      const list = await ipc.listPlugins(activeSpaceId);
+      setInstalledPlugins(Array.isArray(list) ? list : []);
+    } catch {
+      // Standalone web preview without Tauri/Daemon backend
+    }
+  }, [activeSpaceId]);
+
+  useEffect(() => {
+    void refreshPlugins();
+  }, [refreshPlugins]);
+
+  const totalPluginCount = BUILTIN_INSTALLED_PLUGINS.length + installedPlugins.length;
+  const totalInstalled = totalPluginCount + skills.length;
+
+  const handleToggleInstalledPlugin = async (plugin: InstalledPluginView, next: boolean) => {
+    if (busyPluginId) return;
+    setBusyPluginId(plugin.plugin_id);
+    try {
+      const updated = await ipc.setSpacePluginEnabled(plugin.plugin_id, next, {
+        spaceId: activeSpaceId,
+      });
+      setInstalledPlugins((prev) =>
+        prev.map((item) => (item.plugin_id === updated.plugin_id ? updated : item))
+      );
+    } catch (e) {
+      toast((e as Error).message);
+    } finally {
+      setBusyPluginId(null);
+    }
+  };
+
+  const handleUninstallPlugin = (plugin: InstalledPluginView) => {
+    openModal({
+      type: "confirm",
+      title: t("common:actions.delete"),
+      message: `${plugin.name} (${plugin.plugin_id})`,
+      danger: true,
+      confirmLabel: t("common:actions.delete"),
+      onConfirm: async () => {
+        try {
+          await ipc.uninstallPlugin(plugin.plugin_id);
+          setInstalledPlugins((prev) =>
+            prev.filter((item) => item.plugin_id !== plugin.plugin_id)
+          );
+        } catch (e) {
+          toast((e as Error).message);
+        }
+      },
+    });
+  };
+
+  const handleImportLocalMcp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!importPluginId.trim() || !importName.trim() || !importCommand.trim() || importing) {
+      return;
+    }
+    setImporting(true);
+    try {
+      const args = importArgs
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean);
+      const installed = await ipc.importLocalMcpPlugin({
+        space_id: activeSpaceId,
+        plugin_id: importPluginId.trim(),
+        name: importName.trim(),
+        description: importDesc.trim(),
+        command: importCommand.trim(),
+        args,
+        probe_tools: importProbe,
+      });
+      setInstalledPlugins((prev) => [
+        installed,
+        ...prev.filter((p) => p.plugin_id !== installed.plugin_id),
+      ]);
+      setImportOpen(false);
+      setImportPluginId("");
+      setImportName("");
+      setImportCommand("");
+      setImportArgs("");
+      setImportDesc("");
+      toast(`${installed.name} · ${installed.capabilities.length} 工具已接入`);
+    } catch (err) {
+      toast((err as Error).message);
+    } finally {
+      setImporting(false);
+    }
+  };
 
   const formatSkillAgents = (skill: Skill): string => {
     if (!skill.enabled) return t("apps:card.disabled");
@@ -100,6 +200,19 @@ export const AppsHubView: React.FC = () => {
     });
   }, [activeTab, query, t]);
 
+  const filteredCustomPlugins = useMemo(() => {
+    if (activeTab === "skills") return [];
+    const q = query.trim().toLowerCase();
+    return installedPlugins.filter((p) => {
+      if (!q) return true;
+      return (
+        p.name.toLowerCase().includes(q) ||
+        p.plugin_id.toLowerCase().includes(q) ||
+        p.description.toLowerCase().includes(q)
+      );
+    });
+  }, [activeTab, installedPlugins, query]);
+
   const filteredSkills = useMemo(() => {
     if (activeTab === "plugins") return [];
     const q = query.trim().toLowerCase();
@@ -113,7 +226,10 @@ export const AppsHubView: React.FC = () => {
     });
   }, [activeTab, query, skills]);
 
-  const hasCards = filteredPlugins.length > 0 || filteredSkills.length > 0;
+  const hasCards =
+    filteredPlugins.length > 0 ||
+    filteredCustomPlugins.length > 0 ||
+    filteredSkills.length > 0;
 
   return (
     <div className="apps-shell">
@@ -154,6 +270,9 @@ export const AppsHubView: React.FC = () => {
                 placeholder={t("apps:searchPlaceholder")}
               />
             </div>
+            <button type="button" className="btn" onClick={() => setImportOpen(true)}>
+              导入本地 MCP
+            </button>
             <button type="button" className="btn" onClick={() => setMode("marketplace")}>
               {t("apps:marketplaceBtn")}
             </button>
@@ -180,7 +299,7 @@ export const AppsHubView: React.FC = () => {
             className={`apps-tab-btn ${activeTab === "plugins" ? "active" : ""}`}
             onClick={() => setActiveTab("plugins")}
           >
-            {t("apps:tabs.plugins", { count: BUILTIN_INSTALLED_PLUGINS.length })}
+            {t("apps:tabs.plugins", { count: totalPluginCount })}
           </button>
           <button
             type="button"
@@ -213,6 +332,38 @@ export const AppsHubView: React.FC = () => {
                 />
               );
             })}
+
+            {filteredCustomPlugins.map((plugin) => (
+              <AppInstalledCard
+                key={plugin.plugin_id}
+                glyph="penpot"
+                name={plugin.name}
+                kindLabel={t("apps:badges.plugin")}
+                protoLabel={plugin.has_mcp_runtime ? t("apps:badges.mcp") : undefined}
+                description={
+                  plugin.description ||
+                  plugin.mcp_command ||
+                  `${plugin.plugin_id} v${plugin.version}`
+                }
+                enabled={plugin.enabled}
+                statusTone={plugin.enabled ? "ok" : "muted"}
+                footerText={
+                  plugin.enabled
+                    ? `当前空间已启用 · ${plugin.capabilities.length} 项能力`
+                    : `当前空间未启用 · ${plugin.capabilities.length} 项能力`
+                }
+                toggleDisabled={busyPluginId === plugin.plugin_id}
+                onToggle={(next) => void handleToggleInstalledPlugin(plugin, next)}
+                onManage={() =>
+                  toast(
+                    `${plugin.name} (${plugin.plugin_id}) · ${plugin.capabilities
+                      .map((c) => c.name)
+                      .join(", ") || "已连接"}`
+                  )
+                }
+                onDelete={() => handleUninstallPlugin(plugin)}
+              />
+            ))}
 
             {filteredSkills.map((skill) => (
               <AppInstalledCard
@@ -292,6 +443,100 @@ export const AppsHubView: React.FC = () => {
           <span>{t("apps:footnote")}</span>
         </footer>
       </div>
+
+      {importOpen && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setImportOpen(false)}
+        >
+          <form
+            className="modal-card"
+            style={{ maxWidth: 460, width: "92%" }}
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={(e) => void handleImportLocalMcp(e)}
+          >
+            <div className="modal-head">
+              <h3>导入本地 MCP 插件</h3>
+              <button
+                type="button"
+                className="btn-icon"
+                onClick={() => setImportOpen(false)}
+                aria-label={t("common:actions.close")}
+              >
+                ×
+              </button>
+            </div>
+            <div className="modal-body" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              <label className="form-field">
+                <span>插件 ID（全局唯一，如 local.fs_tools）</span>
+                <input
+                  type="text"
+                  required
+                  value={importPluginId}
+                  onChange={(e) => setImportPluginId(e.target.value)}
+                  placeholder="local.my_mcp"
+                />
+              </label>
+              <label className="form-field">
+                <span>插件名称</span>
+                <input
+                  type="text"
+                  required
+                  value={importName}
+                  onChange={(e) => setImportName(e.target.value)}
+                  placeholder="本地数据工具"
+                />
+              </label>
+              <label className="form-field">
+                <span>启动命令（stdio MCP）</span>
+                <input
+                  type="text"
+                  required
+                  value={importCommand}
+                  onChange={(e) => setImportCommand(e.target.value)}
+                  placeholder="npx / python3 / node"
+                />
+              </label>
+              <label className="form-field">
+                <span>启动参数（空格分隔，可选）</span>
+                <input
+                  type="text"
+                  value={importArgs}
+                  onChange={(e) => setImportArgs(e.target.value)}
+                  placeholder="-y @modelcontextprotocol/server-filesystem /path"
+                />
+              </label>
+              <label className="form-field">
+                <span>简介（可选）</span>
+                <input
+                  type="text"
+                  value={importDesc}
+                  onChange={(e) => setImportDesc(e.target.value)}
+                  placeholder="跨底座共享的本地 MCP 能力，按空间独立启用"
+                />
+              </label>
+              <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
+                <input
+                  type="checkbox"
+                  checked={importProbe}
+                  onChange={(e) => setImportProbe(e.target.checked)}
+                />
+                <span>导入时自动探测 MCP 工具列表（tools/list）</span>
+              </label>
+            </div>
+            <div className="modal-foot">
+              <button type="button" className="btn" onClick={() => setImportOpen(false)}>
+                {t("common:actions.cancel")}
+              </button>
+              <button type="submit" className="btn btn-primary" disabled={importing}>
+                {importing ? "导入中..." : "导入并在当前空间启用"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
       )}
     </div>

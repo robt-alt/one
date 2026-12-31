@@ -97,4 +97,5 @@ export type DomainEventPayload =
   | { event: "remote_tunnel_status"; data: { status: RemoteTunnelStatus } }
   | { event: "remote_nodes_changed"; data: { nodes: RemoteNodeInfo[] } }
   | { event: "remote_edge_status"; data: { status: RemoteEdgeWorkerStatus } }
-  | { event: "cloud_auth_changed"; data: { auth: CloudAuthState } };
+  | { event: "cloud_auth_changed"; data: { auth: CloudAuthState } }
+  | { event: "resync_required"; data: { space_id: string; reason: string } };

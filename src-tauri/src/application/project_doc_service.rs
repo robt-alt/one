@@ -17,6 +17,7 @@ use crate::shared::paths::default_workspace_dir;
 
 #[derive(Clone)]
 pub struct ProjectDocService {
+    db: Database,
     doc_repo: ProjectDocRepo,
     room_doc_repo: RoomDocRepo,
     ws_repo: WorkspaceRepo,
@@ -28,13 +29,30 @@ impl ProjectDocService {
         Self {
             doc_repo: ProjectDocRepo::new(db.clone()),
             room_doc_repo: RoomDocRepo::new(db.clone()),
-            ws_repo: WorkspaceRepo::new(db),
+            ws_repo: WorkspaceRepo::new(db.clone()),
+            db,
             events,
         }
     }
 
+    fn space_id_for_workspace(&self, workspace_id: &str) -> String {
+        if !workspace_id.trim().is_empty() {
+            if let Ok(Some(ws)) = self.ws_repo.get(workspace_id.trim()) {
+                if !ws.space_id.trim().is_empty() {
+                    return ws.space_id;
+                }
+            }
+        }
+        self.db.active_space_id()
+    }
+
     pub fn list_all(&self) -> AppResult<Vec<ProjectDoc>> {
-        self.doc_repo.list_all_active_space()
+        let sid = self.db.active_space_id();
+        self.list_all_in_space(&sid)
+    }
+
+    pub fn list_all_in_space(&self, space_id: &str) -> AppResult<Vec<ProjectDoc>> {
+        self.doc_repo.list_all_in_space(space_id)
     }
 
     pub fn list_by_workspace(&self, workspace_id: &str) -> AppResult<Vec<ProjectDoc>> {
@@ -43,40 +61,67 @@ impl ProjectDocService {
             None => workspace_id.trim().to_string(),
         };
         if root_id.is_empty() {
-            return self.doc_repo.list_all_active_space();
+            return self.list_all();
         }
         self.doc_repo.list_by_root(&root_id, 200)
     }
 
     pub fn create(&self, input: &CreateProjectDocInput) -> AppResult<ProjectDoc> {
-        self.create_inner(input, "published")
+        let sid = self.db.active_space_id();
+        self.create_inner(&sid, input, "published")
+    }
+
+    pub fn create_in_space(
+        &self,
+        space_id: &str,
+        input: &CreateProjectDocInput,
+    ) -> AppResult<ProjectDoc> {
+        self.create_inner(space_id, input, "published")
     }
 
     pub fn create_draft(&self, input: &CreateProjectDocInput) -> AppResult<ProjectDoc> {
-        self.create_inner(input, "draft")
+        let sid = self.db.active_space_id();
+        self.create_inner(&sid, input, "draft")
     }
 
-    fn create_inner(&self, input: &CreateProjectDocInput, status: &str) -> AppResult<ProjectDoc> {
+    pub fn create_draft_in_space(
+        &self,
+        space_id: &str,
+        input: &CreateProjectDocInput,
+    ) -> AppResult<ProjectDoc> {
+        self.create_inner(space_id, input, "draft")
+    }
+
+    fn create_inner(
+        &self,
+        fallback_space_id: &str,
+        input: &CreateProjectDocInput,
+        status: &str,
+    ) -> AppResult<ProjectDoc> {
         if input.title.trim().is_empty() {
             return Err(AppError::invalid("project_doc.title_required"));
         }
 
         let target_ws_id = input.workspace_id.trim();
-        let (root_id, source_ws_id, source_ws_name) = if !target_ws_id.is_empty() {
+        let (root_id, source_ws_id, source_ws_name, target_space_id) = if !target_ws_id.is_empty() {
             if let Some(ws) = self.ws_repo.get(target_ws_id)? {
                 let root = self
                     .ws_repo
                     .resolve_root_workspace(&ws.id)?
                     .map(|(rid, _)| rid)
                     .unwrap_or_else(|| ws.id.clone());
-                (root, ws.id, ws.name)
+                (root, ws.id, ws.name, ws.space_id)
             } else {
-                let def = self.ws_repo.ensure_default(&default_workspace_dir())?;
-                (def.id.clone(), def.id, def.name)
+                let def = self
+                    .ws_repo
+                    .ensure_default_in_space(fallback_space_id, &default_workspace_dir())?;
+                (def.id.clone(), def.id, def.name, def.space_id)
             }
         } else {
-            let def = self.ws_repo.ensure_default(&default_workspace_dir())?;
-            (def.id.clone(), def.id, def.name)
+            let def = self
+                .ws_repo
+                .ensure_default_in_space(fallback_space_id, &default_workspace_dir())?;
+            (def.id.clone(), def.id, def.name, def.space_id)
         };
 
         let created = self.doc_repo.create_with_status(
@@ -87,7 +132,7 @@ impl ProjectDocService {
             status,
         )?;
         self.events.emit(DomainEvent::ProjectDocsChanged {
-            docs: self.doc_repo.list_all_active_space()?,
+            docs: self.doc_repo.list_all_in_space(&target_space_id)?,
         });
         Ok(created)
     }
@@ -104,8 +149,9 @@ impl ProjectDocService {
         let Some(updated) = self.doc_repo.update(doc_id, patch)? else {
             return Err(AppError::not_found("project_doc.not_found"));
         };
+        let space_id = self.space_id_for_workspace(&updated.root_workspace_id);
         self.events.emit(DomainEvent::ProjectDocsChanged {
-            docs: self.doc_repo.list_all_active_space()?,
+            docs: self.doc_repo.list_all_in_space(&space_id)?,
         });
         Ok(updated)
     }
@@ -114,8 +160,9 @@ impl ProjectDocService {
         let Some(updated) = self.doc_repo.save_draft(doc_id, patch)? else {
             return Err(AppError::not_found("project_doc.not_found"));
         };
+        let space_id = self.space_id_for_workspace(&updated.root_workspace_id);
         self.events.emit(DomainEvent::ProjectDocsChanged {
-            docs: self.doc_repo.list_all_active_space()?,
+            docs: self.doc_repo.list_all_in_space(&space_id)?,
         });
         Ok(updated)
     }
@@ -124,24 +171,31 @@ impl ProjectDocService {
         let Some(published) = self.doc_repo.publish(doc_id, patch)? else {
             return Err(AppError::not_found("project_doc.not_found"));
         };
+        let space_id = self.space_id_for_workspace(&published.root_workspace_id);
         self.events.emit(DomainEvent::ProjectDocsChanged {
-            docs: self.doc_repo.list_all_active_space()?,
+            docs: self.doc_repo.list_all_in_space(&space_id)?,
         });
         Ok(published)
     }
 
     pub fn discard_draft(&self, doc_id: i64) -> AppResult<Option<ProjectDoc>> {
-        let Some(_existing) = self.doc_repo.get(doc_id)? else {
+        let Some(existing) = self.doc_repo.get(doc_id)? else {
             return Err(AppError::not_found("project_doc.not_found"));
         };
+        let space_id = self.space_id_for_workspace(&existing.root_workspace_id);
         let result = self.doc_repo.discard_draft(doc_id)?;
         self.events.emit(DomainEvent::ProjectDocsChanged {
-            docs: self.doc_repo.list_all_active_space()?,
+            docs: self.doc_repo.list_all_in_space(&space_id)?,
         });
         Ok(result)
     }
 
     pub fn delete(&self, doc_id: i64) -> AppResult<bool> {
+        let space_id = self
+            .doc_repo
+            .get(doc_id)?
+            .map(|d| self.space_id_for_workspace(&d.root_workspace_id))
+            .unwrap_or_else(|| self.db.active_space_id());
         let deleted = self.doc_repo.delete(doc_id)?;
         if !deleted {
             return Err(AppError::not_found("project_doc.not_found"));
@@ -151,9 +205,9 @@ impl ProjectDocService {
             .clear_promoted_project_doc(doc_id)
             .unwrap_or_default();
         self.events.emit(DomainEvent::ProjectDocsChanged {
-            docs: self.doc_repo.list_all_active_space()?,
+            docs: self.doc_repo.list_all_in_space(&space_id)?,
         });
-        if let Ok(proposals) = self.doc_repo.list_proposals_active_space(None, Some("pending"), 200) {
+        if let Ok(proposals) = self.doc_repo.list_proposals_in_space(&space_id, None, Some("pending"), 200) {
             self.events
                 .emit(DomainEvent::ProjectDocProposalsChanged { proposals });
         }
@@ -205,7 +259,17 @@ impl ProjectDocService {
         doc_id: Option<i64>,
         status: Option<&str>,
     ) -> AppResult<Vec<ProjectDocProposal>> {
-        self.doc_repo.list_proposals_active_space(doc_id, status, 200)
+        let sid = self.db.active_space_id();
+        self.list_proposals_in_space(&sid, doc_id, status)
+    }
+
+    pub fn list_proposals_in_space(
+        &self,
+        space_id: &str,
+        doc_id: Option<i64>,
+        status: Option<&str>,
+    ) -> AppResult<Vec<ProjectDocProposal>> {
+        self.doc_repo.list_proposals_in_space(space_id, doc_id, status, 200)
     }
 
     pub fn diff_proposal(&self, proposal_id: i64) -> AppResult<DocStructuredDiff> {
@@ -243,19 +307,21 @@ impl ProjectDocService {
 
     pub fn accept_proposal(&self, proposal_id: i64) -> AppResult<AcceptProjectDocProposalResult> {
         let res = self.doc_repo.accept_proposal(proposal_id)?;
+        let space_id = self.space_id_for_workspace(&res.doc.root_workspace_id);
         self.events.emit(DomainEvent::ProjectDocsChanged {
-            docs: self.doc_repo.list_all_active_space()?,
+            docs: self.doc_repo.list_all_in_space(&space_id)?,
         });
         self.events.emit(DomainEvent::ProjectDocProposalsChanged {
-            proposals: self.doc_repo.list_proposals_active_space(None, Some("pending"), 200)?,
+            proposals: self.doc_repo.list_proposals_in_space(&space_id, None, Some("pending"), 200)?,
         });
         Ok(res)
     }
 
     pub fn reject_proposal(&self, proposal_id: i64) -> AppResult<ProjectDocProposal> {
         let rejected = self.doc_repo.reject_proposal(proposal_id)?;
+        let space_id = self.space_id_for_workspace(&rejected.root_workspace_id);
         self.events.emit(DomainEvent::ProjectDocProposalsChanged {
-            proposals: self.doc_repo.list_proposals_active_space(None, Some("pending"), 200)?,
+            proposals: self.doc_repo.list_proposals_in_space(&space_id, None, Some("pending"), 200)?,
         });
         Ok(rejected)
     }

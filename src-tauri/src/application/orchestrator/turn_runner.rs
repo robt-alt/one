@@ -64,7 +64,8 @@ use crate::domain::orchestration::unread_minutes::{
 };
 use crate::infra::mcp::{McpTurnScope, McpWrittenRoomDoc};
 use crate::infra::providers::output_parser::has_explicit_write_denial;
-use crate::infra::providers::process_runner::{run_provider_turn, DEFAULT_TIMEOUT_SECS};
+use crate::infra::providers::adapter::TurnControl;
+use crate::infra::providers::process_runner::{run_provider_turn_controlled, DEFAULT_TIMEOUT_SECS};
 use crate::infra::providers::{StreamCallback, StreamProgress};
 use crate::infra::sqlite::{
     agent_repo::AgentRepo,
@@ -1010,7 +1011,11 @@ impl OrchestratorService {
             }
         };
 
-        let mut result = run_provider_turn(
+        let primary_ctrl = TurnControl::standalone(
+            format!("chat_{}_{}_{}", room_id, agent_id, trace_id.unwrap_or(0)),
+            room.space_id.clone(),
+        );
+        let mut result = run_provider_turn_controlled(
             &turn_agent.provider,
             &turn_agent,
             &room,
@@ -1021,8 +1026,36 @@ impl OrchestratorService {
             DEFAULT_TIMEOUT_SECS,
             Some(&local_ctx),
             Some(make_stream_cb(0)),
+            &primary_ctrl,
         )
         .await;
+        // P0-8 explicit fork->fresh re-acquire ONLY when confirmed zero prompt bytes were sent.
+        if provider_session_id.trim().is_empty()
+            && !fork_from_session_id.trim().is_empty()
+            && result.returncode != 0
+            && !result.outcome_unknown
+            && !primary_ctrl.was_prompt_sent()
+            && result.error_code == "provider.session_unavailable"
+        {
+            let fresh_ctrl = TurnControl::standalone(
+                format!("chat_{}_{}_{}_fresh", room_id, agent_id, trace_id.unwrap_or(0)),
+                room.space_id.clone(),
+            );
+            result = run_provider_turn_controlled(
+                &turn_agent.provider,
+                &turn_agent,
+                &room,
+                &prompt,
+                "",
+                "",
+                &new_messages,
+                DEFAULT_TIMEOUT_SECS,
+                Some(&local_ctx),
+                Some(make_stream_cb(0)),
+                &fresh_ctrl,
+            )
+            .await;
+        }
         merge_steps(&mut turn_steps, &result.activity_steps, 0);
 
         // Silent on-demand retrieval loop (max 2 pulls):
@@ -1254,7 +1287,11 @@ impl OrchestratorService {
             });
             let follow_prompt = follow_parts.join("\n\n");
             let sub_turn = fetch_round + 1;
-            result = run_provider_turn(
+            let follow_ctrl = TurnControl::standalone(
+                format!("chat_{}_{}_fetch_{}", room_id, agent_id, sub_turn),
+                room.space_id.clone(),
+            );
+            result = run_provider_turn_controlled(
                 &turn_agent.provider,
                 &turn_agent,
                 &room,
@@ -1265,6 +1302,7 @@ impl OrchestratorService {
                 DEFAULT_TIMEOUT_SECS,
                 Some(&local_ctx),
                 Some(make_stream_cb(sub_turn)),
+                &follow_ctrl,
             )
             .await;
             merge_steps(&mut turn_steps, &result.activity_steps, sub_turn);
@@ -1304,7 +1342,11 @@ impl OrchestratorService {
                 activity: String::new(),
                 step_update: None,
             });
-            result = run_provider_turn(
+            let rec_ctrl = TurnControl::standalone(
+                format!("chat_{}_{}_readonly_rec", room_id, agent_id),
+                room.space_id.clone(),
+            );
+            result = run_provider_turn_controlled(
                 &turn_agent.provider,
                 &turn_agent,
                 &room,
@@ -1315,6 +1357,7 @@ impl OrchestratorService {
                 DEFAULT_TIMEOUT_SECS,
                 Some(&local_ctx),
                 Some(make_stream_cb(9)),
+                &rec_ctrl,
             )
             .await;
             merge_steps(&mut turn_steps, &result.activity_steps, 9);
@@ -2266,7 +2309,13 @@ impl OrchestratorService {
                     .events
                     .emit(DomainEvent::AgentsChanged { agents });
             }
-            if let Ok(rooms) = room_repo.list_active_space() {
+            let target_space = room_repo
+                .get(&room_id)
+                .ok()
+                .flatten()
+                .map(|r| r.space_id)
+                .unwrap_or_else(|| self.state.db.active_space_id());
+            if let Ok(rooms) = room_repo.list_in_space(&target_space) {
                 self.state
                     .events
                     .emit(DomainEvent::RoomsChanged { rooms });

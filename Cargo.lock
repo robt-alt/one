@@ -22,6 +22,7 @@ dependencies = [
  "http",
  "httparse",
  "mime_guess",
+ "nix",
  "one-team-protocol",
  "rand",
  "regex",
@@ -40,11 +41,13 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-rustls",
+ "tokio-util",
  "toml 0.8.23",
  "tracing",
  "tracing-subscriber",
  "uuid",
  "webpki-roots",
+ "windows-sys 0.61.2",
  "zip 2.6.1",
 ]
 
@@ -2259,6 +2262,7 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
+ "memoffset",
 ]
 
 [[package]]
@@ -4323,6 +4327,7 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-sink",
+ "futures-util",
  "pin-project-lite",
  "tokio",
 ]

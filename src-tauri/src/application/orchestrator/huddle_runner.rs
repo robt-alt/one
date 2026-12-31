@@ -17,7 +17,8 @@ use crate::domain::room::{
 };
 use crate::domain::room_doc::{CreateRoomDocInput, RoomDoc};
 use crate::infra::mcp::McpHuddleOpenRequest;
-use crate::infra::providers::process_runner::run_provider_turn;
+use crate::infra::providers::adapter::TurnControl;
+use crate::infra::providers::process_runner::run_provider_turn_controlled;
 use crate::infra::providers::session_cleanup::cleanup_ephemeral_provider_session;
 use crate::infra::sqlite::{
     agent_repo::AgentRepo,
@@ -771,7 +772,7 @@ impl OrchestratorService {
         self.state
             .events
             .emit(DomainEvent::MessageCreated { message: open_msg.clone() });
-        if let Ok(all_rooms) = room_repo.list_active_space() {
+        if let Ok(all_rooms) = room_repo.list_in_space(&huddle.space_id) {
             self.state
                 .events
                 .emit(DomainEvent::RoomsChanged { rooms: all_rooms });
@@ -1375,7 +1376,11 @@ impl OrchestratorService {
                     locale,
                 );
                 emit_parent_status("thinking");
-                let turn = run_provider_turn(
+                let huddle_ctrl = TurnControl::standalone(
+                    format!("huddle_synth_{}", huddle.id),
+                    huddle.space_id.clone(),
+                );
+                let turn = run_provider_turn_controlled(
                     &readonly_lead.provider,
                     &readonly_lead,
                     huddle,
@@ -1386,6 +1391,7 @@ impl OrchestratorService {
                     HUDDLE_SYNTHESIS_TIMEOUT_SECS,
                     Some(&local_ctx),
                     None,
+                    &huddle_ctrl,
                 )
                 .await;
                 emit_parent_status("idle");

@@ -12,6 +12,7 @@ use crate::shared::time::now_epoch;
 
 const PAIRING_CODE_TTL_SECS: f64 = 300.0;
 const WS_TICKET_TTL_SECS: f64 = 30.0;
+const LOCAL_SESSION_TTL_SECS: f64 = 3600.0;
 const LAST_SEEN_TOUCH_INTERVAL_SECS: f64 = 60.0;
 const PAIR_ALPHABET: &[u8] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 
@@ -58,12 +59,21 @@ struct PendingWsTicket {
     expires_at: f64,
 }
 
+struct LocalSessionEntry {
+    boot_instance: String,
+    client_name: String,
+    expires_at: f64,
+}
+
 /// Manages single-use QR pairing codes, persistent SHA-256-hashed device Bearer tokens in SQLite,
-/// 30-second one-time WebSocket tickets, and `client_msg_id` send deduplication.
+/// short-lived OS-authenticated local-channel session tokens (`one_loc_*`), 30-second one-time
+/// WebSocket tickets, and `client_msg_id` send deduplication.
 pub struct RemoteAuthManager {
     db: Database,
     node_id: String,
     node_name: String,
+    local_admin_token: String,
+    local_sessions: Mutex<HashMap<String, LocalSessionEntry>>,
     pairings: Mutex<HashMap<String, PendingPairing>>,
     ws_tickets: Mutex<HashMap<String, PendingWsTicket>>,
     last_touched: Mutex<HashMap<String, f64>>,
@@ -75,10 +85,122 @@ impl RemoteAuthManager {
             db,
             node_id,
             node_name,
+            local_admin_token: format!("one_adm_{}", random_hex(32)),
+            local_sessions: Mutex::new(HashMap::new()),
             pairings: Mutex::new(HashMap::new()),
             ws_tickets: Mutex::new(HashMap::new()),
             last_touched: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Ephemeral per-process administrative token reserved strictly for local host management
+    /// channels (never minted for paired remote devices).
+    pub fn local_admin_token(&self) -> &str {
+        &self.local_admin_token
+    }
+
+    /// Mint a short-lived local session token (`one_loc_*`) strictly after the caller has passed
+    /// OS-level peer verification over the Protected Local Channel (Unix UDS peer UID / Windows
+    /// Named Pipe current-user DACL). Returns `(token, ttl_secs)`.
+    pub fn issue_local_session_token(&self, boot_instance: &str, client_name: &str) -> (String, u64) {
+        let now = now_epoch();
+        let token = format!("one_loc_{}", random_hex(32));
+        let clean_name = {
+            let trimmed = client_name.trim();
+            if trimmed.is_empty() {
+                "One Desktop".to_string()
+            } else {
+                trimmed.chars().take(64).collect()
+            }
+        };
+        let mut guard = self
+            .local_sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard.retain(|_, v| v.expires_at > now);
+        guard.insert(
+            token.clone(),
+            LocalSessionEntry {
+                boot_instance: boot_instance.to_string(),
+                client_name: clean_name,
+                expires_at: now + LOCAL_SESSION_TTL_SECS,
+            },
+        );
+        (token, LOCAL_SESSION_TTL_SECS as u64)
+    }
+
+    /// Validate a short-lived `one_loc_*` local session token minted via the Protected Local Channel.
+    pub fn verify_local_session_token(&self, candidate: &str) -> Option<AuthenticatedDevice> {
+        let token = candidate.trim();
+        if !token.starts_with("one_loc_") {
+            return None;
+        }
+        let now = now_epoch();
+        let mut guard = self
+            .local_sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard.retain(|_, v| v.expires_at > now);
+        let entry = guard.get(token)?;
+        Some(AuthenticatedDevice {
+            device_id: format!("local_desktop:{}", entry.boot_instance),
+            user_id: "owner".to_string(),
+            device_name: entry.client_name.clone(),
+        })
+    }
+
+    /// Revoke all ephemeral local session tokens (used during maintenance / shutdown).
+    pub fn revoke_all_local_session_tokens(&self) {
+        self.local_sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+    }
+
+    pub fn is_local_admin_token(&self, candidate: &str) -> bool {
+        let trimmed = candidate.trim();
+        constant_time_eq(trimmed.as_bytes(), self.local_admin_token.as_bytes())
+            || self.verify_local_session_token(trimmed).is_some()
+    }
+
+    pub fn is_local_admin_header(&self, auth_header: Option<&str>) -> bool {
+        auth_header
+            .and_then(|raw| raw.strip_prefix("Bearer ").or_else(|| raw.strip_prefix("bearer ")))
+            .map(|token| self.is_local_admin_token(token))
+            .unwrap_or(false)
+    }
+
+    /// Verify either a loopback OS-authenticated local-admin / local-session credential
+    /// (`is_local_admin = true`) or a paired remote device Bearer token (`is_local_admin = false`).
+    pub fn verify_bearer_or_local_header(
+        &self,
+        peer: std::net::SocketAddr,
+        auth_header: Option<&str>,
+    ) -> AppResult<(AuthenticatedDevice, bool)> {
+        let token = auth_header
+            .and_then(|raw| raw.strip_prefix("Bearer ").or_else(|| raw.strip_prefix("bearer ")))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| AppError::forbidden("remote.unauthorized"))?;
+
+        if peer.ip().is_loopback() {
+            if let Some(local_dev) = self.verify_local_session_token(token) {
+                return Ok((local_dev, true));
+            }
+            if constant_time_eq(token.as_bytes(), self.local_admin_token.as_bytes()) {
+                return Ok((
+                    AuthenticatedDevice {
+                        device_id: "local_admin".to_string(),
+                        user_id: "owner".to_string(),
+                        device_name: "Local Admin".to_string(),
+                    },
+                    true,
+                ));
+            }
+        }
+
+        let dev = self.verify_raw_token(token)?;
+        Ok((dev, false))
     }
 
     pub fn node_id(&self) -> &str {
@@ -387,6 +509,17 @@ fn sha256_hex(input: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(input.as_bytes());
     hex::encode(hasher.finalize())
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
 }
 
 #[cfg(test)]

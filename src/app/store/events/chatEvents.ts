@@ -38,6 +38,15 @@ export function handleChatDomainEvent(
   switch (payload.event) {
     case "rooms_changed": {
       const rooms = payload.data.rooms;
+      const activeSpaceId = get().activeSpaceId;
+      if (
+        rooms.length > 0 &&
+        activeSpaceId &&
+        rooms.every((r) => r.space_id && r.space_id !== activeSpaceId)
+      ) {
+        void get().refreshSpaceSummaries();
+        break;
+      }
       pruneRoomMessagesCache(new Set(rooms.map((r) => r.id)));
       const curId = get().activeRoomId;
       if (curId && !rooms.some((r) => r.id === curId)) {

@@ -91,7 +91,21 @@ impl ProviderAdapter for BuiltinAdapter {
             } else {
                 req.agent.model.as_str()
             };
-            run_builtin_chat(
+            if let Some(ctrl) = req.control {
+                let opened = crate::sessions::OpenedSession {
+                    observed_mode: crate::execution::wire::Mode::Fresh,
+                    provider_scope: self.meta().id.to_string(),
+                    native_id: None,
+                    source_native_id: None,
+                    handshake_ref: format!("builtin:{chosen_model}"),
+                    process: None,
+                    remote_job_id: None,
+                };
+                if let Err(abort) = ctrl.authorize_prompt_send(opened) {
+                    return abort.into_turn_result(req.session_id);
+                }
+            }
+            let fut = run_builtin_chat(
                 &ctx.sidecar,
                 chosen_model,
                 &req.agent.role_prompt,
@@ -99,8 +113,23 @@ impl ProviderAdapter for BuiltinAdapter {
                 ctx.json_schema.clone(),
                 req.timeout_secs,
                 req.on_stream,
-            )
-            .await
+            );
+            if let Some(ctrl) = req.control {
+                let cancel_tok = ctrl.cancel.clone();
+                return tokio::select! {
+                    biased;
+                    _ = cancel_tok.cancelled() => ProviderTurnResult {
+                        session_id: req.session_id.to_string(),
+                        returncode: 130,
+                        error: "Built-in model turn cancelled".to_string(),
+                        error_code: "provider.cancelled".to_string(),
+                        outcome_unknown: true,
+                        ..Default::default()
+                    },
+                    res = fut => res,
+                };
+            }
+            fut.await
         })
     }
 }

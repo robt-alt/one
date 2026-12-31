@@ -9,6 +9,7 @@ import {
   MoreHorizontalIcon,
 } from "@/shared/ui/Icons";
 import { getHuddleStatus, isLiveHuddle } from "@/shared/utils/huddle";
+import { needsOrderAttention } from "@/shared/utils/workOrder";
 import { buildWorkspacePathMap } from "@/shared/utils/workspaceTree";
 
 interface ChatHeaderProps {
@@ -82,14 +83,7 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({ room, onMobileBack }) =>
       (r) => Boolean(r.parent_room_id) && isLiveHuddle(r) && getHuddleStatus(r) === "awaiting_human"
     ).length;
     const decisions = pendingInteractions.length + awaitingHuddles;
-    const readyOrders = workOrders.filter(
-      (o) =>
-        o.status === "ready_to_deliver" ||
-        o.status === "pending_approval" ||
-        o.status === "awaiting_stage_gate" ||
-        o.status === "awaiting_review" ||
-        o.status === "awaiting_rework"
-    ).length;
+    const readyOrders = workOrders.filter((o) => needsOrderAttention(o)).length;
     const pendingLessons = memories.filter((m) => m.status === "pending").length;
     return {
       decisions,

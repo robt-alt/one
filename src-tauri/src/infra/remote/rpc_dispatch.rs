@@ -30,7 +30,6 @@ use crate::domain::work::{
     UpdateWorkOrderMetaInput,
 };
 use crate::domain::workspace::{CreateWorkspaceInput, UpdateWorkspaceInput};
-use crate::infra::desktop::opener;
 use crate::infra::files::upload_store::{save_bytes_upload, save_path_upload};
 use crate::infra::providers::catalog::get_provider_catalog_with_context;
 use crate::infra::providers::registry::{is_valid_provider, list_providers_with_context};
@@ -40,7 +39,12 @@ use crate::ipc::bootstrap::BootstrapPayload;
 use crate::ipc::importer::HarnessListPayload;
 use crate::ipc::local_runtime::ConfigureAdminInput;
 use crate::ipc::run_blocking;
+use crate::plugins::ImportLocalMcpInput;
 use crate::shared::error::{AppError, AppResult};
+use crate::triggers::SaveScheduleRuleInput;
+use crate::workflows::{
+    StartWorkflowRunInput, SubmitWorkflowConfirmInput, WorkflowDefinition,
+};
 
 #[derive(Debug, serde::Deserialize)]
 struct RemoteSendMessageInput {
@@ -56,16 +60,32 @@ struct RemoteSendMessageInput {
 }
 
 /// Dispatch an authenticated `POST /api/rpc/:cmd` call onto `AppServices`, mirroring Tauri IPC
-/// commands with both camelCase and snake_case parameter compatibility and `client_msg_id` idempotency.
+/// commands with both camelCase and snake_case parameter compatibility, `client_msg_id` idempotency,
+/// and D91 per-client `X-One-Space-Id` isolation so concurrent remote devices never clobber one another.
 pub async fn dispatch(
     services: &AppServices,
     auth: &Arc<RemoteAuthManager>,
     cmd: &str,
     args: Value,
+    requested_space: Option<&str>,
+    is_local_admin: bool,
 ) -> AppResult<Value> {
+    let resolved_space = || -> String {
+        opt_str(&args, "spaceId", "space_id")
+            .or_else(|| requested_space.map(str::to_string))
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| services.spaces.active_space_id())
+    };
     match cmd {
         // Bootstrap & Providers
-        "cmd_bootstrap" => to_val(run_bootstrap(services).await?),
+        "cmd_bootstrap" => {
+            let sp = requested_space
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            to_val(run_bootstrap(services, sp.as_deref()).await?)
+        }
         "cmd_list_providers" => to_val(run_list_providers(services).await?),
         "cmd_get_provider_models" => {
             let provider = req_str(&args, "provider", "provider")?;
@@ -91,16 +111,11 @@ pub async fn dispatch(
             let svc = services.provider_setup.clone();
             to_val(run_blocking(move || Ok(svc.get_install_state(&provider_id))).await?)
         }
-        "cmd_launch_provider_login" => {
-            let provider_id = req_str(&args, "providerId", "provider_id")?;
-            let svc = services.provider_setup.clone();
-            to_val(run_blocking(move || svc.launch_login(&provider_id)).await?)
-        }
-        "cmd_open_provider_docs" => {
-            let provider_id = req_str(&args, "providerId", "provider_id")?;
-            let svc = services.provider_setup.clone();
-            run_blocking(move || svc.open_docs(&provider_id)).await?;
-            Ok(Value::Null)
+        "cmd_launch_provider_login" | "cmd_open_provider_docs" => {
+            Err(AppError::with_detail(
+                "remote.local_only_command",
+                "Host OS launcher commands must be executed on the local desktop client",
+            ))
         }
         "cmd_test_provider" => {
             let provider_id = req_str(&args, "providerId", "provider_id")?;
@@ -127,10 +142,20 @@ pub async fn dispatch(
             let svc = services.spaces.clone();
             to_val(run_blocking(move || svc.update(&space_id, &patch)).await?)
         }
+        // D91: Remote `cmd_switch_space` returns the requested space snapshot for THIS client
+        // without mutating global `settings.active_space_id`, so other devices/windows stay isolated!
         "cmd_switch_space" => {
             let space_id = req_str(&args, "spaceId", "space_id")?;
             let svc = services.spaces.clone();
-            to_val(run_blocking(move || svc.switch(&space_id)).await?)
+            to_val(
+                run_blocking(move || {
+                    if svc.list()?.iter().all(|s| s.id != space_id.trim()) {
+                        return Err(AppError::not_found("space.not_found"));
+                    }
+                    svc.snapshot_for_space(&space_id)
+                })
+                .await?,
+            )
         }
         "cmd_delete_space" => {
             let space_id = req_str(&args, "spaceId", "space_id")?;
@@ -140,13 +165,15 @@ pub async fn dispatch(
 
         // Workspaces
         "cmd_list_workspaces" => {
+            let space_id = resolved_space();
             let svc = services.workspaces.clone();
-            to_val(run_blocking(move || svc.list()).await?)
+            to_val(run_blocking(move || svc.list_in_space(&space_id)).await?)
         }
         "cmd_create_workspace" => {
+            let space_id = resolved_space();
             let input: CreateWorkspaceInput = req_typed(&args, "input", "input")?;
             let svc = services.workspaces.clone();
-            to_val(run_blocking(move || svc.create(&input)).await?)
+            to_val(run_blocking(move || svc.create_in_space(&space_id, &input)).await?)
         }
         "cmd_update_workspace" => {
             let workspace_id = req_str(&args, "workspaceId", "workspace_id")?;
@@ -167,6 +194,7 @@ pub async fn dispatch(
 
         // Project Space Documents
         "cmd_list_project_docs" => {
+            let space_id = resolved_space();
             let workspace_id = opt_str(&args, "workspaceId", "workspace_id");
             let svc = services.project_docs.clone();
             to_val(
@@ -177,21 +205,23 @@ pub async fn dispatch(
                         .filter(|s| !s.is_empty())
                     {
                         Some(wid) => svc.list_by_workspace(wid),
-                        None => svc.list_all(),
+                        None => svc.list_all_in_space(&space_id),
                     }
                 })
                 .await?,
             )
         }
         "cmd_create_project_doc" => {
+            let space_id = resolved_space();
             let input: CreateProjectDocInput = req_typed(&args, "input", "input")?;
             let svc = services.project_docs.clone();
-            to_val(run_blocking(move || svc.create(&input)).await?)
+            to_val(run_blocking(move || svc.create_in_space(&space_id, &input)).await?)
         }
         "cmd_create_project_doc_draft" => {
+            let space_id = resolved_space();
             let input: CreateProjectDocInput = req_typed(&args, "input", "input")?;
             let svc = services.project_docs.clone();
-            to_val(run_blocking(move || svc.create_draft(&input)).await?)
+            to_val(run_blocking(move || svc.create_draft_in_space(&space_id, &input)).await?)
         }
         "cmd_update_project_doc" => {
             let doc_id = req_i64(&args, "docId", "doc_id")?;
@@ -236,11 +266,15 @@ pub async fn dispatch(
             )
         }
         "cmd_list_project_doc_proposals" => {
+            let space_id = resolved_space();
             let doc_id = opt_i64(&args, "docId", "doc_id");
             let status = opt_str(&args, "status", "status");
             let svc = services.project_docs.clone();
             to_val(
-                run_blocking(move || svc.list_proposals(doc_id, status.as_deref())).await?,
+                run_blocking(move || {
+                    svc.list_proposals_in_space(&space_id, doc_id, status.as_deref())
+                })
+                .await?,
             )
         }
         "cmd_diff_project_doc_proposal" => {
@@ -363,12 +397,17 @@ pub async fn dispatch(
             )
         }
         "cmd_open_or_create_dm" => {
+            let space_id = resolved_space();
             let agent_id = req_str(&args, "agentId", "agent_id")?;
             let workspace_id = opt_str(&args, "workspaceId", "workspace_id");
             let svc = services.agents.clone();
             to_val(
                 run_blocking(move || {
-                    svc.open_or_create_dm(&agent_id, workspace_id.as_deref().unwrap_or(""))
+                    svc.open_or_create_dm_in_space(
+                        &space_id,
+                        &agent_id,
+                        workspace_id.as_deref().unwrap_or(""),
+                    )
                 })
                 .await?,
             )
@@ -411,8 +450,9 @@ pub async fn dispatch(
 
         // Rooms
         "cmd_list_rooms" => {
+            let space_id = resolved_space();
             let svc = services.rooms.clone();
-            to_val(run_blocking(move || svc.list()).await?)
+            to_val(run_blocking(move || svc.list_in_space(&space_id)).await?)
         }
         "cmd_get_room" => {
             let room_id = req_str(&args, "roomId", "room_id")?;
@@ -420,13 +460,17 @@ pub async fn dispatch(
             to_val(run_blocking(move || svc.get(&room_id)).await?)
         }
         "cmd_open_or_create_self_memo" => {
+            let space_id = resolved_space();
             let svc = services.rooms.clone();
-            to_val(run_blocking(move || svc.open_or_create_self_memo()).await?)
+            to_val(
+                run_blocking(move || svc.open_or_create_self_memo_in_space(&space_id)).await?,
+            )
         }
         "cmd_create_room" => {
+            let space_id = resolved_space();
             let input: CreateRoomInput = req_typed(&args, "input", "input")?;
             let svc = services.rooms.clone();
-            to_val(run_blocking(move || svc.create(&input)).await?)
+            to_val(run_blocking(move || svc.create_in_space(&space_id, &input)).await?)
         }
         "cmd_update_room" => {
             let room_id = req_str(&args, "roomId", "room_id")?;
@@ -719,18 +763,22 @@ pub async fn dispatch(
 
         // Vault (Memories & Skills)
         "cmd_list_memories" => {
+            let space_id = resolved_space();
             let scope = opt_str(&args, "scope", "scope");
             let agent_id = opt_str(&args, "agentId", "agent_id");
             let svc = services.vault.clone();
             to_val(
-                run_blocking(move || svc.list_memories(scope.as_deref(), agent_id.as_deref()))
-                    .await?,
+                run_blocking(move || {
+                    svc.list_memories_in_space(&space_id, scope.as_deref(), agent_id.as_deref())
+                })
+                .await?,
             )
         }
         "cmd_create_memory" => {
+            let space_id = resolved_space();
             let input: CreateMemoryInput = req_typed(&args, "input", "input")?;
             let svc = services.vault.clone();
-            to_val(run_blocking(move || svc.create_memory(&input)).await?)
+            to_val(run_blocking(move || svc.create_memory_in_space(&space_id, &input)).await?)
         }
         "cmd_update_memory" => {
             let mem_id = req_str(&args, "memId", "mem_id")?;
@@ -811,6 +859,12 @@ pub async fn dispatch(
             to_val(run_blocking(move || svc.set_default_user_nickname(&nickname)).await?)
         }
         "cmd_import_legacy_data" => {
+            if !is_local_admin {
+                return Err(AppError::with_detail(
+                    "remote.local_only_command",
+                    "Legacy local data import is restricted to the local desktop client",
+                ));
+            }
             let source_dir = req_str(&args, "sourceDir", "source_dir")?;
             let paths = services.paths.clone();
             to_val(
@@ -905,6 +959,12 @@ pub async fn dispatch(
             )
         }
         "cmd_upload_file_path" => {
+            if !is_local_admin {
+                return Err(AppError::with_detail(
+                    "remote.local_only_command",
+                    "Host local filesystem path upload is restricted to the local desktop client; upload bytes via cmd_upload_file_bytes instead",
+                ));
+            }
             let source_path = req_str(&args, "sourcePath", "source_path")?;
             let dir = services.paths.uploads_dir.clone();
             to_val(
@@ -912,29 +972,18 @@ pub async fn dispatch(
                     .await?,
             )
         }
-        "cmd_read_local_file_preview" => {
-            let href = req_str(&args, "href", "href")?;
-            let base_cwd = opt_str(&args, "baseCwd", "base_cwd");
-            to_val(
-                run_blocking(move || opener::read_local_file_preview(&href, base_cwd.as_deref()))
-                    .await?,
-            )
-        }
-        "cmd_open_link" => {
-            let href = req_str(&args, "href", "href")?;
-            let base_cwd = opt_str(&args, "baseCwd", "base_cwd");
-            let app_target = opt_str(&args, "appTarget", "app_target");
-            run_blocking(move || {
-                opener::open_markdown_link(&href, base_cwd.as_deref(), app_target.as_deref())
-            })
-            .await?;
-            Ok(Value::Null)
+        "cmd_read_local_file_preview" | "cmd_open_link" => {
+            Err(AppError::with_detail(
+                "remote.local_only_command",
+                "Host local filesystem and launcher commands are not exposed over remote RPC; upload bytes via cmd_upload_file_bytes instead",
+            ))
         }
 
         // Workbench / Work Orders
         "cmd_list_work_orders" => {
+            let space_id = resolved_space();
             let svc = services.work.clone();
-            to_val(run_blocking(move || svc.list_orders()).await?)
+            to_val(run_blocking(move || svc.list_orders_in_space(&space_id)).await?)
         }
         "cmd_get_work_order" => {
             let order_id = req_str(&args, "orderId", "order_id")?;
@@ -942,9 +991,10 @@ pub async fn dispatch(
             to_val(run_blocking(move || svc.get_order(&order_id)).await?)
         }
         "cmd_create_work_order" => {
+            let space_id = resolved_space();
             let input: CreateWorkOrderInput = req_typed(&args, "input", "input")?;
             let svc = services.work.clone();
-            to_val(run_blocking(move || svc.create_order(&input)).await?)
+            to_val(run_blocking(move || svc.create_order_in_space(&space_id, &input)).await?)
         }
         "cmd_update_work_order_meta" => {
             let order_id = req_str(&args, "orderId", "order_id")?;
@@ -1062,18 +1112,117 @@ pub async fn dispatch(
             let svc = services.work.clone();
             to_val(run_blocking(move || svc.delete_order(&order_id)).await?)
         }
-        "cmd_open_work_externally" => {
+        "cmd_open_work_externally" => Err(AppError::with_detail(
+            "remote.local_only_command",
+            "Opening local files/folders externally is restricted to the local desktop client",
+        )),
+        "cmd_get_work_snapshot" => {
+            let sid = resolved_space();
+            let query = services.work_query.clone();
+            to_val(run_blocking(move || query.list_snapshot(&sid)).await?)
+        }
+        "cmd_pause_work_order_tree" => {
             let order_id = req_str(&args, "orderId", "order_id")?;
-            let unit_id = req_str(&args, "unitId", "unit_id")?;
-            let relative_path = opt_str(&args, "relativePath", "relative_path");
-            let target =
-                opt_str(&args, "appTarget", "app_target").unwrap_or_else(|| "default".to_string());
-            let svc = services.work.clone();
-            run_blocking(move || {
-                svc.open_unit_externally(&order_id, &unit_id, relative_path.as_deref(), &target)
-            })
-            .await?;
-            Ok(Value::Null)
+            let mode = opt_str(&args, "mode", "mode");
+            let sid = resolved_space();
+            let db = services.db.clone();
+            let engine = services.execution.clone();
+            to_val(
+                run_blocking(move || {
+                    let pause_mode = if mode.as_deref() == Some("immediate") {
+                        crate::execution::wire::PauseMode::Immediate
+                    } else {
+                        crate::execution::wire::PauseMode::Graceful
+                    };
+                    let now = crate::shared::time::now_epoch();
+                    let pause_id = db.write_tx(|tx| {
+                        crate::work::control::pause_order_tree_in_tx(
+                            tx,
+                            &sid,
+                            &order_id,
+                            "remote_owner",
+                            pause_mode,
+                            now,
+                        )
+                    })?;
+                    if pause_mode == crate::execution::wire::PauseMode::Immediate {
+                        if let Ok(Some((_, projected))) =
+                            crate::work::query::WorkQueryService::new(db)
+                                .get_order_snapshot(&sid, &order_id)
+                        {
+                            if let Some(run_id) = projected.execution.run_id {
+                                engine.signal_cancel_for_run(&sid, &run_id);
+                            }
+                        }
+                    }
+                    Ok(pause_id)
+                })
+                .await?,
+            )
+        }
+        "cmd_resume_work_order_pause" => {
+            let order_id = req_str(&args, "orderId", "order_id")?;
+            let pause_id = req_str(&args, "pauseId", "pause_id")?;
+            let sid = resolved_space();
+            let db = services.db.clone();
+            let engine = services.execution.clone();
+            to_val(
+                run_blocking(move || {
+                    let now = crate::shared::time::now_epoch();
+                    let boot = engine.boot_instance().to_string();
+                    let registered = engine.registered_kinds();
+                    db.write_tx(|tx| {
+                        crate::work::control::resume_order_pause_in_tx(
+                            tx,
+                            &sid,
+                            &order_id,
+                            &pause_id,
+                            now,
+                            &boot,
+                            &registered,
+                        )
+                    })
+                })
+                .await?,
+            )
+        }
+        "cmd_answer_execution_wait" => {
+            let run_id = req_str(&args, "runId", "run_id")?;
+            let wait_id = req_str(&args, "waitId", "wait_id")?;
+            let action = req_str(&args, "action", "action")?;
+            let sid = resolved_space();
+            let feedback = opt_str(&args, "feedback", "feedback");
+            let request_id = opt_str(&args, "requestId", "request_id");
+            let engine = services.execution.clone();
+            to_val(
+                run_blocking(move || {
+                    let req_id = request_id
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| crate::shared::id::uid("wans"));
+                    engine.execute_command(crate::execution::ports::EngineCommand {
+                        request_id: req_id.clone(),
+                        space_id: sid,
+                        actor_id: "remote_owner".to_string(),
+                        run_id,
+                        expected_revision: None,
+                        action: crate::execution::ports::EngineAction::AnswerWait {
+                            wait_id,
+                            answer: crate::execution::wire::Answer {
+                                v: crate::execution::wire::V1,
+                                actor_id: "remote_owner".to_string(),
+                                request_id: req_id,
+                                action,
+                                revision: 1,
+                                materials: std::collections::BTreeMap::new(),
+                                feedback,
+                                decision_id: None,
+                                material_set_id: None,
+                            },
+                        },
+                    })
+                })
+                .await?,
+            )
         }
 
         // Runtime Interactions (Approvals & Questions)
@@ -1182,6 +1331,192 @@ pub async fn dispatch(
             Ok(json!({ "ok": true }))
         }
 
+        // P1 Plugins & Local MCP Catalog
+        "cmd_list_plugins" => {
+            let space_id = opt_str(&args, "spaceId", "space_id");
+            let svc = services.plugins.clone();
+            to_val(run_blocking(move || svc.list_plugins_for_space(space_id.as_deref())).await?)
+        }
+        "cmd_import_local_mcp_plugin" => {
+            let input: ImportLocalMcpInput = req_typed(&args, "input", "input")?;
+            let svc = services.plugins.clone();
+            to_val(run_blocking(move || svc.import_local_mcp_plugin(input)).await?)
+        }
+        "cmd_set_space_plugin_enabled" => {
+            let space_id = opt_str(&args, "spaceId", "space_id");
+            let plugin_id = req_str(&args, "pluginId", "plugin_id")?;
+            let enabled = opt_bool(&args, "enabled", "enabled").unwrap_or(true);
+            let config_json = opt_str(&args, "configJson", "config_json");
+            let svc = services.plugins.clone();
+            to_val(
+                run_blocking(move || {
+                    svc.set_space_plugin_enabled(
+                        space_id.as_deref(),
+                        &plugin_id,
+                        enabled,
+                        config_json.as_deref(),
+                    )
+                })
+                .await?,
+            )
+        }
+        "cmd_set_agent_plugin_grant" => {
+            let space_id = opt_str(&args, "spaceId", "space_id");
+            let agent_id = req_str(&args, "agentId", "agent_id")?;
+            let plugin_id = req_str(&args, "pluginId", "plugin_id")?;
+            let policy = req_str(&args, "policy", "policy")?;
+            let svc = services.plugins.clone();
+            to_val(
+                run_blocking(move || {
+                    svc.set_agent_plugin_grant(space_id.as_deref(), &agent_id, &plugin_id, &policy)
+                })
+                .await?,
+            )
+        }
+        "cmd_list_agent_plugin_grants" => {
+            let space_id = opt_str(&args, "spaceId", "space_id");
+            let agent_id = opt_str(&args, "agentId", "agent_id");
+            let svc = services.plugins.clone();
+            to_val(
+                run_blocking(move || {
+                    svc.list_agent_plugin_grants(space_id.as_deref(), agent_id.as_deref())
+                })
+                .await?,
+            )
+        }
+        "cmd_uninstall_plugin" => {
+            let plugin_id = req_str(&args, "pluginId", "plugin_id")?;
+            let svc = services.plugins.clone();
+            to_val(run_blocking(move || svc.uninstall_plugin(&plugin_id)).await?)
+        }
+
+        // P3/P4 Workflows & Local Cron Schedules
+        "cmd_list_workflows" => {
+            let space_id = opt_str(&args, "spaceId", "space_id");
+            let svc = services.workflows.clone();
+            to_val(run_blocking(move || svc.list_workflows(space_id.as_deref())).await?)
+        }
+        "cmd_save_workflow" => {
+            let workflow: WorkflowDefinition = req_typed(&args, "workflow", "workflow")?;
+            let svc = services.workflows.clone();
+            to_val(run_blocking(move || svc.save_workflow(workflow)).await?)
+        }
+        "cmd_publish_workflow" => {
+            let space_id = opt_str(&args, "spaceId", "space_id");
+            let workflow_id = req_str(&args, "workflowId", "workflow_id")?;
+            let svc = services.workflows.clone();
+            to_val(
+                run_blocking(move || svc.publish_workflow(space_id.as_deref(), &workflow_id))
+                    .await?,
+            )
+        }
+        "cmd_delete_workflow" => {
+            let space_id = opt_str(&args, "spaceId", "space_id");
+            let workflow_id = req_str(&args, "workflowId", "workflow_id")?;
+            let svc = services.workflows.clone();
+            to_val(
+                run_blocking(move || svc.delete_workflow(space_id.as_deref(), &workflow_id))
+                    .await?,
+            )
+        }
+        "cmd_start_workflow_run" => {
+            let input: StartWorkflowRunInput = req_typed(&args, "input", "input")?;
+            let svc = services.workflows.clone();
+            to_val(run_blocking(move || svc.start_workflow_run(input, 0)).await?)
+        }
+        "cmd_list_workflow_runs" => {
+            let space_id = opt_str(&args, "spaceId", "space_id");
+            let svc = services.workflows.clone();
+            to_val(run_blocking(move || svc.list_workflow_runs(space_id.as_deref())).await?)
+        }
+        "cmd_get_workflow_run" => {
+            let space_id = opt_str(&args, "spaceId", "space_id");
+            let run_id = req_str(&args, "runId", "run_id")?;
+            let svc = services.workflows.clone();
+            to_val(
+                run_blocking(move || svc.get_workflow_run(space_id.as_deref(), &run_id)).await?,
+            )
+        }
+        "cmd_submit_workflow_confirm" => {
+            let space_id = opt_str(&args, "spaceId", "space_id");
+            let run_id = req_str(&args, "runId", "run_id")?;
+            let payload: SubmitWorkflowConfirmInput = req_typed(&args, "payload", "payload")?;
+            let svc = services.workflows.clone();
+            to_val(
+                run_blocking(move || {
+                    svc.submit_run_confirmation(space_id.as_deref(), &run_id, payload)
+                })
+                .await?,
+            )
+        }
+        "cmd_resume_workflow_run" => {
+            let space_id = opt_str(&args, "spaceId", "space_id");
+            let run_id = req_str(&args, "runId", "run_id")?;
+            let svc = services.workflows.clone();
+            to_val(
+                run_blocking(move || svc.resume_interrupted_run(space_id.as_deref(), &run_id))
+                    .await?,
+            )
+        }
+        "cmd_cancel_workflow_run" => {
+            let space_id = opt_str(&args, "spaceId", "space_id");
+            let run_id = req_str(&args, "runId", "run_id")?;
+            let svc = services.workflows.clone();
+            to_val(
+                run_blocking(move || svc.cancel_workflow_run(space_id.as_deref(), &run_id)).await?,
+            )
+        }
+        "cmd_discard_workflow_run" => {
+            let space_id = opt_str(&args, "spaceId", "space_id");
+            let run_id = req_str(&args, "runId", "run_id")?;
+            let svc = services.workflows.clone();
+            to_val(
+                run_blocking(move || svc.discard_workflow_run(space_id.as_deref(), &run_id)).await?,
+            )
+        }
+        "cmd_list_schedules" => {
+            let space_id = opt_str(&args, "spaceId", "space_id");
+            let svc = services.triggers.clone();
+            to_val(run_blocking(move || svc.list_schedules(space_id.as_deref())).await?)
+        }
+        "cmd_save_schedule" => {
+            let input: SaveScheduleRuleInput = req_typed(&args, "input", "input")?;
+            let svc = services.triggers.clone();
+            to_val(run_blocking(move || svc.save_schedule(input)).await?)
+        }
+        "cmd_toggle_schedule" => {
+            let space_id = opt_str(&args, "spaceId", "space_id");
+            let schedule_id = req_str(&args, "scheduleId", "schedule_id")?;
+            let enabled = opt_bool(&args, "enabled", "enabled").unwrap_or(true);
+            let svc = services.triggers.clone();
+            to_val(
+                run_blocking(move || {
+                    svc.toggle_schedule(space_id.as_deref(), &schedule_id, enabled)
+                })
+                .await?,
+            )
+        }
+        "cmd_delete_schedule" => {
+            let space_id = opt_str(&args, "spaceId", "space_id");
+            let schedule_id = req_str(&args, "scheduleId", "schedule_id")?;
+            let svc = services.triggers.clone();
+            to_val(
+                run_blocking(move || svc.delete_schedule(space_id.as_deref(), &schedule_id)).await?,
+            )
+        }
+        "cmd_trigger_schedule_once" => {
+            let space_id = opt_str(&args, "spaceId", "space_id");
+            let schedule_id = req_str(&args, "scheduleId", "schedule_id")?;
+            let is_catch_up = opt_bool(&args, "isCatchUp", "is_catch_up").unwrap_or(false);
+            let svc = services.triggers.clone();
+            to_val(
+                run_blocking(move || {
+                    svc.trigger_once(space_id.as_deref(), &schedule_id, is_catch_up)
+                })
+                .await?,
+            )
+        }
+
         other => Err(AppError::with_detail(
             "remote.unknown_command",
             format!("Unsupported RPC command: {other}"),
@@ -1189,7 +1524,10 @@ pub async fn dispatch(
     }
 }
 
-async fn run_bootstrap(services: &AppServices) -> AppResult<BootstrapPayload> {
+async fn run_bootstrap(
+    services: &AppServices,
+    requested_space: Option<&str>,
+) -> AppResult<BootstrapPayload> {
     let svc_settings = services.settings.clone();
     let settings = run_blocking(move || svc_settings.get()).await?;
     let default_workspace = settings.default_workspace.clone();
@@ -1200,6 +1538,7 @@ async fn run_bootstrap(services: &AppServices) -> AppResult<BootstrapPayload> {
     let acp_agents = settings.acp_agents.clone();
     let provider_configs = settings.provider_configs.clone();
     let svc_db = services.clone();
+    let requested_space_owned = requested_space.map(str::to_string);
 
     let providers_fut = tokio::task::spawn_blocking(move || {
         list_providers_with_context(
@@ -1211,7 +1550,9 @@ async fn run_bootstrap(services: &AppServices) -> AppResult<BootstrapPayload> {
         )
     });
     let db_fut = tokio::task::spawn_blocking(move || -> AppResult<_> {
-        let active_space_id = svc_db.spaces.active_space_id();
+        let active_space_id = requested_space_owned
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| svc_db.spaces.active_space_id());
         let snapshot = svc_db.spaces.snapshot_for_space(&active_space_id)?;
         let agents = svc_db.agents.list()?;
         let skills = svc_db.vault.list_skills()?;

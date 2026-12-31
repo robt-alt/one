@@ -8,6 +8,24 @@ use crate::infra::sqlite::room_repo::RoomRepo;
 use crate::infra::sqlite::Database;
 use crate::shared::events::{DomainEvent, EventBus};
 
+/// Thin-shell Tauri `EventBus` emitting desktop-local events (such as updater progress) directly
+/// to the WebView without opening or referencing SQLite (`D86` desktop thin shell).
+pub struct TauriDirectEventBus {
+    app: AppHandle,
+}
+
+impl TauriDirectEventBus {
+    pub fn new(app: AppHandle) -> Self {
+        Self { app }
+    }
+}
+
+impl EventBus for TauriDirectEventBus {
+    fn emit(&self, event: DomainEvent) {
+        let _ = self.app.emit("domain-event", &event);
+    }
+}
+
 /// Tauri implementation of `EventBus`: emits typed events to WebView & keeps OS Dock/Taskbar badge
 /// synced asynchronously (coalesced so rapid room/message events never block UI or DB callers).
 pub struct TauriEventBus {

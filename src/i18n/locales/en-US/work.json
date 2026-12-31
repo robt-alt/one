@@ -55,6 +55,17 @@
     "completed": "Done",
     "changes_requested": "Rework"
   },
+  "waits": {
+    "member_limit": "Queued · Member limit reached",
+    "global_limit": "Queued · Global cap reached",
+    "session_busy": "Queued · Session busy",
+    "interrupted": "Interrupted · Confirm recovery",
+    "dependency": "Waiting for upstream dependency",
+    "resource_busy": "Waiting for write target",
+    "outcome_unknown": "Verifying unknown outcome",
+    "approval": "Awaiting approval",
+    "generic": "Waiting for capacity"
+  },
   "isolation": {
     "sandbox": "Isolated Sandbox",
     "sandboxHint": "Works in an isolated Worktree or asset replica without touching your main workspace (recommended)",

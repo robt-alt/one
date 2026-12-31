@@ -163,7 +163,8 @@ impl WorkService {
                 stages: vec![stage],
                 ..Default::default()
             };
-            return self.create_order_with_subdir_hint(
+            return self.create_order_with_subdir_hint_in_space(
+                &room.space_id,
                 &create_input,
                 true,
                 input.target_subdir.trim(),
@@ -205,7 +206,12 @@ impl WorkService {
             stages,
             ..Default::default()
         };
-        self.create_order_with_subdir_hint(&create_input, true, input.target_subdir.trim())
+        self.create_order_with_subdir_hint_in_space(
+            &room.space_id,
+            &create_input,
+            true,
+            input.target_subdir.trim(),
+        )
     }
 
     fn verify_room_doc_ids(&self, workspace_id: &str, raw_doc_ids: &[i64]) -> Vec<i64> {
@@ -662,7 +668,12 @@ impl WorkService {
             stages: vec![stage],
             ..Default::default()
         };
-        self.create_order_with_subdir_hint(&create_input, explicit_launch, directive.target_subdir.trim())
+        self.create_order_with_subdir_hint_in_space(
+            &room.space_id,
+            &create_input,
+            explicit_launch,
+            directive.target_subdir.trim(),
+        )
     }
 
     /// Build injected read-only sandbox review or rework context for an active room WorkOrder

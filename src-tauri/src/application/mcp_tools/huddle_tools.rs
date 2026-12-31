@@ -304,8 +304,8 @@ impl PlatformToolGroup for HuddleToolGroup {
             };
             let items_schema = json!({ "type": "string" });
             specs.push(McpToolSpec {
-                name: "open_role_huddle",
-                description: "Open a temporary Agent-First internal huddle to keep the main group clean for executive reporting and human decisions. Supports BOTH: (1) same-role peer review with your same-role teammates, and (2) cross-role alignment with OTHER roles' Role Leads ONLY (pass their keys/names in `member_names`). Prefer opening one for cross-role architecture/UX/API/risk alignment, irreversible/high-rework decisions, multi-option trade-offs, formal specs, or explicit user requests; skip for localized single-point edits or factual lookups. Explicitly specify read-only `room_doc_ids`, `journal_ids`, or `message_ranges` to share.",
+                name: "open_role_huddle".into(),
+                description: "Open a temporary Agent-First internal huddle to keep the main group clean for executive reporting and human decisions. Supports BOTH: (1) same-role peer review with your same-role teammates, and (2) cross-role alignment with OTHER roles' Role Leads ONLY (pass their keys/names in `member_names`). Prefer opening one for cross-role architecture/UX/API/risk alignment, irreversible/high-rework decisions, multi-option trade-offs, formal specs, or explicit user requests; skip for localized single-point edits or factual lookups. Explicitly specify read-only `room_doc_ids`, `journal_ids`, or `message_ranges` to share.".into(),
                 input_schema: json!({
                     "type": "object",
                     "properties": {
@@ -352,8 +352,8 @@ impl PlatformToolGroup for HuddleToolGroup {
         }
         if scope.allow_conclude_huddle {
             specs.push(McpToolSpec {
-                name: "conclude_role_huddle",
-                description: "Conclude this Agent-First internal huddle and publish the decoded, human-readable executive conclusion back to the main group as the chairing Role Lead (archiving this huddle read-only). Only call this when participants have converged and no unresolved human decision is required.",
+                name: "conclude_role_huddle".into(),
+                description: "Conclude this Agent-First internal huddle and publish the decoded, human-readable executive conclusion back to the main group as the chairing Role Lead (archiving this huddle read-only). Only call this when participants have converged and no unresolved human decision is required.".into(),
                 input_schema: json!({
                     "type": "object",
                     "properties": {

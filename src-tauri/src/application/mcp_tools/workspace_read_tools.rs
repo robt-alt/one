@@ -267,8 +267,8 @@ impl PlatformToolGroup for WorkspaceReadToolGroup {
         }
         vec![
             McpToolSpec {
-                name: "list_workspace_files",
-                description: "Read-only directory tree & file finder strictly scoped to the active project directory (automatically skips .git/node_modules/target/dist). Use this instead of shell ls/find whenever shell commands are disabled or unavailable.",
+                name: "list_workspace_files".into(),
+                description: "Read-only directory tree & file finder strictly scoped to the active project directory (automatically skips .git/node_modules/target/dist). Use this instead of shell ls/find whenever shell commands are disabled or unavailable.".into(),
                 input_schema: json!({
                     "type": "object",
                     "properties": {
@@ -302,8 +302,8 @@ impl PlatformToolGroup for WorkspaceReadToolGroup {
                 annotations: McpToolAnnotations::READ_ONLY,
             },
             McpToolSpec {
-                name: "search_workspace_text",
-                description: "Read-only full-text or regex search across source/text files in the active project directory, returning `relative/path:line: snippet` hits. Use this instead of shell grep/rg whenever shell commands are disabled or unavailable.",
+                name: "search_workspace_text".into(),
+                description: "Read-only full-text or regex search across source/text files in the active project directory, returning `relative/path:line: snippet` hits. Use this instead of shell grep/rg whenever shell commands are disabled or unavailable.".into(),
                 input_schema: json!({
                     "type": "object",
                     "properties": {

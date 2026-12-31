@@ -12,6 +12,7 @@ import { ArrowUpRightIcon } from "@/shared/ui/Icons";
 import { RuntimeInteractionBanner } from "@/shared/ui/RuntimeInteractionBanner";
 import { formatTimestamp } from "@/shared/utils/formatters";
 import { getHuddleStatus, isLiveHuddle } from "@/shared/utils/huddle";
+import { isReadyToDeliverWorkOrder, needsOrderAttention } from "@/shared/utils/workOrder";
 
 interface ActivityPulseDrawerProps {
   open: boolean;
@@ -86,13 +87,8 @@ export const ActivityPulseDrawer: React.FC<ActivityPulseDrawerProps> = ({ open, 
   const activeWorkOrders = useMemo(() => {
     const dissolvedIds = new Set(rooms.filter((r) => Boolean(r.dissolved_at)).map((r) => r.id));
     const priority = (o: WorkOrder): number => {
-      if (o.status === "ready_to_deliver") return 0;
-      if (
-        o.status === "pending_approval" ||
-        o.status === "awaiting_stage_gate" ||
-        o.status === "awaiting_review" ||
-        o.status === "awaiting_rework"
-      ) {
+      if (isReadyToDeliverWorkOrder(o)) return 0;
+      if (needsOrderAttention(o)) {
         return 1;
       }
       if (o.status === "running") return 2;

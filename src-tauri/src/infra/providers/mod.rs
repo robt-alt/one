@@ -4,6 +4,7 @@ pub mod adapters;
 pub mod builtin_local;
 pub mod catalog;
 pub mod claude_control;
+pub mod claude_home;
 pub mod cli_executor;
 pub mod cli_locator;
 pub mod codex_app_server;

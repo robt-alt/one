@@ -14,7 +14,8 @@ use crate::domain::work::planner::{
 };
 use crate::domain::work::{UpdateWorkOrderMetaInput, WorkOrder};
 use crate::infra::local_runtime::sidecar::BuiltinSidecarManager;
-use crate::infra::providers::process_runner::run_provider_turn;
+use crate::infra::providers::adapter::TurnControl;
+use crate::infra::providers::process_runner::run_provider_turn_controlled;
 use crate::infra::providers::registry::adapter_capabilities;
 use crate::infra::providers::LocalProviderContext;
 use crate::infra::sqlite::{
@@ -328,7 +329,11 @@ where
         persistent_slot_key: None,
     };
 
-    let turn = run_provider_turn(
+    let plan_ctrl = TurnControl::standalone(
+        format!("work_plan_{}", order.id),
+        order.space_id.clone(),
+    );
+    let turn = run_provider_turn_controlled(
         &planner.provider,
         &planner_agent,
         &plan_room,
@@ -339,6 +344,7 @@ where
         PLANNER_TIMEOUT_SECS,
         Some(&local_ctx),
         None,
+        &plan_ctrl,
     )
     .await;
 

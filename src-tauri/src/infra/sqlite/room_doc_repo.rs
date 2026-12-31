@@ -80,9 +80,12 @@ impl RoomDocRepo {
         Ok(row)
     }
 
-    /// Strict room-scoped lookup so one room can never read or modify another room's documents.
-    pub fn get_in_room(&self, room_id: &str, doc_id: i64) -> AppResult<Option<RoomDoc>> {
-        let conn = self.db.lock();
+    /// Strict room-scoped lookup reusing the caller's transaction/connection (P2-2).
+    pub fn get_in_room_in_tx(
+        conn: &rusqlite::Connection,
+        room_id: &str,
+        doc_id: i64,
+    ) -> AppResult<Option<RoomDoc>> {
         let row = conn
             .query_row(
                 "SELECT * FROM room_docs WHERE id = ?1 AND room_id = ?2",
@@ -91,6 +94,95 @@ impl RoomDocRepo {
             )
             .optional()?;
         Ok(row)
+    }
+
+    /// Transactional create reusing the caller's connection so room docs, messages, and
+    /// execution receipts commit atomically in a single `write_tx` (P2-2 / N-P0-07).
+    pub fn create_in_tx(
+        conn: &rusqlite::Connection,
+        room_id: &str,
+        input: &CreateRoomDocInput,
+        ts: f64,
+    ) -> AppResult<RoomDoc> {
+        let rid = room_id.trim();
+        let title = truncate_chars(input.title.trim(), 120);
+        let category = normalize_doc_category(&input.category);
+        let content = input.content.trim();
+        let summary = derive_room_doc_summary(&input.summary, content);
+        let valid_parent = match input.parent_doc_id.filter(|&pid| pid > 0) {
+            Some(pid) if Self::is_valid_parent_in_room(conn, rid, None, pid)? => Some(pid),
+            _ => None,
+        };
+        let relation = if valid_parent.is_some() {
+            normalize_room_doc_relation(&input.relation).to_string()
+        } else {
+            String::new()
+        };
+        conn.execute(
+            r#"
+            INSERT INTO room_docs (
+                room_id, title, category, summary, content,
+                author_agent_id, author_name, source_msg_id,
+                parent_doc_id, relation,
+                version, promoted_project_doc_id, promoted_version,
+                created_at, updated_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, NULL, 0, ?11, ?12)
+            "#,
+            params![
+                rid,
+                title,
+                category,
+                summary,
+                content,
+                input.author_agent_id.trim(),
+                input.author_name.trim(),
+                input.source_msg_id,
+                valid_parent,
+                relation,
+                ts,
+                ts
+            ],
+        )?;
+        let inserted_id = conn.last_insert_rowid();
+        conn.execute(
+            r#"
+            INSERT OR REPLACE INTO room_doc_revisions (
+                doc_id, version, title, category, summary, content,
+                author_agent_id, author_name, created_at
+            ) VALUES (?1, 1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+            "#,
+            params![
+                inserted_id,
+                title,
+                category,
+                summary,
+                content,
+                input.author_agent_id.trim(),
+                input.author_name.trim(),
+                ts
+            ],
+        )?;
+        Ok(Self::get_in_room_in_tx(conn, rid, inserted_id)?.expect("room doc just inserted"))
+    }
+
+    /// Transactional source_msg_id backfill preserving existing source links (P2-2).
+    pub fn bind_source_msg_id_in_tx(
+        conn: &rusqlite::Connection,
+        room_id: &str,
+        doc_id: i64,
+        msg_id: i64,
+    ) -> AppResult<()> {
+        conn.execute(
+            "UPDATE room_docs SET source_msg_id = ?1 WHERE id = ?2 AND room_id = ?3 AND source_msg_id IS NULL",
+            params![msg_id, doc_id, room_id],
+        )?;
+        Ok(())
+    }
+
+    /// Strict room-scoped lookup so one room can never read or modify another room's documents.
+    pub fn get_in_room(&self, room_id: &str, doc_id: i64) -> AppResult<Option<RoomDoc>> {
+        let conn = self.db.lock();
+        Self::get_in_room_in_tx(&conn, room_id, doc_id)
     }
 
     /// Verify that `parent_id` exists strictly within `room_id`, is not `self_id`, and does not

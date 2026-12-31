@@ -9,17 +9,21 @@ use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
 
 use crate::application::AppServices;
 use crate::domain::remote::{JoinHubClusterInput, SaveNamedTunnelConfigInput};
 use crate::infra::remote::auth::RemoteAuthManager;
+use crate::infra::remote::cors::{evaluate_origin, load_configured_allowed_origins, OriginDecision};
 use crate::infra::remote::edge_manager::ManagedEdgeWorker;
 use crate::infra::remote::node_hub::NodeHub;
 use crate::infra::remote::rpc_dispatch;
-use crate::infra::remote::static_files::{serve_spa_asset, serve_upload_file};
+use crate::infra::remote::static_files::serve_spa_asset;
 use crate::infra::remote::tunnel::ManagedTunnelManager;
+use crate::infra::remote::upload_guard::serve_authorized_upload;
 use crate::infra::remote::ws_bus::BroadcastEventBus;
-use crate::infra::remote::ws_protocol::{compute_accept_key, serve_ws_stream};
+use crate::infra::remote::ws_protocol::{compute_accept_key, serve_ws_stream_with_cancel};
 use crate::shared::error::AppError;
 
 const MAX_HEADER_BYTES: usize = 64 * 1024;
@@ -35,6 +39,7 @@ struct GatewayState {
     edge_worker: ManagedEdgeWorker,
     dist_dir: Option<PathBuf>,
     port: u16,
+    allowed_origins: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -95,6 +100,44 @@ pub async fn start_gateway_server(
     edge_worker: ManagedEdgeWorker,
     dist_dir: Option<PathBuf>,
 ) -> std::io::Result<(SocketAddr, oneshot::Sender<()>)> {
+    let cancel = CancellationToken::new();
+    let tracker = TaskTracker::new();
+    let (addr, tx) = start_gateway_server_tracked(
+        bind_host,
+        preferred_port,
+        fallback_ephemeral,
+        services,
+        auth,
+        ws_bus,
+        tunnel,
+        node_hub,
+        edge_worker,
+        dist_dir,
+        cancel,
+        &tracker,
+    )
+    .await?;
+    Ok((addr, tx))
+}
+
+/// Start the embedded HTTP/1.1 + WebSocket Remote Gateway server with explicit `CancellationToken`
+/// and `TaskTracker` ownership so `CoreRuntime::shutdown()` drains all listeners & active sockets
+/// cleanly before closing SQLite (`T-P0-05` / `N-P1-01`).
+#[allow(clippy::too_many_arguments)]
+pub async fn start_gateway_server_tracked(
+    bind_host: &str,
+    preferred_port: u16,
+    fallback_ephemeral: bool,
+    services: AppServices,
+    auth: Arc<RemoteAuthManager>,
+    ws_bus: BroadcastEventBus,
+    tunnel: ManagedTunnelManager,
+    node_hub: NodeHub,
+    edge_worker: ManagedEdgeWorker,
+    dist_dir: Option<PathBuf>,
+    cancel: CancellationToken,
+    tracker: &TaskTracker,
+) -> std::io::Result<(SocketAddr, oneshot::Sender<()>)> {
     let listener = match TcpListener::bind((bind_host, preferred_port)).await {
         Ok(l) => l,
         Err(err) if fallback_ephemeral && preferred_port != 0 => {
@@ -117,25 +160,34 @@ pub async fn start_gateway_server(
         edge_worker,
         dist_dir,
         port: local_addr.port(),
+        allowed_origins: load_configured_allowed_origins(),
     });
 
     let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
+    let conn_tracker = tracker.clone();
+    let server_cancel = cancel.clone();
 
-    tokio::spawn(async move {
+    tracker.spawn(async move {
         loop {
             tokio::select! {
+                _ = server_cancel.cancelled() => {
+                    tracing::info!("[remote:gateway] shutting down on {} (cancelled)", local_addr);
+                    break;
+                }
                 _ = &mut shutdown_rx => {
                     tracing::info!("[remote:gateway] shutting down on {}", local_addr);
+                    server_cancel.cancel();
                     break;
                 }
                 accept_res = listener.accept() => {
-                    let Ok((stream, _peer)) = accept_res else {
+                    let Ok((stream, peer)) = accept_res else {
                         continue;
                     };
                     let _ = stream.set_nodelay(true);
                     let st = state.clone();
-                    tokio::spawn(async move {
-                        handle_connection(stream, st).await;
+                    let conn_cancel = server_cancel.clone();
+                    conn_tracker.spawn(async move {
+                        handle_connection(stream, peer, st, conn_cancel).await;
                     });
                 }
             }
@@ -145,33 +197,57 @@ pub async fn start_gateway_server(
     Ok((local_addr, shutdown_tx))
 }
 
-async fn handle_connection(mut stream: TcpStream, state: Arc<GatewayState>) {
+async fn handle_connection(
+    mut stream: TcpStream,
+    peer: SocketAddr,
+    state: Arc<GatewayState>,
+    cancel: CancellationToken,
+) {
     let mut read_buf = Vec::<u8>::with_capacity(4096);
 
     loop {
-        let req = match read_http_request(&mut stream, &mut read_buf).await {
-            Ok(Some(r)) => r,
-            Ok(None) => return,
-            Err(status) => {
-                let resp = json_resp(
-                    status,
-                    &json!({ "error": { "code": "remote.bad_request", "detail": status.canonical_reason().unwrap_or("Bad Request") } }),
-                );
-                let _ = write_http_response(&mut stream, &resp, false).await;
-                return;
+        let req = tokio::select! {
+            _ = cancel.cancelled() => return,
+            res = read_http_request(&mut stream, &mut read_buf) => match res {
+                Ok(Some(r)) => r,
+                Ok(None) => return,
+                Err(status) => {
+                    let resp = json_resp(
+                        status,
+                        &json!({ "error": { "code": "remote.bad_request", "detail": status.canonical_reason().unwrap_or("Bad Request") } }),
+                    );
+                    let _ = write_http_response(&mut stream, &resp, false, &OriginDecision::NoOrigin).await;
+                    return;
+                }
             }
         };
 
         let (path, query) = split_target(&req.target);
+        let origin_decision = evaluate_origin(
+            req.headers.get("origin").map(String::as_str),
+            req.headers.get("host").map(String::as_str),
+            req.headers.get("x-forwarded-proto").map(String::as_str),
+            state.tunnel.active_public_url().as_deref(),
+            &state.allowed_origins,
+            state.port,
+        );
 
         // WebSocket upgrade paths hand ownership of `TcpStream` directly to RFC 6455 loops.
         if req.method == "GET" && (path == "/api/ws/events" || path == "/api/ws/node") {
+            if origin_decision == OriginDecision::Denied {
+                let resp = app_error_resp(
+                    StatusCode::FORBIDDEN,
+                    &AppError::with_detail("remote.origin_forbidden", "Browser origin is not allowed"),
+                );
+                let _ = write_http_response(&mut stream, &resp, false, &origin_decision).await;
+                return;
+            }
             let ticket = extract_query_param(query, "ticket").unwrap_or_default();
             let device = match state.auth.consume_ws_ticket(&ticket) {
                 Ok(dev) => dev,
                 Err(err) => {
                     let resp = app_error_resp(StatusCode::UNAUTHORIZED, &err);
-                    let _ = write_http_response(&mut stream, &resp, false).await;
+                    let _ = write_http_response(&mut stream, &resp, false, &origin_decision).await;
                     return;
                 }
             };
@@ -180,7 +256,7 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<GatewayState>) {
                     StatusCode::BAD_REQUEST,
                     &json!({ "error": { "code": "remote.invalid_ws", "detail": "Missing Sec-WebSocket-Key" } }),
                 );
-                let _ = write_http_response(&mut stream, &resp, false).await;
+                let _ = write_http_response(&mut stream, &resp, false, &origin_decision).await;
                 return;
             };
             let accept_key = compute_accept_key(ws_key);
@@ -194,17 +270,27 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<GatewayState>) {
                 return;
             }
             if path == "/api/ws/node" {
-                state.node_hub.clone().serve_node_ws(stream, read_buf, device).await;
+                tokio::select! {
+                    _ = cancel.cancelled() => {}
+                    _ = state.node_hub.clone().serve_node_ws(stream, read_buf, device) => {}
+                }
             } else {
+                let subscribed_space = extract_query_param(query, "space_id")
+                    .or_else(|| extract_query_param(query, "spaceId"))
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
                 let rx = state.ws_bus.subscribe();
-                serve_ws_stream(stream, read_buf, rx).await;
+                serve_ws_stream_with_cancel(stream, read_buf, rx, subscribed_space, cancel).await;
             }
             return;
         }
 
         let keep_alive = req.keep_alive;
-        let resp = route_http_request(&req, path, &state).await;
-        if write_http_response(&mut stream, &resp, keep_alive).await.is_err() {
+        let resp = route_http_request(&req, peer, path, query, &origin_decision, &state).await;
+        if write_http_response(&mut stream, &resp, keep_alive, &origin_decision)
+            .await
+            .is_err()
+        {
             return;
         }
         if !keep_alive {
@@ -213,18 +299,61 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<GatewayState>) {
     }
 }
 
+/// Enforce that local host management endpoints (tunnel, pairing administration, device
+/// management, cluster nodes, edge worker control) reject ordinary paired remote devices and
+/// accept only loopback local-admin callers.
+fn require_local_admin(
+    peer: SocketAddr,
+    req: &ParsedHttpRequest,
+    auth: &RemoteAuthManager,
+) -> Result<(), HttpResp> {
+    let auth_header = req.headers.get("authorization").map(String::as_str);
+    if peer.ip().is_loopback() && auth.is_local_admin_header(auth_header) {
+        return Ok(());
+    }
+    if auth.verify_bearer_header(auth_header).is_ok() {
+        return Err(app_error_resp(
+            StatusCode::FORBIDDEN,
+            &AppError::with_detail(
+                "remote.admin_only",
+                "Host management endpoints require local desktop/admin privileges",
+            ),
+        ));
+    }
+    Err(app_error_resp(
+        StatusCode::UNAUTHORIZED,
+        &AppError::forbidden("remote.unauthorized"),
+    ))
+}
+
 async fn route_http_request(
     req: &ParsedHttpRequest,
+    peer: SocketAddr,
     path: &str,
+    query: &str,
+    origin_decision: &OriginDecision,
     state: &Arc<GatewayState>,
 ) -> HttpResp {
     if req.method == "OPTIONS" {
+        if *origin_decision == OriginDecision::Denied {
+            return app_error_resp(
+                StatusCode::FORBIDDEN,
+                &AppError::with_detail("remote.origin_forbidden", "Origin not allowed"),
+            );
+        }
         return HttpResp {
             status: StatusCode::NO_CONTENT,
             content_type: "text/plain; charset=utf-8".to_string(),
             extra_headers: Vec::new(),
             body: Bytes::new(),
         };
+    }
+
+    if path.starts_with("/api/") && *origin_decision == OriginDecision::Denied {
+        return app_error_resp(
+            StatusCode::FORBIDDEN,
+            &AppError::with_detail("remote.origin_forbidden", "Browser origin is not allowed"),
+        );
     }
 
     // 1. Public health probe
@@ -257,26 +386,23 @@ async fn route_http_request(
         };
     }
 
-    // 3. Authenticated short-lived WebSocket ticket
+    // 3. Authenticated short-lived WebSocket ticket (paired remote device OR local desktop session)
     if req.method == "POST" && path == "/api/auth/ws-ticket" {
-        let device = match state
+        let (device, _is_local_admin) = match state
             .auth
-            .verify_bearer_header(req.headers.get("authorization").map(String::as_str))
+            .verify_bearer_or_local_header(peer, req.headers.get("authorization").map(String::as_str))
         {
-            Ok(d) => d,
+            Ok(pair) => pair,
             Err(err) => return app_error_resp(StatusCode::UNAUTHORIZED, &err),
         };
         let ticket = state.auth.issue_ws_ticket(device);
         return json_resp(StatusCode::OK, &json!({ "ticket": ticket, "expires_in": 30 }));
     }
 
-    // 4. Authenticated pairing offer generation
+    // 4. Local-admin pairing offer generation
     if req.method == "POST" && path == "/api/auth/pairing-offer" {
-        if let Err(err) = state
-            .auth
-            .verify_bearer_header(req.headers.get("authorization").map(String::as_str))
-        {
-            return app_error_resp(StatusCode::UNAUTHORIZED, &err);
+        if let Err(resp) = require_local_admin(peer, req, &state.auth) {
+            return resp;
         }
         let body = parse_json_slice::<PairingOfferRequest>(&req.body).unwrap_or(PairingOfferRequest {
             public_base_url: None,
@@ -290,23 +416,17 @@ async fn route_http_request(
         return json_resp(StatusCode::OK, &offer);
     }
 
-    // 4b. Authenticated managed tunnel status & controls
+    // 4b. Local-admin managed tunnel status & controls
     if req.method == "GET" && path == "/api/tunnel/status" {
-        if let Err(err) = state
-            .auth
-            .verify_bearer_header(req.headers.get("authorization").map(String::as_str))
-        {
-            return app_error_resp(StatusCode::UNAUTHORIZED, &err);
+        if let Err(resp) = require_local_admin(peer, req, &state.auth) {
+            return resp;
         }
         return json_resp(StatusCode::OK, &state.tunnel.status());
     }
 
     if req.method == "POST" && path == "/api/tunnel/start" {
-        if let Err(err) = state
-            .auth
-            .verify_bearer_header(req.headers.get("authorization").map(String::as_str))
-        {
-            return app_error_resp(StatusCode::UNAUTHORIZED, &err);
+        if let Err(resp) = require_local_admin(peer, req, &state.auth) {
+            return resp;
         }
         let body = parse_json_slice::<StartTunnelRequest>(&req.body)
             .unwrap_or(StartTunnelRequest { mode: None });
@@ -317,21 +437,15 @@ async fn route_http_request(
     }
 
     if req.method == "POST" && path == "/api/tunnel/stop" {
-        if let Err(err) = state
-            .auth
-            .verify_bearer_header(req.headers.get("authorization").map(String::as_str))
-        {
-            return app_error_resp(StatusCode::UNAUTHORIZED, &err);
+        if let Err(resp) = require_local_admin(peer, req, &state.auth) {
+            return resp;
         }
         return json_resp(StatusCode::OK, &state.tunnel.stop());
     }
 
     if req.method == "POST" && path == "/api/tunnel/config" {
-        if let Err(err) = state
-            .auth
-            .verify_bearer_header(req.headers.get("authorization").map(String::as_str))
-        {
-            return app_error_resp(StatusCode::UNAUTHORIZED, &err);
+        if let Err(resp) = require_local_admin(peer, req, &state.auth) {
+            return resp;
         }
         let body = match parse_json_slice::<SaveNamedTunnelConfigInput>(&req.body) {
             Ok(v) => v,
@@ -343,13 +457,10 @@ async fn route_http_request(
         };
     }
 
-    // 5. Authenticated device listing & revocation
+    // 5. Local-admin device listing & revocation
     if req.method == "GET" && path == "/api/auth/devices" {
-        if let Err(err) = state
-            .auth
-            .verify_bearer_header(req.headers.get("authorization").map(String::as_str))
-        {
-            return app_error_resp(StatusCode::UNAUTHORIZED, &err);
+        if let Err(resp) = require_local_admin(peer, req, &state.auth) {
+            return resp;
         }
         return match state.auth.list_devices() {
             Ok(devices) => json_resp(StatusCode::OK, &json!({ "devices": devices })),
@@ -358,11 +469,8 @@ async fn route_http_request(
     }
 
     if req.method == "POST" && path == "/api/auth/devices/revoke" {
-        if let Err(err) = state
-            .auth
-            .verify_bearer_header(req.headers.get("authorization").map(String::as_str))
-        {
-            return app_error_resp(StatusCode::UNAUTHORIZED, &err);
+        if let Err(resp) = require_local_admin(peer, req, &state.auth) {
+            return resp;
         }
         let body = match parse_json_slice::<RevokeDeviceRequest>(&req.body) {
             Ok(v) => v,
@@ -374,24 +482,18 @@ async fn route_http_request(
         };
     }
 
-    // 5b. Authenticated multi-node cluster listing & removal
+    // 5b. Local-admin multi-node cluster listing & removal
     if req.method == "GET" && path == "/api/nodes" {
-        if let Err(err) = state
-            .auth
-            .verify_bearer_header(req.headers.get("authorization").map(String::as_str))
-        {
-            return app_error_resp(StatusCode::UNAUTHORIZED, &err);
+        if let Err(resp) = require_local_admin(peer, req, &state.auth) {
+            return resp;
         }
         let nodes = state.node_hub.list_nodes(Vec::new());
         return json_resp(StatusCode::OK, &json!({ "nodes": nodes }));
     }
 
     if req.method == "POST" && path == "/api/nodes/remove" {
-        if let Err(err) = state
-            .auth
-            .verify_bearer_header(req.headers.get("authorization").map(String::as_str))
-        {
-            return app_error_resp(StatusCode::UNAUTHORIZED, &err);
+        if let Err(resp) = require_local_admin(peer, req, &state.auth) {
+            return resp;
         }
         let body = match parse_json_slice::<RemoveNodeRequest>(&req.body) {
             Ok(v) => v,
@@ -403,23 +505,17 @@ async fn route_http_request(
         };
     }
 
-    // 5c. Authenticated embedded Edge Worker status, join, and leave
+    // 5c. Local-admin embedded Edge Worker status, join, and leave
     if req.method == "GET" && path == "/api/edge/status" {
-        if let Err(err) = state
-            .auth
-            .verify_bearer_header(req.headers.get("authorization").map(String::as_str))
-        {
-            return app_error_resp(StatusCode::UNAUTHORIZED, &err);
+        if let Err(resp) = require_local_admin(peer, req, &state.auth) {
+            return resp;
         }
         return json_resp(StatusCode::OK, &state.edge_worker.status());
     }
 
     if req.method == "POST" && path == "/api/edge/join" {
-        if let Err(err) = state
-            .auth
-            .verify_bearer_header(req.headers.get("authorization").map(String::as_str))
-        {
-            return app_error_resp(StatusCode::UNAUTHORIZED, &err);
+        if let Err(resp) = require_local_admin(peer, req, &state.auth) {
+            return resp;
         }
         let body = match parse_json_slice::<JoinHubClusterInput>(&req.body) {
             Ok(v) => v,
@@ -432,11 +528,8 @@ async fn route_http_request(
     }
 
     if req.method == "POST" && path == "/api/edge/leave" {
-        if let Err(err) = state
-            .auth
-            .verify_bearer_header(req.headers.get("authorization").map(String::as_str))
-        {
-            return app_error_resp(StatusCode::UNAUTHORIZED, &err);
+        if let Err(resp) = require_local_admin(peer, req, &state.auth) {
+            return resp;
         }
         return match state.edge_worker.leave() {
             Ok(st) => json_resp(StatusCode::OK, &st),
@@ -446,25 +539,45 @@ async fn route_http_request(
 
     // 6. Authenticated RPC dispatch: `POST /api/rpc/:cmd`
     if req.method == "POST" && path.starts_with("/api/rpc/") {
-        if let Err(err) = state
+        let (_device, is_local_admin) = match state
             .auth
-            .verify_bearer_header(req.headers.get("authorization").map(String::as_str))
+            .verify_bearer_or_local_header(peer, req.headers.get("authorization").map(String::as_str))
         {
-            return app_error_resp(StatusCode::UNAUTHORIZED, &err);
-        }
+            Ok(pair) => pair,
+            Err(err) => return app_error_resp(StatusCode::UNAUTHORIZED, &err),
+        };
         let cmd = percent_decode(path.trim_start_matches("/api/rpc/"));
         let args = match parse_json_slice::<Value>(&req.body) {
             Ok(v) => v,
             Err(resp) => return resp,
         };
-        return match rpc_dispatch::dispatch(&state.services, &state.auth, &cmd, args).await {
+        let requested_space = req
+            .headers
+            .get("x-one-space-id")
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        return match rpc_dispatch::dispatch(
+            &state.services,
+            &state.auth,
+            &cmd,
+            args,
+            requested_space.as_deref(),
+            is_local_admin,
+        )
+        .await
+        {
             Ok(val) => json_resp(StatusCode::OK, &val),
             Err(err) => {
                 let status = if err.code.contains("not_found") {
                     StatusCode::NOT_FOUND
                 } else if err.code.contains("invalid") || err.code.contains("unknown_command") {
                     StatusCode::BAD_REQUEST
-                } else if err.code.contains("forbidden") || err.code.contains("unauthorized") {
+                } else if err.code.contains("forbidden")
+                    || err.code.contains("unauthorized")
+                    || err.code.contains("local_only")
+                    || err.code.contains("scope_denied")
+                    || err.code.contains("admin_only")
+                {
                     StatusCode::FORBIDDEN
                 } else {
                     StatusCode::INTERNAL_SERVER_ERROR
@@ -474,10 +587,37 @@ async fn route_http_request(
         };
     }
 
-    // 7. Uploaded attachments
+    // 7. Authenticated & space-scoped uploaded attachments
     if req.method == "GET" && path.starts_with("/api/uploads/") {
+        let auth_hdr = req.headers.get("authorization").map(String::as_str);
+        let is_local_admin = peer.ip().is_loopback() && state.auth.is_local_admin_header(auth_hdr);
+        if !is_local_admin {
+            let authed = match state.auth.verify_bearer_header(auth_hdr) {
+                Ok(_) => Ok(()),
+                Err(header_err) => match extract_query_param(query, "token") {
+                    Some(tok) if !tok.trim().is_empty() => {
+                        state.auth.verify_raw_token(&tok).map(|_| ())
+                    }
+                    _ => Err(header_err),
+                },
+            };
+            if let Err(err) = authed {
+                return app_error_resp(StatusCode::UNAUTHORIZED, &err);
+            }
+        }
+        let requested_space = req
+            .headers
+            .get("x-one-space-id")
+            .cloned()
+            .or_else(|| extract_query_param(query, "space_id"));
         let name = percent_decode(path.trim_start_matches("/api/uploads/"));
-        let res = serve_upload_file(&state.services.paths.uploads_dir, &name).await;
+        let res = serve_authorized_upload(
+            &state.services.db,
+            &state.services.paths.uploads_dir,
+            &name,
+            requested_space.as_deref(),
+        )
+        .await;
         return HttpResp {
             status: res.status,
             content_type: res.content_type,
@@ -651,11 +791,11 @@ async fn read_chunked_body(
     }
 }
 
-async fn write_http_response(
-    stream: &mut TcpStream,
+fn format_http_response_head(
     resp: &HttpResp,
     keep_alive: bool,
-) -> std::io::Result<()> {
+    origin_decision: &OriginDecision,
+) -> String {
     let reason = resp.status.canonical_reason().unwrap_or("OK");
     let conn = if keep_alive { "keep-alive" } else { "close" };
     let mut head = format!(
@@ -663,15 +803,20 @@ async fn write_http_response(
          Content-Type: {}\r\n\
          Content-Length: {}\r\n\
          Connection: {}\r\n\
-         Access-Control-Allow-Origin: *\r\n\
-         Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n\
-         Access-Control-Allow-Headers: Content-Type, Authorization\r\n",
+         Vary: Origin\r\n",
         resp.status.as_u16(),
         reason,
         resp.content_type,
         resp.body.len(),
         conn
     );
+    if let OriginDecision::Allowed(ref origin) = origin_decision {
+        head.push_str(&format!(
+            "Access-Control-Allow-Origin: {origin}\r\n\
+             Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n\
+             Access-Control-Allow-Headers: Content-Type, Authorization, X-One-Space-Id\r\n"
+        ));
+    }
     for (k, v) in &resp.extra_headers {
         head.push_str(k);
         head.push_str(": ");
@@ -679,7 +824,16 @@ async fn write_http_response(
         head.push_str("\r\n");
     }
     head.push_str("\r\n");
+    head
+}
 
+async fn write_http_response(
+    stream: &mut TcpStream,
+    resp: &HttpResp,
+    keep_alive: bool,
+    origin_decision: &OriginDecision,
+) -> std::io::Result<()> {
+    let head = format_http_response_head(resp, keep_alive, origin_decision);
     stream.write_all(head.as_bytes()).await?;
     if !resp.body.is_empty() {
         stream.write_all(&resp.body).await?;
@@ -787,3 +941,7 @@ fn json_resp<T: serde::Serialize>(status: StatusCode, payload: &T) -> HttpResp {
 fn app_error_resp(status: StatusCode, err: &AppError) -> HttpResp {
     json_resp(status, &json!({ "error": err }))
 }
+
+#[cfg(test)]
+#[path = "server_tests.rs"]
+mod tests;

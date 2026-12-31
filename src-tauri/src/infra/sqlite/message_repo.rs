@@ -30,6 +30,36 @@ impl MessageRepo {
         meta: &Map<String, Value>,
         created_at: Option<f64>,
     ) -> AppResult<Message> {
+        let conn = self.db.lock();
+        Self::add_in_tx(
+            &conn,
+            room_id,
+            sender_type,
+            sender_id,
+            sender_name,
+            content,
+            attachments,
+            mentions,
+            meta,
+            created_at,
+        )
+    }
+
+    /// Transactional message insert reusing the caller's connection so room docs, messages,
+    /// and execution operation receipts commit atomically in a single `write_tx` (3.3 / P2-2).
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_in_tx(
+        conn: &rusqlite::Connection,
+        room_id: &str,
+        sender_type: &str,
+        sender_id: &str,
+        sender_name: &str,
+        content: &str,
+        attachments: &[Attachment],
+        mentions: &[String],
+        meta: &Map<String, Value>,
+        created_at: Option<f64>,
+    ) -> AppResult<Message> {
         let ts = created_at.filter(|t| *t > 0.0).unwrap_or_else(now_epoch);
         let att_json = serde_json::to_string(attachments)?;
         let mentions_json = serde_json::to_string(mentions)?;
@@ -44,7 +74,6 @@ impl MessageRepo {
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
 
-        let conn = self.db.lock();
         let dissolved_at: Option<f64> = conn
             .query_row(
                 "SELECT dissolved_at FROM rooms WHERE id = ?1",

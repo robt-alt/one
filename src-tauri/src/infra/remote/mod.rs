@@ -1,5 +1,8 @@
 pub mod auth;
+pub mod core_discovery;
+pub mod cors;
 pub mod edge_manager;
+pub mod local_channel;
 pub mod node_client;
 pub mod node_hub;
 pub mod node_protocol;
@@ -8,6 +11,7 @@ pub mod rpc_dispatch;
 pub mod server;
 pub mod static_files;
 pub mod tunnel;
+pub mod upload_guard;
 pub mod ws_bus;
 pub mod ws_protocol;
 

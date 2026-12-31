@@ -14,17 +14,18 @@ use crate::infra::providers::adapter::{
     BoxFuture, ProbeContext, ProbeOutcome, ProviderAdapter, ProviderMeta, TurnRequest,
 };
 use crate::infra::providers::cli_executor::{
-    collect_image_paths, collect_provider_env, effective_sandbox_mode, execute_cli_invocation,
-    resolve_provider_binary, resolve_turn_cwd, sort_efforts, standard_efforts, CliInvocation,
+    collect_image_paths, collect_provider_env, effective_sandbox_mode,
+    execute_cli_invocation_controlled, resolve_provider_binary, resolve_turn_cwd, sort_efforts,
+    standard_efforts, CliInvocation,
 };
 use crate::infra::providers::cli_locator::{
     build_augmented_path, is_windows_cmd_shim, resolve_cli_for_provider,
 };
 use crate::infra::providers::codex_app_server::{
-    run_codex_app_server_turn, CodexAppServerTurnConfig,
+    run_codex_app_server_turn_controlled, CodexAppServerTurnConfig,
 };
 use crate::infra::providers::codex_home::{
-    isolated_codex_home_dir, prepare_isolated_codex_home,
+    list_codex_session_roots, prepare_scoped_codex_home, CodexIsolationOutcome,
 };
 use crate::shared::paths::{expand_tilde, home_dir};
 
@@ -382,16 +383,15 @@ impl ProviderAdapter for CodexAdapter {
         let exact = format!("{sid}.jsonl");
         let suffix = format!("-{sid}.jsonl");
         let mut removed = 0usize;
-        if let Some(rt_dir) = ctx.runtime_dir {
-            let iso_sessions = isolated_codex_home_dir(rt_dir).join("sessions");
-            removed += remove_exact_session_files(&iso_sessions, 5, |name| {
+        let explicit_env: Vec<(String, String)> = ctx
+            .env_value("codex", "CODEX_HOME")
+            .map(|v| vec![("CODEX_HOME".to_string(), v)])
+            .unwrap_or_default();
+        for sessions_dir in list_codex_session_roots(ctx.runtime_dir, &explicit_env, None) {
+            removed += remove_exact_session_files(&sessions_dir, 5, |name| {
                 name == exact || (name.starts_with("rollout-") && name.ends_with(&suffix))
             });
         }
-        let base_sessions = codex_home_dir(ctx).join("sessions");
-        removed += remove_exact_session_files(&base_sessions, 5, |name| {
-            name == exact || (name.starts_with("rollout-") && name.ends_with(&suffix))
-        });
         removed > 0
     }
 
@@ -419,16 +419,56 @@ impl ProviderAdapter for CodexAdapter {
             let images = collect_image_paths(req.recent_messages);
             let mut extra_env = collect_provider_env(self.meta().id, req.local_ctx);
             if let Some(rt_dir) = req.local_ctx.and_then(|c| c.runtime_dir.as_deref()) {
-                if let Some(iso_home) = prepare_isolated_codex_home(
+                let space_id = req.effective_space_id();
+                let scope_key = req
+                    .local_ctx
+                    .and_then(|c| c.persistent_slot_key.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        let s = req.session_id.trim();
+                        (!s.is_empty()).then_some(s)
+                    })
+                    .or_else(|| {
+                        let r = req.room.id.trim();
+                        (!r.is_empty()).then_some(r)
+                    })
+                    .unwrap_or(req.agent.id.as_str());
+                match prepare_scoped_codex_home(
                     rt_dir,
                     &home_dir().join(".codex"),
+                    space_id,
+                    scope_key,
                     &extra_env,
                     &[req.session_id, req.fork_from_session_id],
+                    req.strict_session_mode,
                 ) {
-                    extra_env.push((
-                        "CODEX_HOME".to_string(),
-                        iso_home.to_string_lossy().into_owned(),
-                    ));
+                    CodexIsolationOutcome::Isolated { dir, .. } => {
+                        extra_env.push((
+                            "CODEX_HOME".to_string(),
+                            dir.to_string_lossy().into_owned(),
+                        ));
+                    }
+                    CodexIsolationOutcome::ExplicitOverride(_)
+                    | CodexIsolationOutcome::UnisolatedKeychainFallback { .. } => {}
+                    CodexIsolationOutcome::NeedsIsolatedLogin {
+                        dir,
+                        isolation_ref,
+                        reason,
+                    } => {
+                        return ProviderTurnResult::coded_error(
+                            req.session_id,
+                            1,
+                            "provider.auth_required",
+                            serde_json::json!({
+                                "provider": "codex",
+                                "isolation_ref": isolation_ref,
+                                "isolation_dir": dir.to_string_lossy(),
+                                "login_hint": format!("CODEX_HOME=\"{}\" codex login", dir.display()),
+                            }),
+                            reason,
+                        );
+                    }
                 }
             }
             let caps = probe_codex_binary_caps(&exe, &extra_env).await;
@@ -437,28 +477,32 @@ impl ProviderAdapter for CodexAdapter {
             // providing true token-by-token streaming, live reasoning deltas, structured
             // ExecutionSteps, and instant turn completion.
             if caps.supports_app_server_stdio {
-                return run_codex_app_server_turn(CodexAppServerTurnConfig {
-                    exe: &exe,
-                    cwd: &cwd,
-                    prompt: req.prompt,
-                    session_id: req.session_id,
-                    fork_from_session_id: req.fork_from_session_id,
-                    model: &model,
-                    effort: &effort,
-                    sandbox_mode,
-                    images: &images,
-                    timeout_secs: req.timeout_secs,
-                    extra_env: &extra_env,
-                    platform_mcp: req.local_ctx.and_then(|c| c.platform_mcp.as_ref()),
-                    preapprove_mcp_flag: caps.supports_mcp_default_approval_mode,
-                    interaction_handler: req.local_ctx.and_then(|c| c.interaction_handler.as_ref()),
-                    interaction_ctx: req.local_ctx.and_then(|c| c.interaction_ctx.as_ref()),
-                    runtime_pool: req.local_ctx.and_then(|c| c.runtime_pool.as_ref()),
-                    persistent_slot_key: req
-                        .local_ctx
-                        .and_then(|c| c.persistent_slot_key.as_deref()),
-                    on_stream: req.on_stream,
-                })
+                return run_codex_app_server_turn_controlled(
+                    CodexAppServerTurnConfig {
+                        exe: &exe,
+                        cwd: &cwd,
+                        prompt: req.prompt,
+                        session_id: req.session_id,
+                        fork_from_session_id: req.fork_from_session_id,
+                        model: &model,
+                        effort: &effort,
+                        sandbox_mode,
+                        images: &images,
+                        timeout_secs: req.timeout_secs,
+                        extra_env: &extra_env,
+                        platform_mcp: req.local_ctx.and_then(|c| c.platform_mcp.as_ref()),
+                        preapprove_mcp_flag: caps.supports_mcp_default_approval_mode,
+                        interaction_handler: req.local_ctx.and_then(|c| c.interaction_handler.as_ref()),
+                        interaction_ctx: req.local_ctx.and_then(|c| c.interaction_ctx.as_ref()),
+                        runtime_pool: req.local_ctx.and_then(|c| c.runtime_pool.as_ref()),
+                        persistent_slot_key: req
+                            .local_ctx
+                            .and_then(|c| c.persistent_slot_key.as_deref()),
+                        on_stream: req.on_stream,
+                    },
+                    req.strict_session_mode,
+                    req.control,
+                )
                 .await;
             }
 
@@ -552,7 +596,7 @@ impl ProviderAdapter for CodexAdapter {
             }
             args.push("-".to_string());
 
-            execute_cli_invocation(
+            execute_cli_invocation_controlled(
                 CliInvocation {
                     provider_id: self.meta().id,
                     exe,
@@ -566,6 +610,7 @@ impl ProviderAdapter for CodexAdapter {
                 req.session_id,
                 req.timeout_secs,
                 req.on_stream,
+                req.control,
             )
             .await
         })

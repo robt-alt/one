@@ -72,6 +72,7 @@ fn setup_room_fixture() -> (std::path::PathBuf, Database, Agent, Agent, Room) {
                 sandbox_mode: "readonly".to_string(),
                 enabled_skills: vec![],
                 node_id: String::new(),
+                max_parallel_tasks: None,
             })
             .unwrap()
     };
@@ -280,6 +281,7 @@ fn main_group_reply_processing_filters_shadowed_non_leads_from_handoffs_and_ment
                 sandbox_mode: "readonly".to_string(),
                 enabled_skills: vec![],
                 node_id: String::new(),
+                max_parallel_tasks: None,
             })
             .unwrap()
     };

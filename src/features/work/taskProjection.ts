@@ -10,7 +10,12 @@ import type {
   WorkPlanState,
   Workspace,
 } from "@/shared/types/domain";
-import { countOrderArtifacts } from "@/shared/utils/workOrder";
+import {
+  countOrderArtifacts,
+  isAwaitingStageGateAction,
+  isReadyToDeliverWorkOrder,
+  needsHumanDecisionOnOrder,
+} from "@/shared/utils/workOrder";
 import { buildWorkspacePathMap } from "@/shared/utils/workspaceTree";
 
 /**
@@ -337,12 +342,8 @@ export function classifyWorkOrderColumn(
   if (isSourceRoomDissolved || order.status === "delivered" || order.status === "cancelled") {
     return "done";
   }
-  // 待回应：需要我抉择（权限审批/提问、阶段门禁、待验收交付）
-  if (
-    pendingCount > 0 ||
-    order.status === "awaiting_stage_gate" ||
-    order.status === "ready_to_deliver"
-  ) {
+  // 待回应：需要我抉择（权限审批/提问、阶段门禁、待验收交付、执行挂起等待）
+  if (pendingCount > 0 || needsHumanDecisionOnOrder(order)) {
     return "needs_me";
   }
   // 已阻塞：需要别人抉择（待审阅/返工）或异常阻塞
@@ -371,10 +372,14 @@ function classifyUrgency(
   if (order.status === "failed") {
     return { urgency: "blocked", priorityScore: 100 };
   }
-  if (pendingCount > 0 || order.status === "awaiting_stage_gate") {
+  if (
+    pendingCount > 0 ||
+    isAwaitingStageGateAction(order) ||
+    (order.execution?.waits?.length ?? 0) > 0
+  ) {
     return { urgency: "attention", priorityScore: 95 };
   }
-  if (order.status === "ready_to_deliver") {
+  if (isReadyToDeliverWorkOrder(order)) {
     return { urgency: "ready", priorityScore: 85 };
   }
   if (order.status === "awaiting_rework" || order.status === "awaiting_review") {

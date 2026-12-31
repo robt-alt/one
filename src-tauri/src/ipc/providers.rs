@@ -43,20 +43,18 @@ pub async fn cmd_get_provider_install_state(
 
 #[tauri::command]
 pub async fn cmd_launch_provider_login(
-    services: State<'_, AppServices>,
+    proxy: State<'_, crate::infra::desktop::core_proxy::CoreProxy>,
     provider_id: String,
 ) -> AppResult<String> {
-    let svc = services.provider_setup.clone();
-    run_blocking(move || svc.launch_login(&provider_id)).await
+    crate::ipc::proxy::launch_provider_login_via_proxy(proxy.inner(), &provider_id).await
 }
 
 #[tauri::command]
 pub async fn cmd_open_provider_docs(
-    services: State<'_, AppServices>,
+    proxy: State<'_, crate::infra::desktop::core_proxy::CoreProxy>,
     provider_id: String,
 ) -> AppResult<()> {
-    let svc = services.provider_setup.clone();
-    run_blocking(move || svc.open_docs(&provider_id)).await
+    crate::ipc::proxy::open_provider_docs_via_proxy(proxy.inner(), &provider_id).await
 }
 
 #[tauri::command]

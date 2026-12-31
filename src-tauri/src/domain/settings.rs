@@ -48,6 +48,35 @@ fn default_auto_distill_experience_mode() -> String {
     "off".to_string()
 }
 
+pub const DEFAULT_MAX_ACTIVE_SESSIONS: i32 = 10;
+pub const DEFAULT_AGENT_TASK_LIMIT: i32 = 3;
+
+fn default_max_active_sessions() -> i32 {
+    DEFAULT_MAX_ACTIVE_SESSIONS
+}
+
+fn default_agent_task_limit() -> i32 {
+    DEFAULT_AGENT_TASK_LIMIT
+}
+
+pub fn normalize_interruption_recovery_mode(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "manual" => "manual",
+        _ => "smart_auto",
+    }
+}
+
+pub fn parse_recovery_mode(raw: &str) -> crate::execution::wire::RecoveryMode {
+    match normalize_interruption_recovery_mode(raw) {
+        "manual" => crate::execution::wire::RecoveryMode::Manual,
+        _ => crate::execution::wire::RecoveryMode::SmartAuto,
+    }
+}
+
+fn default_interruption_recovery_mode() -> String {
+    "smart_auto".to_string()
+}
+
 fn default_active_space_id() -> String {
     crate::domain::space::DEFAULT_SPACE_ID.to_string()
 }
@@ -91,6 +120,17 @@ pub struct AppSettings {
     pub auto_distill_experience_mode: String,
     #[serde(default = "default_active_space_id")]
     pub active_space_id: String,
+    /// Global active model-turn cap across all spaces (`1..=64`, default `10`; reserves 1 slot for
+    /// real-time user `DirectReply` whenever `> 1`).
+    #[serde(default = "default_max_active_sessions")]
+    pub max_active_sessions: i32,
+    /// Default concurrent distinct-task cap per Agent when `agents.max_parallel_tasks IS NULL`
+    /// (`1..=32`, default `3`).
+    #[serde(default = "default_agent_task_limit")]
+    pub default_agent_task_limit: i32,
+    /// Default recovery behavior after abnormal restart/interruption: `"smart_auto"` or `"manual"`.
+    #[serde(default = "default_interruption_recovery_mode")]
+    pub interruption_recovery_mode: String,
 }
 
 impl AppSettings {
@@ -119,6 +159,9 @@ impl AppSettings {
             work_autonomy_policy: default_work_autonomy_policy(),
             auto_distill_experience_mode: default_auto_distill_experience_mode(),
             active_space_id: default_active_space_id(),
+            max_active_sessions: default_max_active_sessions(),
+            default_agent_task_limit: default_agent_task_limit(),
+            interruption_recovery_mode: default_interruption_recovery_mode(),
         }
     }
 }
@@ -148,6 +191,9 @@ pub struct UpdateSettingsInput {
     pub work_autonomy_policy: Option<String>,
     pub auto_distill_experience_mode: Option<String>,
     pub active_space_id: Option<String>,
+    pub max_active_sessions: Option<i32>,
+    pub default_agent_task_limit: Option<i32>,
+    pub interruption_recovery_mode: Option<String>,
 }
 
 /// Outcome returned after updating the global default user nickname and syncing eligible rooms.

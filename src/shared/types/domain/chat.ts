@@ -27,6 +27,7 @@ export interface Agent {
   enabled_skills: string[];
   node_id?: string;
   ephemeral_order_id?: string;
+  max_parallel_tasks?: number | null;
   created_at: number;
   updated_at: number;
 }

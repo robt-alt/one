@@ -51,6 +51,7 @@ fn spaces_strictly_isolate_business_data_while_sharing_agents_and_skills() {
             sandbox_mode: "readonly".to_string(),
             enabled_skills: Vec::new(),
             node_id: String::new(),
+            max_parallel_tasks: None,
         })
         .unwrap();
     let skill = services

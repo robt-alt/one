@@ -20,6 +20,7 @@ import {
   loadSpaceAutomationState,
   saveSpaceAutomationState,
 } from "@/features/automation/automationStorage";
+import { ipc } from "@/shared/api/ipcClient";
 import type {
   PartialRunSelection,
   ScheduleRule,
@@ -44,6 +45,31 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
     });
   };
 
+  const syncWorkflowToBackend = (workflowId: string) => {
+    const wf = get().workflows.find((item) => item.id === workflowId);
+    if (!wf) return;
+    void ipc.saveWorkflow(wf).catch(() => undefined);
+  };
+
+  const mergeBackendRun = (run: WorkflowRun, optimisticRunId?: string) => {
+    set((s) => {
+      const filtered = s.workflowRuns.filter(
+        (r) => r.id !== run.id && (!optimisticRunId || r.id !== optimisticRunId)
+      );
+      const nextRuns = [run, ...filtered];
+      const nextActiveId =
+        optimisticRunId && s.activeWorkflowRunId === optimisticRunId
+          ? run.id
+          : s.activeWorkflowRunId;
+      return {
+        workflowRuns: nextRuns,
+        activeWorkflowRunId: nextActiveId,
+        automationRunSeq: Math.max(s.automationRunSeq, run.runNumber + 1),
+      };
+    });
+    persistCurrent();
+  };
+
   return {
     automationSubView: "workflows",
     activeWorkflowId: null,
@@ -59,7 +85,8 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
     automationRunSeq: initialSpaceState.nextRunSeq,
 
     syncAutomationForSpace: (spaceId) => {
-      const loaded = loadSpaceAutomationState(spaceId);
+      const targetSpace = spaceId || DEFAULT_SPACE_ID;
+      const loaded = loadSpaceAutomationState(targetSpace);
       set({
         workflows: loaded.workflows,
         workflowRuns: loaded.runs,
@@ -72,6 +99,40 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
         scheduleDrawerOpen: false,
         editingScheduleId: null,
       });
+
+      void Promise.all([
+        ipc.listWorkflows(targetSpace),
+        ipc.listWorkflowRuns(targetSpace),
+        ipc.listSchedules(targetSpace),
+      ])
+        .then(([remoteWorkflows, remoteRuns, remoteSchedules]) => {
+          if ((get().activeSpaceId || DEFAULT_SPACE_ID) !== targetSpace) return;
+          if (
+            remoteWorkflows.length === 0 &&
+            remoteRuns.length === 0 &&
+            remoteSchedules.length === 0
+          ) {
+            // First-run seed sync: persist initial workflows/schedules into SQLite so backend runs work immediately
+            for (const wf of loaded.workflows) {
+              void ipc.saveWorkflow({ ...wf, spaceId: targetSpace }).catch(() => undefined);
+            }
+            for (const sc of loaded.schedules) {
+              void ipc.saveSchedule({ ...sc, spaceId: targetSpace }).catch(() => undefined);
+            }
+            return;
+          }
+          set((s) => ({
+            workflows: remoteWorkflows.length > 0 ? remoteWorkflows : s.workflows,
+            workflowRuns: remoteRuns,
+            scheduleRules: remoteSchedules,
+            automationRunSeq:
+              remoteRuns.reduce((m, r) => Math.max(m, r.runNumber), 0) + 1,
+          }));
+          persistCurrent();
+        })
+        .catch(() => {
+          // Graceful fallback to localStorage in standalone web preview
+        });
     },
 
     setAutomationSubView: (subView) =>
@@ -164,6 +225,7 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
         workflowEditorMode: "edit",
       }));
       persistCurrent();
+      void ipc.saveWorkflow(wf).catch(() => undefined);
       get().toast(i18n.t("automation:toasts.workflowCreated", { name: wf.name }));
       return wf;
     },
@@ -175,10 +237,12 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
         ),
       }));
       persistCurrent();
+      syncWorkflowToBackend(workflowId);
     },
 
     publishWorkflow: (workflowId) => {
       let publishedName = "";
+      const spaceId = get().activeSpaceId || DEFAULT_SPACE_ID;
       set((s) => ({
         workflows: s.workflows.map((wf) => {
           if (wf.id !== workflowId) return wf;
@@ -193,6 +257,13 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
         }),
       }));
       persistCurrent();
+      const targetWf = get().workflows.find((w) => w.id === workflowId);
+      if (targetWf) {
+        void ipc
+          .saveWorkflow(targetWf)
+          .then(() => ipc.publishWorkflow(workflowId, spaceId))
+          .catch(() => undefined);
+      }
       if (publishedName) {
         get().toast(i18n.t("automation:toasts.workflowPublished", { name: publishedName }));
       }
@@ -200,6 +271,7 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
 
     deleteWorkflow: (workflowId) => {
       let deletedName = "";
+      const spaceId = get().activeSpaceId || DEFAULT_SPACE_ID;
       set((s) => {
         const target = s.workflows.find((wf) => wf.id === workflowId);
         if (target) deletedName = target.name;
@@ -209,6 +281,7 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
         };
       });
       persistCurrent();
+      void ipc.deleteWorkflow(workflowId, spaceId).catch(() => undefined);
       if (deletedName) {
         get().toast(i18n.t("automation:toasts.workflowDeleted", { name: deletedName }));
       }
@@ -227,6 +300,7 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
         ),
       }));
       persistCurrent();
+      syncWorkflowToBackend(workflowId);
     },
 
     insertWorkflowStep: (workflowId, target, kind: WorkflowStepKind) => {
@@ -244,6 +318,7 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
         ),
       }));
       persistCurrent();
+      syncWorkflowToBackend(workflowId);
       return newStep.id;
     },
 
@@ -280,6 +355,7 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
         }),
       }));
       persistCurrent();
+      syncWorkflowToBackend(workflowId);
       return createdId;
     },
 
@@ -303,6 +379,7 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
         ),
       }));
       persistCurrent();
+      syncWorkflowToBackend(workflowId);
       return newStep.id;
     },
 
@@ -326,6 +403,7 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
         ),
       }));
       persistCurrent();
+      syncWorkflowToBackend(workflowId);
       return newStep.id;
     },
 
@@ -343,6 +421,7 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
         ),
       }));
       persistCurrent();
+      syncWorkflowToBackend(workflowId);
     },
 
     removeWorkflowStep: (workflowId, stepId) => {
@@ -359,6 +438,7 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
         ),
       }));
       persistCurrent();
+      syncWorkflowToBackend(workflowId);
     },
 
     reorderWorkflowTrunk: (workflowId, fromIndex, toIndex) => {
@@ -375,6 +455,7 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
         ),
       }));
       persistCurrent();
+      syncWorkflowToBackend(workflowId);
     },
 
     applyNaturalEditToWorkflow: (workflowId, prompt) => {
@@ -388,6 +469,7 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
         }),
       }));
       persistCurrent();
+      syncWorkflowToBackend(workflowId);
       get().toast(i18n.t("automation:toasts.aiAdjusted"));
       return nextSelected;
     },
@@ -419,6 +501,7 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
         workflowEditorMode: "edit",
       }));
       persistCurrent();
+      void ipc.saveWorkflow(wf).catch(() => undefined);
       get().toast(i18n.t("automation:toasts.draftAdopted", { name: wf.name }));
     },
 
@@ -544,6 +627,22 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
         workflowEditorMode: "edit",
       }));
       persistCurrent();
+      const targetSpace = get().activeSpaceId || DEFAULT_SPACE_ID;
+      void ipc
+        .saveWorkflow({ ...wf, spaceId: targetSpace })
+        .then(() =>
+          ipc.startWorkflowRun({
+            spaceId: targetSpace,
+            workflowId: wf.id,
+            triggerLabel: partial ? "局部范围试跑" : "手动运行",
+            partial: partial || null,
+          })
+        )
+        .then((backendRun) => {
+          mergeBackendRun(backendRun, run.id);
+        })
+        .catch(() => undefined);
+
       get().toast(
         partial
           ? i18n.t("automation:toasts.partialRunStarted", { num: runNumber })
@@ -555,6 +654,7 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
     resumeInterruptedRun: (runId) => {
       const target = get().workflowRuns.find((r) => r.id === runId);
       if (!target) return;
+      const spaceId = get().activeSpaceId || DEFAULT_SPACE_ID;
       set((s) => ({
         workflowRuns: s.workflowRuns.map((r) => {
           if (r.id !== runId) return r;
@@ -604,23 +704,30 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
         activeWorkflowId: null,
       }));
       persistCurrent();
+      void ipc
+        .resumeWorkflowRun(runId, spaceId)
+        .then((backendRun) => mergeBackendRun(backendRun))
+        .catch(() => undefined);
       get().toast(i18n.t("automation:toasts.runResumed", { num: target.runNumber }));
     },
 
     discardInterruptedRun: (runId) => {
       const target = get().workflowRuns.find((r) => r.id === runId);
       if (!target) return;
+      const spaceId = get().activeSpaceId || DEFAULT_SPACE_ID;
       set((s) => ({
         workflowRuns: s.workflowRuns.filter((r) => r.id !== runId),
         activeWorkflowRunId: s.activeWorkflowRunId === runId ? null : s.activeWorkflowRunId,
       }));
       persistCurrent();
+      void ipc.discardWorkflowRun(runId, spaceId).catch(() => undefined);
       get().toast(i18n.t("automation:toasts.runDiscarded", { num: target.runNumber }));
     },
 
     submitRunConfirmation: (runId, payload) => {
       const target = get().workflowRuns.find((r) => r.id === runId);
       if (!target) return;
+      const spaceId = get().activeSpaceId || DEFAULT_SPACE_ID;
       const selectedCount = payload.actions.filter((a) => a.checked).length;
       set((s) => ({
         workflowRuns: s.workflowRuns.map((r) =>
@@ -652,6 +759,10 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
         ),
       }));
       persistCurrent();
+      void ipc
+        .submitWorkflowConfirm(runId, payload, spaceId)
+        .then((backendRun) => mergeBackendRun(backendRun))
+        .catch(() => undefined);
       get().toast(i18n.t("automation:toasts.confirmSubmitted", { count: selectedCount }));
     },
 
@@ -677,12 +788,17 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
     cancelWorkflowRun: (runId) => {
       const target = get().workflowRuns.find((r) => r.id === runId);
       if (!target) return;
+      const spaceId = get().activeSpaceId || DEFAULT_SPACE_ID;
       set((s) => ({
         workflowRuns: s.workflowRuns.map((r) =>
           r.id === runId ? { ...r, status: "cancelled", updatedAt: Date.now() } : r
         ),
       }));
       persistCurrent();
+      void ipc
+        .cancelWorkflowRun(runId, spaceId)
+        .then((backendRun) => mergeBackendRun(backendRun))
+        .catch(() => undefined);
       get().toast(i18n.t("automation:toasts.runCancelled", { num: target.runNumber }));
     },
 
@@ -730,10 +846,37 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
         editingScheduleId: null,
       }));
       persistCurrent();
+      void ipc
+        .saveSchedule({
+          id: existing?.id || rule.id,
+          spaceId,
+          enabled: rule.enabled,
+          cycle: rule.cycle,
+          weekdays: rule.weekdays,
+          dayOfMonth: rule.dayOfMonth,
+          time: rule.time,
+          actionKind: rule.actionKind,
+          workflowId: rule.workflowId ?? null,
+          workflowName: rule.workflowName ?? null,
+          instructionText: rule.instructionText ?? null,
+          taskTitle: rule.taskTitle ?? null,
+          taskProjectName: rule.taskProjectName ?? null,
+          deliveryNote: rule.deliveryNote,
+          missPolicy: rule.missPolicy,
+          createdBy: rule.createdBy,
+        })
+        .then((saved) => {
+          set((s) => ({
+            scheduleRules: s.scheduleRules.map((r) => (r.id === rule.id ? saved : r)),
+          }));
+          persistCurrent();
+        })
+        .catch(() => undefined);
       get().toast(i18n.t("automation:toasts.scheduleSaved"));
     },
 
     toggleScheduleRule: (ruleId, enabled) => {
+      const spaceId = get().activeSpaceId || DEFAULT_SPACE_ID;
       set((s) => ({
         scheduleRules: s.scheduleRules.map((r) =>
           r.id !== ruleId
@@ -754,21 +897,25 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
         ),
       }));
       persistCurrent();
+      void ipc.toggleSchedule(ruleId, enabled, spaceId).catch(() => undefined);
     },
 
     deleteScheduleRule: (ruleId) => {
+      const spaceId = get().activeSpaceId || DEFAULT_SPACE_ID;
       set((s) => ({
         scheduleRules: s.scheduleRules.filter((r) => r.id !== ruleId),
         scheduleDrawerOpen: false,
         editingScheduleId: null,
       }));
       persistCurrent();
+      void ipc.deleteSchedule(ruleId, spaceId).catch(() => undefined);
       get().toast(i18n.t("automation:toasts.scheduleDeleted"));
     },
 
     triggerScheduleOnce: (ruleId, isCatchUp = false) => {
       const rule = get().scheduleRules.find((r) => r.id === ruleId);
       if (!rule) return;
+      const spaceId = get().activeSpaceId || DEFAULT_SPACE_ID;
       const label =
         rule.actionKind === "workflow"
           ? rule.workflowName || "工作流"
@@ -792,15 +939,34 @@ export const createAutomationSlice: AppSliceCreator<AutomationSlice> = (set, get
       }));
       persistCurrent();
 
-      if (rule.actionKind === "workflow" && rule.workflowId) {
-        get().startWorkflowRun(rule.workflowId);
-      } else {
-        get().toast(
-          isCatchUp
-            ? i18n.t("automation:toasts.scheduleCaughtUp", { name: label })
-            : i18n.t("automation:toasts.scheduleTriggered", { name: label })
-        );
-      }
+      void ipc
+        .triggerScheduleOnce(ruleId, { spaceId, isCatchUp })
+        .then(async (res) => {
+          set((s) => ({
+            scheduleRules: s.scheduleRules.map((r) => (r.id === ruleId ? res.schedule : r)),
+          }));
+          if (res.workflowRunId) {
+            const fetched = await ipc.getWorkflowRun(res.workflowRunId, spaceId);
+            if (fetched) {
+              mergeBackendRun(fetched);
+              set({
+                activeWorkflowRunId: fetched.id,
+                activeWorkflowId: null,
+              });
+            }
+          }
+        })
+        .catch(() => {
+          if (rule.actionKind === "workflow" && rule.workflowId) {
+            get().startWorkflowRun(rule.workflowId);
+          }
+        });
+
+      get().toast(
+        isCatchUp
+          ? i18n.t("automation:toasts.scheduleCaughtUp", { name: label })
+          : i18n.t("automation:toasts.scheduleTriggered", { name: label })
+      );
     },
   };
 };

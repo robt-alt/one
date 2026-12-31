@@ -21,6 +21,11 @@ import { ArrowUpIcon, ExpandDiagonalIcon } from "@/shared/ui/Icons";
 import { MarkdownView } from "@/shared/ui/MarkdownView";
 import { normalizeAgentRoleKey } from "@/shared/utils/agentRoles";
 import { formatTimestamp } from "@/shared/utils/formatters";
+import {
+  canStartOrAdvanceWorkOrder,
+  isAwaitingStageGateAction,
+  isReadyToDeliverWorkOrder,
+} from "@/shared/utils/workOrder";
 
 interface TaskQuestionSidebarProps {
   card: ProjectedTaskCard;
@@ -475,14 +480,9 @@ export const TaskQuestionSidebar: React.FC<TaskQuestionSidebarProps> = ({
         })),
       });
     }
-    if (order.status === "ready_to_deliver" || (isHumanOnlyOrder && order.status === "pending_approval")) {
+    if (isReadyToDeliverWorkOrder(order) || (isHumanOnlyOrder && order.status === "pending_approval")) {
       await onDeliverOrder();
-    } else if (
-      order.status === "pending_approval" ||
-      order.status === "paused" ||
-      order.status === "awaiting_stage_gate" ||
-      order.status === "failed"
-    ) {
+    } else if (canStartOrAdvanceWorkOrder(order)) {
       await onApproveOrder();
     } else {
       toast(t("work:taskRoom.decisionConfirmedToast"));
@@ -491,12 +491,12 @@ export const TaskQuestionSidebar: React.FC<TaskQuestionSidebarProps> = ({
 
   const primaryCtaLabel = activeInteraction
     ? t("work:taskRoom.ctaAllowOnce")
-    : order.status === "ready_to_deliver" || (isHumanOnlyOrder && order.status === "pending_approval")
+    : isReadyToDeliverWorkOrder(order) || (isHumanOnlyOrder && order.status === "pending_approval")
       ? t("work:card.deliverBtn")
-      : order.status === "pending_approval" || order.status === "paused"
-        ? t("work:card.approveBtn")
-        : order.status === "awaiting_stage_gate"
-          ? t("work:card.continueBtn")
+      : isAwaitingStageGateAction(order)
+        ? t("work:card.continueBtn")
+        : order.status === "pending_approval" || order.status === "paused"
+          ? t("work:card.approveBtn")
           : t("work:taskRoom.ctaConfirmContinue");
 
   const confirmedItems = (activeQuestion?.alignmentItems || []).filter(

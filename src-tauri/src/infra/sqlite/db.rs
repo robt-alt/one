@@ -1,8 +1,9 @@
-use rusqlite::{params, Connection, OptionalExtension, Row};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Row, Transaction, TransactionBehavior};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use crate::domain::agent::{normalize_role_key, Agent};
 use crate::domain::message::{Attachment, Message};
@@ -10,13 +11,219 @@ use crate::domain::space::{Space, DEFAULT_SPACE_COLOR, DEFAULT_SPACE_ID, DEFAULT
 use crate::domain::vault::{Memory, Skill};
 use crate::domain::workspace::Workspace;
 use crate::infra::sqlite::agent_repo::{allocate_next_agent_id, parse_short_agent_seq};
-use crate::shared::error::AppResult;
+use crate::infra::sqlite::migration_p0;
+use crate::shared::error::{AppError, AppResult};
 use crate::shared::time::now_epoch;
 
-/// Thread-safe SQLite database handle with 100% schema parity with the legacy Python database.
+const WRITE_TX_BUSY_TIMEOUT_MS: u64 = 200;
+const WRITE_TX_MAX_ATTEMPTS: usize = 3;
+const RO_POOL_MAX_IDLE: usize = 4;
+const RO_POOL_DRAIN_WAIT_SECS: u64 = 5;
+
+/// RAII guard restoring `PRAGMA busy_timeout` on normal return or panic unwind (T-P2-02).
+struct BusyTimeoutGuard<'a> {
+    conn: &'a mut Connection,
+    previous_ms: u64,
+    restored: bool,
+}
+
+impl<'a> BusyTimeoutGuard<'a> {
+    fn install(conn: &'a mut Connection, short_ms: u64) -> AppResult<Self> {
+        let previous_ms: u64 = conn
+            .query_row("PRAGMA busy_timeout", [], |r| r.get::<_, i64>(0))
+            .unwrap_or(5000)
+            .max(0) as u64;
+        conn.busy_timeout(Duration::from_millis(short_ms))?;
+        Ok(Self {
+            conn,
+            previous_ms,
+            restored: false,
+        })
+    }
+
+    fn conn_mut(&mut self) -> &mut Connection {
+        self.conn
+    }
+
+    fn restore(mut self) -> AppResult<()> {
+        self.conn
+            .busy_timeout(Duration::from_millis(self.previous_ms))?;
+        self.restored = true;
+        Ok(())
+    }
+}
+
+impl Drop for BusyTimeoutGuard<'_> {
+    fn drop(&mut self) {
+        if !self.restored {
+            let _ = self
+                .conn
+                .busy_timeout(Duration::from_millis(self.previous_ms));
+            self.restored = true;
+        }
+    }
+}
+
+/// RAII guard restoring `PRAGMA query_only` on the main connection for non-WAL / in-memory snapshots.
+struct QueryOnlyGuard<'a> {
+    conn: &'a mut Connection,
+    previous: i64,
+    restored: bool,
+}
+
+impl<'a> QueryOnlyGuard<'a> {
+    fn enable(conn: &'a mut Connection) -> AppResult<Self> {
+        let previous: i64 = conn
+            .query_row("PRAGMA query_only", [], |r| r.get::<_, i64>(0))
+            .unwrap_or(0);
+        conn.pragma_update(None, "query_only", "ON")?;
+        Ok(Self {
+            conn,
+            previous,
+            restored: false,
+        })
+    }
+
+    fn conn_mut(&mut self) -> &mut Connection {
+        self.conn
+    }
+
+    fn restore(mut self) -> AppResult<()> {
+        self.conn
+            .pragma_update(None, "query_only", self.previous)?;
+        self.restored = true;
+        Ok(())
+    }
+}
+
+impl Drop for QueryOnlyGuard<'_> {
+    fn drop(&mut self) {
+        if !self.restored {
+            let _ = self
+                .conn
+                .pragma_update(None, "query_only", self.previous);
+            self.restored = true;
+        }
+    }
+}
+
+struct RoPoolInner {
+    idle: Vec<Connection>,
+    active_readers: usize,
+    draining: bool,
+}
+
+struct RoPool {
+    state: Mutex<RoPoolInner>,
+    condvar: Condvar,
+    max_idle: usize,
+}
+
+impl RoPool {
+    fn new(max_idle: usize) -> Self {
+        Self {
+            state: Mutex::new(RoPoolInner {
+                idle: Vec::new(),
+                active_readers: 0,
+                draining: false,
+            }),
+            condvar: Condvar::new(),
+            max_idle: max_idle.max(1),
+        }
+    }
+
+    fn drain(&self, timeout: Duration) -> AppResult<()> {
+        let mut st = self.state.lock().expect("ro_pool lock poisoned");
+        st.draining = true;
+        // Close all idle read-only handles immediately so WAL checkpoint / VACUUM / close see 0 idle readers.
+        st.idle.clear();
+        let deadline = Instant::now() + timeout;
+        while st.active_readers > 0 {
+            let now = Instant::now();
+            if now >= deadline {
+                st.draining = false;
+                self.condvar.notify_all();
+                return Err(AppError::conflict("db.readers_still_active"));
+            }
+            let remaining = deadline.saturating_duration_since(now);
+            let (guard, wait_res) = self
+                .condvar
+                .wait_timeout(st, remaining)
+                .expect("ro_pool lock poisoned");
+            st = guard;
+            if wait_res.timed_out() && st.active_readers > 0 {
+                st.draining = false;
+                self.condvar.notify_all();
+                return Err(AppError::conflict("db.readers_still_active"));
+            }
+        }
+        Ok(())
+    }
+
+    fn resume(&self) {
+        let mut st = self.state.lock().expect("ro_pool lock poisoned");
+        st.draining = false;
+        self.condvar.notify_all();
+    }
+
+    fn stats(&self) -> (usize, usize, bool) {
+        let st = self.state.lock().expect("ro_pool lock poisoned");
+        (st.idle.len(), st.active_readers, st.draining)
+    }
+}
+
+struct RoConnGuard<'a> {
+    pool: &'a RoPool,
+    conn: Option<Connection>,
+}
+
+impl<'a> RoConnGuard<'a> {
+    fn conn_mut(&mut self) -> &mut Connection {
+        self.conn.as_mut().expect("ro_conn always present while guard alive")
+    }
+}
+
+impl Drop for RoConnGuard<'_> {
+    fn drop(&mut self) {
+        let mut st = self.pool.state.lock().expect("ro_pool lock poisoned");
+        if let Some(conn) = self.conn.take() {
+            if !st.draining && st.idle.len() < self.pool.max_idle {
+                st.idle.push(conn);
+            }
+            // Otherwise drop `conn` directly to close the SQLite handle cleanly.
+        }
+        st.active_readers = st.active_readers.saturating_sub(1);
+        if st.active_readers == 0 {
+            self.pool.condvar.notify_all();
+        }
+    }
+}
+
+struct ResumeRoPoolGuard<'a>(&'a RoPool);
+
+impl Drop for ResumeRoPoolGuard<'_> {
+    fn drop(&mut self) {
+        self.0.resume();
+    }
+}
+
+/// Thread-safe SQLite database handle with P0 transactional write/read snapshot support
+/// and a managed WAL read-only connection pool that never blocks behind active writers.
 #[derive(Clone)]
 pub struct Database {
     conn: Arc<Mutex<Connection>>,
+    db_path: Option<PathBuf>,
+    journal_mode: String,
+    ro_pool: Arc<RoPool>,
+}
+
+impl std::fmt::Debug for Database {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Database")
+            .field("db_path", &self.db_path)
+            .field("journal_mode", &self.journal_mode)
+            .finish()
+    }
 }
 
 impl Database {
@@ -27,22 +234,344 @@ impl Database {
         let conn = Connection::open(db_path)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        conn.busy_timeout(Duration::from_secs(5))?;
+        let journal_mode: String = conn
+            .query_row("PRAGMA journal_mode", [], |r| r.get::<_, String>(0))
+            .unwrap_or_else(|_| "wal".to_string())
+            .to_ascii_lowercase();
         let db = Self {
             conn: Arc::new(Mutex::new(conn)),
+            db_path: Some(db_path.to_path_buf()),
+            journal_mode,
+            ro_pool: Arc::new(RoPool::new(RO_POOL_MAX_IDLE)),
         };
         db.init_schema()?;
         Ok(db)
+    }
+
+    /// Open an existing file database without `SQLITE_OPEN_CREATE` (N-P1-02 / A215).
+    /// Fails immediately if the path does not exist, ensuring 0 accidental empty DB files.
+    pub fn open_existing(db_path: &Path) -> AppResult<Self> {
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let conn = Connection::open_with_flags(db_path, flags)?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        conn.busy_timeout(Duration::from_secs(5))?;
+        let journal_mode: String = conn
+            .query_row("PRAGMA journal_mode", [], |r| r.get::<_, String>(0))
+            .unwrap_or_else(|_| "delete".to_string())
+            .to_ascii_lowercase();
+        let db = Self {
+            conn: Arc::new(Mutex::new(conn)),
+            db_path: Some(db_path.to_path_buf()),
+            journal_mode,
+            ro_pool: Arc::new(RoPool::new(RO_POOL_MAX_IDLE)),
+        };
+        {
+            let guard = db.lock();
+            migration_p0::apply_p0_schema(&guard)?;
+            crate::plugins::apply_p1_plugin_schema(&guard)?;
+            crate::workflows::apply_p3_workflow_schema(&guard)?;
+            crate::triggers::apply_p4_trigger_schema(&guard)?;
+        }
+        Ok(db)
+    }
+
+    /// Open an isolated in-memory database initialized with the full schema (for unit tests).
+    pub fn open_in_memory() -> AppResult<Self> {
+        let conn = Connection::open_in_memory()?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        conn.busy_timeout(Duration::from_secs(5))?;
+        let db = Self {
+            conn: Arc::new(Mutex::new(conn)),
+            db_path: None,
+            journal_mode: "memory".to_string(),
+            ro_pool: Arc::new(RoPool::new(RO_POOL_MAX_IDLE)),
+        };
+        db.init_schema()?;
+        Ok(db)
+    }
+
+    /// Open a standalone Block-A-only database with ZERO legacy task/room tables (A214).
+    /// Used to verify the generic `execution/` engine is strictly business-agnostic.
+    pub fn open_block_a_only(db_path: Option<&Path>) -> AppResult<Self> {
+        let (conn, journal_mode, stored_path) = match db_path {
+            Some(path) => {
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                let conn = Connection::open(path)?;
+                conn.pragma_update(None, "journal_mode", "WAL")?;
+                conn.pragma_update(None, "foreign_keys", "ON")?;
+                conn.busy_timeout(Duration::from_secs(5))?;
+                let jm: String = conn
+                    .query_row("PRAGMA journal_mode", [], |r| r.get::<_, String>(0))
+                    .unwrap_or_else(|_| "wal".to_string())
+                    .to_ascii_lowercase();
+                (conn, jm, Some(path.to_path_buf()))
+            }
+            None => {
+                let conn = Connection::open_in_memory()?;
+                conn.pragma_update(None, "foreign_keys", "ON")?;
+                conn.busy_timeout(Duration::from_secs(5))?;
+                (conn, "memory".to_string(), None)
+            }
+        };
+        migration_p0::apply_block_a(&conn)?;
+        Ok(Self {
+            conn: Arc::new(Mutex::new(conn)),
+            db_path: stored_path,
+            journal_mode,
+            ro_pool: Arc::new(RoPool::new(RO_POOL_MAX_IDLE)),
+        })
+    }
+
+    pub fn db_path(&self) -> Option<&Path> {
+        self.db_path.as_deref()
+    }
+
+    pub fn journal_mode(&self) -> &str {
+        &self.journal_mode
     }
 
     pub fn lock(&self) -> MutexGuard<'_, Connection> {
         self.conn.lock().expect("sqlite mutex poisoned")
     }
 
-    /// Resolve the persisted active Space ID from `settings`, always verifying it exists in
-    /// `spaces` and safely falling back to `space_default`.
-    pub fn active_space_id(&self) -> String {
-        let conn = self.lock();
+    /// Execute a single atomic business write transaction (`BEGIN IMMEDIATE`) with automatic
+    /// `SQLITE_BUSY` retry after dropping the mutex guard (N-P1-01 / P0-6 / T-P2-02).
+    pub fn write_tx<T, F>(&self, mut apply: F) -> AppResult<T>
+    where
+        F: FnMut(&Transaction<'_>) -> AppResult<T>,
+    {
+        let mut last_err: Option<AppError> = None;
+
+        for attempt in 0..WRITE_TX_MAX_ATTEMPTS {
+            let outcome: Result<T, AppError> = {
+                let mut conn = self.lock();
+                let mut timeout_guard =
+                    BusyTimeoutGuard::install(&mut conn, WRITE_TX_BUSY_TIMEOUT_MS)?;
+
+                let res = {
+                    let tx_res = timeout_guard
+                        .conn_mut()
+                        .transaction_with_behavior(TransactionBehavior::Immediate)
+                        .map_err(AppError::from);
+
+                    match tx_res {
+                        Ok(tx) => match apply(&tx) {
+                            Ok(val) => match tx.commit() {
+                                Ok(()) => Ok(val),
+                                Err(e) => Err(AppError::from(e)),
+                            },
+                            Err(app_err) => {
+                                if let Err(rb_err) = tx.rollback() {
+                                    tracing::error!(
+                                        "[sqlite] write_tx rollback failed after {:?}: {}",
+                                        app_err,
+                                        rb_err
+                                    );
+                                }
+                                Err(app_err)
+                            }
+                        },
+                        Err(e) => Err(e),
+                    }
+                };
+
+                // Explicitly restore previous busy_timeout on normal exit before dropping guard.
+                if let Err(restore_err) = timeout_guard.restore() {
+                    tracing::error!("[sqlite] failed to restore busy_timeout: {}", restore_err);
+                }
+                res
+            };
+
+            match outcome {
+                Ok(val) => return Ok(val),
+                Err(err) if err.is_db_busy() && attempt + 1 < WRITE_TX_MAX_ATTEMPTS => {
+                    last_err = Some(err);
+                    // Backoff outside the mutex so same-process readers can proceed cleanly.
+                    let delay_ms = match attempt {
+                        0 => 30,
+                        _ => 75,
+                    };
+                    std::thread::sleep(Duration::from_millis(delay_ms));
+                }
+                Err(err) => return Err(err),
+            }
+        }
+
+        Err(last_err.unwrap_or_else(|| AppError::new("db.busy")))
+    }
+
+    /// Execute a consistent read-only snapshot transaction (N-P1-02 / N-P3-01 / P0-B WAL).
+    /// - For WAL file-backed databases, checks out a pooled `SQLITE_OPEN_READ_ONLY` + `query_only = ON`
+    ///   connection without touching `self.conn`, so UI snapshots never wait behind an active writer.
+    /// - For in-memory or non-WAL (e.g., DELETE) databases, runs a `query_only = ON` deferred
+    ///   transaction on the main connection and restores `query_only` on exit.
+    pub fn read_snapshot<T, F>(&self, query: F) -> AppResult<T>
+    where
+        F: FnOnce(&Transaction<'_>) -> AppResult<T>,
+    {
+        if self.journal_mode == "wal" {
+            if let Some(path) = &self.db_path {
+                let mut guard = self.checkout_ro_conn(path)?;
+                let tx = guard
+                    .conn_mut()
+                    .transaction_with_behavior(TransactionBehavior::Deferred)?;
+                let val = query(&tx)?;
+                let _ = tx.rollback();
+                return Ok(val);
+            }
+        }
+
+        let mut conn = self.lock();
+        let mut ro_guard = QueryOnlyGuard::enable(&mut conn)?;
+        let res = {
+            let tx = ro_guard
+                .conn_mut()
+                .transaction_with_behavior(TransactionBehavior::Deferred)?;
+            let val = query(&tx);
+            let _ = tx.rollback();
+            val
+        };
+        ro_guard.restore()?;
+        res
+    }
+
+    fn checkout_ro_conn(&self, db_path: &Path) -> AppResult<RoConnGuard<'_>> {
+        let maybe_conn = {
+            let mut st = self.ro_pool.state.lock().expect("ro_pool lock poisoned");
+            let deadline = Instant::now() + Duration::from_secs(RO_POOL_DRAIN_WAIT_SECS);
+            while st.draining {
+                let now = Instant::now();
+                if now >= deadline {
+                    return Err(AppError::new("db.busy"));
+                }
+                let remaining = deadline.saturating_duration_since(now);
+                let (guard, wait_res) = self
+                    .ro_pool
+                    .condvar
+                    .wait_timeout(st, remaining)
+                    .expect("ro_pool lock poisoned");
+                st = guard;
+                if wait_res.timed_out() && st.draining {
+                    return Err(AppError::new("db.busy"));
+                }
+            }
+            st.active_readers += 1;
+            st.idle.pop()
+        };
+
+        let conn = match maybe_conn {
+            Some(c) => c,
+            None => match Self::open_read_conn(db_path) {
+                Ok(c) => c,
+                Err(err) => {
+                    let mut st = self.ro_pool.state.lock().expect("ro_pool lock poisoned");
+                    st.active_readers = st.active_readers.saturating_sub(1);
+                    if st.active_readers == 0 {
+                        self.ro_pool.condvar.notify_all();
+                    }
+                    return Err(err);
+                }
+            },
+        };
+
+        Ok(RoConnGuard {
+            pool: &self.ro_pool,
+            conn: Some(conn),
+        })
+    }
+
+    fn open_read_conn(db_path: &Path) -> AppResult<Connection> {
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let conn = Connection::open_with_flags(db_path, flags)?;
+        conn.pragma_update(None, "query_only", "ON")?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        conn.busy_timeout(Duration::from_secs(2))?;
+        Ok(conn)
+    }
+
+    /// Drain and close all pooled read-only WAL connections and wait for active readers to finish
+    /// (required before WAL TRUNCATE checkpoint, VACUUM, exclusive backup/swap, or DB close).
+    pub fn drain_readonly_pool(&self, timeout: Duration) -> AppResult<()> {
+        self.ro_pool.drain(timeout)
+    }
+
+    /// Re-enable the WAL read-only connection pool after maintenance completes.
+    pub fn resume_readonly_pool(&self) {
+        self.ro_pool.resume();
+    }
+
+    /// Execute `f` while the WAL read-only pool is drained, unconditionally resuming it on return or unwind.
+    pub fn with_drained_readonly_pool<T, F>(&self, timeout: Duration, f: F) -> AppResult<T>
+    where
+        F: FnOnce() -> AppResult<T>,
+    {
+        self.ro_pool.drain(timeout)?;
+        let _resume = ResumeRoPoolGuard(&self.ro_pool);
+        f()
+    }
+
+    /// Return `(idle_count, active_readers, draining)` for WAL read-only pool diagnostics/tests.
+    pub fn readonly_pool_stats(&self) -> (usize, usize, bool) {
+        self.ro_pool.stats()
+    }
+
+    /// Consume the last `Database` handle and close the SQLite connection cleanly (N-P1-02).
+    /// Drains all pooled read-only WAL handles first; fails and hands back `self` if any other
+    /// clones or in-flight tasks still hold the `Arc`.
+    pub fn try_close(self) -> Result<(), (Self, AppError)> {
+        if let Err(err) = self.ro_pool.drain(Duration::from_secs(2)) {
+            return Err((self, err));
+        }
+        let db_path = self.db_path;
+        let journal_mode = self.journal_mode;
+        let ro_pool = self.ro_pool;
+        match Arc::try_unwrap(self.conn) {
+            Ok(mutex) => {
+                let conn = match mutex.into_inner() {
+                    Ok(c) => c,
+                    Err(poisoned) => {
+                        tracing::error!(
+                            "[sqlite] mutex poisoned during try_close; recovering connection"
+                        );
+                        poisoned.into_inner()
+                    }
+                };
+                match conn.close() {
+                    Ok(()) => Ok(()),
+                    Err((conn, err)) => {
+                        ro_pool.resume();
+                        Err((
+                            Self {
+                                conn: Arc::new(Mutex::new(conn)),
+                                db_path,
+                                journal_mode,
+                                ro_pool,
+                            },
+                            AppError::from(err),
+                        ))
+                    }
+                }
+            }
+            Err(arc) => {
+                ro_pool.resume();
+                Err((
+                    Self {
+                        conn: arc,
+                        db_path,
+                        journal_mode,
+                        ro_pool,
+                    },
+                    AppError::conflict("db.still_in_use"),
+                ))
+            }
+        }
+    }
+
+    /// Transaction-safe version of `active_space_id` that reuses the caller's connection (P0-6).
+    pub fn active_space_id_in_tx(conn: &Connection) -> String {
         let candidate = conn
             .query_row(
                 "SELECT value_json FROM settings WHERE key = 'active_space_id'",
@@ -69,6 +598,13 @@ impl Database {
             }
         }
         DEFAULT_SPACE_ID.to_string()
+    }
+
+    /// Resolve the persisted active Space ID from `settings`, always verifying it exists in
+    /// `spaces` and safely falling back to `space_default`.
+    pub fn active_space_id(&self) -> String {
+        let conn = self.lock();
+        Self::active_space_id_in_tx(&conn)
     }
 
     fn table_columns(conn: &Connection, table: &str) -> AppResult<HashSet<String>> {
@@ -101,6 +637,7 @@ impl Database {
                 enabled_skills_json TEXT NOT NULL DEFAULT '[]',
                 node_id TEXT NOT NULL DEFAULT '',
                 ephemeral_order_id TEXT NOT NULL DEFAULT '',
+                max_parallel_tasks INTEGER CHECK(max_parallel_tasks > 0),
                 created_at REAL NOT NULL,
                 updated_at REAL NOT NULL
             );
@@ -701,6 +1238,12 @@ impl Database {
         if !agent_cols.contains("ephemeral_order_id") {
             conn.execute(
                 "ALTER TABLE agents ADD COLUMN ephemeral_order_id TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
+        if !agent_cols.contains("max_parallel_tasks") {
+            conn.execute(
+                "ALTER TABLE agents ADD COLUMN max_parallel_tasks INTEGER CHECK(max_parallel_tasks > 0)",
                 [],
             )?;
         }
@@ -1309,6 +1852,12 @@ impl Database {
             ],
         )?;
 
+        // P0 schema blocks A/B/C, P1 plugins, P3 workflows, P4 local schedule triggers.
+        migration_p0::apply_p0_schema(&conn)?;
+        crate::plugins::apply_p1_plugin_schema(&conn)?;
+        crate::workflows::apply_p3_workflow_schema(&conn)?;
+        crate::triggers::apply_p4_trigger_schema(&conn)?;
+
         Ok(())
     }
 
@@ -1483,6 +2032,7 @@ impl Database {
             enabled_skills,
             node_id: row.get("node_id").unwrap_or_default(),
             ephemeral_order_id: row.get("ephemeral_order_id").unwrap_or_default(),
+            max_parallel_tasks: row.get("max_parallel_tasks").ok().flatten(),
             created_at: row.get("created_at")?,
             updated_at: row.get("updated_at")?,
         })
@@ -1590,3 +2140,7 @@ impl Database {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "wal_pool_tests.rs"]
+mod wal_pool_tests;

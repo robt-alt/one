@@ -183,6 +183,7 @@ pub fn instantiate_ephemeral_specialist(
             sandbox_mode: "safe".to_string(),
             enabled_skills: spec.skills.clone(),
             node_id: String::new(),
+            max_parallel_tasks: None,
         },
     )?;
 

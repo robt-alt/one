@@ -20,20 +20,28 @@ pub(super) fn is_one_platform_mcp_tool(tool_name: &str, platform_mcp: Option<&Pl
     mcp.allowed_tools.iter().any(|allowed| allowed == stripped)
 }
 
-/// Returns true for local file-mutating or shell execution tools that must stay blocked in
-/// `readonly` group-chat turns (so code edits / command execution always route through Workbench
-/// isolated sandboxes), while non-mutating inspection, web lookup, and external MCP tools pass.
-pub(super) fn is_claude_mutating_or_shell_tool(tool_name: &str) -> bool {
+/// Strict explicit allowlist for `RuntimePermissionMode::ReadOnly` (T-P0-06 / 3.1):
+/// Permits ONLY verified One Platform MCP tools and pure read-only built-in inspection/web tools.
+/// Rejects local file writes/shell AND any unauthorized third-party `mcp__*` external tools.
+pub(super) fn is_claude_readonly_allowed(
+    tool_name: &str,
+    platform_mcp: Option<&PlatformMcpMount>,
+) -> bool {
+    if is_one_platform_mcp_tool(tool_name, platform_mcp) {
+        return true;
+    }
     matches!(
         tool_name.trim().to_ascii_lowercase().as_str(),
-        "edit"
-            | "write"
-            | "multiedit"
-            | "notebookedit"
-            | "bash"
-            | "killshell"
-            | "file_edit"
-            | "file_write"
+        "read"
+            | "glob"
+            | "grep"
+            | "ls"
+            | "webfetch"
+            | "websearch"
+            | "tasklist"
+            | "taskget"
+            | "todoread"
+            | "toolsearch"
     )
 }
 

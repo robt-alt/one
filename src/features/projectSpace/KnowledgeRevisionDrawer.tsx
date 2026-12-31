@@ -22,6 +22,7 @@ import {
 } from "@/shared/ui/Icons";
 import { formatFullDateTime, formatTimestamp } from "@/shared/utils/formatters";
 import { isDocFolder } from "@/shared/utils/projectDocTree";
+import { needsHumanDecisionOnOrder } from "@/shared/utils/workOrder";
 
 export type KnowledgeDrawerTab = "revisions" | "links" | "context";
 export type PendingReviewTarget =
@@ -328,7 +329,7 @@ export const KnowledgeRevisionDrawer: React.FC<KnowledgeRevisionDrawerProps> = (
           ? t("work:board.colDone")
           : order.status === "running"
             ? t("work:board.colRunning")
-            : order.status === "ready_to_deliver" || order.status === "awaiting_stage_gate"
+            : needsHumanDecisionOnOrder(order)
               ? t("work:board.colNeedsMe")
               : t("work:board.colQueued");
       const rawCitations = Array.isArray(order.task_meta?.docCitations)
