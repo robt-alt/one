@@ -12,6 +12,7 @@ use crate::domain::provider::{
     ProviderAuthSpec, ProviderCapabilities, ProviderCatalog, ProviderInstallSpec,
     ProviderTurnResult,
 };
+use crate::domain::usage::TurnUsage;
 use crate::domain::room::Room;
 use crate::domain::settings::{AcpAgentConfig, ProviderUserConfig};
 use crate::infra::local_runtime::sidecar::BuiltinSidecarManager;
@@ -364,6 +365,18 @@ pub trait ProviderAdapter: Send + Sync {
     /// Returns `true` if a matching external session was cleaned up.
     fn delete_session(&self, _session_id: &str, _ctx: &ProbeContext<'_>) -> bool {
         false
+    }
+
+    /// Best-effort post-turn usage enrichment from provider-local session transcripts when the
+    /// wire protocol did not emit complete telemetry. Driven by adapter capability rather than
+    /// hardcoded provider branches in `usage_collector.rs`.
+    fn collect_local_session_usage(
+        &self,
+        _session_id: &str,
+        _runtime_dir: Option<&Path>,
+        _preferred_isolation_dir: Option<&Path>,
+    ) -> Option<TurnUsage> {
+        None
     }
 
     fn run_turn<'a>(&'a self, req: TurnRequest<'a>) -> BoxFuture<'a, ProviderTurnResult>;

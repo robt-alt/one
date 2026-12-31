@@ -10,6 +10,8 @@ use crate::domain::provider::{
     ModelInfo, ProviderAuthField, ProviderAuthSpec, ProviderCapabilities, ProviderCatalog,
     ProviderInstallSpec, ProviderTurnResult,
 };
+use crate::domain::usage::TurnUsage;
+use crate::infra::providers::usage_collector::{find_exact_session_file, parse_codex_rollout_file};
 use crate::infra::providers::adapter::{
     BoxFuture, ProbeContext, ProbeOutcome, ProviderAdapter, ProviderMeta, TurnRequest,
 };
@@ -393,6 +395,26 @@ impl ProviderAdapter for CodexAdapter {
             });
         }
         removed > 0
+    }
+
+    fn collect_local_session_usage(
+        &self,
+        session_id: &str,
+        runtime_dir: Option<&Path>,
+        preferred_isolation_dir: Option<&Path>,
+    ) -> Option<TurnUsage> {
+        let exact = format!("{session_id}.jsonl");
+        let suffix = format!("-{session_id}.jsonl");
+        let matcher =
+            |name: &str| name == exact || (name.starts_with("rollout-") && name.ends_with(&suffix));
+        for root in list_codex_session_roots(runtime_dir, &[], preferred_isolation_dir) {
+            if let Some(hit) = find_exact_session_file(&root, 5, &matcher) {
+                if let Some(u) = parse_codex_rollout_file(&hit) {
+                    return Some(u);
+                }
+            }
+        }
+        None
     }
 
     fn run_turn<'a>(&'a self, req: TurnRequest<'a>) -> BoxFuture<'a, ProviderTurnResult> {

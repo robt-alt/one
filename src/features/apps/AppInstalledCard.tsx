@@ -14,6 +14,9 @@ export interface AppInstalledCardProps {
   footerText: string;
   toggleDisabled?: boolean;
   onToggle?: (next: boolean) => void;
+  secondaryActionLabel?: string;
+  secondaryActionDisabled?: boolean;
+  onSecondaryAction?: () => void;
   onManage?: () => void;
   onDelete?: () => void;
 }
@@ -33,6 +36,9 @@ export const AppInstalledCard: React.FC<AppInstalledCardProps> = ({
   footerText,
   toggleDisabled = false,
   onToggle,
+  secondaryActionLabel,
+  secondaryActionDisabled = false,
+  onSecondaryAction,
   onManage,
   onDelete,
 }) => {
@@ -71,6 +77,16 @@ export const AppInstalledCard: React.FC<AppInstalledCardProps> = ({
           </span>
         </div>
         <div className="apps-card-actions">
+          {onSecondaryAction && secondaryActionLabel && (
+            <button
+              type="button"
+              className="apps-link-btn"
+              disabled={secondaryActionDisabled}
+              onClick={onSecondaryAction}
+            >
+              {secondaryActionLabel}
+            </button>
+          )}
           {onDelete && (
             <button type="button" className="apps-link-btn is-danger" onClick={onDelete}>
               {t("card.deleteSkill")}

@@ -146,7 +146,13 @@ for line in sys.stdin:
             env: HashMap::new(),
             cwd: None,
             timeout_secs: Some(10),
+            lifecycle: Default::default(),
+            idle_timeout_secs: None,
+            concurrency_mode: Default::default(),
+            ownership: Default::default(),
+            external_endpoint: None,
             source_ref: Some("local://notes_mcp".to_string()),
+            categories: vec!["notes".to_string()],
             capabilities: vec![],
             probe_tools: true,
         })

@@ -32,7 +32,7 @@ use crate::application::{
     maintenance_service::MaintenanceService,
     memory::{
         ExperienceDistiller, JournalScheduler, JournalService, MilestoneService,
-        ProviderActivityHub,
+        ProviderActivityHub, SkillEvolutionService,
     },
     orchestrator::OrchestratorService,
     project_doc_service::ProjectDocService,
@@ -138,6 +138,7 @@ pub struct AppServices {
     pub journals: JournalService,
     pub journal_scheduler: JournalScheduler,
     pub experience_distiller: ExperienceDistiller,
+    pub skill_evolution: SkillEvolutionService,
     pub provider_activity: ProviderActivityHub,
     pub orchestrator: OrchestratorService,
     pub platform_mcp: Option<Arc<OnePlatformMcpServer>>,
@@ -190,7 +191,7 @@ impl AppServices {
             sidecar.clone(),
         );
         work.set_interactions(interactions.clone());
-        let plugins = PluginService::new(db.clone());
+        let plugins = PluginService::new(db.clone()).with_local_sidecar(sidecar.clone());
         let platform_tool_groups = build_default_platform_tool_groups(
             db.clone(),
             events.clone(),
@@ -210,6 +211,7 @@ impl AppServices {
         let provider_activity = ProviderActivityHub::new();
         let experience_distiller =
             ExperienceDistiller::new(db.clone(), sidecar.clone(), events.clone());
+        let skill_evolution = SkillEvolutionService::new(db.clone(), events.clone());
         let milestones = MilestoneService::new(db.clone(), sidecar.clone(), events.clone());
         let journals = JournalService::new(
             db.clone(),
@@ -308,6 +310,7 @@ impl AppServices {
             journals,
             journal_scheduler,
             experience_distiller,
+            skill_evolution,
             provider_activity,
             orchestrator,
             platform_mcp,
@@ -395,6 +398,8 @@ impl AppServices {
         });
         self.triggers
             .start_background_ticker_tracked(self.core_shutdown.clone(), tracker);
+        self.plugins
+            .start_runtime_loops_tracked(self.core_shutdown.clone(), tracker);
     }
 
     /// Run startup recovery for unresolved turns & interrupted runs, then start the background
@@ -436,10 +441,15 @@ impl AppServices {
         });
         self.triggers
             .start_background_ticker(self.core_shutdown.clone());
+        self.plugins.restore_persistent_listeners(None);
     }
 
     pub fn shutdown_core_loops(&self) {
         self.core_shutdown.cancel();
+    }
+
+    pub async fn shutdown_plugin_runtime(&self) {
+        self.plugins.shutdown_runtime_pool().await;
     }
 
     pub fn shutdown_runtime_pool(&self) {

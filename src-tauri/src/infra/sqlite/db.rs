@@ -268,8 +268,17 @@ impl Database {
         };
         {
             let guard = db.lock();
+            let skill_cols = Self::table_columns(&guard, "skills")?;
+            if !skill_cols.is_empty() && !skill_cols.contains("revision") {
+                guard.execute(
+                    "ALTER TABLE skills ADD COLUMN revision INTEGER NOT NULL DEFAULT 1",
+                    [],
+                )?;
+            }
             migration_p0::apply_p0_schema(&guard)?;
             crate::plugins::apply_p1_plugin_schema(&guard)?;
+            crate::plugins::apply_p2_plugin_gateway_schema(&guard)?;
+            crate::application::memory::apply_p1_skill_evolution_schema(&guard)?;
             crate::workflows::apply_p3_workflow_schema(&guard)?;
             crate::triggers::apply_p4_trigger_schema(&guard)?;
         }
@@ -859,6 +868,7 @@ impl Database {
                 description TEXT NOT NULL DEFAULT '',
                 instructions TEXT NOT NULL DEFAULT '',
                 enabled INTEGER NOT NULL DEFAULT 1,
+                revision INTEGER NOT NULL DEFAULT 1,
                 created_at REAL NOT NULL,
                 updated_at REAL NOT NULL
             );
@@ -1462,6 +1472,14 @@ impl Database {
             [],
         )?;
 
+        let skill_cols = Self::table_columns(&conn, "skills")?;
+        if !skill_cols.contains("revision") {
+            conn.execute(
+                "ALTER TABLE skills ADD COLUMN revision INTEGER NOT NULL DEFAULT 1",
+                [],
+            )?;
+        }
+
         let pdoc_cols = Self::table_columns(&conn, "project_docs")?;
         if !pdoc_cols.contains("parent_id") {
             conn.execute("ALTER TABLE project_docs ADD COLUMN parent_id INTEGER", [])?;
@@ -1852,9 +1870,11 @@ impl Database {
             ],
         )?;
 
-        // P0 schema blocks A/B/C, P1 plugins, P3 workflows, P4 local schedule triggers.
+        // P0 schema blocks A/B/C, P1 plugins & skill evolution, P2 plugin gateway, P3 workflows, P4 triggers.
         migration_p0::apply_p0_schema(&conn)?;
         crate::plugins::apply_p1_plugin_schema(&conn)?;
+        crate::plugins::apply_p2_plugin_gateway_schema(&conn)?;
+        crate::application::memory::apply_p1_skill_evolution_schema(&conn)?;
         crate::workflows::apply_p3_workflow_schema(&conn)?;
         crate::triggers::apply_p4_trigger_schema(&conn)?;
 
@@ -2098,6 +2118,7 @@ impl Database {
             description: row.get("description")?,
             instructions: row.get("instructions")?,
             enabled: enabled_i != 0,
+            revision: row.get("revision").unwrap_or(1),
             created_at: row.get("created_at")?,
             updated_at: row.get("updated_at")?,
         })

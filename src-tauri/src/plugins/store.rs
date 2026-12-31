@@ -1,11 +1,147 @@
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
-use crate::plugins::manifest::{PluginGrantPolicy, PluginManifest};
+use crate::plugins::manifest::{normalize_categories, PluginGrantPolicy, PluginManifest};
 use crate::shared::error::{AppError, AppResult};
 use crate::shared::time::now_epoch;
 
 const STEP_P1_PLUGINS: &str = "p1_plugins_v1";
+const STEP_P1_PLUGIN_DISCOVERY: &str = "p1_plugin_discovery_v1";
+const STEP_P2_PLUGIN_REVOCATION: &str = "p2_plugin_revocation_v1";
+
+/// Agent capability discovery scope mode (`D08` / `A17`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentDiscoveryMode {
+    AutoDiscover,
+    Categories,
+    Plugins,
+}
+
+impl Default for AgentDiscoveryMode {
+    fn default() -> Self {
+        Self::AutoDiscover
+    }
+}
+
+impl AgentDiscoveryMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::AutoDiscover => "auto_discover",
+            Self::Categories => "categories",
+            Self::Plugins => "plugins",
+        }
+    }
+
+    pub fn parse(raw: &str) -> AppResult<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "auto_discover" | "auto" => Ok(Self::AutoDiscover),
+            "categories" => Ok(Self::Categories),
+            "plugins" => Ok(Self::Plugins),
+            other => Err(AppError::validation(format!(
+                "Invalid agent discovery mode `{other}`; expected auto_discover|categories|plugins"
+            ))),
+        }
+    }
+}
+
+/// Space-scoped per-Agent plugin discovery & execution boundary (`D08` / `A17`).
+/// - Newly created personal Agents default to `AutoDiscover` (no manual plugin ticking required).
+/// - `blocked_ids` strictly overrides `preferred_ids` and `allowed_*` everywhere (discovery,
+///   fallback catalog query, Skill loading, and MCP tool invocation).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentDiscoveryScope {
+    pub space_id: String,
+    pub agent_id: String,
+    #[serde(default)]
+    pub mode: AgentDiscoveryMode,
+    #[serde(default)]
+    pub allowed_categories: Vec<String>,
+    #[serde(default)]
+    pub allowed_plugins: Vec<String>,
+    #[serde(default)]
+    pub preferred_ids: Vec<String>,
+    #[serde(default)]
+    pub blocked_ids: Vec<String>,
+    #[serde(default)]
+    pub updated_at: f64,
+}
+
+impl AgentDiscoveryScope {
+    pub fn default_for(space_id: &str, agent_id: &str) -> Self {
+        Self {
+            space_id: space_id.to_string(),
+            agent_id: agent_id.to_string(),
+            mode: AgentDiscoveryMode::AutoDiscover,
+            allowed_categories: Vec::new(),
+            allowed_plugins: Vec::new(),
+            preferred_ids: Vec::new(),
+            blocked_ids: Vec::new(),
+            updated_at: 0.0,
+        }
+    }
+
+    /// True if either `plugin_id` or `capability_id` is explicitly blocked.
+    /// Blocked ALWAYS beats `preferred_ids` (`A17`).
+    pub fn is_blocked(&self, plugin_id: &str, capability_id: &str) -> bool {
+        self.blocked_ids
+            .iter()
+            .any(|b| b == plugin_id || b == capability_id)
+    }
+
+    /// True if `plugin_id` or `capability_id` is preferred AND not blocked.
+    pub fn is_preferred(&self, plugin_id: &str, capability_id: &str) -> bool {
+        if self.is_blocked(plugin_id, capability_id) {
+            return false;
+        }
+        self.preferred_ids
+            .iter()
+            .any(|p| p == plugin_id || p == capability_id)
+    }
+
+    /// Authoritative boundary gate enforced across discovery, fallback lookup, Skill load, and invoke.
+    pub fn allows(
+        &self,
+        plugin_id: &str,
+        capability_id: &str,
+        categories: &[String],
+    ) -> bool {
+        if self.is_blocked(plugin_id, capability_id) {
+            return false;
+        }
+        match self.mode {
+            AgentDiscoveryMode::AutoDiscover => true,
+            AgentDiscoveryMode::Plugins => self
+                .allowed_plugins
+                .iter()
+                .any(|p| p == plugin_id || p == capability_id),
+            AgentDiscoveryMode::Categories => {
+                if self.allowed_categories.iter().any(|c| c == "*") {
+                    return true;
+                }
+                let allowed = normalize_categories(&self.allowed_categories);
+                let item_cats = normalize_categories(categories);
+                item_cats.iter().any(|c| allowed.contains(c))
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SetAgentDiscoveryScopeInput {
+    #[serde(default)]
+    pub space_id: Option<String>,
+    pub agent_id: String,
+    pub mode: String,
+    #[serde(default)]
+    pub allowed_categories: Vec<String>,
+    #[serde(default)]
+    pub allowed_plugins: Vec<String>,
+    #[serde(default)]
+    pub preferred_ids: Vec<String>,
+    #[serde(default)]
+    pub blocked_ids: Vec<String>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PluginRecord {
@@ -57,59 +193,162 @@ pub fn apply_p1_plugin_schema(conn: &Connection) -> AppResult<()> {
         params![STEP_P1_PLUGINS],
         |row| row.get(0),
     )?;
-    if done > 0 {
-        return Ok(());
+    if done == 0 {
+        conn.execute_batch(
+            r#"
+            CREATE TABLE IF NOT EXISTS one_plugins (
+                plugin_id TEXT PRIMARY KEY NOT NULL,
+                version TEXT NOT NULL,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                source_kind TEXT NOT NULL,
+                source_ref TEXT NOT NULL DEFAULT '',
+                manifest_json TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'installed',
+                installed_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS one_space_plugins (
+                space_id TEXT NOT NULL,
+                plugin_id TEXT NOT NULL REFERENCES one_plugins(plugin_id) ON DELETE CASCADE,
+                enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0, 1)),
+                config_json TEXT NOT NULL DEFAULT '{}',
+                connection_status TEXT NOT NULL DEFAULT 'ready',
+                updated_at REAL NOT NULL,
+                PRIMARY KEY(space_id, plugin_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_one_space_plugins_space
+                ON one_space_plugins(space_id, enabled);
+
+            CREATE TABLE IF NOT EXISTS one_agent_plugin_grants (
+                space_id TEXT NOT NULL,
+                agent_id TEXT NOT NULL,
+                plugin_id TEXT NOT NULL REFERENCES one_plugins(plugin_id) ON DELETE CASCADE,
+                policy TEXT NOT NULL DEFAULT 'smart'
+                    CHECK(policy IN ('always','smart','manual','workflow_only','disabled')),
+                updated_at REAL NOT NULL,
+                PRIMARY KEY(space_id, agent_id, plugin_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_one_agent_plugin_grants_agent
+                ON one_agent_plugin_grants(space_id, agent_id);
+            "#,
+        )?;
+
+        conn.execute(
+            "INSERT OR REPLACE INTO one_schema_steps (step, completed_at, details_json)
+             VALUES (?1, ?2, ?3)",
+            params![
+                STEP_P1_PLUGINS,
+                now_epoch(),
+                r#"{"v":1,"tables":["one_plugins","one_space_plugins","one_agent_plugin_grants"]}"#
+            ],
+        )?;
     }
 
-    conn.execute_batch(
-        r#"
-        CREATE TABLE IF NOT EXISTS one_plugins (
-            plugin_id TEXT PRIMARY KEY NOT NULL,
-            version TEXT NOT NULL,
-            name TEXT NOT NULL,
-            description TEXT NOT NULL DEFAULT '',
-            source_kind TEXT NOT NULL,
-            source_ref TEXT NOT NULL DEFAULT '',
-            manifest_json TEXT NOT NULL,
-            status TEXT NOT NULL DEFAULT 'installed',
-            installed_at REAL NOT NULL,
-            updated_at REAL NOT NULL
-        );
-
-        CREATE TABLE IF NOT EXISTS one_space_plugins (
-            space_id TEXT NOT NULL,
-            plugin_id TEXT NOT NULL REFERENCES one_plugins(plugin_id) ON DELETE CASCADE,
-            enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0, 1)),
-            config_json TEXT NOT NULL DEFAULT '{}',
-            connection_status TEXT NOT NULL DEFAULT 'ready',
-            updated_at REAL NOT NULL,
-            PRIMARY KEY(space_id, plugin_id)
-        );
-        CREATE INDEX IF NOT EXISTS idx_one_space_plugins_space
-            ON one_space_plugins(space_id, enabled);
-
-        CREATE TABLE IF NOT EXISTS one_agent_plugin_grants (
-            space_id TEXT NOT NULL,
-            agent_id TEXT NOT NULL,
-            plugin_id TEXT NOT NULL REFERENCES one_plugins(plugin_id) ON DELETE CASCADE,
-            policy TEXT NOT NULL DEFAULT 'smart'
-                CHECK(policy IN ('always','smart','manual','workflow_only','disabled')),
-            updated_at REAL NOT NULL,
-            PRIMARY KEY(space_id, agent_id, plugin_id)
-        );
-        CREATE INDEX IF NOT EXISTS idx_one_agent_plugin_grants_agent
-            ON one_agent_plugin_grants(space_id, agent_id);
-        "#,
+    let discovery_done: i64 = conn.query_row(
+        "SELECT COUNT(1) FROM one_schema_steps WHERE step = ?1",
+        params![STEP_P1_PLUGIN_DISCOVERY],
+        |row| row.get(0),
     )?;
+    if discovery_done == 0 {
+        conn.execute_batch(
+            r#"
+            CREATE TABLE IF NOT EXISTS one_agent_discovery_scopes (
+                space_id TEXT NOT NULL,
+                agent_id TEXT NOT NULL,
+                mode TEXT NOT NULL DEFAULT 'auto_discover'
+                    CHECK(mode IN ('auto_discover','categories','plugins')),
+                allowed_categories_json TEXT NOT NULL DEFAULT '[]',
+                allowed_plugins_json TEXT NOT NULL DEFAULT '[]',
+                preferred_ids_json TEXT NOT NULL DEFAULT '[]',
+                blocked_ids_json TEXT NOT NULL DEFAULT '[]',
+                updated_at REAL NOT NULL,
+                PRIMARY KEY(space_id, agent_id)
+            );
+            "#,
+        )?;
+        conn.execute(
+            "INSERT OR REPLACE INTO one_schema_steps (step, completed_at, details_json)
+             VALUES (?1, ?2, ?3)",
+            params![
+                STEP_P1_PLUGIN_DISCOVERY,
+                now_epoch(),
+                r#"{"v":1,"tables":["one_agent_discovery_scopes"]}"#
+            ],
+        )?;
+    }
 
-    conn.execute(
-        "INSERT OR REPLACE INTO one_schema_steps (step, completed_at, details_json)
-         VALUES (?1, ?2, ?3)",
-        params![
-            STEP_P1_PLUGINS,
-            now_epoch(),
-            r#"{"v":1,"tables":["one_plugins","one_space_plugins","one_agent_plugin_grants"]}"#
-        ],
+    let rev_done: i64 = conn.query_row(
+        "SELECT COUNT(1) FROM one_schema_steps WHERE step = ?1",
+        params![STEP_P2_PLUGIN_REVOCATION],
+        |row| row.get(0),
+    )?;
+    if rev_done == 0 {
+        conn.execute_batch(
+            r#"
+            CREATE TABLE IF NOT EXISTS one_plugin_grant_revisions (
+                space_id TEXT PRIMARY KEY NOT NULL,
+                grant_revision INTEGER NOT NULL DEFAULT 1,
+                updated_at REAL NOT NULL
+            );
+            "#,
+        )?;
+        conn.execute(
+            "INSERT OR REPLACE INTO one_schema_steps (step, completed_at, details_json)
+             VALUES (?1, ?2, ?3)",
+            params![
+                STEP_P2_PLUGIN_REVOCATION,
+                now_epoch(),
+                r#"{"v":1,"tables":["one_plugin_grant_revisions"]}"#
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+/// Read the current monotonic authorization/enablement revision for `space_id` (`A05`).
+pub fn get_space_grant_revision_in_tx(tx: &Connection, space_id: &str) -> AppResult<i64> {
+    let rev: Option<i64> = tx
+        .query_row(
+            "SELECT grant_revision FROM one_plugin_grant_revisions WHERE space_id = ?1",
+            params![space_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(rev.unwrap_or(0))
+}
+
+/// Atomically increment the monotonic `grant_revision` for `space_id` whenever plugin enablement,
+/// config/credentials, Agent grants, or discovery scopes mutate (`A05` / `A273`).
+pub fn bump_space_grant_revision_in_tx(
+    tx: &Connection,
+    space_id: &str,
+    now: f64,
+) -> AppResult<i64> {
+    tx.execute(
+        "INSERT INTO one_plugin_grant_revisions (space_id, grant_revision, updated_at)
+         VALUES (?1, 1, ?2)
+         ON CONFLICT(space_id) DO UPDATE SET
+            grant_revision = one_plugin_grant_revisions.grant_revision + 1,
+            updated_at = excluded.updated_at",
+        params![space_id, now],
+    )?;
+    get_space_grant_revision_in_tx(tx, space_id)
+}
+
+/// Increment `grant_revision` for every space that currently tracks revisions or space plugins
+/// (called during global `uninstall_plugin`).
+pub fn bump_all_space_grant_revisions_in_tx(tx: &Connection, now: f64) -> AppResult<()> {
+    tx.execute(
+        "INSERT OR IGNORE INTO one_plugin_grant_revisions (space_id, grant_revision, updated_at)
+         SELECT DISTINCT space_id, 0, ?1 FROM one_space_plugins",
+        params![now],
+    )?;
+    tx.execute(
+        "UPDATE one_plugin_grant_revisions
+         SET grant_revision = grant_revision + 1, updated_at = ?1",
+        params![now],
     )?;
     Ok(())
 }
@@ -379,5 +618,112 @@ fn decode_grant_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AgentPluginGran
         plugin_id: row.get(2)?,
         policy,
         updated_at: row.get(4)?,
+    })
+}
+
+fn clean_id_list(raw: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for item in raw {
+        let trimmed = item.trim();
+        if !trimmed.is_empty() && !out.iter().any(|existing| existing == trimmed) {
+            out.push(trimmed.to_string());
+        }
+    }
+    out
+}
+
+pub fn get_agent_discovery_scope_in_tx(
+    tx: &Connection,
+    space_id: &str,
+    agent_id: &str,
+) -> AppResult<AgentDiscoveryScope> {
+    let row = tx
+        .query_row(
+            "SELECT space_id, agent_id, mode, allowed_categories_json, allowed_plugins_json,
+                    preferred_ids_json, blocked_ids_json, updated_at
+             FROM one_agent_discovery_scopes
+             WHERE space_id = ?1 AND agent_id = ?2",
+            params![space_id, agent_id],
+            |r| {
+                let mode_raw: String = r.get(2)?;
+                let cats_raw: String = r.get(3)?;
+                let plugins_raw: String = r.get(4)?;
+                let pref_raw: String = r.get(5)?;
+                let blocked_raw: String = r.get(6)?;
+                Ok(AgentDiscoveryScope {
+                    space_id: r.get(0)?,
+                    agent_id: r.get(1)?,
+                    mode: AgentDiscoveryMode::parse(&mode_raw).unwrap_or_default(),
+                    allowed_categories: serde_json::from_str(&cats_raw).unwrap_or_default(),
+                    allowed_plugins: serde_json::from_str(&plugins_raw).unwrap_or_default(),
+                    preferred_ids: serde_json::from_str(&pref_raw).unwrap_or_default(),
+                    blocked_ids: serde_json::from_str(&blocked_raw).unwrap_or_default(),
+                    updated_at: r.get(7)?,
+                })
+            },
+        )
+        .optional()?;
+    Ok(row.unwrap_or_else(|| AgentDiscoveryScope::default_for(space_id, agent_id)))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn set_agent_discovery_scope_in_tx(
+    tx: &Connection,
+    space_id: &str,
+    agent_id: &str,
+    mode: AgentDiscoveryMode,
+    allowed_categories: &[String],
+    allowed_plugins: &[String],
+    preferred_ids: &[String],
+    blocked_ids: &[String],
+    now: f64,
+) -> AppResult<AgentDiscoveryScope> {
+    let clean_agent = agent_id.trim();
+    if clean_agent.is_empty() {
+        return Err(AppError::validation("agent_id cannot be empty"));
+    }
+    let norm_cats = normalize_categories(allowed_categories);
+    let norm_plugins = clean_id_list(allowed_plugins);
+    let norm_pref = clean_id_list(preferred_ids);
+    let norm_blocked = clean_id_list(blocked_ids);
+
+    let cats_json = serde_json::to_string(&norm_cats)?;
+    let plugins_json = serde_json::to_string(&norm_plugins)?;
+    let pref_json = serde_json::to_string(&norm_pref)?;
+    let blocked_json = serde_json::to_string(&norm_blocked)?;
+
+    tx.execute(
+        "INSERT INTO one_agent_discovery_scopes (
+            space_id, agent_id, mode, allowed_categories_json, allowed_plugins_json,
+            preferred_ids_json, blocked_ids_json, updated_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+         ON CONFLICT(space_id, agent_id) DO UPDATE SET
+            mode = excluded.mode,
+            allowed_categories_json = excluded.allowed_categories_json,
+            allowed_plugins_json = excluded.allowed_plugins_json,
+            preferred_ids_json = excluded.preferred_ids_json,
+            blocked_ids_json = excluded.blocked_ids_json,
+            updated_at = excluded.updated_at",
+        params![
+            space_id,
+            clean_agent,
+            mode.as_str(),
+            cats_json,
+            plugins_json,
+            pref_json,
+            blocked_json,
+            now
+        ],
+    )?;
+
+    Ok(AgentDiscoveryScope {
+        space_id: space_id.to_string(),
+        agent_id: clean_agent.to_string(),
+        mode,
+        allowed_categories: norm_cats,
+        allowed_plugins: norm_plugins,
+        preferred_ids: norm_pref,
+        blocked_ids: norm_blocked,
+        updated_at: now,
     })
 }

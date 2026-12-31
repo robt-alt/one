@@ -15,10 +15,9 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::domain::usage::{SessionUsage, TurnUsage};
-use crate::infra::providers::claude_home::list_claude_project_roots;
-use crate::infra::providers::codex_home::list_codex_session_roots;
+use crate::infra::providers::adapter::ProviderAdapter;
+use crate::infra::providers::registry::find_adapter;
 use crate::infra::providers::session_cleanup::is_safe_session_id;
-use crate::shared::paths::home_dir;
 
 /// Parse a `u64` from JSON integer/float fields defensively.
 fn json_u64(obj: &Value, keys: &[&str]) -> u64 {
@@ -804,7 +803,7 @@ pub fn parse_qoder_session_file(path: &Path) -> Option<TurnUsage> {
 }
 
 /// Locate a single matching file by filename predicate up to `max_depth` (skipping symlinks).
-fn find_exact_session_file(
+pub(crate) fn find_exact_session_file(
     root: &Path,
     max_depth: usize,
     matcher: &dyn Fn(&str) -> bool,
@@ -853,10 +852,11 @@ pub fn collect_local_session_usage(
     collect_local_session_usage_with_scope(provider, session_id, runtime_dir, None)
 }
 
-/// Space/session-aware transcript lookup honoring isolated `CODEX_HOME` and `CLAUDE_CONFIG_DIR`
-/// directories through the shared single-source resolvers (N-P1-07 / T-P0-06).
-pub fn collect_local_session_usage_with_scope(
-    provider: &str,
+/// Dispatch local session transcript lookup directly through a [`ProviderAdapter`] trait object.
+/// Enables capability-driven usage collection for both built-in and custom test providers with zero
+/// hardcoded provider-name branches.
+pub fn collect_local_session_usage_via_adapter(
+    adapter: &dyn ProviderAdapter,
     session_id: &str,
     runtime_dir: Option<&Path>,
     preferred_isolation_dir: Option<&Path>,
@@ -865,60 +865,19 @@ pub fn collect_local_session_usage_with_scope(
     if !is_safe_session_id(sid) {
         return None;
     }
-    match provider.trim().to_ascii_lowercase().as_str() {
-        "agy" => {
-            let logs = home_dir()
-                .join(".gemini")
-                .join("antigravity-cli")
-                .join("brain")
-                .join(sid)
-                .join(".system_generated")
-                .join("logs");
-            let full = logs.join("transcript_full.jsonl");
-            if full.is_file() {
-                return parse_agy_transcript_file(&full);
-            }
-            let compact = logs.join("transcript.jsonl");
-            if compact.is_file() {
-                return parse_agy_transcript_file(&compact);
-            }
-            None
-        }
-        "claude" => {
-            let exact = format!("{sid}.jsonl");
-            for root in list_claude_project_roots(runtime_dir, &[], preferred_isolation_dir) {
-                if let Some(path) = find_exact_session_file(&root, 3, &|name| name == exact) {
-                    if let Ok(content) = std::fs::read_to_string(&path) {
-                        if let Some(u) = parse_claude_stream_usage(&content) {
-                            return Some(u);
-                        }
-                    }
-                }
-            }
-            None
-        }
-        "qodercli" => {
-            let exact = format!("{sid}.jsonl");
-            let root = home_dir().join(".qoder").join("projects");
-            let path = find_exact_session_file(&root, 3, &|name| name == exact)?;
-            parse_qoder_session_file(&path)
-        }
-        "codex" => {
-            let exact = format!("{sid}.jsonl");
-            let suffix = format!("-{sid}.jsonl");
-            let matcher =
-                |name: &str| name == exact || (name.starts_with("rollout-") && name.ends_with(&suffix));
-            for root in list_codex_session_roots(runtime_dir, &[], preferred_isolation_dir) {
-                if let Some(hit) = find_exact_session_file(&root, 5, &matcher) {
-                    if let Some(u) = parse_codex_rollout_file(&hit) {
-                        return Some(u);
-                    }
-                }
-            }
-            None
-        }
-        _ => None,
-    }
+    adapter.collect_local_session_usage(sid, runtime_dir, preferred_isolation_dir)
+}
+
+/// Space/session-aware transcript lookup honoring isolated `CODEX_HOME` and `CLAUDE_CONFIG_DIR`
+/// directories through adapter dispatch (N-P1-07 / T-P0-06).
+pub fn collect_local_session_usage_with_scope(
+    provider: &str,
+    session_id: &str,
+    runtime_dir: Option<&Path>,
+    preferred_isolation_dir: Option<&Path>,
+) -> Option<TurnUsage> {
+    let adapter = find_adapter(provider)?;
+    collect_local_session_usage_via_adapter(adapter, session_id, runtime_dir, preferred_isolation_dir)
 }
 
 #[cfg(test)]

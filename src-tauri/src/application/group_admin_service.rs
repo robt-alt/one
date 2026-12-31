@@ -23,7 +23,7 @@ use crate::infra::providers::builtin_local::{
 };
 use crate::infra::providers::adapter::TurnControl;
 use crate::infra::providers::process_runner::run_provider_turn_controlled;
-use crate::infra::providers::registry::adapter_capabilities;
+use crate::infra::providers::registry::{adapter_capabilities, default_admin_provider_id};
 use crate::infra::providers::LocalProviderContext;
 use crate::shared::text::take_chars;
 
@@ -173,7 +173,7 @@ pub async fn decide_next_speakers(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| {
             if room.admin_provider.trim().is_empty() {
-                "agy"
+                default_admin_provider_id()
             } else {
                 room.admin_provider.trim()
             }

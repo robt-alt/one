@@ -9,6 +9,7 @@ use crate::domain::room::Room;
 use crate::domain::workspace::CreateWorkspaceInput;
 use crate::infra::importer::common::all_source_metas;
 use crate::infra::importer::registry::{list_harness_conversations, load_harness_conversation};
+use crate::infra::providers::registry::{provider_presentation, resolve_default_admin_provider};
 use crate::infra::sqlite::{
     agent_repo::AgentRepo,
     message_repo::MessageRepo,
@@ -95,11 +96,7 @@ impl ImporterService {
                         unique = format!("{base_name} {n}");
                         n += 1;
                     }
-                    let (emoji, color) = match info.provider.as_str() {
-                        "codex" => ("🛠️", "#10a37f"),
-                        "qodercli" => ("🔍", "#7c5cff"),
-                        _ => ("🧠", "#1456f0"),
-                    };
+                    let (emoji, color) = provider_presentation(&info.provider);
                     let created = self.agent_repo.create(&CreateAgentInput {
                         name: unique,
                         provider: info.provider.clone(),
@@ -225,7 +222,7 @@ impl ImporterService {
             avatar_url: String::new(),
             admin_enabled: false,
             admin_agent_id: String::new(),
-            admin_provider: "agy".to_string(),
+            admin_provider: resolve_default_admin_provider(&settings.default_admin_provider),
             admin_model: String::new(),
             admin_effort: String::new(),
             source_kind: input.source.clone(),

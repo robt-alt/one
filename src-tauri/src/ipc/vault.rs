@@ -1,5 +1,9 @@
 use tauri::State;
 
+use crate::application::memory::{
+    AdoptSkillDraftInput, AdoptSkillDraftResult, ExplicitSkillSaveInput, ExplicitSkillSaveResult,
+    SkillDraftDiffPreview, SkillEvolutionDraft,
+};
 use crate::application::AppServices;
 use crate::domain::vault::{
     AdoptMemoryToSkillInput, AdoptMemoryToSkillResult, CreateMemoryInput, CreateSkillInput, Memory,
@@ -106,4 +110,50 @@ pub async fn cmd_delete_skill(
         Ok(true)
     })
     .await
+}
+
+#[tauri::command]
+pub async fn cmd_list_skill_evolution_drafts(
+    services: State<'_, AppServices>,
+    space_id: Option<String>,
+    status: Option<String>,
+) -> AppResult<Vec<SkillEvolutionDraft>> {
+    let svc = services.skill_evolution.clone();
+    run_blocking(move || svc.list_drafts(space_id.as_deref(), status.as_deref())).await
+}
+
+#[tauri::command]
+pub async fn cmd_preview_skill_evolution_draft(
+    services: State<'_, AppServices>,
+    draft_id: String,
+) -> AppResult<SkillDraftDiffPreview> {
+    let svc = services.skill_evolution.clone();
+    run_blocking(move || svc.preview_draft(&draft_id)).await
+}
+
+#[tauri::command]
+pub async fn cmd_adopt_skill_evolution_draft(
+    services: State<'_, AppServices>,
+    input: AdoptSkillDraftInput,
+) -> AppResult<AdoptSkillDraftResult> {
+    let svc = services.skill_evolution.clone();
+    run_blocking(move || svc.adopt_draft(&input)).await
+}
+
+#[tauri::command]
+pub async fn cmd_dismiss_skill_evolution_draft(
+    services: State<'_, AppServices>,
+    draft_id: String,
+) -> AppResult<SkillEvolutionDraft> {
+    let svc = services.skill_evolution.clone();
+    run_blocking(move || svc.dismiss_draft(&draft_id)).await
+}
+
+#[tauri::command]
+pub async fn cmd_save_explicit_skill_method(
+    services: State<'_, AppServices>,
+    input: ExplicitSkillSaveInput,
+) -> AppResult<ExplicitSkillSaveResult> {
+    let svc = services.skill_evolution.clone();
+    run_blocking(move || svc.save_explicit_skill_method(&input)).await
 }

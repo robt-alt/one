@@ -29,10 +29,11 @@ pub fn all_adapters() -> &'static [&'static dyn ProviderAdapter] {
 }
 
 pub fn find_adapter(provider_id: &str) -> Option<&'static dyn ProviderAdapter> {
+    let needle = provider_id.trim();
     ADAPTERS
         .iter()
         .copied()
-        .find(|adapter| adapter.meta().id == provider_id)
+        .find(|adapter| adapter.meta().id.eq_ignore_ascii_case(needle))
 }
 
 pub fn is_valid_provider(provider_id: &str) -> bool {
@@ -41,6 +42,42 @@ pub fn is_valid_provider(provider_id: &str) -> bool {
 
 pub fn adapter_capabilities(provider_id: &str) -> Option<ProviderCapabilities> {
     find_adapter(provider_id).map(|adapter| adapter.capabilities())
+}
+
+/// Capability-driven default admin provider ID (never hardcoding a provider string in services).
+pub fn default_admin_provider_id() -> &'static str {
+    ADAPTERS
+        .iter()
+        .copied()
+        .find(|a| a.capabilities().supports_session_resume && a.capabilities().supports_platform_mcp)
+        .or_else(|| ADAPTERS.first().copied())
+        .map(|a| a.meta().id)
+        .unwrap_or("")
+}
+
+/// Resolve an effective admin provider from persisted settings, falling back to capability-selected
+/// registry default when empty or unrecognized.
+pub fn resolve_default_admin_provider(configured: &str) -> String {
+    let trimmed = configured.trim();
+    if !trimmed.is_empty() && is_valid_provider(trimmed) {
+        trimmed.to_string()
+    } else {
+        default_admin_provider_id().to_string()
+    }
+}
+
+/// Resolve `(default_emoji, accent)` presentation from the registered `ProviderAdapter` metadata.
+pub fn provider_presentation(provider_id: &str) -> (&'static str, &'static str) {
+    find_adapter(provider_id)
+        .map(|a| {
+            let m = a.meta();
+            (m.default_emoji, m.accent)
+        })
+        .unwrap_or(("🧠", "#1456f0"))
+}
+
+pub fn provider_supports_platform_mcp(provider_id: &str) -> bool {
+    adapter_capabilities(provider_id).is_some_and(|c| c.supports_platform_mcp)
 }
 
 pub fn probe_provider_info(adapter: &'static dyn ProviderAdapter, ctx: &ProbeContext<'_>) -> ProviderInfo {

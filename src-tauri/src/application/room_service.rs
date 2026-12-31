@@ -10,7 +10,7 @@ use crate::domain::room::{
     MAX_MEMBERS_PER_ROLE,
 };
 use crate::infra::providers::adapter::ProbeContext;
-use crate::infra::providers::registry::find_adapter;
+use crate::infra::providers::registry::{find_adapter, resolve_default_admin_provider};
 use crate::infra::providers::runtime_pool::{chat_slot_key, PersistentRuntimePool};
 use crate::infra::sqlite::{
     agent_repo::AgentRepo,
@@ -94,10 +94,10 @@ impl RoomService {
         }
 
         let fallback = default_workspace_dir();
-        let default_user_nickname = self
+        let (default_user_nickname, default_admin_provider) = self
             .settings_repo
             .get(&fallback)
-            .map(|s| s.default_user_nickname)
+            .map(|s| (s.default_user_nickname, s.default_admin_provider))
             .unwrap_or_default();
 
         let mut room = self.room_repo.create(&NewRoomRecord {
@@ -117,7 +117,7 @@ impl RoomService {
             avatar_url: String::new(),
             admin_enabled: false,
             admin_agent_id: String::new(),
-            admin_provider: "agy".to_string(),
+            admin_provider: resolve_default_admin_provider(&default_admin_provider),
             admin_model: String::new(),
             admin_effort: String::new(),
             source_kind: String::new(),

@@ -59,13 +59,68 @@ pub struct PluginSkillEntry {
     pub name: String,
     #[serde(default)]
     pub description: String,
+    #[serde(default)]
+    pub categories: Vec<String>,
     pub instructions: String,
+}
+
+/// Lifecycle policy for a plugin's MCP runtime (`D09` / `A20`–`A22`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum McpLifecyclePolicy {
+    /// Dormant on boot/browse; start on first call, reuse while warm, reap after idle timeout.
+    IdleTimeout,
+    /// Start on call and release immediately after the last active request finishes.
+    OnDemand,
+    /// Started when enabled (and restored on Core startup), kept alive across idle periods,
+    /// auto-reconnected with backoff on disconnect, stopped when disabled or Core exits.
+    Persistent,
+}
+
+impl Default for McpLifecyclePolicy {
+    fn default() -> Self {
+        Self::IdleTimeout
+    }
+}
+
+/// Concurrency sharing mode for a plugin's MCP service instance (`D09` / `A21`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum McpConcurrencyMode {
+    /// Concurrent callers in the same space & config share a single multiplexed MCP instance.
+    Shared,
+    /// Stateful single-document/scene service isolated/serialized per caller scope.
+    Exclusive,
+}
+
+impl Default for McpConcurrencyMode {
+    fn default() -> Self {
+        Self::Shared
+    }
+}
+
+/// Process ownership boundary (`D09` / `A22`): One ONLY terminates processes it launched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum McpProcessOwnership {
+    /// Subprocess spawned and owned by One Core; terminated cleanly on idle reap / shutdown.
+    ManagedByOne,
+    /// External desktop app or independently started MCP bridge (e.g. user's Blender/Figma);
+    /// One ONLY closes its client transport handle and NEVER kills the external process.
+    ExternalAttached,
+}
+
+impl Default for McpProcessOwnership {
+    fn default() -> Self {
+        Self::ManagedByOne
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LocalMcpRuntimeSpec {
     #[serde(default = "default_stdio_transport")]
     pub transport: String,
+    #[serde(default)]
     pub command: String,
     #[serde(default)]
     pub args: Vec<String>,
@@ -75,6 +130,18 @@ pub struct LocalMcpRuntimeSpec {
     pub cwd: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_secs: Option<u64>,
+    #[serde(default)]
+    pub lifecycle: McpLifecyclePolicy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_timeout_secs: Option<u64>,
+    #[serde(default)]
+    pub concurrency_mode: McpConcurrencyMode,
+    #[serde(default)]
+    pub ownership: McpProcessOwnership,
+    /// Optional local TCP/socket endpoint (e.g. `"127.0.0.1:41900"` or `"tcp://127.0.0.1:41900"`)
+    /// for `transport = "tcp"` / `ExternalAttached` user-launched services (`A22`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_endpoint: Option<String>,
 }
 
 fn default_stdio_transport() -> String {
@@ -98,10 +165,16 @@ pub struct PluginCapability {
     pub kind: PluginCapabilityKind,
     #[serde(default)]
     pub description: String,
+    #[serde(default)]
+    pub categories: Vec<String>,
     #[serde(default = "default_risk_level")]
     pub risk_level: String,
     #[serde(default = "default_input_schema")]
     pub input_schema: Value,
+    /// Optional read-only verification tool on the same plugin used by `PluginGateway` to
+    /// reconcile write-class operations stuck in `OutcomeUnknown` before any retry (`A06`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify_tool: Option<String>,
 }
 
 fn default_risk_level() -> String {
@@ -126,9 +199,37 @@ pub struct PluginManifest {
     #[serde(default)]
     pub description: String,
     #[serde(default)]
+    pub categories: Vec<String>,
+    #[serde(default)]
     pub contributes: PluginContributes,
     #[serde(default)]
     pub capabilities: Vec<PluginCapability>,
+}
+
+/// Normalize category identifiers (`trim`, lowercase, deduplicate, drop empties).
+pub fn normalize_categories(raw: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for item in raw {
+        let norm = item.trim().to_ascii_lowercase();
+        if !norm.is_empty() && !out.iter().any(|existing| existing == &norm) {
+            out.push(norm);
+        }
+    }
+    out
+}
+
+/// Compute effective categories for a capability/skill, inheriting plugin-level categories when
+/// item-level categories are empty and falling back to `["general"]` so every capability belongs
+/// to at least one routable category.
+pub fn effective_categories(item_categories: &[String], plugin_categories: &[String]) -> Vec<String> {
+    let mut norm = normalize_categories(item_categories);
+    if norm.is_empty() {
+        norm = normalize_categories(plugin_categories);
+    }
+    if norm.is_empty() {
+        norm.push("general".to_string());
+    }
+    norm
 }
 
 fn default_manifest_version() -> u32 {
@@ -152,20 +253,36 @@ pub fn validate_manifest(manifest: &PluginManifest) -> AppResult<()> {
     }
 
     if let Some(ref rt) = manifest.contributes.mcp_runtime {
-        if rt.transport.trim() != "stdio" {
-            return Err(AppError::validation(format!(
-                "Unsupported local MCP transport `{}`; only `stdio` is supported in Wave 1",
-                rt.transport
-            )));
-        }
-        if rt.command.trim().is_empty() || rt.command.contains('\0') {
-            return Err(AppError::validation(
-                "Local MCP runtime command cannot be empty or contain NUL bytes",
-            ));
-        }
-        if let Some(ref cwd) = rt.cwd {
-            if cwd.contains('\0') {
-                return Err(AppError::validation("Local MCP cwd cannot contain NUL bytes"));
+        let transport = rt.transport.trim().to_ascii_lowercase();
+        match transport.as_str() {
+            "stdio" => {
+                if rt.command.trim().is_empty() || rt.command.contains('\0') {
+                    return Err(AppError::validation(
+                        "Local MCP runtime command cannot be empty or contain NUL bytes",
+                    ));
+                }
+                if let Some(ref cwd) = rt.cwd {
+                    if cwd.contains('\0') {
+                        return Err(AppError::validation("Local MCP cwd cannot contain NUL bytes"));
+                    }
+                }
+            }
+            "tcp" => {
+                let ep = rt
+                    .external_endpoint
+                    .as_deref()
+                    .map(str::trim)
+                    .unwrap_or("");
+                if ep.is_empty() || ep.contains('\0') {
+                    return Err(AppError::validation(
+                        "TCP MCP runtime must specify a non-empty external_endpoint",
+                    ));
+                }
+            }
+            other => {
+                return Err(AppError::validation(format!(
+                    "Unsupported local MCP transport `{other}`; expected `stdio` or `tcp`"
+                )));
             }
         }
     }

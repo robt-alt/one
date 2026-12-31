@@ -4,12 +4,19 @@ pub mod journal_scheduler;
 pub mod journal_service;
 pub mod milestone_service;
 pub mod provider_activity;
+pub mod skill_evolution;
 
 pub use experience_distiller::ExperienceDistiller;
 pub use journal_scheduler::JournalScheduler;
 pub use journal_service::{ensure_rollover_handover_snapshot, JournalService};
 pub use milestone_service::MilestoneService;
 pub use provider_activity::{BackgroundCancelToken, ProviderActivityHub};
+pub use skill_evolution::{
+    apply_p1_skill_evolution_schema, AdoptSkillDraftInput, AdoptSkillDraftResult,
+    DraftEvidenceRef, ExplicitSkillSaveInput, ExplicitSkillSaveResult, SkillDiffLine,
+    SkillDraftDiffPreview, SkillDraftProposalOutcome, SkillEvolutionDraft, SkillEvolutionService,
+    VerifiedMethodReport,
+};
 
 use std::collections::HashSet;
 use std::future::Future;

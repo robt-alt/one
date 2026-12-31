@@ -49,12 +49,14 @@ pub fn probe_local_mcp_tools(
             name: name.to_string(),
             kind: PluginCapabilityKind::McpTool,
             description,
+            categories: Vec::new(),
             risk_level: if read_only {
                 "read_only".to_string()
             } else {
                 "write".to_string()
             },
             input_schema,
+            verify_tool: None,
         });
     }
     Ok(caps)

@@ -493,7 +493,8 @@ pub fn compute_static_context_fingerprints(
         format!("{doc_toc_raw}\n{core_docs_block}")
     };
     let room_doc_toc = build_room_doc_toc_lines(room_docs, locale).join("\n");
-    let mem_blob = memories
+    let effective_memories = crate::domain::vault::dedup_memories_against_skills(memories, skills);
+    let mem_blob = effective_memories
         .iter()
         .map(|m| format!("{}:{}:{}", m.scope, m.title, m.content))
         .collect::<Vec<_>>()
@@ -1574,8 +1575,9 @@ pub fn build_turn_prompt_with_memory(
         sections.push(format!("{header}\n{active_goal}{guidance}"));
     }
 
-    if delta.include_memories && !memories.is_empty() {
-        let mem_lines: Vec<String> = memories
+    let deduped_memories = crate::domain::vault::dedup_memories_against_skills(memories, skills);
+    if delta.include_memories && !deduped_memories.is_empty() {
+        let mem_lines: Vec<String> = deduped_memories
             .iter()
             .map(|m| {
                 let scope_tag = match (locale, m.scope.as_str()) {

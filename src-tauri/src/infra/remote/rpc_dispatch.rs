@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::application::memory::journal_service::StageGenerationOutcome;
+use crate::application::memory::{AdoptSkillDraftInput, ExplicitSkillSaveInput};
 use crate::application::AppServices;
 use crate::domain::agent::{CreateAgentInput, UpdateAgentInput};
 use crate::domain::cloud_auth::{
@@ -39,7 +40,9 @@ use crate::ipc::bootstrap::BootstrapPayload;
 use crate::ipc::importer::HarnessListPayload;
 use crate::ipc::local_runtime::ConfigureAdminInput;
 use crate::ipc::run_blocking;
-use crate::plugins::ImportLocalMcpInput;
+use crate::plugins::{
+    GatewayInvokeRequest, ImportLocalMcpInput, IntentDiscoveryOptions, SetAgentDiscoveryScopeInput,
+};
 use crate::shared::error::{AppError, AppResult};
 use crate::triggers::SaveScheduleRuleInput;
 use crate::workflows::{
@@ -838,6 +841,35 @@ pub async fn dispatch(
                 .await?,
             )
         }
+        "cmd_list_skill_evolution_drafts" => {
+            let space_id = opt_str(&args, "spaceId", "space_id").or_else(|| requested_space.map(str::to_string));
+            let status = opt_str(&args, "status", "status");
+            let svc = services.skill_evolution.clone();
+            to_val(
+                run_blocking(move || svc.list_drafts(space_id.as_deref(), status.as_deref()))
+                    .await?,
+            )
+        }
+        "cmd_preview_skill_evolution_draft" => {
+            let draft_id = req_str(&args, "draftId", "draft_id")?;
+            let svc = services.skill_evolution.clone();
+            to_val(run_blocking(move || svc.preview_draft(&draft_id)).await?)
+        }
+        "cmd_adopt_skill_evolution_draft" => {
+            let input: AdoptSkillDraftInput = req_typed(&args, "input", "input")?;
+            let svc = services.skill_evolution.clone();
+            to_val(run_blocking(move || svc.adopt_draft(&input)).await?)
+        }
+        "cmd_dismiss_skill_evolution_draft" => {
+            let draft_id = req_str(&args, "draftId", "draft_id")?;
+            let svc = services.skill_evolution.clone();
+            to_val(run_blocking(move || svc.dismiss_draft(&draft_id)).await?)
+        }
+        "cmd_save_explicit_skill_method" => {
+            let input: ExplicitSkillSaveInput = req_typed(&args, "input", "input")?;
+            let svc = services.skill_evolution.clone();
+            to_val(run_blocking(move || svc.save_explicit_skill_method(&input)).await?)
+        }
 
         // Settings, Maintenance & Local Runtime
         "cmd_get_settings" => {
@@ -1388,6 +1420,158 @@ pub async fn dispatch(
             let plugin_id = req_str(&args, "pluginId", "plugin_id")?;
             let svc = services.plugins.clone();
             to_val(run_blocking(move || svc.uninstall_plugin(&plugin_id)).await?)
+        }
+        "cmd_get_agent_discovery_scope" => {
+            let space_id = opt_str(&args, "spaceId", "space_id")
+                .or_else(|| requested_space.map(str::to_string));
+            let agent_id = req_str(&args, "agentId", "agent_id")?;
+            let svc = services.plugins.clone();
+            to_val(
+                run_blocking(move || svc.get_agent_discovery_scope(space_id.as_deref(), &agent_id))
+                    .await?,
+            )
+        }
+        "cmd_set_agent_discovery_scope" => {
+            let mut input: SetAgentDiscoveryScopeInput = req_typed(&args, "input", "input")?;
+            if input.space_id.is_none() {
+                input.space_id = requested_space.map(str::to_string);
+            }
+            let svc = services.plugins.clone();
+            to_val(run_blocking(move || svc.set_agent_discovery_scope(input)).await?)
+        }
+        "cmd_discover_capabilities_for_intent" => {
+            let space_id = opt_str(&args, "spaceId", "space_id")
+                .or_else(|| requested_space.map(str::to_string));
+            let agent_id = req_str(&args, "agentId", "agent_id")?;
+            let intent = req_str(&args, "intent", "intent")?;
+            let mut opts = IntentDiscoveryOptions::default();
+            if let Some(k) = args
+                .get("topK")
+                .or_else(|| args.get("top_k"))
+                .and_then(|v| v.as_u64())
+            {
+                opts.top_k = (k as usize).clamp(1, 50);
+            }
+            if let Some(allow) = opt_bool(&args, "allowLocalPredictor", "allow_local_predictor") {
+                opts.allow_local_predictor = allow;
+            }
+            to_val(
+                services
+                    .plugins
+                    .discover_for_intent(space_id.as_deref(), &agent_id, &intent, opts)
+                    .await?,
+            )
+        }
+        "cmd_list_plugin_runtime_status" => {
+            let space_id = opt_str(&args, "spaceId", "space_id")
+                .or_else(|| requested_space.map(str::to_string));
+            let svc = services.plugins.clone();
+            to_val(run_blocking(move || svc.list_runtime_status(space_id.as_deref())).await?)
+        }
+        "cmd_stop_plugin_runtime" => {
+            let space_id = opt_str(&args, "spaceId", "space_id")
+                .or_else(|| requested_space.map(str::to_string));
+            let plugin_id = req_str(&args, "pluginId", "plugin_id")?;
+            to_val(
+                services
+                    .plugins
+                    .stop_plugin_runtime(space_id.as_deref(), &plugin_id)
+                    .await?,
+            )
+        }
+        "cmd_invoke_plugin_gateway" => {
+            let mut input: GatewayInvokeRequest = req_typed(&args, "input", "input")?;
+            if input.space_id.is_none() {
+                input.space_id = requested_space.map(str::to_string);
+            }
+            let sync_wait = input.sync_wait_ms.map(std::time::Duration::from_millis);
+            to_val(
+                services
+                    .plugins
+                    .invoke_via_gateway_async(
+                        input.space_id.as_deref(),
+                        &input.agent_id,
+                        &input.capability_id,
+                        input.arguments,
+                        input.idempotency_key.as_deref(),
+                        sync_wait,
+                        None,
+                    )
+                    .await?,
+            )
+        }
+        "cmd_get_plugin_operation" => {
+            let space_id = opt_str(&args, "spaceId", "space_id")
+                .or_else(|| requested_space.map(str::to_string));
+            let operation_id = req_str(&args, "operationId", "operation_id")?;
+            let svc = services.plugins.clone();
+            to_val(
+                run_blocking(move || svc.get_plugin_operation(space_id.as_deref(), &operation_id))
+                    .await?,
+            )
+        }
+        "cmd_list_plugin_operations" => {
+            let space_id = opt_str(&args, "spaceId", "space_id")
+                .or_else(|| requested_space.map(str::to_string));
+            let status = opt_str(&args, "status", "status");
+            let svc = services.plugins.clone();
+            to_val(
+                run_blocking(move || {
+                    svc.list_plugin_operations(space_id.as_deref(), status.as_deref())
+                })
+                .await?,
+            )
+        }
+        "cmd_cancel_plugin_operation" => {
+            let space_id = opt_str(&args, "spaceId", "space_id")
+                .or_else(|| requested_space.map(str::to_string));
+            let operation_id = req_str(&args, "operationId", "operation_id")?;
+            let svc = services.plugins.clone();
+            to_val(
+                run_blocking(move || {
+                    svc.cancel_plugin_operation(space_id.as_deref(), &operation_id)
+                })
+                .await?,
+            )
+        }
+        "cmd_reconcile_plugin_operation" => {
+            let space_id = opt_str(&args, "spaceId", "space_id")
+                .or_else(|| requested_space.map(str::to_string));
+            let operation_id = req_str(&args, "operationId", "operation_id")?;
+            to_val(
+                services
+                    .plugins
+                    .reconcile_plugin_operation(space_id.as_deref(), &operation_id)
+                    .await?,
+            )
+        }
+        "cmd_diagnose_plugin_connection" => {
+            let space_id = opt_str(&args, "spaceId", "space_id")
+                .or_else(|| requested_space.map(str::to_string));
+            let plugin_id = req_str(&args, "pluginId", "plugin_id")?;
+            to_val(
+                services
+                    .plugins
+                    .diagnose_plugin_connection(space_id.as_deref(), &plugin_id)
+                    .await?,
+            )
+        }
+        "cmd_reconnect_plugin" => {
+            let space_id = opt_str(&args, "spaceId", "space_id")
+                .or_else(|| requested_space.map(str::to_string));
+            let plugin_id = req_str(&args, "pluginId", "plugin_id")?;
+            to_val(
+                services
+                    .plugins
+                    .reconnect_plugin(space_id.as_deref(), &plugin_id)
+                    .await?,
+            )
+        }
+        "cmd_get_space_grant_revision" => {
+            let space_id = opt_str(&args, "spaceId", "space_id")
+                .or_else(|| requested_space.map(str::to_string));
+            let svc = services.plugins.clone();
+            to_val(run_blocking(move || svc.get_space_grant_revision(space_id.as_deref())).await?)
         }
 
         // P3/P4 Workflows & Local Cron Schedules

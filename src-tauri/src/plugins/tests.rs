@@ -18,6 +18,7 @@ fn manifest_validation_rejects_path_traversal_and_duplicate_capabilities() {
         version: "1.0.0".to_string(),
         name: "Evil".to_string(),
         description: String::new(),
+        categories: vec![],
         contributes: PluginContributes::default(),
         capabilities: vec![],
     };
@@ -29,6 +30,7 @@ fn manifest_validation_rejects_path_traversal_and_duplicate_capabilities() {
         version: "1.0.0".to_string(),
         name: "Demo".to_string(),
         description: String::new(),
+        categories: vec![],
         contributes: PluginContributes::default(),
         capabilities: vec![
             PluginCapability {
@@ -36,16 +38,20 @@ fn manifest_validation_rejects_path_traversal_and_duplicate_capabilities() {
                 name: "echo".to_string(),
                 kind: PluginCapabilityKind::McpTool,
                 description: "echo 1".to_string(),
+                categories: vec![],
                 risk_level: "read_only".to_string(),
                 input_schema: json!({"type": "object"}),
+                verify_tool: None,
             },
             PluginCapability {
                 id: "demo:echo".to_string(),
                 name: "echo".to_string(),
                 kind: PluginCapabilityKind::McpTool,
                 description: "echo 2".to_string(),
+                categories: vec![],
                 risk_level: "read_only".to_string(),
                 input_schema: json!({"type": "object"}),
+                verify_tool: None,
             },
         ],
     };
@@ -63,11 +69,13 @@ fn d84_global_install_space_scoped_enablement_and_agent_grant_isolation() {
         version: "1.0.0".to_string(),
         name: "Acme Docs Plugin".to_string(),
         description: "Company style guide and docs tools".to_string(),
+        categories: vec!["docs".to_string()],
         contributes: PluginContributes {
             skills: vec![PluginSkillEntry {
                 id: "style_guide".to_string(),
                 name: "Acme Style Guide".to_string(),
                 description: "Formatting standards".to_string(),
+                categories: vec![],
                 instructions: "Always use clear headings and concise bullet points.".to_string(),
             }],
             mcp_runtime: None,
@@ -203,7 +211,13 @@ for line in sys.stdin:
             env: HashMap::new(),
             cwd: None,
             timeout_secs: Some(10),
+            lifecycle: Default::default(),
+            idle_timeout_secs: None,
+            concurrency_mode: Default::default(),
+            ownership: Default::default(),
+            external_endpoint: None,
             source_ref: Some("local://test/echo_mcp".to_string()),
+            categories: vec!["utilities".to_string()],
             capabilities: vec![],
             probe_tools: true,
         })
@@ -250,5 +264,10 @@ for line in sys.stdin:
         env: HashMap::new(),
         cwd: None,
         timeout_secs: None,
+        lifecycle: Default::default(),
+        idle_timeout_secs: None,
+        concurrency_mode: Default::default(),
+        ownership: Default::default(),
+        external_endpoint: None,
     };
 }

@@ -170,16 +170,23 @@ impl VaultService {
                 .ok_or_else(|| AppError::not_found("vault.skill_not_found"))?;
             let next_instructions =
                 append_memory_entry_to_skill(&existing_skill.instructions, &entry);
-            self.repo
-                .update_skill(
-                    sid,
-                    &UpdateSkillInput {
-                        instructions: Some(next_instructions),
-                        enabled: Some(true),
-                        ..Default::default()
-                    },
-                )?
-                .ok_or_else(|| AppError::not_found("vault.skill_not_found"))?
+            if next_instructions == existing_skill.instructions.trim() && existing_skill.enabled {
+                // Idempotent retry (`A179`): rule entry is already present in this Skill — avoid
+                // redundant revision bump or duplicate append.
+                existing_skill
+            } else {
+                self.repo
+                    .update_skill(
+                        sid,
+                        &UpdateSkillInput {
+                            instructions: Some(next_instructions),
+                            enabled: Some(true),
+                            expected_revision: Some(existing_skill.revision),
+                            ..Default::default()
+                        },
+                    )?
+                    .ok_or_else(|| AppError::not_found("vault.skill_not_found"))?
+            }
         } else {
             let name = input
                 .new_skill_name
@@ -187,18 +194,46 @@ impl VaultService {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| AppError::invalid("vault.skill_name_required"))?;
-            let desc = input
-                .new_skill_description
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(&mem.title);
-            self.repo.create_skill(&CreateSkillInput {
-                name: name.to_string(),
-                description: desc.to_string(),
-                instructions: entry,
-                enabled: true,
-            })?
+            // Idempotent retry (`A179`): if a Skill with this exact name already exists and the
+            // memory was already linked to it (or already contains the entry), reuse it cleanly.
+            let existing_by_name = self
+                .repo
+                .list_skills(false)?
+                .into_iter()
+                .find(|s| s.name == name);
+            if let Some(existing_skill) = existing_by_name {
+                let next_instructions =
+                    append_memory_entry_to_skill(&existing_skill.instructions, &entry);
+                if next_instructions == existing_skill.instructions.trim() && existing_skill.enabled
+                {
+                    existing_skill
+                } else {
+                    self.repo
+                        .update_skill(
+                            &existing_skill.id,
+                            &UpdateSkillInput {
+                                instructions: Some(next_instructions),
+                                enabled: Some(true),
+                                expected_revision: Some(existing_skill.revision),
+                                ..Default::default()
+                            },
+                        )?
+                        .ok_or_else(|| AppError::not_found("vault.skill_not_found"))?
+                }
+            } else {
+                let desc = input
+                    .new_skill_description
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&mem.title);
+                self.repo.create_skill(&CreateSkillInput {
+                    name: name.to_string(),
+                    description: desc.to_string(),
+                    instructions: entry,
+                    enabled: true,
+                })?
+            }
         };
 
         let explicit_action = input

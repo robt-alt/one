@@ -1,11 +1,14 @@
 use std::collections::HashMap;
+use std::path::Path;
 
 use crate::domain::provider::{
     ModelInfo, ProviderAuthSpec, ProviderCapabilities, ProviderCatalog, ProviderInstallSpec,
     ProviderTurnResult,
 };
 use crate::domain::runtime_interaction::RuntimePermissionMode;
+use crate::domain::usage::TurnUsage;
 use crate::infra::mcp::PlatformMcpMount;
+use crate::infra::providers::usage_collector::{find_exact_session_file, parse_qoder_session_file};
 use crate::infra::providers::acp_client::{
     probe_acp_stdio, run_acp_turn_with_config_controlled, AcpTurnConfig,
 };
@@ -193,6 +196,18 @@ impl ProviderAdapter for QoderAdapter {
         let exact = format!("{sid}.jsonl");
         let projects_root = crate::shared::paths::home_dir().join(".qoder").join("projects");
         remove_exact_session_files(&projects_root, 3, |name| name == exact) > 0
+    }
+
+    fn collect_local_session_usage(
+        &self,
+        session_id: &str,
+        _runtime_dir: Option<&Path>,
+        _preferred_isolation_dir: Option<&Path>,
+    ) -> Option<TurnUsage> {
+        let exact = format!("{session_id}.jsonl");
+        let root = crate::shared::paths::home_dir().join(".qoder").join("projects");
+        let path = find_exact_session_file(&root, 3, &|name| name == exact)?;
+        parse_qoder_session_file(&path)
     }
 
     fn run_turn<'a>(&'a self, req: TurnRequest<'a>) -> BoxFuture<'a, ProviderTurnResult> {

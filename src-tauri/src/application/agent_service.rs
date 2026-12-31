@@ -3,7 +3,7 @@ use std::sync::Arc;
 use crate::application::load_capacity_limits_from_db;
 use crate::domain::agent::{normalize_role_key, Agent, CreateAgentInput, UpdateAgentInput};
 use crate::domain::room::Room;
-use crate::infra::providers::registry::is_valid_provider;
+use crate::infra::providers::registry::{is_valid_provider, resolve_default_admin_provider};
 use crate::infra::providers::runtime_pool::PersistentRuntimePool;
 use crate::infra::sqlite::{
     agent_repo::AgentRepo,
@@ -276,7 +276,7 @@ impl AgentService {
             avatar_url: String::new(),
             admin_enabled: false,
             admin_agent_id: String::new(),
-            admin_provider: "agy".to_string(),
+            admin_provider: resolve_default_admin_provider(&settings.default_admin_provider),
             admin_model: String::new(),
             admin_effort: String::new(),
             source_kind: String::new(),

@@ -404,9 +404,10 @@ impl CoreRuntime {
         services.shutdown_core_loops();
         cancel.cancel();
 
-        // 3. Stop network servers, MCP thread, runtime pools, and local LLM sidecar.
+        // 3. Stop network servers, MCP thread, managed external MCP pool, runtime pools, and local LLM sidecar.
         gateway.shutdown();
         services.shutdown_mcp();
+        services.shutdown_plugin_runtime().await;
         services.shutdown_runtime_pool();
         services.local_runtime.shutdown_blocking();
         unregister_remote_turn_dispatcher(&boot_instance);

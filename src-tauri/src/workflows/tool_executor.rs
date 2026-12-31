@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use serde_json::{json, Map, Value};
@@ -8,9 +9,10 @@ use crate::execution::ports::{
     NodeContext, NodeExecutor, NodeKind, NodeObservation, NodeOutcome, Probe,
 };
 use crate::execution::wire::{
-    AttemptResult, Failure, InitialValue, MaterialVersion, NodeSpec, Observed, OutputOrigin, V1,
+    AttemptResult, Failure, InitialValue, MaterialVersion, NodeSpec, Observed, OutputOrigin,
+    WaitScope, V1,
 };
-use crate::plugins::PluginService;
+use crate::plugins::{GatewayInvocationResponse, PluginService};
 use crate::shared::error::{AppError, AppResult};
 
 /// Business-agnostic `NodeExecutor` for `NodeKind::Tool`:
@@ -144,20 +146,45 @@ impl NodeExecutor for ToolNodeExecutor {
                 ));
             }
 
-            // 3. Real plugin capability invocation (local stdio MCP server or One Skill)
+            // 3. Real plugin capability invocation via decoupled `PluginGateway` with per-attempt
+            //    idempotency key, request-scoped cancellation, and write `OutcomeUnknown` safety (`A04`/`A06`).
             let args = Self::build_tool_arguments(&ctx, &spec.operation);
-            let plugins = self.plugins.clone();
-            let space_id = ctx.space_id.clone();
-            let cap_owned = cap_id.to_string();
-            let invoke_res = tokio::task::spawn_blocking(move || {
-                plugins.invoke_capability(&space_id, "workflow_engine", &cap_owned, args)
-            })
-            .await
-            .map_err(|e| AppError::internal(format!("Tool executor join error: {e}")))?;
+            let cancel_token = tokio_util::sync::CancellationToken::new();
+            let bridge_token = cancel_token.clone();
+            let mut watch_rx = ctx.cancelled.clone();
+            if *watch_rx.borrow() {
+                bridge_token.cancel();
+            }
+            let cancel_bridge = tokio::spawn(async move {
+                while watch_rx.changed().await.is_ok() {
+                    if *watch_rx.borrow() {
+                        bridge_token.cancel();
+                        break;
+                    }
+                }
+            });
+
+            let idem_key = format!(
+                "wf:{}:{}:g{}",
+                ctx.key.run_id, ctx.key.node_id, ctx.key.generation
+            );
+            let invoke_res = self
+                .plugins
+                .invoke_via_gateway_async(
+                    Some(&ctx.space_id),
+                    "workflow_engine",
+                    cap_id,
+                    args,
+                    Some(&idem_key),
+                    Some(Duration::from_secs(300)),
+                    Some(cancel_token),
+                )
+                .await;
+            cancel_bridge.abort();
 
             match invoke_res {
-                Ok(text) => {
-                    let summary: String = text.trim().chars().take(400).collect();
+                Ok(GatewayInvocationResponse::Completed { result_text, .. }) => {
+                    let summary: String = result_text.trim().chars().take(400).collect();
                     Ok(Self::success_outcome(
                         &ctx,
                         output_name,
@@ -168,6 +195,41 @@ impl NodeExecutor for ToolNodeExecutor {
                             summary
                         },
                     ))
+                }
+                Ok(GatewayInvocationResponse::OutcomeUnknown { operation_id, .. })
+                | Ok(GatewayInvocationResponse::Accepted { operation_id, .. }) => {
+                    Ok(NodeOutcome::Waiting(WaitScope::OutcomeUnknown {
+                        v: V1,
+                        operation_id,
+                    }))
+                }
+                Ok(GatewayInvocationResponse::Offline { diagnostic, .. }) => {
+                    Ok(NodeOutcome::Failed(Failure {
+                        v: V1,
+                        code: diagnostic
+                            .error_code
+                            .unwrap_or_else(|| "plugin.offline".to_string()),
+                        detail: Some(diagnostic.summary),
+                        evidence_ids: Vec::new(),
+                    }))
+                }
+                Ok(GatewayInvocationResponse::Failed {
+                    error_code,
+                    error_detail,
+                    ..
+                }) => Ok(NodeOutcome::Failed(Failure {
+                    v: V1,
+                    code: error_code,
+                    detail: Some(error_detail),
+                    evidence_ids: Vec::new(),
+                })),
+                Ok(GatewayInvocationResponse::Cancelled { operation_id, .. }) => {
+                    Ok(NodeOutcome::Failed(Failure {
+                        v: V1,
+                        code: "plugin.mcp_cancelled".to_string(),
+                        detail: Some(format!("Operation `{operation_id}` cancelled")),
+                        evidence_ids: Vec::new(),
+                    }))
                 }
                 Err(err) => Ok(NodeOutcome::Failed(Failure {
                     v: V1,
@@ -183,13 +245,81 @@ impl NodeExecutor for ToolNodeExecutor {
         })
     }
 
-    fn reconcile(self: Arc<Self>, _probe: Probe) -> BoxFuture<'static, AppResult<NodeObservation>> {
+    fn reconcile(self: Arc<Self>, probe: Probe) -> BoxFuture<'static, AppResult<NodeObservation>> {
         Box::pin(async move {
-            Ok(NodeObservation {
-                state: Observed::Unknown,
-                outcome: None,
-                proof_refs: Vec::new(),
-            })
+            let rec = match self
+                .plugins
+                .reconcile_plugin_operation_by_id(&probe.operation_id)
+                .await
+            {
+                Ok(r) => r,
+                Err(_) => {
+                    return Ok(NodeObservation {
+                        state: Observed::Unknown,
+                        outcome: None,
+                        proof_refs: vec![probe.operation_id],
+                    });
+                }
+            };
+            match rec.status.as_str() {
+                "completed" => {
+                    let mut outputs = BTreeMap::new();
+                    outputs.insert(
+                        "result".to_string(),
+                        MaterialVersion {
+                            resource_kind: "mcp_tool_output".to_string(),
+                            resource_id: rec
+                                .external_receipt
+                                .clone()
+                                .unwrap_or_else(|| format!("op:{}", rec.operation_id)),
+                            version: format!("v{}", probe.key.generation),
+                            unit_id: Some(probe.key.node_id.clone()),
+                            origin: Some(OutputOrigin {
+                                run_id: probe.key.run_id.clone(),
+                                node_id: probe.key.node_id.clone(),
+                                generation: probe.key.generation,
+                                attempt_id: probe.key.attempt_id.clone(),
+                                output: "result".to_string(),
+                            }),
+                            verification_ids: Vec::new(),
+                        },
+                    );
+                    Ok(NodeObservation {
+                        state: Observed::Succeeded,
+                        outcome: Some(NodeOutcome::Completed(AttemptResult {
+                            v: V1,
+                            outputs,
+                            summary: rec
+                                .result_text
+                                .unwrap_or_else(|| "Verified externally completed".to_string()),
+                            evidence_ids: vec![rec.operation_id.clone()],
+                        })),
+                        proof_refs: vec![rec.operation_id],
+                    })
+                }
+                "failed" | "cancelled" => Ok(NodeObservation {
+                    state: Observed::Failed,
+                    outcome: Some(NodeOutcome::Failed(Failure {
+                        v: V1,
+                        code: rec
+                            .error_code
+                            .unwrap_or_else(|| "plugin.verified_not_applied".to_string()),
+                        detail: rec.error_detail,
+                        evidence_ids: vec![rec.operation_id.clone()],
+                    })),
+                    proof_refs: vec![rec.operation_id],
+                }),
+                "running" => Ok(NodeObservation {
+                    state: Observed::InFlight,
+                    outcome: None,
+                    proof_refs: vec![rec.operation_id],
+                }),
+                _ => Ok(NodeObservation {
+                    state: Observed::Unknown,
+                    outcome: None,
+                    proof_refs: vec![rec.operation_id],
+                }),
+            }
         })
     }
 }

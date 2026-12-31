@@ -11,7 +11,10 @@ import type {
   AcceptProjectDocProposalResult,
   AdoptMemoryToSkillInput,
   AdoptMemoryToSkillResult,
+  AdoptSkillDraftInput,
+  AdoptSkillDraftResult,
   Agent,
+  AgentDiscoveryScope,
   AgentIdentityTemplate,
   AgentJournal,
   AgentPluginGrantRow,
@@ -38,11 +41,16 @@ import type {
   DocRevisionSummary,
   DocStructuredDiff,
   DownloadTaskState,
+  ExplicitSkillSaveInput,
+  ExplicitSkillSaveResult,
+  GatewayInvocationResponse,
+  GatewayInvokeRequest,
   HarnessConversation,
   HarnessPreview,
   HarnessSourceMeta,
   ImportLocalMcpInput,
   InstalledPluginView,
+  IntentDiscoveryResult,
   JoinCloudTeamInput,
   JoinHubClusterInput,
   LocalFilePreview,
@@ -54,6 +62,9 @@ import type {
   MessageReference,
   OllamaStatus,
   PartialRunSelection,
+  PluginConnectionDiagnostic,
+  PluginOperationRecord,
+  PluginRuntimeStatus,
   ProjectDoc,
   ProjectDocProposal,
   PromoteRoomDocResult,
@@ -78,9 +89,12 @@ import type {
   RoomDoc,
   RoomMilestone,
   ScheduleRule,
+  SetAgentDiscoveryScopeInput,
   RuntimeInteractionRequest,
   RuntimeInteractionResponse,
   Skill,
+  SkillDraftDiffPreview,
+  SkillEvolutionDraft,
   Space,
   SpaceSnapshot,
   SpaceSummary,
@@ -1100,6 +1114,19 @@ export const ipc = {
   updateSkill: (skillId: string, patch: Record<string, unknown>) =>
     call<Skill>("cmd_update_skill", { skillId, patch }),
   deleteSkill: (skillId: string) => call<boolean>("cmd_delete_skill", { skillId }),
+  listSkillEvolutionDrafts: (opts?: { spaceId?: string | null; status?: string | null }) =>
+    call<SkillEvolutionDraft[]>("cmd_list_skill_evolution_drafts", {
+      spaceId: opts?.spaceId ?? null,
+      status: opts?.status ?? null,
+    }),
+  previewSkillEvolutionDraft: (draftId: string) =>
+    call<SkillDraftDiffPreview>("cmd_preview_skill_evolution_draft", { draftId }),
+  adoptSkillEvolutionDraft: (input: AdoptSkillDraftInput) =>
+    call<AdoptSkillDraftResult>("cmd_adopt_skill_evolution_draft", { input }),
+  dismissSkillEvolutionDraft: (draftId: string) =>
+    call<SkillEvolutionDraft>("cmd_dismiss_skill_evolution_draft", { draftId }),
+  saveExplicitSkillMethod: (input: ExplicitSkillSaveInput) =>
+    call<ExplicitSkillSaveResult>("cmd_save_explicit_skill_method", { input }),
 
   // Settings & Migration
   getSettings: () => call<AppSettings>("cmd_get_settings"),
@@ -1383,6 +1410,70 @@ export const ipc = {
     }),
   uninstallPlugin: (pluginId: string) =>
     call<boolean>("cmd_uninstall_plugin", { pluginId }),
+  getAgentDiscoveryScope: (agentId: string, spaceId?: string | null) =>
+    call<AgentDiscoveryScope>("cmd_get_agent_discovery_scope", {
+      spaceId: spaceId ?? null,
+      agentId,
+    }),
+  setAgentDiscoveryScope: (input: SetAgentDiscoveryScopeInput) =>
+    call<AgentDiscoveryScope>("cmd_set_agent_discovery_scope", { input }),
+  discoverCapabilitiesForIntent: (
+    agentId: string,
+    intent: string,
+    opts?: { spaceId?: string | null; topK?: number | null; allowLocalPredictor?: boolean | null }
+  ) =>
+    call<IntentDiscoveryResult>("cmd_discover_capabilities_for_intent", {
+      spaceId: opts?.spaceId ?? null,
+      agentId,
+      intent,
+      topK: opts?.topK ?? null,
+      allowLocalPredictor: opts?.allowLocalPredictor ?? null,
+    }),
+  listPluginRuntimeStatus: (spaceId?: string | null) =>
+    call<PluginRuntimeStatus[]>("cmd_list_plugin_runtime_status", {
+      spaceId: spaceId ?? null,
+    }),
+  stopPluginRuntime: (pluginId: string, spaceId?: string | null) =>
+    call<number>("cmd_stop_plugin_runtime", {
+      spaceId: spaceId ?? null,
+      pluginId,
+    }),
+  invokePluginGateway: (input: GatewayInvokeRequest) =>
+    call<GatewayInvocationResponse>("cmd_invoke_plugin_gateway", { input }),
+  getPluginOperation: (operationId: string, spaceId?: string | null) =>
+    call<PluginOperationRecord | null>("cmd_get_plugin_operation", {
+      spaceId: spaceId ?? null,
+      operationId,
+    }),
+  listPluginOperations: (opts?: { spaceId?: string | null; status?: string | null }) =>
+    call<PluginOperationRecord[]>("cmd_list_plugin_operations", {
+      spaceId: opts?.spaceId ?? null,
+      status: opts?.status ?? null,
+    }),
+  cancelPluginOperation: (operationId: string, spaceId?: string | null) =>
+    call<PluginOperationRecord>("cmd_cancel_plugin_operation", {
+      spaceId: spaceId ?? null,
+      operationId,
+    }),
+  reconcilePluginOperation: (operationId: string, spaceId?: string | null) =>
+    call<PluginOperationRecord>("cmd_reconcile_plugin_operation", {
+      spaceId: spaceId ?? null,
+      operationId,
+    }),
+  diagnosePluginConnection: (pluginId: string, spaceId?: string | null) =>
+    call<PluginConnectionDiagnostic>("cmd_diagnose_plugin_connection", {
+      spaceId: spaceId ?? null,
+      pluginId,
+    }),
+  reconnectPlugin: (pluginId: string, spaceId?: string | null) =>
+    call<PluginConnectionDiagnostic>("cmd_reconnect_plugin", {
+      spaceId: spaceId ?? null,
+      pluginId,
+    }),
+  getSpaceGrantRevision: (spaceId?: string | null) =>
+    call<number>("cmd_get_space_grant_revision", {
+      spaceId: spaceId ?? null,
+    }),
 
   // P3/P4 Workflows & Local Cron Schedules
   listWorkflows: (spaceId?: string | null) =>

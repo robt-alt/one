@@ -5,13 +5,18 @@ import { useAppStore } from "@/app/store";
 import { AppInstalledCard } from "@/features/apps/AppInstalledCard";
 import { AppsMarketplaceView } from "@/features/apps/AppsMarketplaceView";
 import { AppsSideNav } from "@/features/apps/AppsSideNav";
+import { PluginDetailModal } from "@/features/apps/PluginDetailModal";
 import {
   BUILTIN_INSTALLED_PLUGINS,
   DETECTED_LOCAL_TOOLS,
   resolveSkillGlyph,
 } from "@/features/apps/catalog";
 import { ipc } from "@/shared/api/ipcClient";
-import type { InstalledPluginView, Skill } from "@/shared/types/domain";
+import type {
+  InstalledPluginView,
+  PluginConnectionDiagnostic,
+  Skill,
+} from "@/shared/types/domain";
 import { AppBrandIcon } from "@/shared/ui/AppBrandIcon";
 import { SearchIcon, ShieldCheckIcon } from "@/shared/ui/Icons";
 
@@ -38,7 +43,12 @@ export const AppsHubView: React.FC = () => {
   const [query, setQuery] = useState("");
   const [busySkillId, setBusySkillId] = useState<string | null>(null);
   const [installedPlugins, setInstalledPlugins] = useState<InstalledPluginView[]>([]);
+  const [pluginDiagnostics, setPluginDiagnostics] = useState<
+    Record<string, PluginConnectionDiagnostic>
+  >({});
+  const [reconnectingPluginId, setReconnectingPluginId] = useState<string | null>(null);
   const [busyPluginId, setBusyPluginId] = useState<string | null>(null);
+  const [selectedPluginId, setSelectedPluginId] = useState<string | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [importPluginId, setImportPluginId] = useState("");
   const [importName, setImportName] = useState("");
@@ -79,6 +89,25 @@ export const AppsHubView: React.FC = () => {
       toast((e as Error).message);
     } finally {
       setBusyPluginId(null);
+    }
+  };
+
+  const handleReconnectPlugin = async (plugin: InstalledPluginView) => {
+    if (reconnectingPluginId) return;
+    setReconnectingPluginId(plugin.plugin_id);
+    try {
+      const diag = await ipc.reconnectPlugin(plugin.plugin_id, activeSpaceId);
+      setPluginDiagnostics((prev) => ({ ...prev, [plugin.plugin_id]: diag }));
+      await refreshPlugins();
+      if (diag.reachable) {
+        toast(`${plugin.name} · ${diag.summary}`);
+      } else {
+        toast(`${plugin.name} · ${diag.summary}${diag.suggestion ? `（${diag.suggestion}）` : ""}`);
+      }
+    } catch (e) {
+      toast((e as Error).message);
+    } finally {
+      setReconnectingPluginId(null);
     }
   };
 
@@ -226,6 +255,11 @@ export const AppsHubView: React.FC = () => {
     });
   }, [activeTab, query, skills]);
 
+  const selectedPlugin = useMemo(
+    () => installedPlugins.find((p) => p.plugin_id === selectedPluginId) ?? null,
+    [installedPlugins, selectedPluginId]
+  );
+
   const hasCards =
     filteredPlugins.length > 0 ||
     filteredCustomPlugins.length > 0 ||
@@ -333,37 +367,72 @@ export const AppsHubView: React.FC = () => {
               );
             })}
 
-            {filteredCustomPlugins.map((plugin) => (
-              <AppInstalledCard
-                key={plugin.plugin_id}
-                glyph="penpot"
-                name={plugin.name}
-                kindLabel={t("apps:badges.plugin")}
-                protoLabel={plugin.has_mcp_runtime ? t("apps:badges.mcp") : undefined}
-                description={
-                  plugin.description ||
-                  plugin.mcp_command ||
-                  `${plugin.plugin_id} v${plugin.version}`
-                }
-                enabled={plugin.enabled}
-                statusTone={plugin.enabled ? "ok" : "muted"}
-                footerText={
-                  plugin.enabled
-                    ? `当前空间已启用 · ${plugin.capabilities.length} 项能力`
-                    : `当前空间未启用 · ${plugin.capabilities.length} 项能力`
-                }
-                toggleDisabled={busyPluginId === plugin.plugin_id}
-                onToggle={(next) => void handleToggleInstalledPlugin(plugin, next)}
-                onManage={() =>
-                  toast(
-                    `${plugin.name} (${plugin.plugin_id}) · ${plugin.capabilities
-                      .map((c) => c.name)
-                      .join(", ") || "已连接"}`
-                  )
-                }
-                onDelete={() => handleUninstallPlugin(plugin)}
-              />
-            ))}
+            {filteredCustomPlugins.map((plugin) => {
+              const diag = pluginDiagnostics[plugin.plugin_id];
+              const isOffline =
+                plugin.enabled &&
+                plugin.has_mcp_runtime &&
+                (plugin.connection_status === "offline" ||
+                  plugin.connection_status === "error" ||
+                  (diag !== undefined && !diag.reachable));
+              const isReconnecting = reconnectingPluginId === plugin.plugin_id;
+              const statusTone: "ok" | "muted" | "warn" = !plugin.enabled
+                ? "muted"
+                : isOffline
+                  ? "warn"
+                  : "ok";
+              const bundleSummary =
+                plugin.skill_count > 0 && plugin.capabilities.length > 0
+                  ? `${plugin.skill_count} Skill · ${plugin.capabilities.length} 工具`
+                  : plugin.skill_count > 0
+                    ? `${plugin.skill_count} Skill`
+                    : `${plugin.capabilities.length} 项能力`;
+              const footerText = !plugin.enabled
+                ? `当前空间未启用 · ${bundleSummary}`
+                : isOffline
+                  ? `服务离线 · ${diag?.summary || "点击一键重连恢复服务"}`
+                  : `当前空间已启用 · ${bundleSummary}`;
+              return (
+                <AppInstalledCard
+                  key={plugin.plugin_id}
+                  glyph="penpot"
+                  name={plugin.name}
+                  kindLabel={
+                    plugin.skill_count > 0 && plugin.has_mcp_runtime
+                      ? "混合包"
+                      : t("apps:badges.plugin")
+                  }
+                  protoLabel={plugin.has_mcp_runtime ? t("apps:badges.mcp") : undefined}
+                  description={
+                    plugin.description ||
+                    plugin.mcp_command ||
+                    `${plugin.plugin_id} v${plugin.version}`
+                  }
+                  enabled={plugin.enabled}
+                  statusTone={statusTone}
+                  footerText={footerText}
+                  toggleDisabled={busyPluginId === plugin.plugin_id}
+                  onToggle={(next) => void handleToggleInstalledPlugin(plugin, next)}
+                  secondaryActionLabel={
+                    plugin.enabled && plugin.has_mcp_runtime
+                      ? isReconnecting
+                        ? "重连中…"
+                        : isOffline
+                          ? "一键重连"
+                          : "检测连接"
+                      : undefined
+                  }
+                  secondaryActionDisabled={isReconnecting}
+                  onSecondaryAction={
+                    plugin.enabled && plugin.has_mcp_runtime
+                      ? () => void handleReconnectPlugin(plugin)
+                      : undefined
+                  }
+                  onManage={() => setSelectedPluginId(plugin.plugin_id)}
+                  onDelete={() => handleUninstallPlugin(plugin)}
+                />
+              );
+            })}
 
             {filteredSkills.map((skill) => (
               <AppInstalledCard
@@ -443,6 +512,21 @@ export const AppsHubView: React.FC = () => {
           <span>{t("apps:footnote")}</span>
         </footer>
       </div>
+
+      {selectedPlugin && (
+        <PluginDetailModal
+          plugin={selectedPlugin}
+          spaceId={activeSpaceId}
+          agents={agents}
+          initialDiagnostic={pluginDiagnostics[selectedPlugin.plugin_id]}
+          onClose={() => setSelectedPluginId(null)}
+          onPluginMutated={refreshPlugins}
+          onDiagnosticUpdated={(pid, diag) =>
+            setPluginDiagnostics((prev) => ({ ...prev, [pid]: diag }))
+          }
+          onToast={toast}
+        />
+      )}
 
       {importOpen && (
         <div

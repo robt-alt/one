@@ -355,8 +355,96 @@ export interface Skill {
   description: string;
   instructions: string;
   enabled: boolean;
+  revision?: number;
   created_at: number;
   updated_at: number;
+}
+
+export interface DraftEvidenceRef {
+  report_id: string;
+  harness_id: string;
+  room_id: string;
+  work_order_id?: string | null;
+  snippet: string;
+  recorded_at: number;
+}
+
+export interface SkillEvolutionDraft {
+  draft_id: string;
+  space_id: string;
+  root_workspace_id: string;
+  method_fingerprint: string;
+  draft_kind: "create_skill" | "upgrade_skill";
+  target_skill_id: string;
+  base_revision: number;
+  proposed_name: string;
+  proposed_description: string;
+  proposed_rule_markdown: string;
+  status: "draft" | "adopted" | "dismissed";
+  evidence_count: number;
+  evidence_refs: DraftEvidenceRef[];
+  source_harnesses: string[];
+  source_memory_ids: string[];
+  cooldown_until: number;
+  adopted_skill_id: string;
+  adopted_revision: number;
+  operation_key: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface SkillDiffLine {
+  kind: "context" | "removed" | "added";
+  line_before: number | null;
+  line_after: number | null;
+  text: string;
+}
+
+export interface SkillDraftDiffPreview {
+  draft: SkillEvolutionDraft;
+  target_skill_name: string;
+  before_instructions: string;
+  after_instructions: string;
+  diff_lines: SkillDiffLine[];
+  base_revision: number;
+  current_revision: number;
+  has_version_conflict: boolean;
+  affected_agent_ids: string[];
+  affected_workflow_ids: string[];
+}
+
+export interface AdoptSkillDraftInput {
+  draft_id: string;
+  request_id?: string | null;
+  edited_name?: string | null;
+  edited_description?: string | null;
+  edited_rule_markdown?: string | null;
+  expected_revision?: number | null;
+  bind_agent_ids?: string[];
+}
+
+export interface AdoptSkillDraftResult {
+  draft: SkillEvolutionDraft;
+  skill: Skill;
+  idempotent_replay: boolean;
+  linked_memory_count: number;
+  updated_agent_ids: string[];
+}
+
+export interface ExplicitSkillSaveInput {
+  operation_key?: string | null;
+  target_skill_id?: string | null;
+  expected_revision?: number | null;
+  name: string;
+  description?: string;
+  rule_markdown: string;
+  source_memory_ids?: string[];
+}
+
+export interface ExplicitSkillSaveResult {
+  skill: Skill;
+  created_new: boolean;
+  idempotent_replay: boolean;
 }
 
 export interface LiveThinkingEntry {

@@ -823,3 +823,290 @@
   font-size: 11.5px;
   color: var(--text-muted);
 }
+
+/* Plugin Bundle Detail, Diagnostics & Agent Grant Matrix Modal (Slice 2B-4) */
+.apps-pill-warn {
+  display: inline-flex;
+  align-items: center;
+  height: 17px;
+  padding: 0 6px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1;
+  background: rgba(217, 119, 6, 0.12);
+  color: #b45309;
+}
+
+.plugin-detail-modal {
+  max-width: 640px;
+  width: 94%;
+  max-height: 86vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.plugin-detail-head-copy {
+  min-width: 0;
+  flex: 1;
+}
+
+.plugin-detail-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.plugin-detail-sub {
+  margin: 4px 0 0;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.plugin-detail-sub code {
+  font-size: 11px;
+  background: var(--bg-subtle);
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+.plugin-detail-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.plugin-detail-body {
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.plugin-detail-desc {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-sub);
+}
+
+.plugin-detail-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.plugin-detail-section {
+  border-top: 1px solid var(--border-row);
+  padding-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.plugin-detail-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.plugin-detail-sec-head h4 {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.plugin-detail-inline-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.plugin-detail-muted {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+
+.plugin-diag-box {
+  padding: 11px 13px;
+  border-radius: 9px;
+  background: var(--bg-side);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.plugin-diag-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--text-main);
+}
+
+.plugin-diag-hint {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--text-sub);
+}
+
+.plugin-diag-cmd {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  word-break: break-all;
+}
+
+.plugin-diag-cmd code {
+  color: var(--text-sub);
+}
+
+.plugin-runtime-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.plugin-runtime-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--text-sub);
+}
+
+.plugin-cap-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.plugin-cap-item {
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: var(--bg-side);
+  border: 1px solid var(--border-row);
+}
+
+.plugin-cap-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  color: var(--text-main);
+}
+
+.plugin-cap-item p {
+  margin: 4px 0 0;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+
+.plugin-grant-matrix {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.plugin-grant-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 11px;
+  border-radius: 8px;
+  background: var(--bg-side);
+  border: 1px solid var(--border-row);
+}
+
+.plugin-grant-agent {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.plugin-grant-emoji {
+  font-size: 18px;
+  line-height: 1;
+}
+
+.plugin-grant-agent-copy {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.plugin-grant-agent-copy strong {
+  font-size: 12.5px;
+  color: var(--text-main);
+}
+
+.plugin-grant-agent-copy span {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.plugin-grant-select {
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-canvas);
+  color: var(--text-main);
+  font-size: 12px;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.plugin-config-details summary {
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.plugin-config-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.plugin-config-editor textarea {
+  width: 100%;
+  box-sizing: border-box;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-canvas);
+  color: var(--text-main);
+  resize: vertical;
+}
+
+.plugin-config-error {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--danger);
+}
+
+.plugin-config-actions {
+  display: flex;
+  justify-content: flex-end;
+}

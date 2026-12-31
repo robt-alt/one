@@ -742,8 +742,8 @@ impl VaultRepo {
             let conn = self.db.lock();
             conn.execute(
                 r#"
-                INSERT INTO skills (id, name, description, instructions, enabled, created_at, updated_at)
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                INSERT INTO skills (id, name, description, instructions, enabled, revision, created_at, updated_at)
+                VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?7)
                 "#,
                 params![
                     id,
@@ -760,41 +760,81 @@ impl VaultRepo {
     }
 
     pub fn update_skill(&self, skill_id: &str, patch: &UpdateSkillInput) -> AppResult<Option<Skill>> {
-        let Some(existing) = self.get_skill(skill_id)? else {
-            return Ok(None);
-        };
-        let name = patch
-            .name
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&existing.name);
-        let description = patch
-            .description
-            .as_deref()
-            .map(str::trim)
-            .unwrap_or(&existing.description);
-        let instructions = patch
-            .instructions
-            .as_deref()
-            .map(str::trim)
-            .unwrap_or(&existing.instructions);
-        let enabled = patch.enabled.unwrap_or(existing.enabled);
         let ts = now_epoch();
-        {
-            let conn = self.db.lock();
-            conn.execute(
-                "UPDATE skills SET name = ?1, description = ?2, instructions = ?3, enabled = ?4, updated_at = ?5 WHERE id = ?6",
-                params![name, description, instructions, if enabled { 1 } else { 0 }, ts, skill_id],
+        self.db.write_tx(|tx| {
+            let Some(existing) = tx
+                .query_row(
+                    "SELECT * FROM skills WHERE id = ?1",
+                    params![skill_id],
+                    Database::decode_skill,
+                )
+                .optional()?
+            else {
+                return Ok(None);
+            };
+
+            if let Some(expected_rev) = patch.expected_revision {
+                if existing.revision != expected_rev {
+                    return Err(crate::shared::error::AppError::conflict(
+                        "vault.skill_version_conflict",
+                    )
+                    .with_param("expected_revision", expected_rev.to_string())
+                    .with_param("current_revision", existing.revision.to_string()));
+                }
+            }
+
+            let name = patch
+                .name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&existing.name);
+            let description = patch
+                .description
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or(&existing.description);
+            let instructions = patch
+                .instructions
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or(&existing.instructions);
+            let enabled = patch.enabled.unwrap_or(existing.enabled);
+
+            let changed = tx.execute(
+                "UPDATE skills
+                 SET name = ?1, description = ?2, instructions = ?3, enabled = ?4,
+                     revision = revision + 1, updated_at = ?5
+                 WHERE id = ?6 AND revision = ?7",
+                params![
+                    name,
+                    description,
+                    instructions,
+                    if enabled { 1 } else { 0 },
+                    ts,
+                    skill_id,
+                    existing.revision
+                ],
             )?;
+            if changed == 0 {
+                return Err(crate::shared::error::AppError::conflict(
+                    "vault.skill_version_conflict",
+                ));
+            }
             if name != existing.name {
-                let _ = conn.execute(
+                let _ = tx.execute(
                     "UPDATE memories SET linked_skill_name = ?1 WHERE linked_skill_id = ?2",
                     params![name, skill_id],
                 );
             }
-        }
-        self.get_skill(skill_id)
+            tx.query_row(
+                "SELECT * FROM skills WHERE id = ?1",
+                params![skill_id],
+                Database::decode_skill,
+            )
+            .optional()
+            .map_err(Into::into)
+        })
     }
 
     pub fn delete_skill(&self, skill_id: &str) -> AppResult<bool> {

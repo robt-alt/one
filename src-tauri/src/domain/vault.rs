@@ -325,8 +325,14 @@ pub struct Skill {
     pub description: String,
     pub instructions: String,
     pub enabled: bool,
+    #[serde(default = "default_skill_revision")]
+    pub revision: i64,
     pub created_at: f64,
     pub updated_at: f64,
+}
+
+fn default_skill_revision() -> i64 {
+    1
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -350,6 +356,10 @@ pub struct UpdateSkillInput {
     pub description: Option<String>,
     pub instructions: Option<String>,
     pub enabled: Option<bool>,
+    /// Optional optimistic concurrency guard (`A187`): when supplied, update fails with
+    /// `vault.skill_version_conflict` if the stored Skill's `revision` has moved.
+    #[serde(default)]
+    pub expected_revision: Option<i64>,
 }
 
 /// Request payload to write an Experience (`Memory`) into a reusable `Skill`
@@ -408,6 +418,11 @@ pub fn format_memory_skill_entry(
     }
 }
 
+/// Normalize whitespace for idempotent rule containment checks across retries (`A179`).
+fn normalize_whitespace_compact(raw: &str) -> String {
+    raw.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// Idempotently append a formatted experience rule entry onto an existing Skill's instructions.
 pub fn append_memory_entry_to_skill(existing_instructions: &str, entry: &str) -> String {
     let base = existing_instructions.trim();
@@ -421,7 +436,56 @@ pub fn append_memory_entry_to_skill(existing_instructions: &str, entry: &str) ->
     if base.contains(block) {
         return base.to_string();
     }
+    let norm_base = normalize_whitespace_compact(base);
+    let norm_block = normalize_whitespace_compact(block);
+    if !norm_block.is_empty() && norm_base.contains(&norm_block) {
+        return base.to_string();
+    }
     format!("{base}\n\n{block}")
+}
+
+/// Same-turn deduplication (`A179`): when a turn hits both an approved `Memory` and an active
+/// enabled `Skill` that either links to it (`linked_skill_id == skill.id`) or already embeds the
+/// same method body (`instructions` substring or `>= 0.80` token overlap), suppress the duplicate
+/// Memory entry so the method body is injected strictly ONCE into the turn prompt.
+pub fn dedup_memories_against_skills(memories: &[Memory], skills: &[Skill]) -> Vec<Memory> {
+    if memories.is_empty() || skills.is_empty() {
+        return memories.to_vec();
+    }
+    let active_skills: Vec<&Skill> = skills.iter().filter(|s| s.enabled).collect();
+    if active_skills.is_empty() {
+        return memories.to_vec();
+    }
+
+    memories
+        .iter()
+        .filter(|mem| {
+            let linked = mem.linked_skill_id.trim();
+            if !linked.is_empty() && active_skills.iter().any(|s| s.id == linked) {
+                return false;
+            }
+            let norm_content = normalize_whitespace_compact(mem.content.trim());
+            let mem_tokens =
+                extract_similarity_tokens(&format!("{} {}", mem.title.trim(), mem.content.trim()));
+            for sk in &active_skills {
+                let norm_inst = normalize_whitespace_compact(&sk.instructions);
+                if norm_content.chars().count() >= 12 && norm_inst.contains(&norm_content) {
+                    return false;
+                }
+                if mem_tokens.len() >= 4 {
+                    let sk_tokens = extract_similarity_tokens(&format!(
+                        "{} {} {}",
+                        sk.name, sk.description, sk.instructions
+                    ));
+                    if !sk_tokens.is_empty() && token_set_overlap(&mem_tokens, &sk_tokens) >= 0.80 {
+                        return false;
+                    }
+                }
+            }
+            true
+        })
+        .cloned()
+        .collect()
 }
 
 #[cfg(test)]

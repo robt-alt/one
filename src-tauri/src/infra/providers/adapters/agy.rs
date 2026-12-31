@@ -11,6 +11,9 @@ use crate::domain::provider::{
     ProviderTurnResult,
 };
 use crate::domain::runtime_interaction::RuntimePermissionMode;
+use crate::domain::usage::TurnUsage;
+use crate::infra::providers::usage_collector::parse_agy_transcript_file;
+use crate::shared::paths::home_dir;
 use crate::infra::providers::acp_client::{
     probe_acp_stdio, run_acp_turn_with_config_controlled, AcpTurnConfig,
 };
@@ -329,6 +332,30 @@ impl ProviderAdapter for AgyAdapter {
         )
         .to_ascii_lowercase();
         !combined.contains("no matching") && !combined.contains("not found") && !combined.contains("0 conversation")
+    }
+
+    fn collect_local_session_usage(
+        &self,
+        session_id: &str,
+        _runtime_dir: Option<&Path>,
+        _preferred_isolation_dir: Option<&Path>,
+    ) -> Option<TurnUsage> {
+        let logs = home_dir()
+            .join(".gemini")
+            .join("antigravity-cli")
+            .join("brain")
+            .join(session_id)
+            .join(".system_generated")
+            .join("logs");
+        let full = logs.join("transcript_full.jsonl");
+        if full.is_file() {
+            return parse_agy_transcript_file(&full);
+        }
+        let compact = logs.join("transcript.jsonl");
+        if compact.is_file() {
+            return parse_agy_transcript_file(&compact);
+        }
+        None
     }
 
     fn run_turn<'a>(&'a self, req: TurnRequest<'a>) -> BoxFuture<'a, ProviderTurnResult> {

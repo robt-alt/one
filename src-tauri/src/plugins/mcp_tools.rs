@@ -6,6 +6,7 @@ use crate::domain::space::DEFAULT_SPACE_ID;
 use crate::infra::mcp::{
     McpToolAnnotations, McpToolSpec, McpTurnEffects, McpTurnScope, PlatformToolGroup,
 };
+use crate::plugins::gateway::GatewayInvocationResponse;
 use crate::plugins::service::PluginService;
 
 /// Universal Harness-agnostic One Platform MCP tools for plugin discovery, skill loading,
@@ -53,7 +54,15 @@ impl PlatformToolGroup for PluginPlatformToolGroup {
                     "properties": {
                         "query": {
                             "type": "string",
-                            "description": "Optional keyword filter across plugin names, capability names, and descriptions."
+                            "description": "Optional keyword filter across plugin names, capability names, categories, and descriptions. Omit to list the full authorized catalog (Harness fallback)."
+                        },
+                        "category": {
+                            "type": "string",
+                            "description": "Optional normalized category filter (e.g. 'data_analysis', 'messaging', 'skills')."
+                        },
+                        "include_schemas": {
+                            "type": "boolean",
+                            "description": "When true, includes full MCP tool input_schema objects; defaults to false to keep context lightweight."
                         }
                     },
                     "additionalProperties": false
@@ -81,21 +90,33 @@ impl PlatformToolGroup for PluginPlatformToolGroup {
             McpToolSpec {
                 name: Cow::Borrowed("one_plugin_invoke"),
                 description: Cow::Borrowed(
-                    "Invoke an authorized One plugin capability (e.g. a local stdio MCP tool) scoped to the active space and agent grant.",
+                    "Invoke an authorized One plugin capability through the decoupled PluginGateway (supports fast sync return, slow-call async operation_id tracking/cancel, and write-class reconciliation).",
                 ),
                 input_schema: json!({
                     "type": "object",
                     "properties": {
                         "capability_id": {
                             "type": "string",
-                            "description": "Exact capability_id returned by one_plugin_discover."
+                            "description": "Exact capability_id returned by one_plugin_discover (required for new calls)."
                         },
                         "arguments": {
                             "type": "object",
                             "description": "JSON arguments object forwarded to the capability."
+                        },
+                        "idempotency_key": {
+                            "type": "string",
+                            "description": "Optional stable business idempotency key for write-class capabilities to prevent duplicate writes."
+                        },
+                        "operation_id": {
+                            "type": "string",
+                            "description": "Existing async operation_id to inspect, cancel, or reconcile."
+                        },
+                        "operation_action": {
+                            "type": "string",
+                            "enum": ["status", "cancel", "reconcile"],
+                            "description": "Action to perform on `operation_id` (defaults to `status`)."
                         }
                     },
-                    "required": ["capability_id"],
                     "additionalProperties": false
                 }),
                 annotations: McpToolAnnotations::PLATFORM_ACTION,
@@ -120,15 +141,53 @@ impl PlatformToolGroup for PluginPlatformToolGroup {
         match tool_name {
             "one_plugin_discover" => {
                 let query = args.get("query").and_then(|v| v.as_str());
+                let category = args
+                    .get("category")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .filter(|s| !s.is_empty());
+                let include_schemas = args
+                    .get("include_schemas")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let grant_rev = self
+                    .plugins
+                    .get_space_grant_revision(Some(space_id))
+                    .unwrap_or(0);
                 let res = self
                     .plugins
                     .discover_authorized_capabilities(space_id, agent_id, query)
                     .map(|caps| {
+                        let filtered: Vec<_> = caps
+                            .into_iter()
+                            .filter(|c| match &category {
+                                Some(want) => c.categories.iter().any(|cat| cat == want),
+                                None => true,
+                            })
+                            .map(|c| {
+                                if include_schemas {
+                                    json!(c)
+                                } else {
+                                    json!({
+                                        "capability_id": c.capability_id,
+                                        "plugin_id": c.plugin_id,
+                                        "plugin_name": c.plugin_name,
+                                        "name": c.name,
+                                        "kind": c.kind,
+                                        "categories": c.categories,
+                                        "description": c.description,
+                                        "risk_level": c.risk_level,
+                                        "source": c.source,
+                                    })
+                                }
+                            })
+                            .collect();
                         serde_json::to_string_pretty(&json!({
                             "space_id": space_id,
                             "agent_id": agent_id,
-                            "count": caps.len(),
-                            "capabilities": caps,
+                            "grant_revision": grant_rev,
+                            "count": filtered.len(),
+                            "capabilities": filtered,
                         }))
                         .unwrap_or_else(|_| "[]".to_string())
                     })
@@ -147,6 +206,42 @@ impl PlatformToolGroup for PluginPlatformToolGroup {
                 Some(res)
             }
             "one_plugin_invoke" => {
+                // Async operation tracking / cancel / write reconciliation via `operation_id`
+                if let Some(op_id) = args
+                    .get("operation_id")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let action = args
+                        .get("operation_action")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("status")
+                        .trim()
+                        .to_ascii_lowercase();
+                    let res = match action.as_str() {
+                        "cancel" => self
+                            .plugins
+                            .cancel_plugin_operation(Some(space_id), op_id)
+                            .map(|rec| serde_json::to_string_pretty(&rec).unwrap_or_default())
+                            .map_err(|e| e.to_string()),
+                        "reconcile" => self
+                            .plugins
+                            .reconcile_plugin_operation_blocking(Some(space_id), op_id)
+                            .map(|rec| serde_json::to_string_pretty(&rec).unwrap_or_default())
+                            .map_err(|e| e.to_string()),
+                        _ => self
+                            .plugins
+                            .get_plugin_operation(Some(space_id), op_id)
+                            .map(|opt| match opt {
+                                Some(rec) => serde_json::to_string_pretty(&rec).unwrap_or_default(),
+                                None => json!({"error": "plugin.operation_not_found", "operation_id": op_id}).to_string(),
+                            })
+                            .map_err(|e| e.to_string()),
+                    };
+                    return Some(res);
+                }
+
                 let capability_id = args
                     .get("capability_id")
                     .and_then(|v| v.as_str())
@@ -155,10 +250,43 @@ impl PlatformToolGroup for PluginPlatformToolGroup {
                     .get("arguments")
                     .cloned()
                     .unwrap_or_else(|| Value::Object(Map::new()));
+                let idempotency_key = args
+                    .get("idempotency_key")
+                    .and_then(|v| v.as_str());
+
                 let res = self
                     .plugins
-                    .invoke_capability(space_id, agent_id, capability_id, arguments)
-                    .map_err(|e| e.to_string());
+                    .invoke_via_gateway_blocking(
+                        Some(space_id),
+                        agent_id,
+                        capability_id,
+                        arguments,
+                        idempotency_key,
+                        None,
+                    )
+                    .map_err(|e| e.to_string())
+                    .and_then(|resp| match resp {
+                        GatewayInvocationResponse::Completed { result_text, .. } => Ok(result_text),
+                        GatewayInvocationResponse::Accepted { .. }
+                        | GatewayInvocationResponse::OutcomeUnknown { .. } => {
+                            Ok(serde_json::to_string_pretty(&resp).unwrap_or_default())
+                        }
+                        GatewayInvocationResponse::Offline { diagnostic, .. } => {
+                            Err(serde_json::to_string_pretty(&json!({
+                                "error": "plugin.offline",
+                                "diagnostic": diagnostic,
+                            }))
+                            .unwrap_or_else(|_| diagnostic.summary))
+                        }
+                        GatewayInvocationResponse::Failed {
+                            error_code,
+                            error_detail,
+                            ..
+                        } => Err(format!("{error_code}: {error_detail}")),
+                        GatewayInvocationResponse::Cancelled { operation_id, .. } => {
+                            Err(format!("plugin.mcp_cancelled: operation `{operation_id}` cancelled"))
+                        }
+                    });
                 Some(res)
             }
             _ => None,

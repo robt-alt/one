@@ -10,6 +10,8 @@ use crate::domain::provider::{
     ModelInfo, ProviderAuthField, ProviderAuthSpec, ProviderCapabilities, ProviderCatalog,
     ProviderInstallSpec, ProviderTurnResult,
 };
+use crate::domain::usage::TurnUsage;
+use crate::infra::providers::usage_collector::{find_exact_session_file, parse_claude_stream_usage};
 use crate::infra::providers::adapter::{
     BoxFuture, ProbeContext, ProbeOutcome, ProviderAdapter, ProviderMeta, TurnRequest,
 };
@@ -298,6 +300,25 @@ impl ProviderAdapter for ClaudeCodeAdapter {
             removed += remove_exact_session_files(&projects_root, 2, |name| name == exact);
         }
         removed > 0
+    }
+
+    fn collect_local_session_usage(
+        &self,
+        session_id: &str,
+        runtime_dir: Option<&Path>,
+        preferred_isolation_dir: Option<&Path>,
+    ) -> Option<TurnUsage> {
+        let exact = format!("{session_id}.jsonl");
+        for root in list_claude_project_roots(runtime_dir, &[], preferred_isolation_dir) {
+            if let Some(path) = find_exact_session_file(&root, 3, &|name| name == exact) {
+                if let Ok(content) = std::fs::read_to_string(&path) {
+                    if let Some(u) = parse_claude_stream_usage(&content) {
+                        return Some(u);
+                    }
+                }
+            }
+        }
+        None
     }
 
     fn run_turn<'a>(&'a self, req: TurnRequest<'a>) -> BoxFuture<'a, ProviderTurnResult> {

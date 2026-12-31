@@ -132,3 +132,106 @@ fn parses_qoder_session_credits_and_context_ratio() {
     assert_eq!(sess.calls, 2);
     assert!((sess.credits - 0.40).abs() < 1e-6);
 }
+
+#[test]
+fn synthetic_custom_provider_adapter_dispatches_usage_and_capabilities_without_hardcoding() {
+    use crate::domain::provider::{ProviderCapabilities, ProviderCatalog, ProviderTurnResult};
+    use crate::infra::providers::adapter::{
+        BoxFuture, ProbeContext, ProbeOutcome, ProviderAdapter, ProviderMeta, TurnRequest,
+    };
+    use crate::infra::providers::registry::{
+        default_admin_provider_id, provider_presentation, provider_supports_platform_mcp,
+    };
+
+    struct SyntheticHarnessAdapter;
+
+    impl ProviderAdapter for SyntheticHarnessAdapter {
+        fn meta(&self) -> ProviderMeta {
+            ProviderMeta {
+                id: "synthetic_test_harness",
+                label: "Synthetic Harness",
+                cli: "synthetic-cli",
+                description: "Custom test provider verifying capability-driven dispatch",
+                accent: "#0ea5e9",
+                default_emoji: "🧪",
+            }
+        }
+
+        fn capabilities(&self) -> ProviderCapabilities {
+            ProviderCapabilities {
+                transport: "cli".to_string(),
+                supports_streaming: true,
+                supports_thinking: false,
+                supports_session_resume: true,
+                supports_native_fork: false,
+                supports_images: false,
+                supports_reasoning_effort: false,
+                supports_json_schema: true,
+                cache_model_catalog: false,
+                uses_managed_models: false,
+                supports_platform_mcp: true,
+            }
+        }
+
+        fn probe(&self, _ctx: &ProbeContext<'_>) -> ProbeOutcome {
+            ProbeOutcome::default()
+        }
+
+        fn load_catalog(&self, _ctx: &ProbeContext<'_>) -> ProviderCatalog {
+            ProviderCatalog {
+                provider: self.meta().id.to_string(),
+                default_model: "synth-v1".to_string(),
+                default_effort: String::new(),
+                models: vec![],
+                fallback_efforts: vec![],
+            }
+        }
+
+        fn collect_local_session_usage(
+            &self,
+            session_id: &str,
+            _runtime_dir: Option<&Path>,
+            _preferred_isolation_dir: Option<&Path>,
+        ) -> Option<TurnUsage> {
+            let mut u = TurnUsage {
+                provider: self.meta().id.to_string(),
+                model: format!("synth-model-for-{session_id}"),
+                calls: 1,
+                input_tokens: 1234,
+                output_tokens: 567,
+                ..Default::default()
+            };
+            u.normalize();
+            Some(u)
+        }
+
+        fn run_turn<'a>(&'a self, req: TurnRequest<'a>) -> BoxFuture<'a, ProviderTurnResult> {
+            Box::pin(async move {
+                ProviderTurnResult {
+                    text: "synthetic ok".to_string(),
+                    session_id: req.session_id.to_string(),
+                    ..Default::default()
+                }
+            })
+        }
+    }
+
+    let adapter = SyntheticHarnessAdapter;
+    let usage = collect_local_session_usage_via_adapter(&adapter, "sess_custom_01", None, None)
+        .expect("custom adapter dispatched dynamically");
+    assert_eq!(usage.provider, "synthetic_test_harness");
+    assert_eq!(usage.model, "synth-model-for-sess_custom_01");
+    assert_eq!(usage.input_tokens, 1234);
+    assert_eq!(usage.output_tokens, 567);
+
+    // Invalid traversal session IDs are blocked centrally before touching adapter
+    assert!(collect_local_session_usage_via_adapter(&adapter, "../etc/passwd", None, None).is_none());
+
+    // Registry capability/presentation helpers drive built-ins without hardcoded match arms
+    assert!(!default_admin_provider_id().is_empty());
+    let (codex_emoji, codex_accent) = provider_presentation("codex");
+    assert!(!codex_emoji.is_empty() && codex_accent.starts_with('#'));
+    assert!(provider_supports_platform_mcp("claude"));
+    assert!(provider_supports_platform_mcp("codex"));
+    assert!(!provider_supports_platform_mcp("deepseek"));
+}
